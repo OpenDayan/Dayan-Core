@@ -184,6 +184,50 @@ class DMATop(params: DMAParams, useAxi: Boolean) extends Module {
   }
 }
 
+class DMATopWithURAM(params: DMAParams) extends Module {
+  private val uramPort = params.dataBits / 64
+  private val uramPortPerChannel = params.uramPortPerChannel
+  private val uramChannel = uramPort / uramPortPerChannel
+
+  // URAM Instance
+  private val uram = Module(new Adv2R1WURAM(
+    R0Port = 1, R1Port = 1, W0Port = 1, GroupCount = params.uramPortPerChannel,
+    fifoSize = 16, N = uramPort, addrWidth = 24, idWidth = params.sourceBits, dataWidth = 64
+  ))
+
+  private val axi4Parms = AXI4BundleParameters(
+    addressBits = params.addressBits, dataBits = params.dataBits, idBits = params.sourceBits
+  )
+
+  // AXI4 Interface
+  val axi4 = IO(new AXI4Bundle(axi4Parms))
+
+  // DMA Instance
+  private val dma = Module(new DMATop(params, true))
+
+  val instReq = IO(Flipped(Decoupled(new TensorInst)))
+  val instResp = IO(Decoupled(new TensorResp))
+  val sbComp  = IO(Decoupled(new ScoreboardComp()))
+
+  dma.instReq <> instReq
+  dma.instResp <> instResp
+  dma.sbComp <> sbComp
+  dma.uramRReq <> uram.r0req_i(0)
+  dma.uramRResp <> uram.r0resp_o(0)
+  dma.uramWReq <> uram.wreq_i(0)
+  dma.uramWResp <> uram.wresp_o(0)
+  dma.axi4 <> axi4
+  uram.wdata_i(0) := dma.uramWData
+  uram.r1req_i(0).map(u => {
+    u.bits := DontCare
+    u.valid := 0.B
+  })
+  uram.r1resp_o(0).map(u => {
+    u.ready := 1.B
+  })
+
+}
+
 class DMATestTop(params: DMAParams) extends Module {
   private val uramPort = params.dataBits / 64
   private val uramPortPerChannel = params.uramPortPerChannel
@@ -225,6 +269,32 @@ class DMATestTop(params: DMAParams) extends Module {
     u.ready := 1.B
   })
 
+}
+
+object DMATop extends App {
+  ChiselStage.emitSystemVerilog(
+    new DMATop(DMAParams(), true),
+    firtoolOpts = Array(
+      "-disable-all-randomization",
+      "-strip-debug-info",
+      "-preserve-aggregate=vec",
+      "--split-verilog",
+      "-o=generated/DMATop"
+    )
+  )
+}
+
+object DMATopWithURAM extends App {
+  ChiselStage.emitSystemVerilog(
+    new DMATopWithURAM(DMAParams()),
+    firtoolOpts = Array(
+      "-disable-all-randomization",
+      "-strip-debug-info",
+      "-preserve-aggregate=vec",
+      "--split-verilog",
+      "-o=generated/DMATopWithURAM"
+    )
+  )
 }
 
 object DMATestTop extends App {
