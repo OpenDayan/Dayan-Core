@@ -84,8 +84,7 @@ class Neo1R1RWURAM(r0Port:Int, r1Port: Int, w0Port:Int, portsPerChannel: Int = 4
 
   // Form of Response Signal at URAM Output Stage
   val rawR0Resp = Wire(Vec(bank, DecoupledIO(new AdvURAMResp(addrWidth, idWidth, dataWidth))))
-  val rawR1Resp = Wire(Vec(bank, DecoupledIO(new AdvURAMResp(addrWidth, idWidth, dataWidth))))
-  val rawW0Resp = Wire(Vec(bank, DecoupledIO(new AdvURAMResp(addrWidth, idWidth, dataWidth))))
+  val rawR1W0Resp = Wire(Vec(bank, DecoupledIO(new AdvURAMResp(addrWidth, idWidth, dataWidth))))
 
   // Basic Control Info
   rawR0Resp.zip(r0Ctrl).foreach(iter => {
@@ -97,18 +96,9 @@ class Neo1R1RWURAM(r0Port:Int, r1Port: Int, w0Port:Int, portsPerChannel: Int = 4
     resp.ready := 1.B
     chisel3.assert(!(resp.valid & !resp.ready))
   })
-  rawR1Resp.zip(r1w0Ctrl).foreach(iter => {
+  rawR1W0Resp.zip(r1w0Ctrl).foreach(iter => {
     val (resp, ctrl) = iter
-    resp.valid := ctrl.valid && !ctrl.bits.write
-    ctrl.ready := resp.ready
-    resp.bits.valid := ctrl.valid
-    resp.bits.id := ctrl.bits.id
-    resp.ready := 1.B
-    chisel3.assert(!(resp.valid & !resp.ready))
-  })
-  rawW0Resp.zip(r1w0Ctrl).foreach(iter => {
-    val (resp, ctrl) = iter
-    resp.valid := ctrl.valid && ctrl.bits.write
+    resp.valid := ctrl.valid
     ctrl.ready := resp.ready
     resp.bits.valid := ctrl.valid
     resp.bits.id := ctrl.bits.id
@@ -128,8 +118,7 @@ class Neo1R1RWURAM(r0Port:Int, r1Port: Int, w0Port:Int, portsPerChannel: Int = 4
     uram.be0      := r1w0XBar.outFlit(b).bits.flit.ctrl.byteEnable
     uram.wdata0   := r1w0XBar.outFlit(b).bits.flit.data
     uram.addr0    := r1w0XBar.outFlit(b).bits.flit.ctrl.address(addrWidth - 1, log2N)
-    rawR1Resp(b).bits.data := uram.rdata0
-    rawW0Resp(b).bits.data := DontCare
+    rawR1W0Resp(b).bits.data := uram.rdata0
 
     uram.en1      := r0XBar.outFlit(b).valid
     uram.addr1    := r0XBar.outFlit(b).bits.flit.address(addrWidth - 1, log2N)
@@ -145,19 +134,14 @@ class Neo1R1RWURAM(r0Port:Int, r1Port: Int, w0Port:Int, portsPerChannel: Int = 4
     chisel3.assert(!(resp.valid & !resp.ready))
     resp
   })
-  val r1Resp = r1w0RSel.zipWithIndex.map(iter => {
+  val r1w0Resp = r1w0RSel.zipWithIndex.map(iter => {
     val (respSel, idx) = iter
     val resp = Wire(DecoupledIO(new AdvURAMResp(addrWidth, idWidth, dataWidth)))
-    resp.bits := RegNext(rawR1Resp(respSel).bits)
-    resp.valid := RegNext(rawR1Resp(respSel).valid && r1w0Ctrl(respSel).bits.src === idx.U)
-    chisel3.assert(!(resp.valid & !resp.ready))
-    resp
-  })
-  val w0Resp = r1w0RSel.zipWithIndex.map(iter => {
-    val (respSel, idx) = iter
-    val resp = Wire(DecoupledIO(new AdvURAMResp(addrWidth, idWidth, dataWidth)))
-    resp.bits := RegNext(rawW0Resp(respSel).bits)
-    resp.valid := RegNext(rawW0Resp(respSel).valid && r1w0Ctrl(respSel).bits.src === idx.U)
+    resp.bits := RegNext(rawR1W0Resp(respSel).bits)
+    resp.valid := RegNext(rawR1W0Resp(respSel).valid && r1w0Ctrl(respSel).bits.src === idx.U)
+    if(idx < r0Port) {
+      resp.bits.data := DontCare
+    }
     chisel3.assert(!(resp.valid & !resp.ready))
     resp
   })
@@ -190,7 +174,7 @@ class Neo1R1RWURAM(r0Port:Int, r1Port: Int, w0Port:Int, portsPerChannel: Int = 4
     wreq
   }))
   r1w0SyncBar.srcStreamO <> r1w0SyncReq
-  r1w0SyncBar.dstStreamI <> w0Resp
+  r1w0SyncBar.dstStreamI <> r1w0Resp
 
   r0SyncBar.dstStreamI <> r0Resp
   for(c <- 0 until (r0Port / portsPerChannel)) {
@@ -202,12 +186,22 @@ class Neo1R1RWURAM(r0Port:Int, r1Port: Int, w0Port:Int, portsPerChannel: Int = 4
       r0SyncBar.dstStreamO(c * portsPerChannel + p).ready := io.r0Resp(c).ready
     }
   }
-  for(c <- 0 until (w0Port / portsPerChannel)) {
-    io.w0Resp(c).valid := r1w0SyncBar.dstStreamOVld(c)
+  for(c <- 0 until (r1Port / portsPerChannel)) {
+    io.r1Resp(c).valid := r1w0SyncBar.dstStreamOVld(c)
     for(p <- 0 until portsPerChannel) {
-      io.w0Resp(c).bits(p).valid := r1w0SyncBar.dstStreamO(c * portsPerChannel + p).valid
-      io.w0Resp(c).bits(p).id := r1w0SyncBar.dstStreamO(c * portsPerChannel + p).bits.id
-      r1w0SyncBar.dstStreamO(c * portsPerChannel + p).ready := io.w0Resp(c).ready
+      io.r1Resp(c).bits(p).valid := r1w0SyncBar.dstStreamO(c * portsPerChannel + p).valid
+      io.r1Resp(c).bits(p).id := r1w0SyncBar.dstStreamO(c * portsPerChannel + p).bits.id
+      io.r1Resp(c).bits(p).data := r1w0SyncBar.dstStreamO(c * portsPerChannel + p).bits.data
+      r1w0SyncBar.dstStreamO(c * portsPerChannel + p).ready := io.r1Resp(c).ready
+    }
+  }
+  for(oc <- 0 until (w0Port / portsPerChannel)) {
+    val c = oc + (r1Port / portsPerChannel)
+    io.w0Resp(oc).valid := r1w0SyncBar.dstStreamOVld(c)
+    for(p <- 0 until portsPerChannel) {
+      io.w0Resp(oc).bits(p).valid := r1w0SyncBar.dstStreamO(c * portsPerChannel + p).valid
+      io.w0Resp(oc).bits(p).id := r1w0SyncBar.dstStreamO(c * portsPerChannel + p).bits.id
+      r1w0SyncBar.dstStreamO(c * portsPerChannel + p).ready := io.w0Resp(oc).ready
     }
   }
 }
@@ -215,9 +209,9 @@ class Neo1R1RWURAM(r0Port:Int, r1Port: Int, w0Port:Int, portsPerChannel: Int = 4
 object Neo1R1RWURAM extends App {
   ChiselStage.emitSystemVerilog(
     new Neo1R1RWURAM(
-      32 + 8 + 4,
-      32 + 4,
-      8 + 8 + 4 + 4,
+      8,
+      8,
+      8,
       4, 16, 32, 24, 8, 64),
     firtoolOpts = Array(
       "-disable-all-randomization",

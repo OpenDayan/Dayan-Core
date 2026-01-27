@@ -115,5 +115,8 @@
     },
     "Neo2R1WURAM": {
         "Package": "rvtng.uram"
+    },
+    "Neo1R1RWURAM": {
+        "Package": "rvtng.uram"
     }
 }
