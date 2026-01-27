@@ -233,11 +233,15 @@ debugFP32Output: Boolean = false
 
 }
 
+import rvtng.neomat.MatParams
+
 object FP8BF16FusedDPArray extends App {
+  val params = MatParams()
   ChiselStage.emitSystemVerilog(
     new FP8BF16FusedDPArray((tM, tN, tK) => new U8m2n2k1U4m2n2k2Mul(tM, tN, tK),
-      M = 4, N = 2, K = 32, sK = 32,
-      debugFP32Output = true
+      M = params.cM, N = params.cN, K = params.cK, sK = params.cK, // Note: sK is deperated for now.
+      wE = params.wE, wF = params.wF,
+      debugFP32Output = false, enableStickBit = false, wMul = 17
     ),
     firtoolOpts = Array(
       "-disable-all-randomization",
