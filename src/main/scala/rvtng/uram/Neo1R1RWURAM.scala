@@ -212,7 +212,7 @@ object Neo1R1RWURAM extends App {
       8,
       8,
       8,
-      4, 16, 32, 24, 8, 64),
+      2, 16, 32, 24, 8, 64),
     firtoolOpts = Array(
       "-disable-all-randomization",
       "-strip-debug-info",
