@@ -139,7 +139,7 @@ class Neo1R1RWURAM(r0Port:Int, r1Port: Int, w0Port:Int, portsPerChannel: Int = 4
     val resp = Wire(DecoupledIO(new AdvURAMResp(addrWidth, idWidth, dataWidth)))
     resp.bits := RegNext(rawR1W0Resp(respSel).bits)
     resp.valid := RegNext(rawR1W0Resp(respSel).valid && r1w0Ctrl(respSel).bits.src === idx.U)
-    if(idx < r0Port) {
+    if(idx >= r1Port) {
       resp.bits.data := DontCare
     }
     chisel3.assert(!(resp.valid & !resp.ready))
