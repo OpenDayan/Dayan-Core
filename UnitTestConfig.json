@@ -65,7 +65,10 @@
         "Package": "rvtng.utils"
     },
     "U8m2n2k1U4m2n2k2Mul": {
-        "Package": "rvtng.fpmath"
+        "Package": "rvtng.fpmath.DPArray"
+    },
+    "U8m1n1k1U4m1n1k2Mul": {
+        "Package": "rvtng.fpmath.DPArray"
     },
     "VecTinyTestTop": {
         "Package": "rvtng.vec",

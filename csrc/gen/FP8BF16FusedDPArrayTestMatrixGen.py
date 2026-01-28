@@ -70,8 +70,8 @@ def clog2(x):
         raise ValueError("domain error")
     return (x-1).bit_length()
 
-M = 4
-N = 2
+M = 8
+N = 8
 K = 16
 sK = 16 # How many element that Share One Scale
 enableScale = 1

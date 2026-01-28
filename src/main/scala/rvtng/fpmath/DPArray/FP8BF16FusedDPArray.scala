@@ -237,8 +237,23 @@ import rvtng.neomat.MatParams
 
 object FP8BF16FusedDPArray extends App {
   val params = MatParams()
+//  ChiselStage.emitSystemVerilog(
+//    new FP8BF16FusedDPArray((tM, tN, tK) => new U8m2n2k1U4m2n2k2Mul(tM, tN, tK),
+//      M = params.cM, N = params.cN, K = params.cK, sK = params.cK, // Note: sK is deperated for now.
+//      wE = params.wE, wF = params.wF,
+//      debugFP32Output = false, enableStickBit = false, wMul = 17
+//    ),
+//    firtoolOpts = Array(
+//      "-disable-all-randomization",
+//      "-strip-debug-info",
+//      "-preserve-aggregate=vec",
+//      "--split-verilog",
+//      "-o=generated/FP8BF16FusedDPArray"
+//    )
+//  )
   ChiselStage.emitSystemVerilog(
-    new FP8BF16FusedDPArray((tM, tN, tK) => new U8m2n2k1U4m2n2k2Mul(tM, tN, tK),
+    new FP8BF16FusedDPArray((tM, tN, tK) => new U8m1n1k1U4m1n1k2Mul(tM, tN, tK),
+      tM = 1, tN = 1, tK = 2,
       M = params.cM, N = params.cN, K = params.cK, sK = params.cK, // Note: sK is deperated for now.
       wE = params.wE, wF = params.wF,
       debugFP32Output = false, enableStickBit = false, wMul = 17

@@ -4,6 +4,7 @@ import rvtng.utils._
 import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
+import chisel3.stage._
 
 // ReOrder and Transpose Buffer
 // Reorder TL/AXI Response Message to FIFO Order, and do optional Transpose.
@@ -285,4 +286,5 @@ object DMAReorderTransposeBuffer extends App {
       "-o=generated/DMAReorderTransposeBuffer"
     )
   )
+  chisel3.stage.ChiselCircuitAnnotation
 }
