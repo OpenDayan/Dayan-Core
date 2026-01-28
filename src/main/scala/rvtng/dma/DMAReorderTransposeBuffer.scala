@@ -94,7 +94,7 @@ class DMAReorderTransposeBuffer(params: DMAParams) extends Module {
   private val padFIFO = Module(new Queue(UInt(log2MaxOutStanding.W), maxOutStanding / 2, false, false, true)).io
 
   // transaction Info Ram
-  private val transactionInfoRam = Module(new RF1R1WRamGen(log2MaxOutStanding, new Bundle {
+  private val transactionInfoRam = Module(new RF1R1WRamGenEN(log2MaxOutStanding, new Bundle {
     val reqPad    = UInt(log2N.W)
     val padValue  = Vec(CN, genD)
     val transpose = UInt(log2Ceil(log2N).W) // 64 -> 0, 1, 2, 3, 4, 5
@@ -164,6 +164,7 @@ class DMAReorderTransposeBuffer(params: DMAParams) extends Module {
 //  val t1TransInfo = transactionInfoRam.read(t0CompInfo.tid, t0Valid)
   private val t1TransInfo = transactionInfoRam.rdata
   transactionInfoRam.raddr := t0CompInfo.tid
+  transactionInfoRam.re := t0Valid
   // Calculate Ror of Input Data
   /*
   * ROR = t1TransIdx / (blockSz / Bank)

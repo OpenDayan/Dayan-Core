@@ -1,7 +1,7 @@
 package rvtng.mat
 
 import rvtng.fpmath.{SignedFPToFPModule, FPUnpackModule}
-import rvtng.utils.RF1R1WRam
+import rvtng.utils.RF1R1WRamGenEN
 import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
@@ -32,7 +32,7 @@ class DPArrayBufferAB(busWidth: Int, entries: Int, mn: Int, k: Int) extends Modu
   for (line <- 0 until mn) {
     val extLine = line % (mn / maxBeat)
     val curBeat = line / (mn / maxBeat)
-    val backingStorage = Module(new RF1R1WRam(ptrW, k * 8))
+    val backingStorage = Module(new RF1R1WRamGenEN(ptrW, UInt((k * 8).W)))
     backingStorage.raddr := rAddr
     tiledRData(line) := backingStorage.rdata
     backingStorage.we := we(extLine) && wBeat(extLine) === curBeat.U
@@ -124,8 +124,10 @@ class DPArrayBufferC(busWidth: Int, entries: Int, m: Int, n: Int, wE: Int, wF: I
   for(line <- 0 until m) {
     val extLine = line % (m / maxBeat)
     val curBeat = line / (m / maxBeat)
-    val backingStorage0 = Module(new RF1R1WRam(ptrW, n * (wE + wF)))
-    val backingStorage1 = Module(new RF1R1WRam(ptrW, n * (wE + wF)))
+    val backingStorage0 = Module(new RF1R1WRamGenEN(ptrW, UInt((n * (wE + wF)).W)))
+    val backingStorage1 = Module(new RF1R1WRamGenEN(ptrW, UInt((n * (wE + wF)).W)))
+    backingStorage0.re := 1.B
+    backingStorage1.re := 1.B
     backingStorage0.raddr := Mux(extRBank0(extLine), extRAddr(extLine)(ptrW - 1, 0), cRAddr(ptrW - 1, 0))
     backingStorage1.raddr := Mux(extRBank1(extLine), extRAddr(extLine)(ptrW - 1, 0), cRAddr(ptrW - 1, 0))
     backingStorage0.we := (extWBank0(extLine) & curBeat.U === extWBeat(extLine)) | cWBank0

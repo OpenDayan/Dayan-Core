@@ -209,10 +209,10 @@ class Neo1R1RWURAM(r0Port:Int, r1Port: Int, w0Port:Int, portsPerChannel: Int = 4
 object Neo1R1RWURAM extends App {
   ChiselStage.emitSystemVerilog(
     new Neo1R1RWURAM(
-      8,
-      8,
-      8,
-      2, 16, 32, 24, 8, 64),
+      32 + 8 + 4,
+      32 + 4,
+      8 + 8 + 4 + 4,
+      4, 16, 32, 24, 8, 64),
     firtoolOpts = Array(
       "-disable-all-randomization",
       "-strip-debug-info",

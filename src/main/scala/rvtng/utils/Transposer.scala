@@ -24,7 +24,7 @@ class Transposer[T <: Data](S: Int, N: Int, gen: T) extends Module{
 
   // Core Memory Generation
   val mem = (0 until S).map(s => (0 until N).map(
-    n => Module(new RF1R1WRam(log2Ceil(2 * N), gen.getWidth))
+    n => Module(new RF1R1WRamGenEN(log2Ceil(2 * N), gen))
   ))
   val memRdata = mem.map(s => VecInit(s.map(_.rdata)))
   val ctrlIn = Wire(DecoupledIO(in.bits.elemSize.cloneType))
@@ -63,8 +63,9 @@ class Transposer[T <: Data](S: Int, N: Int, gen: T) extends Module{
   ctrlOut.ready := s0Last & out.ready
   val s1Ror = RegEnable(s0Ror, !s1Deny)
   // TODO: Refractor handshake
-  val s1Valid = RegEnable(ctrlOut.valid & s0Base =/= inBase, !s1Deny)
-  when(!s1Deny & ctrlOut.valid & s0Base =/= inBase) {
+  val s0Valid = ctrlOut.valid & s0Base =/= inBase
+  val s1Valid = RegEnable(s0Valid, !s1Deny)
+  when(!s1Deny & s0Valid) {
     when(s0Last) {
       s0Round := 0.U
       s0Base  := s0Base + (N.U(log2Ceil(2 * N).W) >> ctrlOut.bits)
@@ -82,6 +83,7 @@ class Transposer[T <: Data](S: Int, N: Int, gen: T) extends Module{
       mem(s)(p).waddr := inBase + inRound
       mem(s)(p).wdata := inStreamRotate(s)(p).asUInt
 
+      mem(s)(p).re := s1Deny || s0Valid
       mem(s)(p).raddr := Mux(s1Deny,
         RegNext(mem(s)(p).raddr),
         s0Base + (((p.U(log2Ceil(N).W) >> ctrlOut.bits).asUInt - s0Round) & ((N.U >> ctrlOut.bits).asUInt - 1.U)))
