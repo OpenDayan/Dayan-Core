@@ -3,7 +3,7 @@ package rvtng.top
 import chisel3._
 import chisel3.util._
 import rvtng.bus.{TLBundle, TLBundleParameters, TilelinkUHToURAM}
-import rvtng.uram.{Adv2R1WURAM, Neo2R1WURAM, Neo1R1RWURAM}
+import rvtng.uram.{Adv2R1WURAM, Neo2R1WURAM, Neo1R1RWURAM, Neo1RWURAM}
 import rvtng.vec.{VecParams, VecTop}
 //import rvtng.mat.{MatParams, MatTop}
 import rvtng.neomat.{MatParams, MatTop}
@@ -69,12 +69,18 @@ class RVTNGTop(matParams: MatParams, vecParams: VecParams, dmaParams: DMAParams,
   //   w0Port = MATWP0PORT + VECWP0PORT + LSUWP0PORT + TLSWP0PORT,
   //   portsPerChannel = uramPortPerChannel,
   //   fifoSize = 16, bank = 32, addrWidth = 24, idWidth = dmaParams.sourceBits, dataWidth = 64)).io
-  private val uram = Module(new Neo1R1RWURAM(
+  // private val uram = Module(new Neo1R1RWURAM(
+  //   r0Port = MATRP0PORT + VECRP0PORT + TLLRP0PORT,
+  //   r1Port = MATRP1PORT + LSURP1PORT,
+  //   w0Port = MATWP0PORT + VECWP0PORT + LSUWP0PORT + TLSWP0PORT,
+  //   portsPerChannel = uramPortPerChannel,
+  //   fifoSize = 16, bank = 32, addrWidth = 24, idWidth = dmaParams.sourceBits, dataWidth = 64)).io
+  private val uram = Module(new Neo1RWURAM(
     r0Port = MATRP0PORT + VECRP0PORT + TLLRP0PORT,
     r1Port = MATRP1PORT + LSURP1PORT,
     w0Port = MATWP0PORT + VECWP0PORT + LSUWP0PORT + TLSWP0PORT,
     portsPerChannel = uramPortPerChannel,
-    fifoSize = 16, bank = 32, addrWidth = 24, idWidth = dmaParams.sourceBits, dataWidth = 64)).io
+    fifoSize = 16, bank = 64, addrWidth = 24, idWidth = dmaParams.sourceBits, dataWidth = 64)).io
 
   // SubModule Instance
   // private val vec = Module(new VecTop(vecParams))

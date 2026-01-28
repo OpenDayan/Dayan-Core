@@ -17,7 +17,7 @@ unsigned int stopFlag = 0;
 // 交互 fd
 long fdInst, fdMsg;
 
-#define LOG2BANK 5
+#define LOG2BANK 6
 #define URAMSIZE ((1 << LOG2BANK) * 32 * 1024ull)
 long int *uram = NULL; // 1024KBytes URAM
 uint8_t *dram = NULL; // 1024KBytes URAM
