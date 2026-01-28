@@ -551,8 +551,7 @@ class ElewiseUnit[T <: Data : Arithmetic](params: VpuParams) extends Module {
     e && (idx.U + offset < Mux(is_reduce, 1.U, out_op_max_dim))
   })
   io.uram_write.valid := arbResult.io.out.valid && start
-  // TODO: ready signal?
-  arbResult.io.out.ready := true.B
+  arbResult.io.out.ready := io.uram_write.ready
   // io.uram_write.addr := Mux(is_reduce, currentAddrReduceOut.asUInt, currentAddrOut.asUInt)
   io.uram_write.addr := MuxCase(
     currentAddrOut,

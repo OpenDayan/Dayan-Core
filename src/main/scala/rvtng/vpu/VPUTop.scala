@@ -46,7 +46,7 @@ class VPUTop[T <: Data](params: VpuParams)(implicit ev: Arithmetic[T]) extends M
 
     private val TU = Module(new TcsrUnit(64, 32, params))
 
-    private val instQueue = Module(new Queue(new GemminiCmd(reservation_station_entries), 32))
+    private val instQueue = Module(new Queue(new GemminiCmd(reservation_station_entries), 8, false, false, true))
 
     private val rowBytes = row_width / 8
     private val rowPorts = rowBytes / 8
@@ -62,7 +62,7 @@ class VPUTop[T <: Data](params: VpuParams)(implicit ev: Arithmetic[T]) extends M
 
     // val WriteReqQueue = Module(new Queue(new WriteReq, 16))
     val wq = VecInit((0 until (rowChannel + 1)).map(
-      i => Module(new Queue(new WriteReq, 16)).io
+      i => Module(new Queue(new WriteReq, 2)).io
     ))
 //    val ReqCount = RegInit(VecInit(Seq.fill(2)(0.U(16.W))))
 //    val current_ReqIndex = RegInit(0.U(1.W))
@@ -126,7 +126,7 @@ class VPUTop[T <: Data](params: VpuParams)(implicit ev: Arithmetic[T]) extends M
     // 阻塞等待所有 Channel 中标记为 Last 的指令完成，再生成提交脉冲信号。
     // 实现：每个 Channel 实现一个 Queue，等待所有 Channel 的 Last 指令都有效后，才发出提交信号。
     private val respLastQueue = VecInit((0 until (rowChannel + 1)).map( c =>
-      Module(new Queue(Bool(), 16)).io
+      Module(new Queue(Bool(), 8)).io
     ))
     respLastQueue.zipWithIndex.foreach{ case (q, i) =>
       q.enq.valid := uramWResp(i).valid && uramWResp(i).bits(0).id(0) === 1.U
@@ -186,9 +186,9 @@ class VPUTop[T <: Data](params: VpuParams)(implicit ev: Arithmetic[T]) extends M
 
     // VPU.io.srams.write.ready := WriteReqQueue.io.enq.ready
     VPU.io.srams.write.ready := VecInit(wq.map(_.enq.ready)).reduceTree(_ && _)
-    //写数据队列不能被阻塞
     // chisel3.assert(!VPU.io.srams.write.valid || (VPU.io.srams.write.valid && WriteReqQueue.io.enq.ready))
-    chisel3.assert(!VPU.io.srams.write.valid || (VPU.io.srams.write.valid && VPU.io.srams.write.ready))
+    // 写队列目前还是不能阻塞
+     chisel3.assert(!VPU.io.srams.write.valid || (VPU.io.srams.write.valid && VPU.io.srams.write.ready))
     // WriteReqQueue.io.enq.bits.mask := VPU.io.srams.write.mask
     // WriteReqQueue.io.enq.bits.last := VPU.io.done
     // WriteReqQueue.io.enq.valid := VPU.io.srams.write.valid
