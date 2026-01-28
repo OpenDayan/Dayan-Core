@@ -20,12 +20,6 @@ class U8m1n1k1U4m1n1k2Mul(tM: Int, tN: Int, tK: Int) extends Module with U8U4Fus
   val u4_out = IO(Output(Vec(1, Vec(1, Vec(2, UInt(8.W)))))) // m1n1k2-U8
   val u8_out = IO(Output(Vec(1, Vec(1, UInt(16.W)))))        // m1n1-U16
 
-  val al = a_u8(0)(3, 0)
-  val ah = a_u8(0)(7, 4)
-
-  val bl = b_u8(0)(3, 0)
-  val bh = b_u8(0)(7, 4)
-
   // Mul0
   val mul_core_al_bl = Module(new UnsignedMulBase(4, 4)).io
 
@@ -38,30 +32,37 @@ class U8m1n1k1U4m1n1k2Mul(tM: Int, tN: Int, tK: Int) extends Module with U8U4Fus
   // Mul3
   val mul_core_al_bh = Module(new UnsignedMulBase(4, 4)).io
 
-  mul_core_al_bl.a := Mux(u8, al, a_u4(0)(0))
-  mul_core_al_bl.b := Mux(u8, bl, b_u4(0)(0))
-
-  mul_core_ah_bh.a := Mux(u8, ah, a_u4(0)(1))
-  mul_core_ah_bh.b := Mux(u8, bh, b_u4(0)(1))
-
-  mul_core_ah_bl.a := ah
-  mul_core_ah_bl.b := bl
-  mul_core_al_bh.a := al
-  mul_core_al_bh.b := bh
-
-  // Stage-1
+  // Stage-1 Register: 16bits + 2bits control == 18bits
   val s1_valid = RegNext(valid)
   val s1_u8 = RegEnable(u8, valid)
-  val s1_al_bl = RegEnable(mul_core_al_bl.c, valid)
-  val s1_mid   = RegEnable(mul_core_ah_bl.c +& mul_core_al_bh.c, valid)
-  val s1_ah_bh = RegEnable(mul_core_ah_bh.c, valid)
+  val s1_al = RegEnable(Mux(u8, a_u8(0)(3, 0), a_u4(0)(0)), valid)
+  val s1_ah = RegEnable(Mux(u8, a_u8(0)(7, 4), a_u4(0)(1)), valid)
+  val s1_bl = RegEnable(Mux(u8, b_u8(0)(3, 0), b_u4(0)(0)), valid)
+  val s1_bh = RegEnable(Mux(u8, b_u8(0)(7, 4), b_u4(0)(1)), valid)
 
-  // Stage-2 U4
-  u4_out(0)(0)(0) := RegEnable(s1_al_bl, s1_valid & !s1_u8)
-  u4_out(0)(0)(1) := RegEnable(s1_ah_bh, s1_valid & !s1_u8)
+  mul_core_ah_bh.a := s1_ah
+  mul_core_ah_bh.b := s1_bh
 
-  // Stage-2 U8
-  u8_out(0)(0) := RegEnable(Cat(s1_ah_bh, s1_al_bl).asUInt + Cat(s1_mid, 0.U(4.W)).asUInt, s1_valid & s1_u8)
+  mul_core_ah_bl.a := s1_ah
+  mul_core_ah_bl.b := s1_bl
+
+  mul_core_al_bh.a := s1_al
+  mul_core_al_bh.b := s1_bh
+
+  mul_core_al_bl.a := s1_al
+  mul_core_al_bl.b := s1_bl
+
+  // Result Generation
+  val s1_hilo = Cat(mul_core_ah_bh.c, mul_core_al_bl.c) // U4 Output
+  val s1_mid = Cat(mul_core_ah_bl.c +& mul_core_al_bh.c, 0.U(4.W))
+
+  // Stage-2 Generate Output: 16bits
+  val s2_outraw = RegEnable(s1_hilo + Mux(s1_u8, s1_mid, 0.U), s1_valid)
+
+  // Output selection
+  u4_out(0)(0)(0) := s2_outraw(7, 0)
+  u4_out(0)(0)(1) := s2_outraw(15, 8)
+  u8_out(0)(0) := s2_outraw
 
 }
 
