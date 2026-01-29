@@ -32,7 +32,47 @@ if(AWIDTH == 11 && DWIDTH == 64 && SINGAL_PORT) begin : gen_uram_1rw
         $display("USING SINGAL Ports SRAM IP for 2048x64 UltraRAM");
     end
     sacrls0c4ULTRALOW1p2048x64m4b2w0c0p0d0r1s2z1rw00 core(
-        
+        // Output
+        .QP(dout0),
+
+        // Input
+        .ADR(addr0),
+        .D(din0),
+        .WE(write_enable0),
+        .ME(enable0),
+        .CLK(core_clk),
+
+        .RSCIN('0),
+        .RSCEN('0),
+        .RSCRST('0),
+        .RSCLK('0),
+        .FISO('0),
+        .TADR('0),
+        .TD('0),
+        .TWE('0),
+        .TME('0),
+        .TCLK('0),
+        .BISTE('0),
+        .TEST1('0),
+        .TEST_RNM('0),
+        .RME('0),
+        .RM('0),
+        .CD('0),
+        .CAPT('0),
+        .PIPEME('1),
+        .TPIPEME('0),
+        .TCLKE('0),
+        .STICKY('0),
+        .SI_Q('0),
+        .SI_D('0),
+        .SE_Q('0),
+        .SE_IN('0),
+        .SI_CNTR('0),
+        .DFTCLKEN('0),
+        .DFTMASK('0),
+        .LS('0),
+        .BC1('0),
+        .BC2('0)
     );
 end else if(AWIDTH == 12 && DWIDTH == 64) begin : gen_uram_1r1rw
     initial begin
