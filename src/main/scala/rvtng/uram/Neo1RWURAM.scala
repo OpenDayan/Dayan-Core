@@ -82,7 +82,7 @@ class Neo1RWURAM(r0Port:Int, r1Port: Int, w0Port:Int, portsPerChannel: Int = 4, 
 
   // URAM (2-Cycle Latency) Generation
   for(b <- 0 until bank) {
-    val uram = Module(new UltraRAM1RW(4096, 64, b))
+    val uram = Module(new UltraRAM1RW(2048, 64, b))
     uram.en0      := r0r1w0XBar.outFlit(b).valid
     uram.we0      := r0r1w0XBar.outFlit(b).bits.flit.write
     uram.be0      := r0r1w0XBar.outFlit(b).bits.flit.ctrl.byteEnable
