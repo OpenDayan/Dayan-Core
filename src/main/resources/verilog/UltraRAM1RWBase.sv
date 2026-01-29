@@ -52,7 +52,8 @@ module DPIUltraRAM1RWBase #(
 `else
     UltraRAMBase #(
         .AWIDTH(AWIDTH),
-        .DWIDTH(DWIDTH)
+        .DWIDTH(DWIDTH),
+        .SINGAL_PORT(1)
     ) base (
         .core_clk(core_clk),
         .reset(reset),
