@@ -71,6 +71,9 @@ class NBBasicXBar[T <: Data](
   // 循环更新 grantMask
   val arbGrantId = RegInit(0.U(log2Ceil(inCount).W))
   arbGrantId := arbGrantId + channelHint.U
+  when(arbGrantId === inCount.U) {
+    arbGrantId := 0.U
+  }
   val outFlit = VecInit.tabulate(outCount)(idx => {
     // 标记所有目标匹配的源
     val filteredIn = VecInit(inFlit.zipWithIndex.map(iter => {

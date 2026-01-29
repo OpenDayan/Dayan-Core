@@ -41,6 +41,7 @@ debugFP32Output: Boolean = false
   dontTouch(a_bf16)
   dontTouch(b_bf16)
 
+  require(sK <= K, "sK Must Be Less Than or Equal to K.")
   require(K % sK == 0, "K Must Be Aligned to sK.")
 
   val a_scale = IO(Input(Vec(M, Vec(G, SInt(9.W))))) // Bias == 0 [-127, 128]
@@ -105,17 +106,24 @@ debugFP32Output: Boolean = false
   })
   val s2_exp_max_group = RegNext(s1_exp_max_group)
   val s2_exp_max = VecInit.tabulate(M, N)((m, n) => {
-    VecInit.tabulate(G)(g => s2_exp_max_group(m)(n)(g) + s2_scale(m)(n)(g)).reduceTree((l, r) => Mux(l < r, r, l))
+    VecInit.tabulate(G)(g => s2_exp_max_group(m)(n)(g)
+    //  + s2_scale(m)(n)(g)
+     ).reduceTree((l, r) => Mux(l < r, r, l))
   })
   val s3_exp_max = RegNext(s2_exp_max)
   val s3_exp = RegNext(s2_exp)
   // Unsigned 9 Bit [0, 511]
   val s3_exp_diff = VecInit.tabulate(M, N, realK)((m, n, k) => {
-    (s3_exp_max(m)(n) - s3_exp(m)(n)(k / realSK)(k % realSK) - s3_scale(m)(n)(k / realSK)).asUInt
+    (s3_exp_max(m)(n) - s3_exp(m)(n)(k / realSK)(k % realSK)
+    //  - s3_scale(m)(n)(k / realSK)
+     ).asUInt
   })
 
 //  val s4_exp_max = RegNext(s3_exp_max)
-  val s4_exp = RegNext(s3_exp_max)
+  // val s4_exp = RegNext(s3_exp_max)
+  val s4_exp = RegNext(VecInit.tabulate(M, N)((m, n) => {
+    s3_exp_max(m)(n) + s3_scale(m)(n)(0)
+  }))
   val s4_exp_diff = RegNext(s3_exp_diff)
   // width: wMul, format: S1.(wMul-1)
   val s4_frac = VecInit.tabulate(M, N, realK)((m, n, k) => {
@@ -252,11 +260,14 @@ object FP8BF16FusedDPArray extends App {
 //    )
 //  )
   ChiselStage.emitSystemVerilog(
-    new FP8BF16FusedDPArray((tM, tN, tK) => new U8m1n1k1U4m1n1k2Mul(tM, tN, tK),
-      tM = 1, tN = 1, tK = 2,
+    new FP8BF16FusedDPArray(
+      // (tM, tN, tK) => new U8m1n1k1U4m1n1k2Mul(tM, tN, tK),
+      // tM = 1, tN = 1, tK = 2,
+      (tM, tN, tK) => new U8k1U4k2MulAsic(tM, tN, tK),
+      tM = 2, tN = 2, tK = 2,
       M = params.cM, N = params.cN, K = params.cK, sK = params.cK, // Note: sK is deperated for now.
       wE = params.wE, wF = params.wF,
-      debugFP32Output = false, enableStickBit = false, wMul = 17
+      debugFP32Output = true, enableStickBit = false, wMul = 17
     ),
     firtoolOpts = Array(
       "-disable-all-randomization",

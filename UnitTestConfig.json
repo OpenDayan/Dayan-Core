@@ -70,6 +70,9 @@
     "U8m1n1k1U4m1n1k2Mul": {
         "Package": "rvtng.fpmath.DPArray"
     },
+    "U8k1U4k2MulAsic": {
+        "Package": "rvtng.fpmath.DPArray"
+    },
     "VecTinyTestTop": {
         "Package": "rvtng.vec",
         "NeedEMU": true
