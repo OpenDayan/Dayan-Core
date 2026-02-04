@@ -34,8 +34,9 @@ wave:
 
 # Main verilog target: depends on UnitTest.mk and filelist.f, then generates wrappers
 .PHONY: verilog
-verilog: UnitTest.mk generated/RVTNGTestTop/filelist.f
+RVTNG.tar: UnitTest.mk generated/RVTNGTop/filelist.f
 	$(MAKE) -C sram-ip-wrapper-generator update-filelist
+	tar -cvf RVTNG.tar generated/RVTNGTop/
 
 clean:
 	rm -rf build

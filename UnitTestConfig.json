@@ -54,6 +54,10 @@
         "NeedEMU": true,
         "Threads": 4
     },
+    "RVTNGTop": {
+        "Package": "rvtng.top",
+        "Threads": 4
+    },
     "RISCVCoreTestTop": {
         "Package": "rvcore",
         "Threads": 4

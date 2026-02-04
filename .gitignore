@@ -354,3 +354,6 @@ dramsim3epoch.json
 
 .metals
 .bloop
+
+# Generated RTL Package
+RVTNG.tar

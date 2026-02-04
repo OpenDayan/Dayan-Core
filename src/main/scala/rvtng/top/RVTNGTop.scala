@@ -141,6 +141,29 @@ class RVTNGTop(matParams: MatParams, vecParams: VecParams, dmaParams: DMAParams,
   sb.instResp <> disp.sbResp
 }
 
+object RVTNGTop extends App {
+  private val matParams = MatParams(cM = 8, cN = 8, cK = 32)
+  private val vecParams = VecParams()
+  private val dmaParams = DMAParams()
+  private val vpuParams = VpuParams()
+  private val tlParms = TLBundleParameters(
+    addressBits = dmaParams.addressBits, dataBits = 256, sourceBits = dmaParams.sourceBits, sinkBits = 1,
+    sizeBits = log2Ceil(256 / 8) , hasBCE = false
+  )
+  ChiselStage.emitSystemVerilog(
+    new RVTNGTop(matParams, vecParams, dmaParams, vpuParams, tlParms),
+    firtoolOpts = Array(
+      "-disable-all-randomization",
+      "-strip-debug-info",
+      "-preserve-aggregate=vec",
+      "-repl-seq-mem",
+      "--repl-seq-mem-file=ext_mem.conf",
+      "--split-verilog",
+      "-o=generated/RVTNGTop"
+    )
+  )
+}
+
 class RVTNGTestTop() extends Module {
   private val matParams = MatParams(cM = 8, cN = 8, cK = 32)
   private val vecParams = VecParams()
