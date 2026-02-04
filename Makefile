@@ -6,7 +6,7 @@ VERILATOR_FLAGS = --top-module $(TOP) \
 
 all: UnitTest.mk
 
-.PHONY: UnitTest.mk CodeStatistics Idea
+.PHONY: UnitTest.mk CodeStatistics Idea verilog sram-wrappers
 UnitTest.mk: GenerateMakefile.py UnitTestConfig.json generated/testbenchTemplate
 	python3 GenerateMakefile.py
 
@@ -31,6 +31,11 @@ run_mattest:
 
 wave:
 	mkdir -p wave
+
+# Main verilog target: depends on UnitTest.mk and filelist.f, then generates wrappers
+.PHONY: verilog
+verilog: UnitTest.mk generated/RVTNGTestTop/filelist.f
+	$(MAKE) -C sram-ip-wrapper-generator update-filelist
 
 clean:
 	rm -rf build
