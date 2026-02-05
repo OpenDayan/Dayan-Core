@@ -43,6 +43,7 @@ class NBBasicXBar[T <: Data](
       val flit = Input(gen)
       val src = UInt(log2Ceil(inCount).W)
     }))
+    val outRVld = Output(Vec(inCount, Bool()))
     val outRSel = Output(Vec(inCount, UInt(log2Ceil(outCount).W)))
   })
   val inFlit = VecInit(io.inFlit.zipWithIndex.map(iter => {
@@ -65,6 +66,9 @@ class NBBasicXBar[T <: Data](
     val (p, rdy) = iter
     p.ready := rdy.asUInt.orR
   })
+  val outRVld = RegNext(RegNext(
+    VecInit(inFlit.map(iter => iter.valid))
+  ))
   val outRSel = RegNext(RegNext(
     VecInit(inFlit.map(iter => routerPolicy(iter.bits.flit)))
   ))
@@ -99,6 +103,7 @@ class NBBasicXBar[T <: Data](
     Queue(Queue(arb.out, 1, true, false), 1, true, false) // HARD PIPE
   })
   io.outFlit <> outFlit
+  io.outRVld := outRVld
   io.outRSel := outRSel
 }
 

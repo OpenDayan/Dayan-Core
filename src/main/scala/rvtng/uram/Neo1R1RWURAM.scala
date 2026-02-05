@@ -107,7 +107,9 @@ class Neo1R1RWURAM(r0Port:Int, r1Port: Int, w0Port:Int, portsPerChannel: Int = 4
   })
 
   // RSel Info Flow
+  val r0RVld = RegNext(RegNext(r0XBar.outRVld))
   val r0RSel = RegNext(RegNext(r0XBar.outRSel))
+  val r1w0RVld = RegNext(RegNext(r1w0XBar.outRVld))
   val r1w0RSel = RegNext(RegNext(r1w0XBar.outRSel))
 
   // URAM (2-Cycle Latency) Generation
@@ -130,7 +132,7 @@ class Neo1R1RWURAM(r0Port:Int, r1Port: Int, w0Port:Int, portsPerChannel: Int = 4
     val (respSel, idx) = iter
     val resp = Wire(DecoupledIO(new AdvURAMResp(addrWidth, idWidth, dataWidth)))
     resp.bits := RegNext(rawR0Resp(respSel).bits)
-    resp.valid := RegNext(rawR0Resp(respSel).valid && r0Ctrl(respSel).bits.src === idx.U)
+    resp.valid := RegNext(r0RVld(idx) && rawR0Resp(respSel).valid && r0Ctrl(respSel).bits.src === idx.U)
     chisel3.assert(!(resp.valid & !resp.ready))
     resp
   })
@@ -138,7 +140,7 @@ class Neo1R1RWURAM(r0Port:Int, r1Port: Int, w0Port:Int, portsPerChannel: Int = 4
     val (respSel, idx) = iter
     val resp = Wire(DecoupledIO(new AdvURAMResp(addrWidth, idWidth, dataWidth)))
     resp.bits := RegNext(rawR1W0Resp(respSel).bits)
-    resp.valid := RegNext(rawR1W0Resp(respSel).valid && r1w0Ctrl(respSel).bits.src === idx.U)
+    resp.valid := RegNext(r1w0RVld(idx) && rawR1W0Resp(respSel).valid && r1w0Ctrl(respSel).bits.src === idx.U)
     if(idx >= r1Port) {
       resp.bits.data := DontCare
     }
