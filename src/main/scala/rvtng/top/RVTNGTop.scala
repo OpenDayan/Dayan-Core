@@ -196,8 +196,8 @@ object RVTNGTestTop extends App {
       "-disable-all-randomization",
       "-strip-debug-info",
       "-preserve-aggregate=vec",
-      "-repl-seq-mem",
-      "--repl-seq-mem-file=ext_mem.conf",
+      // "-repl-seq-mem",
+      // "--repl-seq-mem-file=ext_mem.conf",
       "--split-verilog",
       "-o=generated/RVTNGTestTop"
     )
