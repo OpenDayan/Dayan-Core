@@ -104,6 +104,9 @@ class Neo2R1WURAM(r0Port:Int, r1Port: Int, w0Port:Int, portsPerChannel: Int = 4,
   })
 
   // RSel Info Flow
+  val r0RVld = RegNext(RegNext(r0XBar.outRVld))
+  val r1RVld = RegNext(RegNext(r1XBar.outRVld))
+  val w0RVld = RegNext(RegNext(w0XBar.outRVld))
   val r0RSel = RegNext(RegNext(r0XBar.outRSel))
   val r1RSel = RegNext(RegNext(r1XBar.outRSel))
   val w0RSel = RegNext(RegNext(w0XBar.outRSel))
@@ -128,7 +131,7 @@ class Neo2R1WURAM(r0Port:Int, r1Port: Int, w0Port:Int, portsPerChannel: Int = 4,
     val (respSel, idx) = iter
     val resp = Wire(DecoupledIO(new AdvURAMResp(addrWidth, idWidth, dataWidth)))
     resp.bits := RegNext(rawR0Resp(respSel).bits)
-    resp.valid := RegNext(rawR0Resp(respSel).valid && r0Ctrl(respSel).bits.src === idx.U)
+    resp.valid := RegNext(r0RVld(idx) && rawR0Resp(respSel).valid && r0Ctrl(respSel).bits.src === idx.U)
     chisel3.assert(!(resp.valid & !resp.ready))
     resp
   })
@@ -136,7 +139,7 @@ class Neo2R1WURAM(r0Port:Int, r1Port: Int, w0Port:Int, portsPerChannel: Int = 4,
     val (respSel, idx) = iter
     val resp = Wire(DecoupledIO(new AdvURAMResp(addrWidth, idWidth, dataWidth)))
     resp.bits := RegNext(rawR1Resp(respSel).bits)
-    resp.valid := RegNext(rawR1Resp(respSel).valid && r1Ctrl(respSel).bits.src === idx.U)
+    resp.valid := RegNext(r1RVld(idx) && rawR1Resp(respSel).valid && r1Ctrl(respSel).bits.src === idx.U)
     chisel3.assert(!(resp.valid & !resp.ready))
     resp
   })
@@ -144,7 +147,7 @@ class Neo2R1WURAM(r0Port:Int, r1Port: Int, w0Port:Int, portsPerChannel: Int = 4,
     val (respSel, idx) = iter
     val resp = Wire(DecoupledIO(new AdvURAMWResp(addrWidth, idWidth, dataWidth)))
     resp.bits := RegNext(rawW0Resp(respSel).bits)
-    resp.valid := RegNext(rawW0Resp(respSel).valid && w0Ctrl(respSel).bits.src === idx.U)
+    resp.valid := RegNext(w0RVld(idx) && rawW0Resp(respSel).valid && w0Ctrl(respSel).bits.src === idx.U)
     chisel3.assert(!(resp.valid & !resp.ready))
     resp
   })
