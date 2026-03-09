@@ -17,12 +17,10 @@ unsigned int stopFlag = 0;
 // 交互 fd
 long fdInst, fdMsg;
 
-// Tiny Configuration, 向量寄存器车道宽度为 32， 运算器个数为 16， SFU 为 4 个。
-// URAM == (32 * 32) / 2 / 64 == 8 Banks
-
-#define LOG2BANK 3
+#define LOG2BANK 6
 #define URAMSIZE ((1 << LOG2BANK) * 32 * 1024ull)
 long int *uram = NULL; // 1024KBytes URAM
+uint8_t *dram = NULL; // 1024KBytes URAM
 
 extern "C" long long UltraRamRead(int id, int raddr)
 {
@@ -59,6 +57,7 @@ static inline void mainLoop()
         rvt_commit_t commit;
         commit.data = dut->instResp_bits_data;
         commit.rd   = dut->instResp_bits_rd;
+        commit.timestamp = sim_time;
         backend_instruction_commit(fdMsg, 0, &commit);
     }
 
@@ -131,6 +130,9 @@ int main(int argc, char **argv)
 {
     // 创建 URAM
     uram = (long *)backend_get_shm_ptr("/uram_shm_0", 1024 * 1024);
+    dram = (uint8_t*)backend_get_shm_ptr("/dram_shm_0", 4ul * 1024ul * 1024ul * 1024ul);
+    printf("Note: 如果模拟器启动失败并返回信号：SIGBUS，则说明 Shared Memory 没有正确创建。\n请执行命令： sudo mount -o remount,size=32G /dev/shm\n");
+    dram[0x100000000ul - 1] = 0x0; // Check Shared DRAM Status
     // 创建 QEMU 子进程
     pid_t qemuPid = fork();
     if (qemuPid == -1) {

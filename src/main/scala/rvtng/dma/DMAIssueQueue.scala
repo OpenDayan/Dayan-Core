@@ -56,9 +56,9 @@ class DMAIssueQueue(params: DMAParams) extends Module {
   csrReq.bits := instReq.bits
   compReq.bits := instReq.bits
 
-  private val decodeTaskSpilt = instReq.bits.instWord(31, 29) === 0b001.U
-  private val decodeCsrReq    = instReq.bits.instWord(31, 27) === 0b00000.U
-  private val decodeCompReq   = instReq.bits.instWord(31, 27) === 0b00001.U
+  private val decodeTaskSpilt = instReq.bits.instWord(31, 25) === 0b0000100.U
+  private val decodeCsrReq    = instReq.bits.instWord(31, 27) === 0b00000.U && instReq.bits.instWord(26, 23) === 0b0001.U
+  private val decodeCompReq   = instReq.bits.instWord(31, 27) === 0b00000.U && instReq.bits.instWord(26, 23) === 0b0000.U
   private val decodeIllegal   = !(decodeTaskSpilt | decodeCsrReq | decodeCompReq)
 
   taskSpiltReq.valid := instReq.valid & decodeTaskSpilt

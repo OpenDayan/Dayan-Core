@@ -131,5 +131,8 @@
     },
     "Neo1RWURAM": {
         "Package": "rvtng.uram"
+    },
+    "NBBasicXBar": {
+        "Package": "rvtng.uram"
     }
 }

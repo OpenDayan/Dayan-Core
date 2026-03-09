@@ -51,10 +51,10 @@ class DMAControlStatusRegisters(params: DMAParams) extends Module {
   val groupCtrlIf = IO(new DMACSRGroupFetchIF(params))
 
   private val instDecode = new Bundle {
-    val re      = instReq.valid & instReq.bits.instWord(14)
-    val we      = instReq.valid & !instReq.bits.instWord(14)
+    val re      = instReq.valid &  instReq.bits.instWord(12)
+    val we      = instReq.valid & !instReq.bits.instWord(12)
     val rd      = instReq.bits.instWord(11,  7)
-    val addr    = instReq.bits.instWord(24, 15)
+    val addr    = instReq.bits.instWord(22, 13)
     val bank    = addr(9, 5)
     val wData   = instReq.bits.rdData
     val subAddr = addr(4, 0)
