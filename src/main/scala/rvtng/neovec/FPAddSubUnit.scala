@@ -10,8 +10,6 @@ import hardfloat._
 * OP List:
 *  00 - Add
 *  01 - Sub
-*  10 - Max
-*  11 - Min
 */
 
 class FPAddSubMaxMinUnit extends Module with BinaryOpUnit {
@@ -32,7 +30,7 @@ class FPAddSubMaxMinUnit extends Module with BinaryOpUnit {
     ctrl(0).valid := inValid
     ctrl(0).bits := inOp
     for(i <- 1 until (latency + 1)) {
-        val r = RegInit(0.U.asTypeOf(Valid(UInt(2.W))))
+        val r = RegInit(0.U.asTypeOf(Valid(UInt(5.W))))
         when(!stall) {
             r := ctrl(i-1)
         }
@@ -42,9 +40,8 @@ class FPAddSubMaxMinUnit extends Module with BinaryOpUnit {
     outValid := oCtrl.valid
 
     // S0 输入处理
-    // 对于减法，反转 B
-    private val s1A = RegEnable(rawFloatFromFN(8, 24, a), inValid && !stall && !inOp(1).asBool)
-    private val s1B = RegEnable(rawFloatFromFN(8, 24, b), inValid && !stall && !inOp(1).asBool)
+    private val s1A = RegEnable(rawFloatFromFN(8, 24, a), inValid && !stall)
+    private val s1B = RegEnable(rawFloatFromFN(8, 24, b), inValid && !stall)
     
     // S1 运算处理
     val adder = Module(new AddRawFN(8, 24)).io
@@ -53,45 +50,23 @@ class FPAddSubMaxMinUnit extends Module with BinaryOpUnit {
     adder.b := s1B
     adder.roundingMode := ctrl(1).bits(4, 2)
 
-    // Rounding
+    val s2RawOut = RegEnable(adder.rawOut, ctrl(1).valid && !stall)
+    val s2InvalidExc = RegEnable(adder.invalidExc, ctrl(1).valid && !stall)
+    // S2 Rounding
     val rounder =
         Module(new RoundRawFNToRecFN(8, 24, 0)).io
-    rounder.invalidExc   := adder.invalidExc
+    rounder.invalidExc   := s2InvalidExc
     rounder.infiniteExc  := false.B
-    rounder.in           := adder.rawOut
-    rounder.roundingMode := ctrl(1).bits(4, 2)
+    rounder.in           := s2RawOut
+    rounder.roundingMode := ctrl(2).bits(4, 2)
     rounder.detectTininess := false.B
 
     // Output FN
-    val s1AddSub = fNFromRecFN(8, 24, rounder.out)
-
-    // 最大/最小值处理
-    private val a_is_neg = a(31).asBool
-    private val b_is_neg = b(31).asBool
-    private val a_bigger = a(30, 0) > b(30, 0)
-    private val s1MinMaxValue = Reg(UInt(32.W))
-    // Min
-    val a_is_smaller = 
-        (!b_is_neg && a_is_neg) ||
-        (b_is_neg && a_is_neg && a_bigger) ||
-        (!b_is_neg && !a_is_neg && !a_bigger)
-    // Max
-    val a_is_bigger =
-        (!a_is_neg && b_is_neg) ||
-        (a_is_neg && b_is_neg && !a_bigger) ||
-        (!a_is_neg && !b_is_neg && a_bigger)
-    private val s0MinMaxSelA = Mux(inOp(0).asBool, a_is_smaller, a_is_bigger)
-    when(inValid && !stall && inOp(1).asBool) {
-        s1MinMaxValue := Mux(s0MinMaxSelA, a, b)
-    }
-
-    // S2 输出处理
-    val s2C = RegEnable(Mux(ctrl(1).bits(1).asBool, s1MinMaxValue, s1AddSub), ctrl(1).valid && !stall)
-    // val s2C = Mux(ctrl(2).bits(1).asBool, s2MinMaxValue, s2AddSub)
-    c := s2C
+    val s2AddSub = fNFromRecFN(8, 24, rounder.out)
+    c := s2AddSub
 }
 
-object ElemReduceFPArray extends App {
+object ElemReduceFPAddSubArray extends App {
   ChiselStage.emitSystemVerilog(
     new ElemReduceArray(ElemReduceArrayParams(
         latency = 2,
@@ -100,14 +75,14 @@ object ElemReduceFPArray extends App {
         opWidth = 5
     ),
     () => new FPAddSubMaxMinUnit,
-    "ElemReduceFPArray"
+    "ElemReduceFPAddSubArray"
     ),
     firtoolOpts = Array(
       "-disable-all-randomization",
       "-strip-debug-info",
       "-preserve-aggregate=vec",
       "--split-verilog",
-      "-o=generated/ElemReduceFPArray"
+      "-o=generated/ElemReduceFPAddSubArray"
     )
   )
 }

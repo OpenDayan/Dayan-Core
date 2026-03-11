@@ -138,7 +138,10 @@
     "ElemReduceArray": {
         "Package": "rvtng.neovec"
     },
-    "ElemReduceFPArray": {
+    "ElemReduceFPAddSubArray": {
+        "Package": "rvtng.neovec"
+    },
+    "ElemReduceMaxMinArray": {
         "Package": "rvtng.neovec"
     }
 }
