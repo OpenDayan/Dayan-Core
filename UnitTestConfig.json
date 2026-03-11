@@ -152,14 +152,5 @@
     },
     "UnarySFUArray": {
         "Package": "rvtng.neovec"
-    },
-    "Im2ColCSR": {
-        "Package": "rvtng.im2col"
-    },
-    "Im2ColAddrGen": {
-        "Package": "rvtng.im2col"
-    },
-    "Im2ColTestTop": {
-        "Package": "rvtng.im2col"
     }
 }
