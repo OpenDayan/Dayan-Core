@@ -3,7 +3,7 @@
 #include <verilated.h>
 #include "verilated_fst_c.h"
 #include "VElemReduceArray.h"
-#include <vector>
+#include <array>
 #include <queue>
 #define MAX_SIM_TIME 1000
 VerilatedContext *contextp;
@@ -11,8 +11,96 @@ VElemReduceArray *dut;
 unsigned long long sim_time = 0;
 unsigned int stopFlag = 0;
 
+#define CHECK_MISMATCH(i) \
+    if (dut->io_c_ ## i != r[i]) \
+        printf("MISSMATCH " #i ": %d != %d\n", dut->io_c_ ## i, r[i])
+
 static inline void mainLoop()
 {
+    static std::queue<std::array<int, 8>> result;
+    dut->io_stall = 0;
+    dut->io_inValid = 1;
+    dut->io_inOp = 0;
+    if(0) {
+        // RANDOM DEMO
+        dut->io_reduce = rand() & 1;
+        dut->io_a_0 = rand() % 20;dut->io_b_0 = rand() % 20;
+        dut->io_a_1 = rand() % 20;dut->io_b_1 = rand() % 20;
+        dut->io_a_2 = rand() % 20;dut->io_b_2 = rand() % 20;
+        dut->io_a_3 = rand() % 20;dut->io_b_3 = rand() % 20;
+        dut->io_a_4 = rand() % 20;dut->io_b_4 = rand() % 20;
+        dut->io_a_5 = rand() % 20;dut->io_b_5 = rand() % 20;
+        dut->io_a_6 = rand() % 20;dut->io_b_6 = rand() % 20;
+        dut->io_a_7 = rand() % 20;dut->io_b_7 = rand() % 20;
+    }
+    if(1) {
+        // ACC Demo
+        dut->io_reduce = 1;
+        dut->io_a_0 = 1;
+        dut->io_a_1 = 2;
+        dut->io_a_2 = 4;
+        dut->io_a_3 = 8;
+        dut->io_a_4 = 16;
+        dut->io_a_5 = 32;
+        dut->io_a_6 = 64;
+        dut->io_a_7 = 128;
+        if(dut->io_outValid) {
+            dut->io_b_0 = dut->io_c_0;
+            dut->io_b_1 = dut->io_c_1;
+            dut->io_b_2 = dut->io_c_2;
+            dut->io_b_3 = dut->io_c_3;
+            dut->io_b_4 = dut->io_c_4;
+            dut->io_b_5 = dut->io_c_5;
+            dut->io_b_6 = dut->io_c_6;
+            dut->io_b_7 = dut->io_c_7;
+        } else {
+            dut->io_b_0 = 0;
+            dut->io_b_1 = 0;
+            dut->io_b_2 = 0;
+            dut->io_b_3 = 0;
+            dut->io_b_4 = 0;
+            dut->io_b_5 = 0;
+            dut->io_b_6 = 0;
+            dut->io_b_7 = 0;
+        }
+    }
+    if(dut->io_reduce) {
+        std::array<int, 8> arr = {
+            dut->io_a_0 + dut->io_a_1,
+            dut->io_a_2 + dut->io_a_3,
+            dut->io_a_4 + dut->io_a_5,
+            dut->io_a_6 + dut->io_a_7,
+            dut->io_b_0 + dut->io_b_1,
+            dut->io_b_2 + dut->io_b_3,
+            dut->io_b_4 + dut->io_b_5,
+            dut->io_b_6 + dut->io_b_7
+        };
+        result.push(arr);
+    } else {
+        std::array<int, 8> arr = {
+            dut->io_a_0 + dut->io_b_0,
+            dut->io_a_1 + dut->io_b_1,
+            dut->io_a_2 + dut->io_b_2,
+            dut->io_a_3 + dut->io_b_3,
+            dut->io_a_4 + dut->io_b_4,
+            dut->io_a_5 + dut->io_b_5,
+            dut->io_a_6 + dut->io_b_6,
+            dut->io_a_7 + dut->io_b_7
+        };
+        result.push(arr);
+    }
+    if(dut->io_outValid) {
+        auto r = result.front();
+        result.pop();
+        CHECK_MISMATCH(0);
+        CHECK_MISMATCH(1);
+        CHECK_MISMATCH(2);
+        CHECK_MISMATCH(3);
+        CHECK_MISMATCH(4);
+        CHECK_MISMATCH(5);
+        CHECK_MISMATCH(6);
+        CHECK_MISMATCH(7);
+    }
 }
 int main(int argc, char **argv)
 {
