@@ -137,5 +137,8 @@
     },
     "ElemReduceArray": {
         "Package": "rvtng.neovec"
+    },
+    "ElemReduceFPArray": {
+        "Package": "rvtng.neovec"
     }
 }

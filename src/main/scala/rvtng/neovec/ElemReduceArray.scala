@@ -42,8 +42,10 @@ trait BinaryOpUnit {
 
 class ElemReduceArray[OP <: Module with BinaryOpUnit](
     params: ElemReduceArrayParams,
-    genOP: () => OP
+    genOP: () => OP,
+    name: String = "ElemReduceArray"
     ) extends Module {
+    override def desiredName: String = name
     private val N = params.N
     private val latency = params.latency
     val io = IO(new Bundle{
@@ -101,7 +103,7 @@ class ElemReduceArray[OP <: Module with BinaryOpUnit](
     // 数据输出处理
     io.c.zipWithIndex.foreach { case (p, i) => {
         val normIdx = (i >> 1) + (((i & 1) * N) >> 1)
-        print(i, normIdx)
+        // print(i, normIdx)
         p := Mux(oCtrl.bits, ops(i).c, ops(normIdx).c)
     }}
     io.outValid := oCtrl.valid
