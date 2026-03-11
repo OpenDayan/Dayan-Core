@@ -10,6 +10,9 @@ import hardfloat._
 * OP List:
 *  00 - Add
 *  01 - Sub
+* 
+* OP 的高三位是舍入模式
+* 
 */
 
 class FPAddSubMaxMinUnit extends Module with BinaryOpUnit {

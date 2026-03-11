@@ -9,6 +9,7 @@ case class ElemReduceArrayParams(
     val log2N: Int = 5,   // 输入数量
     val dataWidth: Int = 32,  // 数据位宽
     val opWidth: Int = 2, // 内部运算器模式控制位宽
+    val fixedMode: Int = 0, // 指定工作模式， 0 不指定，1 指定 Elementwise，2 指定 Reduce
 ) {
     val N = 1 << log2N
 }
@@ -48,6 +49,7 @@ class ElemReduceArray[OP <: Module with BinaryOpUnit](
     override def desiredName: String = name
     private val N = params.N
     private val latency = params.latency
+    private val fixedMode = params.fixedMode
     val io = IO(new Bundle{
         val reduce = Input(Bool())
         val stall = Input(Bool()) // Stall Control
@@ -92,10 +94,10 @@ class ElemReduceArray[OP <: Module with BinaryOpUnit](
         if(i < (N/2)) {
             val idx = i
             exec.a := io.a(idx * 2)
-            exec.b := Mux(io.reduce, io.a(idx * 2 + 1), io.b(idx * 2))
+            exec.b := Mux((io.reduce || (fixedMode == 2).B) && (fixedMode != 1).B, io.a(idx * 2 + 1), io.b(idx * 2))
         } else {
             val idx = i - (N/2)
-            exec.a := Mux(io.reduce, io.b(idx * 2), io.a(idx * 2 + 1))
+            exec.a := Mux((io.reduce || (fixedMode == 2).B) && (fixedMode != 1).B, io.b(idx * 2), io.a(idx * 2 + 1))
             exec.b := io.b(idx * 2 + 1)
         }
     }}
@@ -104,7 +106,7 @@ class ElemReduceArray[OP <: Module with BinaryOpUnit](
     io.c.zipWithIndex.foreach { case (p, i) => {
         val normIdx = (i >> 1) + (((i & 1) * N) >> 1)
         // print(i, normIdx)
-        p := Mux(oCtrl.bits, ops(i).c, ops(normIdx).c)
+        p := Mux((oCtrl.bits || (fixedMode == 2).B) && (fixedMode != 1).B, ops(i).c, ops(normIdx).c)
     }}
     io.outValid := oCtrl.valid
 }

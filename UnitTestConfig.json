@@ -143,5 +143,8 @@
     },
     "ElemReduceMaxMinArray": {
         "Package": "rvtng.neovec"
+    },
+    "ElemMulArray": {
+        "Package": "rvtng.neovec"
     }
 }
