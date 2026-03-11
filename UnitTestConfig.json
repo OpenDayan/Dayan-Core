@@ -134,5 +134,8 @@
     },
     "NBBasicXBar": {
         "Package": "rvtng.uram"
+    },
+    "ElemReduceArray": {
+        "Package": "rvtng.neovec"
     }
 }
