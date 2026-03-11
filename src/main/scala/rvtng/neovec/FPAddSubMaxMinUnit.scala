@@ -87,6 +87,7 @@ class FPAddSubMaxMinUnit extends Module with BinaryOpUnit {
 
     // S2 输出处理
     val s2C = RegEnable(Mux(ctrl(1).bits(1).asBool, s1MinMaxValue, s1AddSub), ctrl(1).valid && !stall)
+    // val s2C = Mux(ctrl(2).bits(1).asBool, s2MinMaxValue, s2AddSub)
     c := s2C
 }
 
