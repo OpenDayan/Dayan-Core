@@ -4,6 +4,7 @@ test_run_dir/*
 # intermediate build files
 /generated
 /*.sv
+CLAUDE.md
 wave
 UnitTest.mk
 MatTest.mk

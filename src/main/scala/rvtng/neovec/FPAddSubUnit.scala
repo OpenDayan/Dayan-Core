@@ -70,7 +70,7 @@ object ElemReduceFPAddSubArray extends App {
   ChiselStage.emitSystemVerilog(
     new ElemReduceArray(ElemReduceArrayParams(
         latency = 2,
-        log2N = 3,
+        log2N = 5,
         dataWidth = 32,
         opWidth = 5
     ),

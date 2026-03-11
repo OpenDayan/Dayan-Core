@@ -145,7 +145,7 @@ object ElemReduceArray extends App {
   ChiselStage.emitSystemVerilog(
     new ElemReduceArray(ElemReduceArrayParams(
         latency = 1,
-        log2N = 3,
+        log2N = 5,
         dataWidth = 32,
         opWidth = 2
     ),
