@@ -2,13 +2,13 @@
 #include <iostream>
 #include <verilated.h>
 #include "verilated_fst_c.h"
-#include "VElemReduceFPArray.h"
+#include "VElemReduceMaxMinArray.h"
 #include <array>
 #include <queue>
 #include <cstring>
 #define MAX_SIM_TIME 1000
 VerilatedContext *contextp;
-VElemReduceFPArray *dut;
+VElemReduceMaxMinArray *dut;
 unsigned long long sim_time = 0;
 unsigned int stopFlag = 0;
 
@@ -27,20 +27,23 @@ static inline float uint_to_float(uint32_t u) {
 
 // FP operations
 enum FPOp {
-    FP_ADD = 0,
-    FP_SUB = 1,
-    FP_MAX = 2,
-    FP_MIN = 3
+    FP_MAX = 0,
+    FP_MIN = 1
 };
 
 static inline float do_fp_op(float a, float b, int op) {
     switch(op) {
-        case FP_ADD: return a + b;
-        case FP_SUB: return a - b;
         case FP_MAX: return (a > b) ? a : b;
         case FP_MIN: return (a < b) ? a : b;
         default: return 0.0f;
     }
+}
+
+// Helper to generate random float
+static inline float random_float() {
+    // Generate float in range [-100.0, 100.0]
+    float r = (float)rand() / RAND_MAX;
+    return (r * 200.0f) - 100.0f;
 }
 
 #define CHECK_MISMATCH(i) \
@@ -56,13 +59,14 @@ static inline float do_fp_op(float a, float b, int op) {
 static inline void mainLoop()
 {
     static std::queue<std::array<uint32_t, 8>> result;
-    int current_op = rand() % 4;
+    static int phase = 0;
+    int current_op = rand() % 2;
     dut->io_stall = 0;
     dut->io_inValid = 1;
     dut->io_inOp = current_op;
 
-    if(1) {
-        // ACC Demo
+    if(phase < 200) {
+        // ACC Demo - fixed values
         dut->io_reduce = 1;
 
         // Test with simple floating point values
@@ -96,9 +100,49 @@ static inline void mainLoop()
             dut->io_b_6 = float_to_uint(zero);
             dut->io_b_7 = float_to_uint(zero);
         }
-    }
+    } else {
+        // RANDOM DEMO - random inputs and operations
+        dut->io_reduce = rand() & 1;
 
-    int op = current_op & 0x3;
+        // Generate random float values
+        float a_values[8], b_values[8];
+        for(int i = 0; i < 8; i++) {
+            a_values[i] = random_float();
+            b_values[i] = random_float();
+        }
+
+        dut->io_a_0 = float_to_uint(a_values[0]);
+        dut->io_a_1 = float_to_uint(a_values[1]);
+        dut->io_a_2 = float_to_uint(a_values[2]);
+        dut->io_a_3 = float_to_uint(a_values[3]);
+        dut->io_a_4 = float_to_uint(a_values[4]);
+        dut->io_a_5 = float_to_uint(a_values[5]);
+        dut->io_a_6 = float_to_uint(a_values[6]);
+        dut->io_a_7 = float_to_uint(a_values[7]);
+
+        if(dut->io_outValid && dut->io_reduce) {
+            dut->io_b_0 = dut->io_c_0;
+            dut->io_b_1 = dut->io_c_1;
+            dut->io_b_2 = dut->io_c_2;
+            dut->io_b_3 = dut->io_c_3;
+            dut->io_b_4 = dut->io_c_4;
+            dut->io_b_5 = dut->io_c_5;
+            dut->io_b_6 = dut->io_c_6;
+            dut->io_b_7 = dut->io_c_7;
+        } else {
+            dut->io_b_0 = float_to_uint(b_values[0]);
+            dut->io_b_1 = float_to_uint(b_values[1]);
+            dut->io_b_2 = float_to_uint(b_values[2]);
+            dut->io_b_3 = float_to_uint(b_values[3]);
+            dut->io_b_4 = float_to_uint(b_values[4]);
+            dut->io_b_5 = float_to_uint(b_values[5]);
+            dut->io_b_6 = float_to_uint(b_values[6]);
+            dut->io_b_7 = float_to_uint(b_values[7]);
+        }
+    }
+    phase++;
+
+    int op = current_op & 0x1;
     if(dut->io_reduce) {
         std::array<uint32_t, 8> arr;
         float a0 = uint_to_float(dut->io_a_0);
@@ -174,11 +218,11 @@ int main(int argc, char **argv)
 {
     contextp = new VerilatedContext;
     contextp->commandArgs(argc, argv);
-    dut = new VElemReduceFPArray;
+    dut = new VElemReduceMaxMinArray;
     Verilated::traceEverOn(true);
     VerilatedFstC *m_trace = new VerilatedFstC;
     dut->trace(m_trace, 99);
-    m_trace->open("wave/ElemReduceFPArray.fst");
+    m_trace->open("wave/ElemReduceMaxMinArray.fst");
     dut->clock = 0;
     dut->reset = 1;
     dut->eval();
@@ -209,9 +253,9 @@ int main(int argc, char **argv)
         }
     }
     if(!stopFlag) {
-        printf("\033[42;32mVerilator: ElemReduceFPArray Test PASS!\033[0m\n");
+        printf("\033[42;32mVerilator: ElemReduceMaxMinArray Test PASS!\033[0m\n");
     } else {
-        printf("\033[41;32mVerilator: ElemReduceFPArray Test FAILED!\033[0m\n");
+        printf("\033[41;32mVerilator: ElemReduceMaxMinArray Test FAILED!\033[0m\n");
     }
     m_trace->close();
     delete dut;
