@@ -1,4 +1,4 @@
-package sfu
+package rvtng.sfu
 
 import scala.math.{Pi, sin, log, sqrt, pow, abs, max, min}
 

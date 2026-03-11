@@ -1,4 +1,4 @@
-package sfu
+package rvtng.sfu
 
 import circt.stage.ChiselStage
 
