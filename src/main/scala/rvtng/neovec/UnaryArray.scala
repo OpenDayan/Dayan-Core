@@ -42,13 +42,12 @@ trait UnaryOpUnit {
 class UnaryArray[OP <: Module with UnaryOpUnit](
     params: UnaryArrayParams,
     genOP: () => OP,
-    name: String = "ElemReduceArray"
+    name: String = "UnaryArray"
     ) extends Module {
     override def desiredName: String = name
     private val N = params.N
     private val latency = params.latency
     val io = IO(new Bundle{
-        val reduce = Input(Bool())
         val stall = Input(Bool()) // Stall Control
         val inValid = Input(Bool())
         val inOp = Input(UInt(params.opWidth.W))
@@ -60,7 +59,7 @@ class UnaryArray[OP <: Module with UnaryOpUnit](
     // 有效信号及控制信号处理（移位寄存器）
     private val ctrl = Seq.tabulate(latency + 1)(idx => Wire(Valid(Bool())))
     ctrl(0).valid := io.inValid
-    ctrl(0).bits := io.reduce
+    ctrl(0).bits := 0.B
     for(i <- 1 until (latency + 1)) {
         val r = RegInit(0.U.asTypeOf(Valid(Bool())))
         when(!io.stall) {
