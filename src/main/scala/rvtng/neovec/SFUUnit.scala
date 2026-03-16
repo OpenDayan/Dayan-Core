@@ -28,6 +28,7 @@ class SFUUnit extends Module with UnaryOpUnit {
     val c = IO(Output(UInt(32.W)))
 
     // 有效信号及控制信号处理（移位寄存器）
+    // 注意： SFU 有轻微时许违例，建议将预处理级再打一拍。
     private val ctrl = Seq.tabulate(latency + 1)(idx => Wire(Valid(UInt(3.W))))
     ctrl(0).valid := inValid
     ctrl(0).bits := inOp

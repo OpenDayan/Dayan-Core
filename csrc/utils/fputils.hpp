@@ -35,9 +35,43 @@ static inline uint8_t getLower(uint16_t a) {
     return a & 0xff;
 }
 
+// static inline uint16_t FP32ToBF16(float a) {
+//     uint32_t aI = *(int*)&a;
+//     return (aI >> 16) & 0xffff;
+// }
+
 static inline uint16_t FP32ToBF16(float a) {
-    uint32_t aI = *(int*)&a;
-    return (aI >> 16) & 0xffff;
+    union { float f; uint32_t u; } conv = { .f = a };
+    uint32_t u = conv.u;
+
+    // Extract exponent bits
+    uint32_t exp = u & 0x7F800000;
+
+    // Truncated BF16 value (no rounding yet)
+    uint32_t t = (u >> 16) & 0xFFFF;
+
+    // Special cases: infinity and NaN (exponent all ones)
+    if (exp == 0x7F800000) {
+        if ((u & 0x7FFFFF) == 0) {
+            // Infinity: return t (preserves sign)
+            return (uint16_t) t;
+        } else {
+            // NaN: ensure at least one mantissa bit is set (to stay NaN)
+            if ((t & 0x007F) == 0) {
+                t |= 0x0040;                // set highest mantissa bit (quiet NaN)
+            }
+            return (uint16_t) t;
+        }
+    }
+    // Low 16 bits of the original mantissa (bits 15..0)
+    uint32_t low = u & 0xFFFF;
+
+    // Round-to-nearest-even decision
+    if (low > 0x8000 || (low == 0x8000 && (t & 1))) {
+        t += 1;   // rounding may cause overflow to infinity (handled naturally)
+    }
+
+    return (uint16_t)t;
 }
 
 static inline float BF16ToFP32(uint16_t a) {
