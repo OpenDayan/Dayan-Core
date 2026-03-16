@@ -35,55 +35,65 @@ class SFUCoreInterface extends Bundle {
 }
 
 /** SFU处理单元：纯流水线计算模块（无FIFO）
- *  流水线：预处理(1) -> LUT查询(2) -> 插值(5) -> 后处理(2)，总延迟10周期
+ *  流水线：预处理(2) -> LUT查询(1) -> 插值(5) -> 后处理(2)，总延迟10周期
+ *  总延迟自动从各阶段配置汇总（PreprocessStage.LATENCY + LUTQueryStage.LATENCY + InterpolationStage.LATENCY + PostprocessStage.LATENCY）
+ *  
+ *  流水线打满设计：
+ *  - 纯流水线模块允许持续进料（只要valid_in=1就能接收）
+ *  - pipeline_busy仅用于监控，不用于背压控制
+ *  - 外部背压通过输入FIFO的ready_in信号传递
  */
-class SpecialFunctionUnit extends Module {
+class SpecialFunctionUnit(singleCycle: Boolean = false) extends Module {
   val io = IO(new SFUCoreInterface())
   
-  val PIPELINE_DEPTH = SFUConfig.TOTAL_LATENCY
-  
-  // 流水线追踪
-  val valid_pipeline = RegInit(VecInit(Seq.fill(PIPELINE_DEPTH)(false.B)))
-  val task_id_pipeline = Reg(Vec(PIPELINE_DEPTH, UInt(SFUConfig.TASK_ID_WIDTH.W)))
-  
-  // 流水线第一级
-  valid_pipeline(0) := io.valid_in
-  task_id_pipeline(0) := io.task_id
-  
-  for (i <- 1 until PIPELINE_DEPTH) {
-    valid_pipeline(i) := valid_pipeline(i - 1)
-    task_id_pipeline(i) := task_id_pipeline(i - 1)
-  }
+  val PIPELINE_DEPTH = SFUConfig.totalLatency(singleCycle)
   
   val input_fp = Wire(new RawFloatingPoint())
   input_fp.bits := io.input
   
   // 流水线阶段
-  val stage_preprocess = Module(new PreprocessStage())
+  val stage_preprocess = Module(new PreprocessStage(singleCycle = singleCycle))
   stage_preprocess.io.input := input_fp
   stage_preprocess.io.opcode := io.opcode
   stage_preprocess.io.valid := io.valid_in
   
   // === 第二阶段：LUT查询 ===
-  val stage_lut_query = Module(new LUTQueryStage())
+  val stage_lut_query = Module(new LUTQueryStage(singleCycle = singleCycle))
   stage_lut_query.io.input := stage_preprocess.io.output
   stage_lut_query.io.valid := stage_preprocess.io.valid_out
   
   // === 第三阶段：二次插值（5级流水）===
-  val stage_interpolation = Module(new InterpolationStage())
+  val stage_interpolation = Module(new InterpolationStage(singleCycle = singleCycle))
   stage_interpolation.io.input := stage_lut_query.io.output
   stage_interpolation.io.valid := stage_lut_query.io.valid_out
   
   // === 第四阶段：后处理 ===
-  val stage_postprocess = Module(new PostprocessStage())
+  val stage_postprocess = Module(new PostprocessStage(singleCycle = singleCycle))
   stage_postprocess.io.input := stage_interpolation.io.output
   stage_postprocess.io.valid := stage_interpolation.io.valid_out
   
   // === 输出 ===
   io.output := stage_postprocess.io.output.result.bits
   io.valid_out := stage_postprocess.io.valid_out
-  io.task_id_out := task_id_pipeline(PIPELINE_DEPTH - 1)
-  io.pipeline_busy := valid_pipeline.asUInt.orR
+
+  if (PIPELINE_DEPTH > 0) {
+    // 流水线追踪
+    val valid_pipeline = RegInit(VecInit(Seq.fill(PIPELINE_DEPTH)(false.B)))
+    val task_id_pipeline = Reg(Vec(PIPELINE_DEPTH, UInt(SFUConfig.TASK_ID_WIDTH.W)))
+
+    valid_pipeline(0) := io.valid_in
+    task_id_pipeline(0) := io.task_id
+    for (i <- 1 until PIPELINE_DEPTH) {
+      valid_pipeline(i) := valid_pipeline(i - 1)
+      task_id_pipeline(i) := task_id_pipeline(i - 1)
+    }
+
+    io.task_id_out := task_id_pipeline(PIPELINE_DEPTH - 1)
+    io.pipeline_busy := valid_pipeline.asUInt.orR
+  } else {
+    io.task_id_out := io.task_id
+    io.pipeline_busy := io.valid_in
+  }
 }
 
 /** 输入FIFO数据包 */
@@ -106,13 +116,16 @@ object SFUConfig {
   val MANTISSA_WIDTH = 23
   val EXPONENT_WIDTH = 8
   
-  // 流水线配置（固定10级）
-  val STAGE_PREPROCESS = 1
-  val STAGE_LUT_QUERY = 2
-  val STAGE_INTERPOLATION = 5
-  val STAGE_POSTPROCESS = 2
-  
-  val TOTAL_LATENCY = 10  // 1 + 2 + 5 + 2
+  // 流水线配置（自动汇总各阶段延迟）
+  // 注意：各阶段延迟定义在对应的Stage对象中
+  val TOTAL_LATENCY = PreprocessStage.LATENCY + 
+                      LUTQueryStage.LATENCY + 
+                      InterpolationStage.LATENCY + 
+                      PostprocessStage.LATENCY  // 动态计算总延迟
+  val TOTAL_LATENCY_SINGLE_CYCLE = 0
+  def totalLatency(singleCycle: Boolean): Int = {
+    if (singleCycle) TOTAL_LATENCY_SINGLE_CYCLE else TOTAL_LATENCY
+  }
   
   val NUM_OPERATIONS = 6
   val MAX_LUT_ENTRIES = 256
@@ -161,7 +174,7 @@ object SFUConfig {
  *  架构：异步输入FIFO -> SFU核心流水线 -> 异步输出FIFO
  *  支持跨时钟域操作（外部提供三个时钟域）
  */
-class SFUWrapper extends Module {
+class SFUWrapper(singleCycle: Boolean = false) extends Module {
   val io = IO(new Bundle {
     // 输入侧时钟域
     val enq_clock = Input(Clock())
@@ -186,7 +199,7 @@ class SFUWrapper extends Module {
     val busy = Output(Bool())
   })
   
-  val PIPELINE_DEPTH = SFUConfig.TOTAL_LATENCY
+  val PIPELINE_DEPTH = SFUConfig.totalLatency(singleCycle)
   
   // === 输入异步FIFO ===
   val input_fifo = Module(new AsyncQueue(new InputFIFOEntry, SFUConfig.INPUT_FIFO_DEPTH))
@@ -217,7 +230,7 @@ class SFUWrapper extends Module {
   
   // === SFU核心流水线（运行在sfu_clock） ===
   withClockAndReset(io.sfu_clock, io.sfu_reset) {
-    val sfu = Module(new SpecialFunctionUnit())
+    val sfu = Module(new SpecialFunctionUnit(singleCycle = singleCycle))
     
     // 背压机制：输出FIFO满时停止处理
     // 这会传播背压到输入FIFO，最终通过io_ready_in告知外部系统
@@ -235,16 +248,22 @@ class SFUWrapper extends Module {
     output_fifo.io.enq.bits.output := sfu.io.output
     output_fifo.io.enq.bits.task_id := sfu.io.task_id_out
     
-    // busy信号
-    io.busy := sfu.io.pipeline_busy || input_fifo.io.deq.valid || output_fifo.io.enq.valid
+    // === 流水线打满策略 ===
+    // busy信号应仅表示"能否接受新输入"，通过input_fifo的ready_in表示
+    // 不再因为流水线有数据就阻止新输入，确保流水线保持满载
+    // FIFO的背压机制自动管理流量控制：
+    // - 当输入FIFO满时，ready_in=0，外部系统停止送入
+    // - 当输出FIFO满时，输入FIFO背压输出FIFO，ready_in=0
+    // - 这样流水线可以持续进料，实现最大吞吐
+    io.busy := !input_fifo.io.enq.ready
   }
 }
 
 /** 同步模式SFU包装器：供测试使用，所有时钟域使用同一个主时钟 */
-class SFUWrapperSync extends Module {
+class SFUWrapperSync(singleCycle: Boolean = false) extends Module {
   val io = IO(new SFUInterface())
   
-  val sfu = Module(new SFUWrapper())
+  val sfu = Module(new SFUWrapper(singleCycle = singleCycle))
   
   // 所有时钟域连接到主时钟
   sfu.io.enq_clock := clock
@@ -308,6 +327,10 @@ class SFUWithCounters extends Module {
   io.total_ops := total_ops_reg
   io.busy_cycles := busy_cycles_reg
   io.stall_cycles := stall_cycles_reg
+}
+
+class SFUSingle extends SpecialFunctionUnit(singleCycle = true) {
+  override def desiredName: String = "sfu_single"
 }
 
 /** 测试工具 */
