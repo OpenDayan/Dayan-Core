@@ -13,6 +13,15 @@ object GenerateVerilog extends App {
   )
   
   println("✓ Verilog generated at: generated/SpecialFunctionUnit.sv")
+
+  println("\nGenerating Verilog for sfu_single...")
+  ChiselStage.emitSystemVerilogFile(
+    new SFUSingle(),
+    Array("--target-dir", "generated"),
+    Array("-disable-all-randomization", "-strip-debug-info")
+  )
+  
+  println("✓ Verilog generated at: generated/sfu_single.sv")
   
   println("\nGenerating Verilog for SFUWrapper...")
   ChiselStage.emitSystemVerilogFile(
