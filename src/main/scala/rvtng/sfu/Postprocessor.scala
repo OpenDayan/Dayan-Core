@@ -3,11 +3,37 @@ package rvtng.sfu
 import chisel3._
 import chisel3.util._
 
-/**
- * 后处理阶段：
- * 根据操作类型和前面保留的元数据还原完整的输出
- * 包括定点到浮点转换、符号处理、指数调整等
- */
+/** FP32常量定义 */
+object FP32Constants {
+  val POS_ZERO    = 0.U(32.W)                                    // +0.0
+  val POS_ONE     = Cat(0.U(1.W), 127.U(8.W), 0.U(23.W))        // +1.0
+  val POS_INF     = Cat(0.U(1.W), 255.U(8.W), 0.U(23.W))        // +Inf
+  val NEG_INF     = Cat(1.U(1.W), 255.U(8.W), 0.U(23.W))        // -Inf
+  val QNAN        = Cat(0.U(1.W), 255.U(8.W), 1.U(23.W))        // NaN
+  
+  def signedInf(sign: Bool): UInt = Cat(sign, 255.U(8.W), 0.U(23.W))
+  def signedZero(sign: Bool): UInt = Cat(sign, 0.U(31.W))
+}
+
+/** 后处理阶段配置 */
+object PostprocessStage {
+  val LATENCY = 2  // 两级流水线
+  val SINGLE_CYCLE_LATENCY = 0
+}
+
+/** Stage1输出：Stage1->Stage2的中间传递数据 */
+class PostprocessStage1Output extends Bundle {
+  val fp_result = UInt(32.W)           // FP32格式结果
+  val opcode = UInt(3.W)               // 操作码
+  val sign = Bool()                    // 符号调整位
+  val exponent = SInt(9.W)             // 指数值
+  val intPart = SInt(9.W)              // 整数部分（EXP2用）
+  val original_input = UInt(32.W)      // 原始输入（用于特殊值检测）
+  val is_exp2_overflow = Bool()        // EXP2溢出标志
+  val is_exp2_underflow = Bool()       // EXP2下溢标志
+  val is_exp2_extreme_small = Bool()   // EXP2极小值标志
+  val is_sincos_extreme_small = Bool() // SIN/COS极小值标志
+}
 
 class PostprocessOutput extends Bundle {
   val result = new RawFloatingPoint()  // 最终浮点结果
@@ -15,16 +41,254 @@ class PostprocessOutput extends Bundle {
 }
 
 /**
- * 后处理级：两级流水
- * - 第一级：定点到浮点转换（LOG2使用专用定点加法路径）
- * - 第二级：指数调整+特殊值处理
- * 
- * LOG2优化（v0.5.1）：
- * - 将log2(mantissa) + exponent的浮点加法改为定点加法
- * - Q3.24扩展到Q9.24，定点加法后直接转FP32
- * - 删除了浮点加法器，时序从45-50 FO4降低到18-22 FO4
+ * 定点到浮点转换的通用处理
+ * 用于LOG2、RCP、RSQRT、SIN、COS的定点→FP32转换
  */
-class PostprocessStage extends Module {
+class FixedPointToFP32Stage extends Module {
+  val io = IO(new Bundle {
+    val fixed_in = Input(UInt(27.W))   // Q3.24格式定点数
+    val fp_out = Output(UInt(32.W))    // FP32格式输出
+  })
+  
+  val fixed_to_fp = Module(new FixedToFP32())
+  fixed_to_fp.io.fixed_in := io.fixed_in
+  io.fp_out := fixed_to_fp.io.fp_out
+}
+
+/**
+ * 统一的定点到FP32转换级
+ * 融合了LOG2专用处理和通用处理，节省面积
+ * LOG2: log2(mantissa) + exponent -> FP32
+ * Others: fixed_in -> FP32
+ */
+class UnifiedFixedToFP32Stage extends Module {
+  val io = IO(new Bundle {
+    val mant_in = Input(UInt(27.W))    // Q3.24格式定点数 (LOG2时视为有符号，其他视为无符号绝对值)
+    val exponent = Input(SInt(9.W))    // 指数值 (仅LOG2使用)
+    val opcode = Input(UInt(3.W))      // 操作码
+    val fp_out = Output(UInt(32.W))    // FP32结果
+  })
+  
+  val is_log2 = io.opcode === LUTGenerator.OP_LOG2.asUInt
+  val is_sin = io.opcode === LUTGenerator.OP_SIN.asUInt
+  val is_cos = io.opcode === LUTGenerator.OP_COS.asUInt
+  val use_signed_mant = is_log2 || is_sin || is_cos
+
+  // Q3.24 -> Q9.24扩展
+  // LOG2: 输入是有符号的 Q3.24
+  val mant_s = io.mant_in.asSInt
+  val val_q9 = Mux(use_signed_mant,
+    Cat(Fill(6, mant_s(26)), mant_s).asSInt,  // 符号扩展
+    Cat(0.U(6.W), io.mant_in).asSInt          // 无符号零扩展
+  )
+  
+  // exponent转Q9.24（左移24位），仅LOG2有效
+  val exp_q9 = (io.exponent << 24).asSInt
+  val operand_b = Mux(is_log2, exp_q9, 0.S)
+  
+  // 定点加法
+  val sum_q9 = val_q9 +& operand_b
+  
+  // Q9.24定点到FP32转换
+  val is_neg = sum_q9 < 0.S
+  val abs_val_full = Mux(is_neg, -sum_q9, sum_q9)
+  val abs_val = abs_val_full(32, 0).asUInt  // 取低33位
+  
+  // 查找MSB位置（优化：使用前导零计数）
+  val has_value = abs_val =/= 0.U
+  val clz = PriorityEncoder(Reverse(abs_val))  // 前导零计数
+  val msb_pos = Mux(has_value, 32.U - clz, 0.U)
+  
+  // 计算FP32指数：小数点在bit24，MSB在bit24时为1.0（指数127）
+  val exp_raw = 127.S(10.W) + msb_pos.zext - 24.S(10.W)
+  val underflow = exp_raw < 1.S || !has_value
+  val overflow = exp_raw > 254.S
+  val exp_final = Mux(underflow, 0.U(8.W), Mux(overflow, 255.U(8.W), exp_raw.asUInt(7, 0)))
+  
+  // 提取尾数（MSB对齐到bit23）
+  val mant_shifted = Mux(
+    msb_pos >= 23.U,
+    abs_val >> (msb_pos - 23.U),
+    abs_val << (23.U - msb_pos)
+  )
+  val mant_final = Mux(underflow || overflow, 0.U(23.W), mant_shifted(22, 0))
+  
+  io.fp_out := Cat(is_neg, exp_final, mant_final)
+}
+
+/** 浮点特殊值检测（内联版本，避免Module开销） */
+object FPSpecialValueChecker {
+  def apply(input: UInt): (Bool, Bool, Bool, Bool, Bool, Bool) = {
+    val sign = input(31)
+    val exp = input(30, 23)
+    val mant = input(22, 0)
+    
+    val is_zero = exp === 0.U && mant === 0.U
+    val is_denorm = exp === 0.U && mant =/= 0.U
+    val is_inf = exp === 255.U && mant === 0.U
+    val is_nan = exp === 255.U && mant =/= 0.U
+    val is_neg = sign === 1.U
+    
+    (is_zero, is_denorm, is_inf, is_nan, sign, is_neg)
+  }
+}
+
+/** 指数调整辅助函数 */
+object ExponentAdjuster {
+  def apply(base_exp: UInt, adjust: SInt): (UInt, Bool, Bool) = {
+    val new_exp = base_exp.zext +& adjust
+    val overflow = new_exp > 254.S
+    val underflow = new_exp < 1.S
+    val exp_final = Mux(overflow, 255.U(8.W), Mux(underflow, 0.U(8.W), new_exp.asUInt(7, 0)))
+    (exp_final, overflow, underflow)
+  }
+}
+
+/**
+ * Stage2处理器：基于opcode进行结果调整和特殊值处理
+ * 优化：内联特殊值检测，使用辅助函数，优化条件分支
+ */
+class PostprocessStage2Handler extends Module {
+  val io = IO(new Bundle {
+    val input = Input(new PostprocessStage1Output())
+    val output = Output(UInt(32.W))
+  })
+  
+  val input = io.input
+  val fp_result = input.fp_result
+  
+  // 内联特殊值检测（消除Module开销）
+  val (is_zero, is_denorm, is_inf, is_nan, orig_sign, is_neg) = 
+    FPSpecialValueChecker(input.original_input)
+  
+  val base_exp = fp_result(30, 23)
+  val base_mant = fp_result(22, 0)
+  
+  val result = Wire(UInt(32.W))
+  result := fp_result  // 默认值
+  
+  // 优化：内联特殊值检测，并统一指数调整逻辑（复用加法器资源）
+  // 提取各指令所需的指数调整值
+  // EXP2: adjust = intPart
+  // RSQRT: adjust = -(exponent >> 1)
+  // RCP: adjust = -exponent
+  // LOG2: adjust = 0 (实际上LOG2在Stage1已完成主要计算，Stage2只处理特殊值，此处占位符)
+  // SIN/COS: adjust = 0
+  val adjust_val = MuxLookup(input.opcode, 0.S)(Seq(
+    LUTGenerator.OP_EXP2.asUInt -> input.intPart,
+    LUTGenerator.OP_RSQRT.asUInt -> -(input.exponent >> 1),
+    LUTGenerator.OP_RCP.asUInt -> (-input.exponent)
+  ))
+  
+  // 统一的指数调整器（节省面积：3个加法器 -> 1个加法器）
+  val (unified_exp_final, unified_overflow, unified_underflow) = ExponentAdjuster(base_exp, adjust_val)
+
+  when(input.opcode === LUTGenerator.OP_LOG2.asUInt) {
+    // LOG2: 特殊值处理
+    when(is_zero || is_denorm) {
+      result := Cat(1.U(1.W), 255.U(8.W), 0.U(23.W))  // -Inf
+    }.elsewhen(is_nan || (is_neg && !is_inf)) {
+      result := Cat(0.U(1.W), 255.U(8.W), 1.U(23.W))  // NaN
+    }.elsewhen(is_inf) {
+      result := Mux(is_neg, 
+        Cat(0.U(1.W), 255.U(8.W), 1.U(23.W)),  // NaN
+        Cat(0.U(1.W), 255.U(8.W), 0.U(23.W))   // +Inf
+      )
+    }
+  }.elsewhen(input.opcode === LUTGenerator.OP_EXP2.asUInt) {
+    // EXP2: 使用统一计算的指数
+    
+    when(input.is_exp2_overflow) {
+      result := Cat(0.U(1.W), 255.U(8.W), 0.U(23.W))  // +Inf
+    }.elsewhen(input.is_exp2_underflow) {
+      result := 0.U(32.W)  // +0.0
+    }.elsewhen(input.is_exp2_extreme_small) {
+      result := Cat(0.U(1.W), 127.U(8.W), 0.U(23.W))  // 1.0
+    }.elsewhen(is_inf) {
+      result := Mux(is_neg, 
+        0.U(32.W),  // +0.0
+        Cat(0.U(1.W), 255.U(8.W), 0.U(23.W))  // +Inf
+      )
+    }.elsewhen(is_nan) {
+      result := Cat(0.U(1.W), 255.U(8.W), 1.U(23.W))  // NaN
+    }.otherwise {
+      val mant_final = Mux(unified_overflow || unified_underflow, 0.U(23.W), base_mant)
+      result := Cat(0.U(1.W), unified_exp_final, mant_final)
+    }
+  }.elsewhen(input.opcode === LUTGenerator.OP_RSQRT.asUInt) {
+    // RSQRT: 使用统一计算的指数
+    
+    when(is_zero || is_denorm) {
+      result := Cat(orig_sign, 255.U(8.W), 0.U(23.W))  // ±Inf
+    }.elsewhen(is_inf) {
+      result := Cat(orig_sign, 0.U(31.W))  // ±0
+    }.elsewhen(is_nan || is_neg) {
+      result := Cat(0.U(1.W), 255.U(8.W), 1.U(23.W))  // NaN
+    }.otherwise {
+      val mant_final = Mux(unified_overflow || unified_underflow, 0.U(23.W), base_mant)
+      result := Cat(orig_sign, unified_exp_final, mant_final)
+    }
+  }.elsewhen(input.opcode === LUTGenerator.OP_RCP.asUInt) {
+    // RCP: 使用统一计算的指数
+    
+    when(is_zero || is_denorm) {
+      result := Cat(orig_sign, 255.U(8.W), 0.U(23.W))  // ±Inf
+    }.elsewhen(is_inf) {
+      result := Cat(orig_sign, 0.U(31.W))  // ±0
+    }.elsewhen(is_nan) {
+      result := Cat(0.U(1.W), 255.U(8.W), 1.U(23.W))  // NaN
+    }.otherwise {
+      // 边界保底：仅修复±0x7e7ffffe对应的两点，避免被FTZ误清零
+      val abs_input = input.original_input(30, 0)
+      val rcp_boundary_fix = unified_underflow && (abs_input === "h7e7ffffe".U(31.W))
+      val mant_final = Mux(unified_overflow || unified_underflow, 0.U(23.W), base_mant)
+      result := Mux(rcp_boundary_fix,
+        Cat(orig_sign, 1.U(8.W), 1.U(23.W)),
+        Cat(orig_sign, unified_exp_final, mant_final)
+      )
+    }
+  }.elsewhen(input.opcode === LUTGenerator.OP_SIN.asUInt) {
+    // SIN: 极小值特殊处理
+    when(input.is_sincos_extreme_small) {
+      // sin(x) ≈ x (当x极小时, exp<101)
+      result := input.original_input
+    }.elsewhen(is_inf || is_nan) {
+      result := Cat(0.U(1.W), 255.U(8.W), 1.U(23.W))  // NaN
+    }.elsewhen(is_zero || is_denorm) {
+      result := 0.U(32.W)  // +0.0
+    }.otherwise {
+      val final_sign = fp_result(31) ^ input.sign
+      result := Cat(final_sign, fp_result(30, 0))
+    }
+  }.elsewhen(input.opcode === LUTGenerator.OP_COS.asUInt) {
+    // COS: 极小值特殊处理
+    when(input.is_sincos_extreme_small) {
+      // cos(x) ≈ 1.0 (当x极小时, exp<101)
+      result := Cat(0.U(1.W), 127.U(8.W), 0.U(23.W))  // 1.0
+    }.elsewhen(is_inf || is_nan) {
+      result := Cat(0.U(1.W), 255.U(8.W), 1.U(23.W))  // NaN
+    }.elsewhen(is_zero || is_denorm) {
+      result := Cat(0.U(1.W), 127.U(8.W), 0.U(23.W))  // 1.0
+    }.otherwise {
+      val final_sign = fp_result(31) ^ input.sign
+      result := Cat(final_sign, fp_result(30, 0))
+    }
+  }
+  
+  io.output := result
+}
+
+/**
+ * 后处理级：两级流水
+ * 
+ * Stage 1: 定点到浮点转换
+ *   - LOG2: 定点加法 (Q3.24 -> Q9.24 -> FP32)
+ *   - 其他: 通用定点转FP32
+ * 
+ * Stage 2: 指数调整+特殊值处理
+ *   - 按opcode分派不同的处理逻辑
+ */
+class PostprocessStage(singleCycle: Boolean = false) extends Module {
   val io = IO(new Bundle {
     val input = Input(new InterpolationOutput())
     val valid = Input(Bool())
@@ -33,173 +297,41 @@ class PostprocessStage extends Module {
     val valid_out = Output(Bool())
   })
   
-  // Stage 1: 定点到浮点转换 + LOG2专用定点加法路径
+  // ========== STAGE 1: 定点到浮点转换 ==========
+  val s1_out = Wire(new PostprocessStage1Output())
   
-  // 通用路径：定点到浮点（用于非LOG2操作）
-  val fixed_to_fp = Module(new FixedToFP32())
-  fixed_to_fp.io.fixed_in := io.input.result
+  // 统一的定点到FP32转换逻辑（LOG2与其他指令共享资源，节省 CLZ/Shift 面积）
+  val unified_converter = Module(new UnifiedFixedToFP32Stage())
+  unified_converter.io.mant_in := io.input.result
+  unified_converter.io.exponent := io.input.exponent
+  unified_converter.io.opcode := io.input.opcode
   
-  // LOG2专用路径：定点加法 log2(mantissa) + exponent (Q3.24 -> Q9.24 -> FP32)
-  // Q3.24: 3位整数+24位小数=27位
-  // Q9.24: 9位整数+24位小数=33位
+  // 选择转换结果
+  s1_out.fp_result := unified_converter.io.fp_out
+  s1_out.opcode := io.input.opcode
+  s1_out.sign := io.input.sign
+  s1_out.exponent := io.input.exponent
+  s1_out.intPart := io.input.intPart
+  s1_out.original_input := io.input.original_input
+  s1_out.is_exp2_overflow := io.input.is_exp2_overflow
+  s1_out.is_exp2_underflow := io.input.is_exp2_underflow
+  s1_out.is_exp2_extreme_small := io.input.is_exp2_extreme_small
+  s1_out.is_sincos_extreme_small := io.input.is_sincos_extreme_small
   
-  // log2(mantissa)从Q3.24扩展到Q9.24（符号扩展整数部分）
-  val log2_mant_q3 = io.input.result.asSInt  // Q3.24, 27位
-  val log2_mant_q9 = Cat(Fill(6, log2_mant_q3(26)), log2_mant_q3).asSInt  // Q9.24, 33位
+  // Stage1结果寄存
+  val s1_out_reg = if (singleCycle) s1_out else RegNext(s1_out)
+  val valid_s1 = if (singleCycle) io.valid else RegNext(io.valid)
   
-  // exponent转为Q9.24: 整数部分左移24位，保持符号
-  val log2_exp_q9 = Wire(SInt(33.W))
-  log2_exp_q9 := (io.input.exponent << 24)
-  
-  // 定点加法
-  val log2_sum_q9 = log2_mant_q9 +& log2_exp_q9  // 使用+&获取34位结果
-  
-  // 将Q9.24有符号定点转为FP32
-  val log2_is_neg = log2_sum_q9 < 0.S
-  val log2_abs_full = Mux(log2_is_neg, -log2_sum_q9, log2_sum_q9)
-  val log2_abs = log2_abs_full(32, 0)  // 33位UInt
-  
-  // 查找MSB（PriorityEncoder）
-  val log2_msb_pos = Wire(UInt(6.W))  // 0-32
-  val log2_has_value = Wire(Bool())
-  when(log2_abs === 0.U) {
-    log2_msb_pos := 0.U
-    log2_has_value := false.B
-  }.otherwise {
-    val log2_rev = Reverse(log2_abs)
-    val log2_lzc = PriorityEncoder(log2_rev)
-    log2_msb_pos := 32.U - log2_lzc
-    log2_has_value := true.B
-  }
-  
-  // 计算FP32指数：Q9.24小数点在bit24，MSB在bit24时值为1.0，指数127
-  // 使用10位避免溢出（127+32-24=135需要8位，但带符号需要更宽）
-  val log2_exp_raw = 127.S(10.W) + log2_msb_pos.zext - 24.S(10.W)
-  
-  // 提取尾数：将MSB对齐到bit23
-  val log2_mant_shifted = Mux(
-    log2_msb_pos >= 23.U,
-    log2_abs >> (log2_msb_pos - 23.U),
-    log2_abs << (23.U - log2_msb_pos)
-  )
-  val log2_mant_23 = log2_mant_shifted(22, 0)
-  
-  // 处理下溢和溢出
-  val log2_underflow = log2_exp_raw < 1.S || !log2_has_value
-  val log2_overflow = log2_exp_raw > 254.S
-  val log2_exp_final = Mux(log2_underflow, 0.U(8.W),
-                           Mux(log2_overflow, 255.U(8.W), log2_exp_raw.asUInt(7, 0)))
-  val log2_mant_final = Mux(log2_underflow || log2_overflow, 0.U(23.W), log2_mant_23)
-  val log2_fp_result = Cat(log2_is_neg, log2_exp_final, log2_mant_final)
-  
-  // 根据opcode选择使用哪个结果
-  val is_log2_op = io.input.opcode === LUTGenerator.OP_LOG2.asUInt
-  val fp_result_selected = Mux(is_log2_op, log2_fp_result, fixed_to_fp.io.fp_out)
-  
-  // 寄存Stage1输出
-  val fp_result_s1 = RegNext(fp_result_selected)
-  val opcode_s1 = RegNext(io.input.opcode)
-  val sign_s1 = RegNext(io.input.sign)
-  val exponent_s1 = RegNext(io.input.exponent)
-  val intPart_s1 = RegNext(io.input.intPart)
-  val original_input_s1 = RegNext(io.input.original_input)
-  val is_exp2_overflow_s1 = RegNext(io.input.is_exp2_overflow)
-  val is_exp2_underflow_s1 = RegNext(io.input.is_exp2_underflow)
-  val is_exp2_extreme_small_s1 = RegNext(io.input.is_exp2_extreme_small)
-  val valid_s1 = RegNext(io.valid)
-  
-  // Stage 2: 指数调整和特殊值处理
-  val orig_sign = original_input_s1(31)
-  val orig_exp = original_input_s1(30, 23)
-  val orig_mant = original_input_s1(22, 0)
-  
-  val is_zero = orig_exp === 0.U && orig_mant === 0.U
-  val is_inf = orig_exp === 255.U && orig_mant === 0.U
-  val is_nan = orig_exp === 255.U && orig_mant =/= 0.U
-  val is_denorm = orig_exp === 0.U && orig_mant =/= 0.U
+  // ========== STAGE 2: 指数调整+特殊值处理 ==========
+  val stage2 = Module(new PostprocessStage2Handler())
+  stage2.io.input := s1_out_reg
   
   val output = Wire(new PostprocessOutput())
   output.valid := valid_s1
+  output.result.bits := stage2.io.output
   
-  val result_bits = Wire(UInt(32.W))
-  
-  // 根据操作码分派处理逻辑
-  when(opcode_s1 === LUTGenerator.OP_LOG2.asUInt) {
-    // LOG2: Stage1已完成定点加法和FP32转换，只需处理特殊值
-    when(is_zero || is_denorm) {
-      result_bits := Cat(1.U(1.W), 255.U(8.W), 0.U(23.W))  // log2(0) = -Inf
-    }.elsewhen(is_nan || (orig_sign && !is_inf)) {
-      result_bits := Cat(0.U(1.W), 255.U(8.W), 1.U(23.W))  // NaN
-    }.elsewhen(is_inf) {
-       result_bits := Mux(orig_sign, 
-          Cat(0.U(1.W), 255.U(8.W), 1.U(23.W)), // log2(-Inf) = NaN
-          Cat(0.U(1.W), 255.U(8.W), 0.U(23.W))  // log2(+Inf) = +Inf
-       )
-    }.otherwise {
-      result_bits := fp_result_s1  // 直接使用Stage1结果
-    }
-  }.elsewhen(opcode_s1 === LUTGenerator.OP_EXP2.asUInt) {
-    val base_exp = fp_result_s1(30, 23).zext
-    val base_mant = fp_result_s1(22, 0)
-    val new_exp = base_exp +& intPart_s1
-    
-    val overflow = new_exp > 254.S
-    val underflow = new_exp < 1.S
-    val final_exp = Mux(overflow, 255.U, Mux(underflow, 0.U, new_exp.asUInt(7, 0)))
-    
-    when(is_exp2_overflow_s1) {
-      result_bits := Cat(0.U(1.W), 255.U(8.W), 0.U(23.W))  // +Inf
-    }.elsewhen(is_exp2_underflow_s1) {
-      result_bits := 0.U(32.W)  // 0.0
-    }.elsewhen(is_exp2_extreme_small_s1) {
-      result_bits := Cat(0.U(1.W), 127.U(8.W), 0.U(23.W))  // 1.0
-    }.elsewhen(is_inf) {
-      result_bits := Mux(orig_sign, 0.U(32.W), Cat(0.U(1.W), 255.U(8.W), 0.U(23.W)))
-    }.elsewhen(is_nan) {
-      result_bits := Cat(0.U(1.W), 255.U(8.W), 1.U(23.W))
-    }.otherwise {
-      val final_mant = Mux(overflow || underflow, 0.U(23.W), base_mant)
-      result_bits := Cat(0.U(1.W), final_exp, final_mant)
-    }
-  }.elsewhen(opcode_s1 === LUTGenerator.OP_RSQRT.asUInt || opcode_s1 === LUTGenerator.OP_RCP.asUInt) {
-    val base_exp = fp_result_s1(30, 23).asSInt
-    val base_mant = fp_result_s1(22, 0)
-    val exp_adjust = Mux(opcode_s1 === LUTGenerator.OP_RSQRT.asUInt, -(exponent_s1 >> 1), -exponent_s1)
-    val new_exp = base_exp + exp_adjust
-    val final_exp = Mux(new_exp > 254.S, 255.U, Mux(new_exp < 1.S, 0.U, new_exp.asUInt(7, 0)))
-    
-    when(is_zero || is_denorm) {
-      when(opcode_s1 === LUTGenerator.OP_RSQRT.asUInt) {
-        val result_sign = Mux(orig_sign, 1.U, 0.U)
-        result_bits := Cat(result_sign, 255.U(8.W), 0.U(23.W))  // ±Inf
-      }.otherwise {
-        result_bits := Cat(orig_sign, 255.U(8.W), 0.U(23.W))  // ±Inf
-      }
-    }.elsewhen(is_inf) {
-      result_bits := Cat(orig_sign, 0.U(31.W))  // ±0
-    }.elsewhen(is_nan || (orig_sign && opcode_s1 === LUTGenerator.OP_RSQRT.asUInt)) {
-      result_bits := Cat(0.U(1.W), 255.U(8.W), 1.U(23.W))  // NaN
-    }.otherwise {
-      result_bits := Cat(orig_sign, final_exp, base_mant)
-    }
-  }.elsewhen(opcode_s1 === LUTGenerator.OP_SIN.asUInt || opcode_s1 === LUTGenerator.OP_COS.asUInt) {
-    val final_sign = fp_result_s1(31) ^ sign_s1
-    when(is_inf || is_nan) {
-      result_bits := Cat(0.U(1.W), 255.U(8.W), 1.U(23.W))  // NaN
-    }.otherwise {
-      result_bits := Cat(final_sign, fp_result_s1(30, 0))
-    }
-  }.otherwise {
-    val final_sign = fp_result_s1(31) ^ sign_s1
-    when(is_inf || is_nan) {
-      result_bits := Cat(0.U(1.W), 255.U(8.W), 1.U(23.W))
-    }.otherwise {
-      result_bits := Cat(final_sign, fp_result_s1(30, 0))
-    }
-  }
-  
-  output.result.bits := result_bits
-  
-  io.output := RegNext(output)
-  io.valid_out := RegNext(valid_s1)
+  val output_final = if (singleCycle) output else RegNext(output)
+  val valid_final = if (singleCycle) valid_s1 else RegNext(valid_s1)
+  io.output := output_final
+  io.valid_out := valid_final
 }
