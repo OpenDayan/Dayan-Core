@@ -14,22 +14,22 @@ unsigned int stopFlag = 0;
 static inline void mainLoop()
 {
     static int gpr = 0, read = 0, id = 0;
-    dut->groupCtrlIf_addr = id / 32;
-    dut->instReq_valid = 1;
-    dut->instResp_ready = 1;
+    dut->io_sel_addr = id / 32;
+    dut->io_instReq_valid = 1;
+    dut->io_instResp_ready = 1;
     id = (rand() % 23);
     if(id == 22) id = 31;
     id |= (rand() % 8) * 32;
     if(rand() & 1) {
         // Write
         read = 0;
-        dut->instReq_bits_rdData = rand();
+        dut->io_instReq_bits_rdData = rand();
     } else {
         // Read
         read = 1;
         gpr = rand() % 32;
     }
-    dut->instReq_bits_instWord = 0b00000100000000000000000000001011 | (gpr << 7) | (read << 14) | (id << 15);
+    dut->io_instReq_bits_instWord = 0b00000100000000000000000000001011 | (gpr << 7) | (read << 12) | (id << 13);
 }
 int main(int argc, char **argv)
 {

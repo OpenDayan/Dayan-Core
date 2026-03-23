@@ -115,13 +115,13 @@ class DMATop(params: DMAParams, useAxi: Boolean) extends Module {
   issueQueue.instReq <> instReq
   issueQueue.instResp <> instResp
   issueQueue.sbComp <> sbComp
-  issueQueue.csrReq <> csr.instReq
-  issueQueue.csrResp <> csr.instResp
+  issueQueue.csrReq <> csr.io.instReq
+  issueQueue.csrResp <> csr.io.instResp
   issueQueue.taskSpiltReq <> taskGen.instReq
   issueQueue.instFinish := pubWriter.instFinish
 
   // TaskGen 连线
-  taskGen.groupCtrlIf <> csr.groupCtrlIf
+  taskGen.groupCtrlIf <> csr.io.sel
   taskGen.groupReq <> rotb.groupReq
   taskGen.transactionAlloc <> rotb.transactionAlloc
   tlReader.readReq.bits := taskGen.readReq.bits
