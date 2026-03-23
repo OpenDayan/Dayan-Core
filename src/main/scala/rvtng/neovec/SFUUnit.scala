@@ -16,7 +16,7 @@ import rvtng.sfu.SpecialFunctionUnit
 */
 
 class SFUUnit extends Module with UnaryOpUnit {
-    val latency: Int = 10
+    val latency: Int = 9
     // PipeCtrlIn
     val stall = IO(Input(Bool()))
     // Input
@@ -58,7 +58,7 @@ class SFUUnit extends Module with UnaryOpUnit {
 object UnarySFUArray extends App {
   ChiselStage.emitSystemVerilog(
     new UnaryArray(UnaryArrayParams(
-        latency = 10,
+        latency = 9,
         log2N = 5,
         dataWidth = 32,
         opWidth = 3

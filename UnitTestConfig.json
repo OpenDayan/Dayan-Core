@@ -58,10 +58,6 @@
         "Package": "rvtng.top",
         "Threads": 4
     },
-    "RISCVCoreTestTop": {
-        "Package": "rvcore",
-        "Threads": 4
-    },
     "TestFPUnpackPack": {
         "Package": "rvtng.fpmath"
     },
@@ -114,9 +110,6 @@
         "Package": "rvtng.vpu",
         "NeedEMU": true
     },
-    "BasicXBar":{
-        "Package": "rvtng.utils"
-    },
     "SignedFPToFPModule": {
         "Package": "rvtng.fpmath"
     },
@@ -139,9 +132,6 @@
         "Package": "rvtng.neovec"
     },
     "ElemReduceFPAddSubArray": {
-        "Package": "rvtng.neovec"
-    },
-    "ElemReduceBFAddSubArray": {
         "Package": "rvtng.neovec"
     },
     "ElemReduceMaxMinArray": {

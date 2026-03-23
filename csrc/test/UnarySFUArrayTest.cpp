@@ -125,7 +125,7 @@ static inline void mainLoop()
                     break;
                 case OP_SIN:
                 case OP_COS:
-                    a_values[i] = (float)i * (6.283185307f / 31.0f);  // Range: 0 to 2pi
+                    a_values[i] = (float)i * (6.283185307f / 32.0f);  // Range: 0 to 2pi
                     break;
                 default:
                     a_values[i] = 1.0f;

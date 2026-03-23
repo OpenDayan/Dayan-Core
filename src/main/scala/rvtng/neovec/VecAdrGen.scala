@@ -1,0 +1,126 @@
+package rvtng.neovec
+
+import _root_.circt.stage.ChiselStage
+import chisel3._
+import chisel3.util._
+import rvtng.uram._
+
+class AdrGenReq(params: VecParams) extends Bundle {
+    val unary = Bool()  // 0: BINARY, 1: UNARY
+    val reduce = Bool() // 0: ELEMWISE, 1: REDUCE
+    val baseA = UInt(params.uramAddrBits.W)
+    val baseB = UInt(params.uramAddrBits.W)
+    val baseC = UInt(params.uramAddrBits.W)
+    val sz = UInt(20.W) // 元素个数，以 Bytes 为单位，存储 (待处理数据 Bytes - 1)
+    val op = UInt(params.opCodeBites.W)   // 5 位操作码，足以支持 32 个操作
+}
+
+class VecLSUCmd(params: VecParams) extends Bundle {
+    val addr = UInt(params.uramAddrBits.W)
+    val swizzleMBS = UInt(24.W) // 负责配置执行 Swizzle 的参数
+    // 注意，这里的 sz 是实际访存尺寸 - 1
+    val sz = UInt(log2Ceil(params.vecBytes).W)
+}
+
+// 这个模块接受一个向量行的请求（Reduce 或者 Elementwise），并发出系列 LDU、ALU、STU 的请求，完成相应向量行的相应计算处理。
+class VecAdrGen(params: VecParams) extends Module {
+    val io = IO(new Bundle {
+        val cmdIn = Flipped(Decoupled(new AdrGenReq(params)))
+        val cmdOut = Decoupled(new Bundle {
+            val op = UInt(params.opCodeBites.W)
+            val reduce = Bool() // 0: ELEMWISE, 1: REDUCE
+            val clear = Bool()  // 仅在 Reduce 操作中有效，表示是否在计算前清零累加器寄存器
+            val writeB = Bool() // 仅在 Reduce 操作中有效，表示是否将结果直接路由到 LSU 的 B 端口，以供下一轮计算使用
+            val ldA = Valid(new VecLSUCmd(params))
+            val ldB = Valid(new VecLSUCmd(params))
+            val stC = Valid(new VecLSUCmd(params))
+        })
+    })
+
+    // Input Buf
+    // Note: 我们不需要这个模块有全吞吐。
+    val cmdBuf = Queue(io.cmdIn, 1, pipe = false, flow = false)
+
+    // 内部遍历逻辑
+    // 当前正在处理任务的信号
+    val valid = RegInit(0.B)
+    // 下一拍开始可以接受新请求
+    val finish = WireDefault(0.B)
+    // Valid 维护
+    when(cmdBuf.fire) {
+        valid := 1.B
+    }.elsewhen(finish) {
+        valid := 0.B
+    }
+    // TODO: 避免非同类操作重叠
+    // 这里不需要检查 finish，不用很卡周期延迟
+    cmdBuf.ready := !valid
+
+    val cmd = RegEnable(cmdBuf.bits, cmdBuf.fire)
+
+    // 记录目前处理的 Bytes 数目
+    val curFirst = Reg(Bool())
+    val curBytes = Reg(UInt(20.W))
+    val curAddrA = Reg(UInt(params.uramAddrBits.W))
+    val curAddrB = Reg(UInt(params.uramAddrBits.W))
+    val curAddrC = Reg(UInt(params.uramAddrBits.W))
+    // 下一拍处理的数据数量
+    val leftBytesMinus1 = (cmd.sz -& curBytes).asSInt
+    val advance = Mux(leftBytesMinus1 > params.vecBytes.S,
+    params.vecBytes.U,
+    leftBytesMinus1(19, 0).asUInt + 1.U)
+    val last = leftBytesMinus1 === (-1).S
+
+    // 主要状态及逻辑
+    when(cmdBuf.fire) {
+        curFirst := 1.B
+        curBytes := 0.U
+        curAddrA  := cmdBuf.bits.baseA
+        curAddrB  := cmdBuf.bits.baseB
+        curAddrC  := cmdBuf.bits.baseC
+    }.elsewhen(io.cmdOut.fire) {
+        curFirst := 0.B
+        curBytes := curBytes + advance
+        curAddrA := curAddrA + advance
+        curAddrB := curAddrB + advance
+        curAddrC := curAddrC + advance
+    }
+
+    // 赋值控制信号
+    io.cmdOut.valid := valid
+    io.cmdOut.bits.op := cmd.op
+    io.cmdOut.bits.reduce := cmd.reduce
+    io.cmdOut.bits.ldA.valid := valid
+    // io.cmdOut.bits.ldB.valid := !cmd.unary
+    io.cmdOut.bits.writeB := cmd.reduce && !finish
+    // io.cmdOut.bits.stC.valid := !cmd.reduce
+
+    // 关于 Reduce 操作的处理
+    // Clear / Write / ReadA / ReadB 逻辑
+    // 使用一个移位寄存器，管理 Reduce 相关的历史操作
+    class reduceHstr extends Bundle {
+        val writeB = Bool()
+        val first = Bool()
+        val last = Bool()
+    }
+    val reduceHistory = RegInit(VecInit.fill(params.log2Level + 1)(0.U.asTypeOf(new reduceHstr)))
+    io.cmdOut.bits.clear := reduceHistory(params.log2Level - 1).first
+    // io.cmdOut.bits.readB := !cmd.unary || reduceHistory(0).writeB
+    io.cmdOut.bits.ldB.valid := !cmd.unary || reduceHistory(0).writeB
+    // io.cmdOut.bits.writeC := !cmd.reduce || reduceHistory(params.log2Level).last
+    io.cmdOut.bits.stC.valid := !cmd.reduce || reduceHistory(params.log2Level).last
+    // 移位寄存器操作
+    when(io.cmdOut.fire) {
+        reduceHistory(0).writeB := io.cmdOut.bits.writeB
+        reduceHistory(0).first := cmd.reduce && curFirst
+        reduceHistory(0).last := cmd.reduce && finish
+        for(i <- 1 until params.log2Level + 1) {
+            reduceHistory(i) := reduceHistory(i - 1)
+        }
+    }
+    io.cmdOut.bits.ldA.bits.addr := curAddrA
+    io.cmdOut.bits.ldA.bits.sz := advance
+    // io.cmdOut.bits.ldA.bits.fromAlu := cmd.reduce && !curFirst
+}
+
+
