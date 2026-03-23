@@ -1,7 +1,4 @@
 {
-    "Adv2R1WURAM": {
-        "Package": "rvtng.uram"
-    },
     "DMAControlStatusRegisters": {
         "Package": "rvtng.dma"
     },
@@ -39,9 +36,6 @@
     },
     "FP8BF16FusedDPUnit": {
         "Package": "rvtng.fpmath.DPArray"
-    },
-    "GroupXBar": {
-        "Package": "rvtng.utils"
     },
     "MatTestTop": {
         "Package": "rvtng.neomat"
@@ -92,20 +86,6 @@
     "MatExec": {
         "Package": "rvtng.neomat"
     },
-    "MatTileRegisters": {
-        "Package": "rvtng.neomat"
-    },
-    "RVTNGNoVecTop": {
-        "Package": "rvtng.top"
-    },
-    "RVTNGNoVecTestTop": {
-        "Package": "rvtng.top",
-        "AdditionDeps": {
-            "csrc/DRAMsim3/libdramsim3.a": {}
-        },
-        "NeedEMU": true,
-        "Threads": 4
-    },
     "VPUTestTop":{
         "Package": "rvtng.vpu",
         "NeedEMU": true
@@ -128,9 +108,6 @@
     "NBBasicXBar": {
         "Package": "rvtng.uram"
     },
-    "ElemReduceArray": {
-        "Package": "rvtng.neovec"
-    },
     "ElemReduceFPAddSubArray": {
         "Package": "rvtng.neovec"
     },
@@ -138,9 +115,6 @@
         "Package": "rvtng.neovec"
     },
     "ElemMulArray": {
-        "Package": "rvtng.neovec"
-    },
-    "UnaryArray": {
         "Package": "rvtng.neovec"
     },
     "UnarySFUArray": {

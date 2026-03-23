@@ -142,7 +142,6 @@ object ElemReduceFPAddSubArray extends App {
       "-strip-debug-info",
       "-preserve-aggregate=vec",
       "--split-verilog",
-      "--throw-on-first-error",
       "-o=generated/ElemReduceFPAddSubArray"
     )
   )
