@@ -9,21 +9,25 @@ class AdrGenReq(params: VecParams) extends Bundle {
     val unary = Bool()  // 0: BINARY, 1: UNARY
     val reduce = Bool() // 0: ELEMWISE, 1: REDUCE
     val baseA = UInt(params.uramAddrBits.W)
+    val swizzleA = UInt(24.W) // 负责配置执行 Swizzle 的参数
     val baseB = UInt(params.uramAddrBits.W)
+    val swizzleB = UInt(24.W) // 负责配置执行 Swizzle 的参数
     val baseC = UInt(params.uramAddrBits.W)
+    val swizzleC = UInt(24.W) // 负责配置执行 Swizzle 的参数
     val sz = UInt(20.W) // 元素个数，以 Bytes 为单位，存储 (待处理数据 Bytes - 1)
     val op = UInt(params.opCodeBites.W)   // 5 位操作码，足以支持 32 个操作
 }
 
 class VecLSUCmd(params: VecParams) extends Bundle {
     val addr = UInt(params.uramAddrBits.W)
+    val fromAlu = Bool() // 仅在 Load 操作中有效，表示该 Load 是否来自 ALU 的结果（即 Reduce 操作的中间结果）
     val swizzleMBS = UInt(24.W) // 负责配置执行 Swizzle 的参数
     // 注意，这里的 sz 是实际访存尺寸 - 1
     val sz = UInt(log2Ceil(params.vecBytes).W)
 }
 
 // 这个模块接受一个向量行的请求（Reduce 或者 Elementwise），并发出系列 LDU、ALU、STU 的请求，完成相应向量行的相应计算处理。
-class VecAdrGen(params: VecParams) extends Module {
+class VecLaneCmdGen(params: VecParams) extends Module {
     val io = IO(new Bundle {
         val cmdIn = Flipped(Decoupled(new AdrGenReq(params)))
         val cmdOut = Decoupled(new Bundle {
@@ -119,8 +123,16 @@ class VecAdrGen(params: VecParams) extends Module {
         }
     }
     io.cmdOut.bits.ldA.bits.addr := curAddrA
+    io.cmdOut.bits.ldA.bits.fromAlu := false.B
+    io.cmdOut.bits.ldA.bits.swizzleMBS := cmd.swizzleA
     io.cmdOut.bits.ldA.bits.sz := advance
-    // io.cmdOut.bits.ldA.bits.fromAlu := cmd.reduce && !curFirst
+    io.cmdOut.bits.ldB.bits.addr := curAddrB
+    io.cmdOut.bits.ldB.bits.fromAlu := reduceHistory(0).writeB
+    io.cmdOut.bits.ldB.bits.swizzleMBS := cmd.swizzleB
+    io.cmdOut.bits.ldB.bits.sz := advance
+    io.cmdOut.bits.stC.bits.addr := curAddrC
+    io.cmdOut.bits.stC.bits.fromAlu := false.B
+    io.cmdOut.bits.stC.bits.swizzleMBS := cmd.swizzleC
+    io.cmdOut.bits.stC.bits.sz := advance
 }
-
 
