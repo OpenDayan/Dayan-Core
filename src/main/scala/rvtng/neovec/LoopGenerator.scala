@@ -130,3 +130,42 @@ object LoopGenerator {
         apply(inFire, outFire, initBases, control)
     }
 }
+
+
+// 测试用的四维循环生成器Wrapper
+class LoopGeneratorTestTop extends Module {
+    val io = IO(new Bundle {
+        val inFire = Input(Bool())
+        val outFire = Input(Bool())
+        val initBases = Input(Vec(2, UInt(32.W)))
+        val dims = Input(Vec(4, UInt(20.W)))
+        val strides_0 = Input(Vec(4, UInt(32.W)))
+        val strides_1 = Input(Vec(4, UInt(32.W)))
+        val addrs = Output(Vec(2, UInt(32.W)))
+        val last = Output(Bool())
+    })
+
+    val control = Wire(new LoopGenerator.ControlBundle(32, 20, 4, 2))
+    control.dims := io.dims
+    control.strides(0) := io.strides_0
+    control.strides(1) := io.strides_1
+
+    val loopOut = LoopGenerator(io.inFire, io.outFire, io.initBases, control)
+
+    io.addrs := loopOut.addrs
+    io.last := loopOut.last
+}
+
+object LoopGeneratorTestTop extends App {
+  ChiselStage.emitSystemVerilog(
+    new LoopGeneratorTestTop,
+    firtoolOpts = Array(
+      "-disable-all-randomization",
+      "-strip-debug-info",
+      "-preserve-aggregate=vec",
+      "--split-verilog",
+      "-o=generated/LoopGeneratorTestTop"
+    )
+  )
+}
+
