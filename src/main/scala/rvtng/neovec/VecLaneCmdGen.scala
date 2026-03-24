@@ -5,7 +5,7 @@ import chisel3._
 import chisel3.util._
 import rvtng.uram._
 
-class AdrGenReq(params: VecParams) extends Bundle {
+class VecLaneReq(params: VecParams) extends Bundle {
     val unary = Bool()  // 0: BINARY, 1: UNARY
     val reduce = Bool() // 0: ELEMWISE, 1: REDUCE
     val baseA = UInt(params.uramAddrBits.W)
@@ -15,7 +15,7 @@ class AdrGenReq(params: VecParams) extends Bundle {
     val baseC = UInt(params.uramAddrBits.W)
     val swizzleC = UInt(24.W) // 负责配置执行 Swizzle 的参数
     val sz = UInt(20.W) // 元素个数，以 Bytes 为单位，存储 (待处理数据 Bytes - 1)
-    val op = UInt(params.opCodeBites.W)   // 5 位操作码，足以支持 32 个操作
+    val op = UInt(params.opCodeBites.W)
 }
 
 class VecLSUCmd(params: VecParams) extends Bundle {
@@ -29,7 +29,7 @@ class VecLSUCmd(params: VecParams) extends Bundle {
 // 这个模块接受一个向量行的请求（Reduce 或者 Elementwise），并发出系列 LDU、ALU、STU 的请求，完成相应向量行的相应计算处理。
 class VecLaneCmdGen(params: VecParams) extends Module {
     val io = IO(new Bundle {
-        val cmdIn = Flipped(Decoupled(new AdrGenReq(params)))
+        val cmdIn = Flipped(Decoupled(new VecLaneReq(params)))
         val cmdOut = Decoupled(new Bundle {
             val op = UInt(params.opCodeBites.W)
             val reduce = Bool() // 0: ELEMWISE, 1: REDUCE
@@ -56,9 +56,6 @@ class VecLaneCmdGen(params: VecParams) extends Module {
     }.elsewhen(finish) {
         valid := 0.B
     }
-    // TODO: 避免非同类操作重叠
-    // 这里不需要检查 finish，不用很卡周期延迟
-    cmdBuf.ready := !valid
 
     val cmd = RegEnable(cmdBuf.bits, cmdBuf.fire)
 
@@ -91,7 +88,7 @@ class VecLaneCmdGen(params: VecParams) extends Module {
     }
 
     // 赋值控制信号
-    io.cmdOut.valid := valid
+    // io.cmdOut.valid := valid
     io.cmdOut.bits.op := cmd.op
     io.cmdOut.bits.reduce := cmd.reduce
     io.cmdOut.bits.ldA.valid := valid
@@ -103,6 +100,7 @@ class VecLaneCmdGen(params: VecParams) extends Module {
     // Clear / Write / ReadA / ReadB 逻辑
     // 使用一个移位寄存器，管理 Reduce 相关的历史操作
     class reduceHstr extends Bundle {
+        val valid = Bool()
         val writeB = Bool()
         val first = Bool()
         val last = Bool()
@@ -115,6 +113,7 @@ class VecLaneCmdGen(params: VecParams) extends Module {
     io.cmdOut.bits.stC.valid := !cmd.reduce || reduceHistory(params.log2Level).last
     // 移位寄存器操作
     when(io.cmdOut.fire) {
+        reduceHistory(0).valid := cmd.reduce
         reduceHistory(0).writeB := io.cmdOut.bits.writeB
         reduceHistory(0).first := cmd.reduce && curFirst
         reduceHistory(0).last := cmd.reduce && finish
@@ -134,5 +133,9 @@ class VecLaneCmdGen(params: VecParams) extends Module {
     io.cmdOut.bits.stC.bits.fromAlu := false.B
     io.cmdOut.bits.stC.bits.swizzleMBS := cmd.swizzleC
     io.cmdOut.bits.stC.bits.sz := advance
+    val any_reduce = reduceHistory.map(_.valid).reduce(_ || _)
+    val any_reduce_op = RegEnable(cmd.op, io.cmdOut.fire)
+    io.cmdOut.valid := valid || any_reduce
+    cmdBuf.ready := !valid && ((!any_reduce) || (any_reduce_op === cmdBuf.bits.op && cmdBuf.bits.reduce === 1.B))
 }
 
