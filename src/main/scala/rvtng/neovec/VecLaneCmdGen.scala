@@ -7,7 +7,11 @@ import rvtng.uram._
 
 class VecLaneReq(params: VecParams) extends Bundle {
     val unary = Bool()  // 0: BINARY, 1: UNARY
+    val convert = Bool()
+    val sfu = Bool()
     val reduce = Bool() // 0: ELEMWISE, 1: REDUCE
+    val log2SrcSz = UInt(2.W)
+    val log2DstSz = UInt(2.W)
     val baseA = UInt(params.uramAddrBits.W)
     val swizzleA = UInt(24.W) // 负责配置执行 Swizzle 的参数
     val baseB = UInt(params.uramAddrBits.W)
@@ -24,6 +28,8 @@ class VecLSUCmd(params: VecParams) extends Bundle {
     val swizzleMBS = UInt(24.W) // 负责配置执行 Swizzle 的参数
     // 注意，这里的 sz 是实际访存尺寸 - 1
     val sz = UInt(log2Ceil(params.vecBytes).W)
+    // repeat: 用于处理数据转换时产生的额外访存
+    val repeat = UInt(2.W)
 }
 
 // 这个模块接受一个向量行的请求（Reduce 或者 Elementwise），并发出系列 LDU、ALU、STU 的请求，完成相应向量行的相应计算处理。
@@ -32,7 +38,9 @@ class VecLaneCmdGen(params: VecParams) extends Module {
         val cmdIn = Flipped(Decoupled(new VecLaneReq(params)))
         val cmdOut = Decoupled(new Bundle {
             val op = UInt(params.opCodeBites.W)
-            val reduce = Bool() // 0: ELEMWISE, 1: REDUCE
+            val convert = Bool()
+            val sfu = Bool()
+            val reduce = Bool()
             val clear = Bool()  // 仅在 Reduce 操作中有效，表示是否在计算前清零累加器寄存器
             val writeB = Bool() // 仅在 Reduce 操作中有效，表示是否将结果直接路由到 LSU 的 B 端口，以供下一轮计算使用
             val ldA = Valid(new VecLSUCmd(params))
@@ -137,5 +145,6 @@ class VecLaneCmdGen(params: VecParams) extends Module {
     val any_reduce_op = RegEnable(cmd.op, io.cmdOut.fire)
     io.cmdOut.valid := valid || any_reduce
     cmdBuf.ready := !valid && ((!any_reduce) || (any_reduce_op === cmdBuf.bits.op && cmdBuf.bits.reduce === 1.B))
+    // TODO: 完成 Convert 和 Reduce 时，存储方 sz 和 repeat 的配置
 }
 

@@ -5,9 +5,14 @@ import chisel3._
 import chisel3.util._
 import rvtng.uram._
 
+// OP 共 8 位，高两位表示 Extension，后 6 位为具体 Operation
+// 0: Elementwise
+// 1: Convert
+// 2: SFU
+// 3: Reduce
 class VecReq(params: VecParams) extends Bundle {
     val op = UInt(params.opCodeBites.W)
-    val csr = new VecControlStatusRegisters(params)
+    val csr = new VecCSRStorage
     val baseA = UInt(params.uramAddrBits.W)
     val baseB = UInt(params.uramAddrBits.W)
     val baseC = UInt(params.uramAddrBits.W)
@@ -35,8 +40,59 @@ class VecDispatcher(params: VecParams) extends Module {
     // 不用全速率
     io.cmdIn.ready := !valid
 
-    // 内部状态记录
-    
+    val cmd = RegEnable(io.cmdIn.bits, io.cmdIn.fire)
+
+    // 内部地址计算状态机
+    val addr = LoopGenerator(
+        io.cmdIn.fire,
+        io.cmdOut.fire,
+        Seq(io.cmdIn.bits.baseA, io.cmdIn.bits.baseB, io.cmdIn.bits.baseC),
+        Seq(cmd.csr.Dim1, cmd.csr.Dim2, cmd.csr.Dim3),
+        Seq(
+            Seq(cmd.csr.Src0Dim1Stride, cmd.csr.Src0Dim2Stride, cmd.csr.Src0Dim3Stride),
+            Seq(cmd.csr.Src0Dim1Stride, cmd.csr.Src1Dim2Stride, cmd.csr.Src1Dim3Stride),
+            Seq(cmd.csr.DstDim1Stride, cmd.csr.DstDim2Stride, cmd.csr.DstDim3Stride)
+        )
+    )
+
+    // 指令解码逻辑
+    val is_elementwise = cmd.op(7, 6) === 0.U
+    val is_convert     = cmd.op(7, 6) === 1.U
+    val is_sfu         = cmd.op(7, 6) === 2.U
+    val is_reduce      = cmd.op(7, 6) === 3.U
+
+    io.cmdOut.bits.log2SrcSz := 2.U
+    io.cmdOut.bits.sz := cmd.csr.Dim0 << 2
+    io.cmdOut.bits.log2DstSz := 2.U
+    when(is_convert) {
+        // 6 位 OP，高三位为目标类型，低三位位源类型
+        // 0: Float32
+        // 1: BFloat16
+        when(cmd.op(2, 0) === 0.U) {
+            io.cmdOut.bits.log2SrcSz := 2.U
+            io.cmdOut.bits.sz := cmd.csr.Dim0 << 2
+        }.elsewhen(cmd.op(2, 0) === 1.U) {
+            io.cmdOut.bits.log2SrcSz := 1.U
+            io.cmdOut.bits.sz := cmd.csr.Dim0 << 1
+        }
+        when(cmd.op(5, 3) === 0.U) {
+            io.cmdOut.bits.log2DstSz := 2.U
+        }.elsewhen(cmd.op(5, 3) === 1.U) {
+            io.cmdOut.bits.log2DstSz := 1.U
+        }
+    }
+
+    io.cmdOut.bits.unary   := !is_elementwise
+    io.cmdOut.bits.convert := is_convert
+    io.cmdOut.bits.sfu     := is_sfu
+    io.cmdOut.bits.reduce  := is_reduce
+    io.cmdOut.bits.baseA := addr.addrs(0)
+    io.cmdOut.bits.baseB := addr.addrs(1)
+    io.cmdOut.bits.baseC := addr.addrs(2)
+    io.cmdOut.bits.swizzleA := cmd.csr.Src0SwizzleMBS
+    io.cmdOut.bits.swizzleB := cmd.csr.Src1SwizzleMBS
+    io.cmdOut.bits.swizzleC := cmd.csr.DstSwizzleMBS
+    io.cmdOut.bits.op := cmd.op
 
 }
 

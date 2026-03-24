@@ -31,7 +31,7 @@ object LoopGenerator {
     def apply(
         inFire: Bool,
         outFire: Bool,
-        initBases: Vec[UInt],
+        initBases: Seq[UInt],
         control: ControlBundle
     ): OutputBundle = {
         val addrBits = control.addrBits
@@ -107,7 +107,7 @@ object LoopGenerator {
     def apply(
         inFire: Bool,
         outFire: Bool,
-        initBases: Vec[UInt],
+        initBases: Seq[UInt],
         dims: Seq[UInt],
         strides: Seq[Seq[UInt]]
     ): OutputBundle = {
