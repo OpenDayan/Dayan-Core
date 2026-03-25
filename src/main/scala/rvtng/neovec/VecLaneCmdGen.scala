@@ -7,6 +7,7 @@ import rvtng.uram._
 
 class VecLaneReq(params: VecParams) extends Bundle {
     val unary = Bool()  // 0: BINARY, 1: UNARY
+    val broadcast = Bool()
     val convert = Bool()
     val sfu = Bool()
     val reduce = Bool() // 0: ELEMWISE, 1: REDUCE
@@ -20,6 +21,15 @@ class VecLaneReq(params: VecParams) extends Bundle {
     val swizzleC = UInt(24.W) // 负责配置执行 Swizzle 的参数
     val sz = UInt(20.W) // 元素个数，以 Bytes 为单位，存储 (待处理数据 Bytes - 1)
     val op = UInt(params.opCodeBites.W)
+}
+
+class VecALUCmd(params: VecParams) extends Bundle {
+    val op = UInt(params.opCodeBites.W)
+    val convert = Bool()
+    val sfu = Bool()
+    val reduce = Bool()
+     // 仅在 Reduce 操作中有效，表示是否在计算前清零累加器寄存器
+    val clear = Bool()
 }
 
 class VecLSUCmd(params: VecParams) extends Bundle {
@@ -144,7 +154,7 @@ class VecLaneCmdGen(params: VecParams) extends Module {
     val any_reduce = reduceHistory.map(_.valid).reduce(_ || _)
     val any_reduce_op = RegEnable(cmd.op, io.cmdOut.fire)
     io.cmdOut.valid := valid || any_reduce
-    cmdBuf.ready := !valid && ((!any_reduce) || (any_reduce_op === cmdBuf.bits.op && cmdBuf.bits.reduce === 1.B))
+    cmdBuf.ready := !valid // && ((!any_reduce) || (any_reduce_op === cmdBuf.bits.op && cmdBuf.bits.reduce === 1.B))
     // TODO: 完成 Convert 和 Reduce 时，存储方 sz 和 repeat 的配置
 }
 

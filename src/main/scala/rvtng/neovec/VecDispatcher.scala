@@ -11,7 +11,7 @@ import rvtng.uram._
 // 2: SFU
 // 3: Reduce
 class VecReq(params: VecParams) extends Bundle {
-    val op = UInt(params.opCodeBites.W)
+    val inst = UInt(64.W)
     val csr = new VecCSRStorage
     val baseA = UInt(params.uramAddrBits.W)
     val baseB = UInt(params.uramAddrBits.W)
@@ -56,10 +56,10 @@ class VecDispatcher(params: VecParams) extends Module {
     )
 
     // 指令解码逻辑
-    val is_elementwise = cmd.op(7, 6) === 0.U
-    val is_convert     = cmd.op(7, 6) === 1.U
-    val is_sfu         = cmd.op(7, 6) === 2.U
-    val is_reduce      = cmd.op(7, 6) === 3.U
+    val is_elementwise = cmd.inst(26, 25) === 0.U
+    val is_convert     = cmd.inst(26, 25) === 1.U
+    val is_sfu         = cmd.inst(26, 25) === 2.U
+    val is_reduce      = cmd.inst(26, 25) === 3.U
 
     io.cmdOut.bits.log2SrcSz := 2.U
     io.cmdOut.bits.sz := cmd.csr.Dim0 << 2
@@ -68,21 +68,22 @@ class VecDispatcher(params: VecParams) extends Module {
         // 6 位 OP，高三位为目标类型，低三位位源类型
         // 0: Float32
         // 1: BFloat16
-        when(cmd.op(2, 0) === 0.U) {
+        when(cmd.inst(34, 32) === 0.U) {
             io.cmdOut.bits.log2SrcSz := 2.U
             io.cmdOut.bits.sz := cmd.csr.Dim0 << 2
-        }.elsewhen(cmd.op(2, 0) === 1.U) {
+        }.elsewhen(cmd.inst(34, 32) === 1.U) {
             io.cmdOut.bits.log2SrcSz := 1.U
             io.cmdOut.bits.sz := cmd.csr.Dim0 << 1
         }
-        when(cmd.op(5, 3) === 0.U) {
+        when(cmd.inst(42, 40) === 0.U) {
             io.cmdOut.bits.log2DstSz := 2.U
-        }.elsewhen(cmd.op(5, 3) === 1.U) {
+        }.elsewhen(cmd.inst(42, 40) === 1.U) {
             io.cmdOut.bits.log2DstSz := 1.U
         }
     }
 
     io.cmdOut.bits.unary   := !is_elementwise
+    io.cmdOut.bits.broadcast := is_elementwise & cmd.inst(46)
     io.cmdOut.bits.convert := is_convert
     io.cmdOut.bits.sfu     := is_sfu
     io.cmdOut.bits.reduce  := is_reduce
@@ -92,7 +93,16 @@ class VecDispatcher(params: VecParams) extends Module {
     io.cmdOut.bits.swizzleA := cmd.csr.Src0SwizzleMBS
     io.cmdOut.bits.swizzleB := cmd.csr.Src1SwizzleMBS
     io.cmdOut.bits.swizzleC := cmd.csr.DstSwizzleMBS
-    io.cmdOut.bits.op := cmd.op
-
+    // io.cmdOut.bits.op := cmd.op
+    when(is_elementwise) {
+        io.cmdOut.bits.op := Cat(cmd.inst(26, 25), cmd.inst(45, 40))
+    }.elsewhen(is_convert) {
+        io.cmdOut.bits.op := Cat(cmd.inst(26, 25), cmd.inst(42, 40), cmd.inst(34, 32))
+    }.elsewhen(is_sfu) {
+        io.cmdOut.bits.op := Cat(cmd.inst(26, 25), cmd.inst(37, 32))
+    }.otherwise {
+        io.cmdOut.bits.op := Cat(cmd.inst(26, 25), cmd.inst(45, 40))
+    }
+    
 }
 
