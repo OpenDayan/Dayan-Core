@@ -133,7 +133,7 @@ class VecLaneCmdGen(params: VecParams) extends Module {
     io.cmdOut.bits.convert := cmd.convert
     io.cmdOut.bits.reduce := cmd.reduce
     io.cmdOut.bits.sfu := cmd.sfu
-    io.cmdOut.bits.ldA.valid := valid
+    io.cmdOut.bits.ldA.valid := valid && !cmd.dummy
     // io.cmdOut.bits.ldB.valid := !cmd.unary
     io.cmdOut.bits.writeB := cmd.reduce && !finish
     // io.cmdOut.bits.stC.valid := !cmd.reduce
@@ -147,24 +147,24 @@ class VecLaneCmdGen(params: VecParams) extends Module {
         val first = Bool()
         val last = Bool()
     }
-    val reduceHistory = RegInit(VecInit.fill(params.log2Level + 1)(0.U.asTypeOf(new reduceHstr)))
+    val reduceHistory = RegInit(VecInit.fill(params.log2Level)(0.U.asTypeOf(new reduceHstr)))
     io.cmdOut.bits.clear := reduceHistory(params.log2Level - 1).first
     // io.cmdOut.bits.readB := !cmd.unary || reduceHistory(0).writeB
     io.cmdOut.bits.ldB.valid := !cmd.unary || reduceHistory(0).writeB
     // io.cmdOut.bits.writeC := !cmd.reduce || reduceHistory(params.log2Level).last
-    io.cmdOut.bits.stC.valid := !cmd.reduce || reduceHistory(params.log2Level).last
+    io.cmdOut.bits.stC.valid := !cmd.reduce || reduceHistory(params.log2Level - 1).last
     // 移位寄存器操作
     when(io.cmdOut.fire) {
-        reduceHistory(0).valid := cmd.reduce
+        reduceHistory(0).valid := cmd.reduce && !cmd.dummy
         reduceHistory(0).writeB := io.cmdOut.bits.writeB
         reduceHistory(0).first := cmd.reduce && curFirst
         reduceHistory(0).last := cmd.reduce && finish
-        for(i <- 1 until params.log2Level + 1) {
+        for(i <- 1 until params.log2Level) {
             reduceHistory(i) := reduceHistory(i - 1)
         }
     }
-    val any_reduce = reduceHistory.slice(0, params.log2Level).map(_.valid).reduce(_ || _)
-    finish := Mux(cmd.dummy, reduceHistory(params.log2Level).valid & !any_reduce, last) & io.cmdOut.ready
+    val any_reduce = reduceHistory.slice(0, params.log2Level - 1).map(_.valid).reduce(_ || _)
+    finish := Mux(cmd.dummy, reduceHistory(params.log2Level - 1).valid & !any_reduce, last) & io.cmdOut.ready
     io.cmdOut.bits.ldA.bits.addr := curAddrA
     io.cmdOut.bits.ldA.bits.fromAlu := false.B
     io.cmdOut.bits.ldA.bits.swizzleMBS := cmd.swizzleA
@@ -189,7 +189,7 @@ class VecLaneCmdGen(params: VecParams) extends Module {
 
     // last 在外部赋值
     // TODO: Dummy 模式下的 last 定义不同
-    io.cmdOut.bits.last := Mux(cmd.dummy, reduceHistory(params.log2Level).valid & !any_reduce, last)
+    io.cmdOut.bits.last := Mux(cmd.dummy, reduceHistory(params.log2Level - 1).valid & !any_reduce, last)
     io.cmdOut.bits.ldA.bits.last := 0.B
     io.cmdOut.bits.ldB.bits.last := 0.B
     io.cmdOut.bits.stC.bits.last := 0.B

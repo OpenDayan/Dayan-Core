@@ -136,7 +136,7 @@ static inline void mainLoop()
     if (testStage == 0) {
         if (phase == 0) {
             // 设置 CSR - 简单的 1D 向量配置
-            dut->io_cmdIn_bits_csr_Dim0 = 15;  // 16 个元素 (实际元素数 = Dim0 + 1)
+            dut->io_cmdIn_bits_csr_Dim0 = 31;  // 32 个元素 (实际元素数 = Dim0 + 1)
             dut->io_cmdIn_bits_csr_Dim1 = 2;
             dut->io_cmdIn_bits_csr_Dim2 = 2;
             dut->io_cmdIn_bits_csr_Dim3 = 0;
