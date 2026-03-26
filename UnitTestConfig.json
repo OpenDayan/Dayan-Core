@@ -122,5 +122,8 @@
     },
     "LoopGeneratorTestTop": {
         "Package": "rvtng.neovec"
+    },
+    "VecCtrl": {
+        "Package": "rvtng.neovec"
     }
 }

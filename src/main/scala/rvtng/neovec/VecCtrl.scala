@@ -52,17 +52,7 @@ class VecCtrl(params: VecParams) extends Module {
     val wrBArbQueue = Module(new Queue(Vec(4, Bool()), 4, true, false)).io
     chisel3.assert(!(anyNewVecNoReadB && !wrBArbQueue.enq.ready))
 
-    val seqIssue = Wire(VecInit.fill(4)(Bool()))
-    when(anyNewVecNoReadB) {
-        // 发射 newVecNoReadBOH 项目
-        seqIssue := newVecNoReadBOH
-    }.elsewhen(wrBArbQueue.deq.valid) {
-        // 发射 wrBArbQueue 项目
-        seqIssue := wrBArbQueue.deq.bits
-    }.otherwise {
-        // 发射 newVecOH 项目
-        seqIssue := newVecOH
-    }
+    val seqIssue = Wire(Vec(4, Bool()))
 
     // 最终选择的发射信号
     val selVld = Mux1H(seqIssue, laneCmdGens.map(_.cmdOut.valid))
@@ -72,6 +62,24 @@ class VecCtrl(params: VecParams) extends Module {
     val issAllRdy = io.ldACmd.ready && io.ldBCmd.ready &&
                     io.stCCmd.ready && io.aluCmd.ready
     val selFire = issAllRdy & selVld
+
+    wrBArbQueue.deq.ready := 0.B
+    when(anyNewVecNoReadB) {
+        // 发射 newVecNoReadBOH 项目
+        seqIssue := newVecNoReadBOH
+    }.elsewhen(wrBArbQueue.deq.valid) {
+        // 发射 wrBArbQueue 项目
+        seqIssue := wrBArbQueue.deq.bits
+        wrBArbQueue.deq.ready := selFire
+    }.otherwise {
+        // 发射 newVecOH 项目
+        seqIssue := newVecOH
+    }
+
+    wrBArbQueue.enq.valid := selFire & selPld.writeB
+    wrBArbQueue.enq.bits := seqIssue
+    chisel3.assert(!(wrBArbQueue.enq.valid & !wrBArbQueue.enq.ready))
+
     io.ldACmd.valid := issAllRdy & selVld & selPld.ldA.valid
     io.ldBCmd.valid := issAllRdy & selVld & selPld.ldB.valid
     io.stCCmd.valid := issAllRdy & selVld & selPld.stC.valid
@@ -90,4 +98,16 @@ class VecCtrl(params: VecParams) extends Module {
     io.aluCmd.bits.sfu := selPld.sfu
     io.aluCmd.bits.reduce := selPld.reduce
     io.aluCmd.bits.clear := selPld.clear
+}
+object VecCtrl extends App {
+  ChiselStage.emitSystemVerilog(
+    new VecCtrl(VecParams()),
+    firtoolOpts = Array(
+      "-disable-all-randomization",
+      "-strip-debug-info",
+      "-preserve-aggregate=vec",
+      "--split-verilog",
+      "-o=generated/VecCtrl"
+    )
+  )
 }

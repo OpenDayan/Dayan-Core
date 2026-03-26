@@ -54,6 +54,7 @@ class VecDispatcher(params: VecParams) extends Module {
             Seq(cmd.csr.DstDim1Stride, cmd.csr.DstDim2Stride, cmd.csr.DstDim3Stride)
         )
     )
+    finish := addr.last & io.cmdOut.ready
 
     // 指令解码逻辑
     val is_elementwise = cmd.inst(26, 25) === 0.U
@@ -61,8 +62,9 @@ class VecDispatcher(params: VecParams) extends Module {
     val is_sfu         = cmd.inst(26, 25) === 2.U
     val is_reduce      = cmd.inst(26, 25) === 3.U
 
+    io.cmdOut.valid := valid
     io.cmdOut.bits.log2SrcSz := 2.U
-    io.cmdOut.bits.sz := cmd.csr.Dim0 << 2
+    io.cmdOut.bits.sz := Cat(cmd.csr.Dim0, 3.U(2.W))
     io.cmdOut.bits.log2DstSz := 2.U
     when(is_convert) {
         // 6 位 OP，高三位为目标类型，低三位位源类型
@@ -70,10 +72,10 @@ class VecDispatcher(params: VecParams) extends Module {
         // 1: BFloat16
         when(cmd.inst(34, 32) === 0.U) {
             io.cmdOut.bits.log2SrcSz := 2.U
-            io.cmdOut.bits.sz := cmd.csr.Dim0 << 2
+            io.cmdOut.bits.sz := Cat(cmd.csr.Dim0, 3.U(2.W))
         }.elsewhen(cmd.inst(34, 32) === 1.U) {
             io.cmdOut.bits.log2SrcSz := 1.U
-            io.cmdOut.bits.sz := cmd.csr.Dim0 << 1
+            io.cmdOut.bits.sz := Cat(cmd.csr.Dim0, 1.U(1.W))
         }
         when(cmd.inst(42, 40) === 0.U) {
             io.cmdOut.bits.log2DstSz := 2.U
@@ -81,6 +83,10 @@ class VecDispatcher(params: VecParams) extends Module {
             io.cmdOut.bits.log2DstSz := 1.U
         }
     }
+    val dstMinusSrcSz = (io.cmdOut.bits.log2DstSz -& io.cmdOut.bits.log2SrcSz).asSInt
+    val srcMinusDstSz = (io.cmdOut.bits.log2SrcSz -& io.cmdOut.bits.log2DstSz).asSInt
+    io.cmdOut.bits.dstBeSrc := dstMinusSrcSz >= 0.S
+    io.cmdOut.bits.log2Sft := Mux(dstMinusSrcSz >= 0.S, dstMinusSrcSz(1, 0), srcMinusDstSz(1, 0))
 
     io.cmdOut.bits.unary   := !is_elementwise
     io.cmdOut.bits.broadcast := is_elementwise & cmd.inst(46)

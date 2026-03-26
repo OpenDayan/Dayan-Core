@@ -142,7 +142,7 @@ class RVTNGTop(matParams: MatParams, vecParams: VecParams, dmaParams: DMAParams,
 }
 
 object RVTNGTop extends App {
-  private val matParams = MatParams(cM = 8, cN = 8, cK = 32)
+  private val matParams = MatParams(cM = 16, cN = 8, cK = 32)
   private val vecParams = VecParams()
   private val dmaParams = DMAParams()
   private val vpuParams = VpuParams()
