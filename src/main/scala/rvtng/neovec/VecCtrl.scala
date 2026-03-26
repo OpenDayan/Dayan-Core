@@ -75,6 +75,7 @@ class VecCtrl(params: VecParams) extends Module {
     io.aluCmd.bits.reduce := cmdOut.bits.reduce
     io.aluCmd.bits.clear := cmdOut.bits.clear
     io.aluCmd.bits.last := cmdOut.bits.last
+    io.aluCmd.bits.writeB := cmdOut.bits.writeB
     cmdOut.ready := issAllRdy
 
     when(io.cmdIn.fire) {

@@ -36,6 +36,7 @@ class VecALUCmd(params: VecParams) extends Bundle {
     // 用于控制 finish 信号，最后一个标记 last 的请求发送后，更新前端处理。
     // 当某一个请求的最后一个 ALU 命令被发射后，VecCtrl 门控更新，开始接受下一条指令分派执行
     val last = Bool()
+    val writeB = Bool() // 仅在 Reduce 操作中有效，表示是否将结果直接路由到 LSU 的 B 端口，以供下一轮计算使用
 }
 
 class VecLSUCmd(params: VecParams) extends Bundle {
@@ -48,6 +49,8 @@ class VecLSUCmd(params: VecParams) extends Bundle {
     val repeat = UInt(2.W)
     // 用于控制 finish 信号，最后一个标记 last 的请求发送后，更新前端处理。
     val last = Bool()
+    // 特殊标志, store 用
+    val reduce = Bool()
 }
 
 class LaneCmd(params: VecParams) extends Bundle {
@@ -135,7 +138,7 @@ class VecLaneCmdGen(params: VecParams) extends Module {
     io.cmdOut.bits.sfu := cmd.sfu
     io.cmdOut.bits.ldA.valid := valid && !cmd.dummy
     // io.cmdOut.bits.ldB.valid := !cmd.unary
-    io.cmdOut.bits.writeB := cmd.reduce && !finish
+    io.cmdOut.bits.writeB := cmd.reduce && !(cmd.dummy && finish)
     // io.cmdOut.bits.stC.valid := !cmd.reduce
 
     // 关于 Reduce 操作的处理
@@ -146,6 +149,8 @@ class VecLaneCmdGen(params: VecParams) extends Module {
         val writeB = Bool()
         val first = Bool()
         val last = Bool()
+        val curAdrC = UInt(params.uramAddrBits.W)
+        val swizzleMBS = UInt(24.W)
     }
     val reduceHistory = RegInit(VecInit.fill(params.log2Level)(0.U.asTypeOf(new reduceHstr)))
     io.cmdOut.bits.clear := reduceHistory(params.log2Level - 1).first
@@ -159,6 +164,8 @@ class VecLaneCmdGen(params: VecParams) extends Module {
         reduceHistory(0).writeB := io.cmdOut.bits.writeB
         reduceHistory(0).first := cmd.reduce && curFirst
         reduceHistory(0).last := cmd.reduce && finish
+        reduceHistory(0).curAdrC := curAddrC
+        reduceHistory(0).swizzleMBS := cmd.swizzleC
         for(i <- 1 until params.log2Level) {
             reduceHistory(i) := reduceHistory(i - 1)
         }
@@ -169,14 +176,17 @@ class VecLaneCmdGen(params: VecParams) extends Module {
     io.cmdOut.bits.ldA.bits.fromAlu := false.B
     io.cmdOut.bits.ldA.bits.swizzleMBS := cmd.swizzleA
     io.cmdOut.bits.ldA.bits.sz := advanceMinus1
+    io.cmdOut.bits.ldA.bits.reduce := false.B
     io.cmdOut.bits.ldB.bits.addr := curAddrB
     io.cmdOut.bits.ldB.bits.fromAlu := reduceHistory(0).writeB
     io.cmdOut.bits.ldB.bits.swizzleMBS := cmd.swizzleB
     io.cmdOut.bits.ldB.bits.sz := advanceMinus1
-    io.cmdOut.bits.stC.bits.addr := curAddrC
+    io.cmdOut.bits.ldB.bits.reduce := false.B
+    io.cmdOut.bits.stC.bits.addr := Mux(cmd.reduce, reduceHistory(params.log2Level - 1).curAdrC, curAddrC)
     io.cmdOut.bits.stC.bits.fromAlu := false.B
-    io.cmdOut.bits.stC.bits.swizzleMBS := cmd.swizzleC
-    io.cmdOut.bits.stC.bits.sz := advanceMinus1
+    io.cmdOut.bits.stC.bits.swizzleMBS := Mux(cmd.reduce, reduceHistory(params.log2Level - 1).swizzleMBS, cmd.swizzleC)
+    io.cmdOut.bits.stC.bits.sz := Mux(cmd.reduce, 4.U, advanceMinus1)
+    io.cmdOut.bits.stC.bits.reduce := cmd.reduce
     io.cmdOut.valid := valid
     io.cmdOut.bits.dummy := cmd.dummy
     // Note: This Module use fake handshake for better timing
