@@ -35,7 +35,7 @@ class VecALUCmd(params: VecParams) extends Bundle {
     val clear = Bool()
     // 用于控制 finish 信号，最后一个标记 last 的请求发送后，更新前端处理。
     // 当某一个请求的最后一个 ALU 命令被发射后，VecCtrl 门控更新，开始接受下一条指令分派执行
-    // val last = Bool()
+    val last = Bool()
 }
 
 class VecLSUCmd(params: VecParams) extends Bundle {
@@ -47,7 +47,7 @@ class VecLSUCmd(params: VecParams) extends Bundle {
     // repeat: 用于处理数据转换时产生的额外访存
     val repeat = UInt(2.W)
     // 用于控制 finish 信号，最后一个标记 last 的请求发送后，更新前端处理。
-    // val last = Bool()
+    val last = Bool()
 }
 
 class LaneCmd(params: VecParams) extends Bundle {
@@ -55,7 +55,8 @@ class LaneCmd(params: VecParams) extends Bundle {
     val convert = Bool()
     val sfu = Bool()
     val reduce = Bool()
-    val last = Bool()   // 当前张量指令的最后一组操作
+    val last = Bool()   // 之前请求对应的最后一组信号 last
+    val dummy = Bool() // Reduce DUMMY, 用于清除 lane ctrl 中未完成的请求
     val clear = Bool()  // 仅在 Reduce 操作中有效，表示是否在计算前清零累加器寄存器
     val writeB = Bool() // 仅在 Reduce 操作中有效，表示是否将结果直接路由到 LSU 的 B 端口，以供下一轮计算使用
     val ldA = Valid(new VecLSUCmd(params))
@@ -99,7 +100,6 @@ class VecLaneCmdGen(params: VecParams) extends Module {
     (params.vecBytes-1).U,
     leftBytesMinus1(19, 0).asUInt)
     val last = leftBytesMinus1 < params.vecBytes.S
-    finish := last & io.cmdOut.ready
 
     // 主要状态及逻辑
     when(io.cmdIn.fire) {
@@ -163,6 +163,8 @@ class VecLaneCmdGen(params: VecParams) extends Module {
             reduceHistory(i) := reduceHistory(i - 1)
         }
     }
+    val any_reduce = reduceHistory.slice(0, params.log2Level).map(_.valid).reduce(_ || _)
+    finish := Mux(cmd.dummy, reduceHistory(params.log2Level).valid & !any_reduce, last) & io.cmdOut.ready
     io.cmdOut.bits.ldA.bits.addr := curAddrA
     io.cmdOut.bits.ldA.bits.fromAlu := false.B
     io.cmdOut.bits.ldA.bits.swizzleMBS := cmd.swizzleA
@@ -175,13 +177,22 @@ class VecLaneCmdGen(params: VecParams) extends Module {
     io.cmdOut.bits.stC.bits.fromAlu := false.B
     io.cmdOut.bits.stC.bits.swizzleMBS := cmd.swizzleC
     io.cmdOut.bits.stC.bits.sz := advanceMinus1
-    val any_reduce = reduceHistory.map(_.valid).reduce(_ || _)
-    val any_reduce_op = RegEnable(cmd.op, io.cmdOut.fire)
-    io.cmdOut.valid := valid || any_reduce
-    io.cmdIn.ready := !valid // && ((!any_reduce) || (any_reduce_op === io.cmdIn.bits.op && io.cmdIn.bits.reduce === 1.B))
+    io.cmdOut.valid := valid
+    io.cmdOut.bits.dummy := cmd.dummy
+    // Note: This Module use fake handshake for better timing
+    io.cmdIn.ready := 1.B
+    chisel3.assert(!(io.cmdIn.fire && !(finish || !valid)))
     // TODO: 完成 Convert 和 Reduce 时，存储方 sz 和 repeat 的配置
     io.cmdOut.bits.ldA.bits.repeat := 0.U
     io.cmdOut.bits.ldB.bits.repeat := 0.U
     io.cmdOut.bits.stC.bits.repeat := Mux(cmd.dstBeSrc, (1.U << cmd.log2Sft) - 1.U, 0.U)
+
+    // last 在外部赋值
+    // TODO: Dummy 模式下的 last 定义不同
+    io.cmdOut.bits.last := Mux(cmd.dummy, reduceHistory(params.log2Level).valid & !any_reduce, last)
+    io.cmdOut.bits.ldA.bits.last := 0.B
+    io.cmdOut.bits.ldB.bits.last := 0.B
+    io.cmdOut.bits.stC.bits.last := 0.B
+
 }
 

@@ -4,6 +4,7 @@ import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
 import rvtng.uram._
+import scala.annotation.meta.param
 
 /*
 * 模块说明：
@@ -34,16 +35,28 @@ class VecCtrl(params: VecParams) extends Module {
         val ldBCmd = Decoupled(new VecLSUCmd(params))
         val stCCmd = Decoupled(new VecLSUCmd(params))
         val aluCmd = Decoupled(new VecALUCmd(params))
-    })
-    val dispatch = Module(new VecDispatcher(params)).io
 
-    val cmds = VecInit(laneGens.map(_.cmdOut.bits))
+        val aluLast = Input(Bool())// Pulse to disable lock
+    })
+
+    // 分派逻辑
+    val dispatch = Module(new VecDispatcher(params)).io
+    // Batch 打包逻辑
+    val batchFormer = Module(new VecBatchFormer(params)).io
+    // Batch 解包调度逻辑
+    val batchLooper = Module(new VecBatchLooper(params)).io
+
+    // 连线逻辑
+    dispatch.cmdOut <> batchFormer.cmdIn
+    batchFormer.cmdOut <> batchLooper.cmdIn
     val cmdOut = Wire(DecoupledIO(new LaneCmd(params)))
-    val valid = dispatch.cmdOut.valid
-    val gate = Wire(Bool())
+    cmdOut <> batchLooper.cmdOut
+  
+    // 上锁，暂时不接受后续指令
+    val lock = RegInit(0.B)
     dispatch.cmdIn.bits := io.cmdIn.bits
-    io.cmdIn.ready := dispatch.cmdIn.ready & gate
-    dispatch.cmdIn.valid := io.cmdIn.valid & gate
+    io.cmdIn.ready := dispatch.cmdIn.ready & !lock
+    dispatch.cmdIn.valid := io.cmdIn.valid & !lock
     // 选择逻辑，选择一路 LaneCmdGen 发送信号
 
     val issAllRdy = io.ldACmd.ready && io.ldBCmd.ready &&
@@ -61,6 +74,15 @@ class VecCtrl(params: VecParams) extends Module {
     io.aluCmd.bits.sfu := cmdOut.bits.sfu
     io.aluCmd.bits.reduce := cmdOut.bits.reduce
     io.aluCmd.bits.clear := cmdOut.bits.clear
+    io.aluCmd.bits.last := cmdOut.bits.last
+    cmdOut.ready := issAllRdy
+
+    when(io.cmdIn.fire) {
+      lock := 1.B
+    }.elsewhen(io.aluLast) {
+      lock := 0.B
+    }
+
 }
 object VecCtrl extends App {
   ChiselStage.emitSystemVerilog(

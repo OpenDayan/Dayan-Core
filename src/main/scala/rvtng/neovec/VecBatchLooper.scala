@@ -28,7 +28,9 @@ class VecBatchLooper(params: VecParams) extends Module {
 
     val laneGens = VecInit(Seq.fill(4)(Module(new VecLaneCmdGen(params)).io))
     io.cmdIn.ready := !valid || finish
-    finish := io.cmdOut.ready & io.cmdOut.bits.last & loopFinish & allLast
+
+    val curVld = laneGens(ptr).cmdOut.valid
+    val curLast = laneGens(ptr).cmdOut.bits.last
 
     when(io.cmdIn.fire) {
         valid := 1.B
@@ -37,7 +39,7 @@ class VecBatchLooper(params: VecParams) extends Module {
         allLast := 1.B
     }.elsewhen(valid & io.cmdOut.ready) {
         when(loopFinish) {
-            when(allLast & io.cmdOut.bits.last) {
+            when(allLast & (curLast || !curVld)) {
                 // 结束了
                 valid := 0.B
             }
@@ -45,19 +47,26 @@ class VecBatchLooper(params: VecParams) extends Module {
             allLast := 1.B
         }.otherwise {
             ptr := ptr + 1.U
-            allLast := allLast & io.cmdOut.bits.last
+            allLast := allLast & (curLast || !curVld)
         }
     }
 
     io.cmdOut.valid := laneGens(ptr).cmdOut.valid
     io.cmdOut.bits  := laneGens(ptr).cmdOut.bits
+    finish := io.cmdOut.ready & curLast & loopFinish & allLast
     
     laneGens.zipWithIndex.foreach { case (gen, idx) => {
-        gen.cmdIn.valid := io.cmdIn.fire
+        gen.cmdIn.valid := io.cmdIn.fire && (idx.U <= io.cmdIn.bits.sz)
         chisel3.assert(!(gen.cmdIn.valid && !gen.cmdIn.ready))
         gen.cmdIn.bits := io.cmdIn.bits.cmd(idx)
         gen.cmdOut.ready := io.cmdOut.ready && idx.U === ptr
     }}
+
+    val realLast = !io.cmdIn.valid & curLast & loopFinish & allLast
+    io.cmdOut.bits.last := realLast
+    io.cmdOut.bits.ldA.bits.last := realLast
+    io.cmdOut.bits.ldB.bits.last := realLast
+    io.cmdOut.bits.stC.bits.last := realLast
 
 }
 

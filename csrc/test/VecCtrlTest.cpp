@@ -136,10 +136,10 @@ static inline void mainLoop()
     if (testStage == 0) {
         if (phase == 0) {
             // 设置 CSR - 简单的 1D 向量配置
-            dut->io_cmdIn_bits_csr_Dim0 = 63;  // 64 个元素 (实际元素数 = Dim0 + 1)
-            dut->io_cmdIn_bits_csr_Dim1 = 7;
-            dut->io_cmdIn_bits_csr_Dim2 = 7;
-            dut->io_cmdIn_bits_csr_Dim3 = 7;
+            dut->io_cmdIn_bits_csr_Dim0 = 15;  // 16 个元素 (实际元素数 = Dim0 + 1)
+            dut->io_cmdIn_bits_csr_Dim1 = 2;
+            dut->io_cmdIn_bits_csr_Dim2 = 2;
+            dut->io_cmdIn_bits_csr_Dim3 = 0;
 
             // Strides
             dut->io_cmdIn_bits_csr_Src0Dim1Stride = 64*4;
@@ -162,8 +162,8 @@ static inline void mainLoop()
             dut->io_cmdIn_bits_baseB = 0x40000;
             dut->io_cmdIn_bits_baseC = 0x80000;
 
-            // 指令: elementwise add (extension=00, func=000000)
-            dut->io_cmdIn_bits_inst = 0;
+            // 指令: elementwise add (extension=11, func=000000)
+            dut->io_cmdIn_bits_inst = (3ULL << 25);
 
             // 生成预期命令
             generateElementwiseCmds(0x00000, 0x40000, 0x80000, 8*8*8*64);

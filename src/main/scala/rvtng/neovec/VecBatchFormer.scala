@@ -26,8 +26,10 @@ class VecBatchFormer(params: VecParams) extends Module {
     val streaming = RegInit(0.B)
     val streamLatched = RegInit(0.B)
 
-    io.cmdIn.ready := streaming || !streamLatched
+    io.cmdIn.ready := streaming || (!streamLatched || io.cmdOut.fire)
     io.cmdOut.valid := !streaming && streamLatched
+    io.cmdOut.bits.cmd := cmds
+    io.cmdOut.bits.sz := sz
     when(io.cmdIn.fire) {
         streamLatched := 1.B
     }.elsewhen(io.cmdOut.fire) {
@@ -50,7 +52,7 @@ class VecBatchFormer(params: VecParams) extends Module {
             streaming := 0.B
         }.otherwise {
             sz := sz + 1.U
-            when(sz === (params.genCounts-2).U) {
+            when(sz === (params.genCounts-2).U && !io.cmdOut.fire) {
                 streaming := 0.B
             }
         }

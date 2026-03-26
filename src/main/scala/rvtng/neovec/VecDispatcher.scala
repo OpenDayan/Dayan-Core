@@ -54,8 +54,8 @@ class VecDispatcher(params: VecParams) extends Module {
     when(io.cmdIn.fire) {
         dummy := 0.B
         dummyLeft := 0.U
-    }.elsewhen(valid & is_reduce) {
-        when(!dummy) {
+    }.elsewhen(is_reduce) {
+        when(valid & !dummy) {
             when(finish) {
                 dummy := 1.B
                 when(dummyLeft =/= (params.genCounts-1).U) {
