@@ -37,10 +37,50 @@ class VecDispatcher(params: VecParams) extends Module {
         valid := 0.B
     }
 
-    // 不用全速率
-    io.cmdIn.ready := !valid
-
     val cmd = RegEnable(io.cmdIn.bits, io.cmdIn.fire)
+
+    // 指令解码逻辑
+    val is_elementwise = cmd.inst(26, 25) === 0.U
+    val is_convert     = cmd.inst(26, 25) === 1.U
+    val is_sfu         = cmd.inst(26, 25) === 2.U
+    val is_reduce      = cmd.inst(26, 25) === 3.U
+
+    // 当前正在处理 Dummy
+    val dummy = RegInit(0.B)
+    // 当前需要 Dummy Bubble
+    val dummyBubble = Reg(Bool())
+    // 剩余几个 Dummy 需要处理
+    val dummyLeft = Reg(UInt(params.log2GenCounts.W))
+    when(io.cmdIn.fire) {
+        dummy := 0.B
+        dummyLeft := 0.U
+    }.elsewhen(valid & is_reduce) {
+        when(!dummy) {
+            when(finish) {
+                dummy := 1.B
+                when(dummyLeft =/= (params.genCounts-1).U) {
+                    dummyBubble := 1.B
+                }.otherwise {
+                    dummyBubble := 0.B
+                }
+            }.elsewhen(io.cmdOut.fire) {
+                when(dummyLeft =/= (params.genCounts-1).U) {
+                    dummyLeft := dummyLeft + 1.U
+                }
+            }
+        }.otherwise {
+            dummyBubble := 0.B
+            when(io.cmdOut.fire) {
+                when(dummyLeft === 0.U) {
+                    dummy := 0.B
+                }
+                dummyLeft := dummyLeft - 1.U
+            }
+        }
+    }
+
+    // 不用全速率
+    io.cmdIn.ready := !valid && !dummy
 
     // 内部地址计算状态机
     val addr = LoopGenerator(
@@ -56,13 +96,7 @@ class VecDispatcher(params: VecParams) extends Module {
     )
     finish := addr.last & io.cmdOut.ready
 
-    // 指令解码逻辑
-    val is_elementwise = cmd.inst(26, 25) === 0.U
-    val is_convert     = cmd.inst(26, 25) === 1.U
-    val is_sfu         = cmd.inst(26, 25) === 2.U
-    val is_reduce      = cmd.inst(26, 25) === 3.U
-
-    io.cmdOut.valid := valid
+    io.cmdOut.valid := valid || (dummy & !dummyBubble)
     io.cmdOut.bits.log2SrcSz := 2.U
     io.cmdOut.bits.sz := Cat(cmd.csr.Dim0, 3.U(2.W))
     io.cmdOut.bits.log2DstSz := 2.U
@@ -93,6 +127,7 @@ class VecDispatcher(params: VecParams) extends Module {
     io.cmdOut.bits.convert := is_convert
     io.cmdOut.bits.sfu     := is_sfu
     io.cmdOut.bits.reduce  := is_reduce
+    io.cmdOut.bits.dummy   := dummy
     io.cmdOut.bits.baseA := addr.addrs(0)
     io.cmdOut.bits.baseB := addr.addrs(1)
     io.cmdOut.bits.baseC := addr.addrs(2)

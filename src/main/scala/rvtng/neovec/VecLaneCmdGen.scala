@@ -11,6 +11,7 @@ class VecLaneReq(params: VecParams) extends Bundle {
     val convert = Bool()
     val sfu = Bool()
     val reduce = Bool() // 0: ELEMWISE, 1: REDUCE
+    val dummy = Bool() // Reduce DUMMY, 用于清除 lane ctrl 中未完成的请求
     val log2SrcSz = UInt(2.W)
     val log2DstSz = UInt(2.W)
     val dstBeSrc = Bool()

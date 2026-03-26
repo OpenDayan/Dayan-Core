@@ -11,5 +11,6 @@ case class VecParams(
     genCounts: Int = 4
 ) {
     val log2Level = log2Ceil(vecBytes / 4)
+    val log2GenCounts = log2Ceil(genCounts)
 }
 
