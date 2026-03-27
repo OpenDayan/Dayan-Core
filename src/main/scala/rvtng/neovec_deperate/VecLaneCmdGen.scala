@@ -5,27 +5,6 @@ import chisel3._
 import chisel3.util._
 import rvtng.uram._
 
-class VecLaneReq(params: VecParams) extends Bundle {
-    val unary = Bool()  // 0: BINARY, 1: UNARY
-    val broadcast = Bool()
-    val convert = Bool()
-    val sfu = Bool()
-    val reduce = Bool() // 0: ELEMWISE, 1: REDUCE
-    val dummy = Bool() // Reduce DUMMY, 用于清除 lane ctrl 中未完成的请求
-    val log2SrcSz = UInt(2.W)
-    val log2DstSz = UInt(2.W)
-    val dstBeSrc = Bool()
-    val log2Sft = UInt(2.W) // 用于对 Dst 的尺寸做移位
-    val baseA = UInt(params.uramAddrBits.W)
-    val swizzleA = UInt(24.W) // 负责配置执行 Swizzle 的参数
-    val baseB = UInt(params.uramAddrBits.W)
-    val swizzleB = UInt(24.W) // 负责配置执行 Swizzle 的参数
-    val baseC = UInt(params.uramAddrBits.W)
-    val swizzleC = UInt(24.W) // 负责配置执行 Swizzle 的参数
-    val sz = UInt(20.W) // 元素个数，以 Bytes 为单位，存储 (待处理数据 Bytes - 1)
-    val op = UInt(params.opCodeBites.W)
-}
-
 class VecALUCmd(params: VecParams) extends Bundle {
     val op = UInt(params.opCodeBites.W)
     val convert = Bool()

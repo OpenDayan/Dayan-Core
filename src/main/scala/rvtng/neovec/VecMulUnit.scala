@@ -71,9 +71,9 @@ class MulUnit extends Module with BinaryOpUnit {
     c := s3Mul
 }
 
-object ElemMulArray extends App {
+object VecElemMulArray extends App {
   ChiselStage.emitSystemVerilog(
-    new ElemReduceArray(ElemReduceArrayParams(
+    new VecElemReduceArray(ElemReduceArrayParams(
         latency = 3,
         log2N = 5,
         dataWidth = 32,
@@ -81,14 +81,14 @@ object ElemMulArray extends App {
         fixedMode = 1
     ),
     () => new MulUnit,
-    "ElemMulArray"
+    "VecElemMulArray"
     ),
     firtoolOpts = Array(
       "-disable-all-randomization",
       "-strip-debug-info",
       "-preserve-aggregate=vec",
       "--split-verilog",
-      "-o=generated/ElemMulArray"
+      "-o=generated/VecElemMulArray"
     )
   )
 }

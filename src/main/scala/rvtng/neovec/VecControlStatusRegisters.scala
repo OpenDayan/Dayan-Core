@@ -23,6 +23,16 @@ class VecCSRStorage extends Bundle {
   val Src0SwizzleMBS = UInt(24.W)
   val Src1SwizzleMBS = UInt(24.W)
   val DstSwizzleMBS  = UInt(24.W)
+  val Wi             = UInt(20.W)
+  val Hi             = UInt(20.W)
+  val Wp             = UInt(20.W)
+  val Hp             = UInt(20.W)
+  val padL           = UInt(8.W)
+  val padU           = UInt(8.W)
+  val dilationW      = UInt(8.W)
+  val dilationH      = UInt(8.W)
+  val strideW        = UInt(8.W)
+  val strideH        = UInt(8.W)
 }
 
 class VecCSRGroupFetchIF(params: VecParams) extends Bundle {
