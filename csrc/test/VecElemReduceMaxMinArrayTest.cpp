@@ -2,13 +2,13 @@
 #include <iostream>
 #include <verilated.h>
 #include "verilated_fst_c.h"
-#include "VElemReduceFPAddSubArray.h"
+#include "VVecElemReduceMaxMinArray.h"
 #include <array>
 #include <queue>
 #include <cstring>
 #define MAX_SIM_TIME 1000
 VerilatedContext *contextp;
-VElemReduceFPAddSubArray *dut;
+VVecElemReduceMaxMinArray *dut;
 unsigned long long sim_time = 0;
 unsigned int stopFlag = 0;
 
@@ -27,14 +27,14 @@ static inline float uint_to_float(uint32_t u) {
 
 // FP operations
 enum FPOp {
-    FP_ADD = 0,
-    FP_SUB = 1
+    FP_MAX = 0,
+    FP_MIN = 1
 };
 
 static inline float do_fp_op(float a, float b, int op) {
     switch(op) {
-        case FP_ADD: return a + b;
-        case FP_SUB: return a - b;
+        case FP_MAX: return (a > b) ? a : b;
+        case FP_MIN: return (a < b) ? a : b;
         default: return 0.0f;
     }
 }
@@ -219,38 +219,73 @@ static inline void mainLoop()
         dut->io_a_30 = float_to_uint(a_values[30]);
         dut->io_a_31 = float_to_uint(a_values[31]);
 
-        dut->io_b_0 = float_to_uint(b_values[0]);
-        dut->io_b_1 = float_to_uint(b_values[1]);
-        dut->io_b_2 = float_to_uint(b_values[2]);
-        dut->io_b_3 = float_to_uint(b_values[3]);
-        dut->io_b_4 = float_to_uint(b_values[4]);
-        dut->io_b_5 = float_to_uint(b_values[5]);
-        dut->io_b_6 = float_to_uint(b_values[6]);
-        dut->io_b_7 = float_to_uint(b_values[7]);
-        dut->io_b_8 = float_to_uint(b_values[8]);
-        dut->io_b_9 = float_to_uint(b_values[9]);
-        dut->io_b_10 = float_to_uint(b_values[10]);
-        dut->io_b_11 = float_to_uint(b_values[11]);
-        dut->io_b_12 = float_to_uint(b_values[12]);
-        dut->io_b_13 = float_to_uint(b_values[13]);
-        dut->io_b_14 = float_to_uint(b_values[14]);
-        dut->io_b_15 = float_to_uint(b_values[15]);
-        dut->io_b_16 = float_to_uint(b_values[16]);
-        dut->io_b_17 = float_to_uint(b_values[17]);
-        dut->io_b_18 = float_to_uint(b_values[18]);
-        dut->io_b_19 = float_to_uint(b_values[19]);
-        dut->io_b_20 = float_to_uint(b_values[20]);
-        dut->io_b_21 = float_to_uint(b_values[21]);
-        dut->io_b_22 = float_to_uint(b_values[22]);
-        dut->io_b_23 = float_to_uint(b_values[23]);
-        dut->io_b_24 = float_to_uint(b_values[24]);
-        dut->io_b_25 = float_to_uint(b_values[25]);
-        dut->io_b_26 = float_to_uint(b_values[26]);
-        dut->io_b_27 = float_to_uint(b_values[27]);
-        dut->io_b_28 = float_to_uint(b_values[28]);
-        dut->io_b_29 = float_to_uint(b_values[29]);
-        dut->io_b_30 = float_to_uint(b_values[30]);
-        dut->io_b_31 = float_to_uint(b_values[31]);
+        if(dut->io_outValid && dut->io_reduce) {
+            dut->io_b_0 = dut->io_c_0;
+            dut->io_b_1 = dut->io_c_1;
+            dut->io_b_2 = dut->io_c_2;
+            dut->io_b_3 = dut->io_c_3;
+            dut->io_b_4 = dut->io_c_4;
+            dut->io_b_5 = dut->io_c_5;
+            dut->io_b_6 = dut->io_c_6;
+            dut->io_b_7 = dut->io_c_7;
+            dut->io_b_8 = dut->io_c_8;
+            dut->io_b_9 = dut->io_c_9;
+            dut->io_b_10 = dut->io_c_10;
+            dut->io_b_11 = dut->io_c_11;
+            dut->io_b_12 = dut->io_c_12;
+            dut->io_b_13 = dut->io_c_13;
+            dut->io_b_14 = dut->io_c_14;
+            dut->io_b_15 = dut->io_c_15;
+            dut->io_b_16 = dut->io_c_16;
+            dut->io_b_17 = dut->io_c_17;
+            dut->io_b_18 = dut->io_c_18;
+            dut->io_b_19 = dut->io_c_19;
+            dut->io_b_20 = dut->io_c_20;
+            dut->io_b_21 = dut->io_c_21;
+            dut->io_b_22 = dut->io_c_22;
+            dut->io_b_23 = dut->io_c_23;
+            dut->io_b_24 = dut->io_c_24;
+            dut->io_b_25 = dut->io_c_25;
+            dut->io_b_26 = dut->io_c_26;
+            dut->io_b_27 = dut->io_c_27;
+            dut->io_b_28 = dut->io_c_28;
+            dut->io_b_29 = dut->io_c_29;
+            dut->io_b_30 = dut->io_c_30;
+            dut->io_b_31 = dut->io_c_31;
+        } else {
+            dut->io_b_0 = float_to_uint(b_values[0]);
+            dut->io_b_1 = float_to_uint(b_values[1]);
+            dut->io_b_2 = float_to_uint(b_values[2]);
+            dut->io_b_3 = float_to_uint(b_values[3]);
+            dut->io_b_4 = float_to_uint(b_values[4]);
+            dut->io_b_5 = float_to_uint(b_values[5]);
+            dut->io_b_6 = float_to_uint(b_values[6]);
+            dut->io_b_7 = float_to_uint(b_values[7]);
+            dut->io_b_8 = float_to_uint(b_values[8]);
+            dut->io_b_9 = float_to_uint(b_values[9]);
+            dut->io_b_10 = float_to_uint(b_values[10]);
+            dut->io_b_11 = float_to_uint(b_values[11]);
+            dut->io_b_12 = float_to_uint(b_values[12]);
+            dut->io_b_13 = float_to_uint(b_values[13]);
+            dut->io_b_14 = float_to_uint(b_values[14]);
+            dut->io_b_15 = float_to_uint(b_values[15]);
+            dut->io_b_16 = float_to_uint(b_values[16]);
+            dut->io_b_17 = float_to_uint(b_values[17]);
+            dut->io_b_18 = float_to_uint(b_values[18]);
+            dut->io_b_19 = float_to_uint(b_values[19]);
+            dut->io_b_20 = float_to_uint(b_values[20]);
+            dut->io_b_21 = float_to_uint(b_values[21]);
+            dut->io_b_22 = float_to_uint(b_values[22]);
+            dut->io_b_23 = float_to_uint(b_values[23]);
+            dut->io_b_24 = float_to_uint(b_values[24]);
+            dut->io_b_25 = float_to_uint(b_values[25]);
+            dut->io_b_26 = float_to_uint(b_values[26]);
+            dut->io_b_27 = float_to_uint(b_values[27]);
+            dut->io_b_28 = float_to_uint(b_values[28]);
+            dut->io_b_29 = float_to_uint(b_values[29]);
+            dut->io_b_30 = float_to_uint(b_values[30]);
+            dut->io_b_31 = float_to_uint(b_values[31]);
+        }
     }
     phase++;
 
@@ -498,11 +533,11 @@ int main(int argc, char **argv)
 {
     contextp = new VerilatedContext;
     contextp->commandArgs(argc, argv);
-    dut = new VElemReduceFPAddSubArray;
+    dut = new VVecElemReduceMaxMinArray;
     Verilated::traceEverOn(true);
     VerilatedFstC *m_trace = new VerilatedFstC;
     dut->trace(m_trace, 99);
-    m_trace->open("wave/ElemReduceFPAddSubArray.fst");
+    m_trace->open("wave/VecElemReduceMaxMinArray.fst");
     dut->clock = 0;
     dut->reset = 1;
     dut->eval();
@@ -533,9 +568,9 @@ int main(int argc, char **argv)
         }
     }
     if(!stopFlag) {
-        printf("\033[42;32mVerilator: ElemReduceFPAddSubArray Test PASS!\033[0m\n");
+        printf("\033[42;32mVerilator: VecElemReduceMaxMinArray Test PASS!\033[0m\n");
     } else {
-        printf("\033[41;32mVerilator: ElemReduceFPAddSubArray Test FAILED!\033[0m\n");
+        printf("\033[41;32mVerilator: VecElemReduceMaxMinArray Test FAILED!\033[0m\n");
     }
     m_trace->close();
     delete dut;
