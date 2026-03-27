@@ -39,7 +39,7 @@ trait UnaryOpUnit {
 * 
 */
 
-class UnaryArray[OP <: Module with UnaryOpUnit](
+class VecUnaryArray[OP <: Module with UnaryOpUnit](
     params: UnaryArrayParams,
     genOP: () => OP,
     name: String = "UnaryArray"
@@ -86,56 +86,5 @@ class UnaryArray[OP <: Module with UnaryOpUnit](
         io.c(idx) := exec.c
     }}
     io.outValid := oCtrl.valid
-}
-
-
-// 测试用例，使用 32 位整数 1 周期加法。
-
-class UnaryOpInt32Neg1StageUnit extends Module with UnaryOpUnit {
-    val latency: Int = 1
-    // PipeCtrlIn
-    val stall = IO(Input(Bool()))
-    // Input
-    val inValid = IO(Input(Bool()))
-    val inOp = IO(Input(UInt(2.W)))
-    val a = IO(Input(UInt(32.W)))
-    // Output
-    val outValid = IO(Output(Bool()))
-    val c = IO(Output(UInt(32.W)))
-
-    // 有效信号及控制信号处理（移位寄存器）
-    private val ctrl = Seq.tabulate(latency + 1)(idx => Wire(Valid(UInt(2.W))))
-    ctrl(0).valid := inValid
-    ctrl(0).bits := inOp
-    for(i <- 1 until (latency + 1)) {
-        val r = RegInit(0.U.asTypeOf(Valid(UInt(2.W))))
-        when(!stall) {
-            r := ctrl(i-1)
-        }
-        ctrl(i) := r
-    }
-    private val oCtrl = ctrl(latency)
-    outValid := oCtrl.valid
-    c := RegEnable(0.U - a, inValid)
-}
-
-object UnaryArray extends App {
-  ChiselStage.emitSystemVerilog(
-    new UnaryArray(UnaryArrayParams(
-        latency = 1,
-        log2N = 5,
-        dataWidth = 32,
-        opWidth = 2
-    ),
-    () => new UnaryOpInt32Neg1StageUnit
-    ),
-    firtoolOpts = Array(
-      "-disable-all-randomization",
-      "-strip-debug-info",
-      "-preserve-aggregate=vec",
-      "--split-verilog",
-      "-o=generated/UnaryArray"
-    )
-  )
 }
 

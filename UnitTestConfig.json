@@ -108,22 +108,16 @@
     "NBBasicXBar": {
         "Package": "rvtng.uram"
     },
-    "ElemReduceFPAddSubArray": {
+    "VecElemReduceFPAddSubArray": {
         "Package": "rvtng.neovec"
     },
-    "ElemReduceMaxMinArray": {
+    "VecElemReduceMaxMinArray": {
         "Package": "rvtng.neovec"
     },
-    "ElemMulArray": {
+    "VecElemMulArray": {
         "Package": "rvtng.neovec"
     },
-    "UnarySFUArray": {
-        "Package": "rvtng.neovec"
-    },
-    "LoopGeneratorTestTop": {
-        "Package": "rvtng.neovec"
-    },
-    "VecCtrl": {
+    "VecUnarySFUArray": {
         "Package": "rvtng.neovec"
     }
 }

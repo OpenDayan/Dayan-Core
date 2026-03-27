@@ -12,7 +12,7 @@ import hardfloat._
 *  01 - FP32 Min
 */
 
-class MaxMinUnit extends Module with BinaryOpUnit {
+class VecMaxMinUnit extends Module with BinaryOpUnit {
     val latency: Int = 1
     // PipeCtrlIn
     val stall = IO(Input(Bool()))
@@ -62,23 +62,23 @@ class MaxMinUnit extends Module with BinaryOpUnit {
     c := s1MinMaxValue
 }
 
-object ElemReduceMaxMinArray extends App {
+object VecElemReduceMaxMinArray extends App {
   ChiselStage.emitSystemVerilog(
-    new ElemReduceArray(ElemReduceArrayParams(
+    new VecElemReduceArray(ElemReduceArrayParams(
         latency = 1,
         log2N = 5,
         dataWidth = 32,
         opWidth = 2
     ),
-    () => new MaxMinUnit,
-    "ElemReduceMaxMinArray"
+    () => new VecMaxMinUnit,
+    "VecElemReduceMaxMinArray"
     ),
     firtoolOpts = Array(
       "-disable-all-randomization",
       "-strip-debug-info",
       "-preserve-aggregate=vec",
       "--split-verilog",
-      "-o=generated/ElemReduceMaxMinArray"
+      "-o=generated/VecElemReduceMaxMinArray"
     )
   )
 }
