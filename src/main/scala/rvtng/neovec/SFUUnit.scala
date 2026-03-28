@@ -57,7 +57,7 @@ class SFUUnit extends Module with UnaryOpUnit {
 
 object UnarySFUArray extends App {
   ChiselStage.emitSystemVerilog(
-    new UnaryArray(UnaryArrayParams(
+    new VecUnaryArray(UnaryArrayParams(
         latency = 9,
         log2N = 5,
         dataWidth = 32,

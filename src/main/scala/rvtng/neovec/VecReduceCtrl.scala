@@ -15,7 +15,7 @@ class VecReduceReq(params: VecParams) extends Bundle {
     val baseC = UInt(params.uramAddrBits.W)
 }
 
-class VecSliceReq(params: VecParams) extends Bundle {
+class VecReduceSliceReq(params: VecParams) extends Bundle {
     val is_pool = Bool()
     val is_dummy = Bool() // Reduce DUMMY, 用于清除 Slice Ctrl 中未完成的请求
     val op = UInt(6.W)
@@ -24,6 +24,8 @@ class VecSliceReq(params: VecParams) extends Bundle {
     val baseA = UInt(params.uramAddrBits.W)
     val swizzleA = UInt(24.W) // 负责配置执行 Swizzle 的参数
     // 输出问题规模(Pool 模式)
+    val Hi = UInt(20.W)
+    val Wi = UInt(20.W)
     val Hp = UInt(8.W)
     val Wp = UInt(8.W)
     val strideH = UInt(20.W) // strideDim2
@@ -52,7 +54,7 @@ class VecSliceReq(params: VecParams) extends Bundle {
 class VecReduceSlicer(params: VecParams) extends Module {
     val io = IO(new Bundle {
         val cmdIn = Flipped(Decoupled(new VecReduceReq(params)))
-        val cmdOut = Decoupled(new VecSliceReq(params))
+        val cmdOut = Decoupled(new VecReduceSliceReq(params))
     })
 
     // 内部遍历逻辑
@@ -68,6 +70,9 @@ class VecReduceSlicer(params: VecParams) extends Module {
     }
 
     val cmd = RegEnable(io.cmdIn.bits, io.cmdIn.fire)
+    val cDims = RegEnable(
+        Mux(io.cmdIn.bits.is_pool, (io.cmdIn.bits.csr.Dim0 + params.lane32Count.U) >> params.log2Lane32Count, 0.U),
+    io.cmdIn.fire)
 
     // 当前正在处理 Dummy
     val dummy = RegInit(0.B)
@@ -106,7 +111,173 @@ class VecReduceSlicer(params: VecParams) extends Module {
     // 不用全速率
     io.cmdIn.ready := !valid && !dummy
 
-    Queue(io.cmdIn, 2)
+    // 内部循环生成机制
+    val (dims, iters, last) = LoopGenerator(
+        io.cmdIn.fire,
+        io.cmdOut.fire,
+        // Dims
+        // -C------W-------------H-------------N------------
+        Seq(cDims, cmd.csr.Dim1, cmd.csr.Dim2, cmd.csr.Dim3),
+        // Inits
+        Seq(
+            // 输入地址
+            io.cmdIn.bits.baseA, // 注意，输入地址已预先偏移过 = realBaseA - padU * strideH - padL * strideW
+            // 输出地址
+            io.cmdIn.bits.baseC,
+            // 输入初始化垂直坐标 hi
+            0.U - Cat(13.U, io.cmdIn.bits.csr.padU),
+            // 输入初始化水平坐标 wi
+            0.U - Cat(13.U, io.cmdIn.bits.csr.padL)
+        ),
+        // Strides
+        // 输入地址-输出地址-hi-wi
+        Seq(
+            // C
+            Seq(params.vecBytes.U, params.vecBytes.U, 0.U, 0.U),
+            // W == Dim1
+            Seq(cmd.csr.Src0Dim1Stride, cmd.csr.DstDim1Stride, 0.U, cmd.csr.strideW),
+            // H == Dim2
+            Seq(cmd.csr.Src0Dim2Stride, cmd.csr.DstDim2Stride, cmd.csr.strideH, 0.U),
+            // N == Dim3
+            Seq(cmd.csr.Src0Dim3Stride, cmd.csr.DstDim3Stride, 0.U, 0.U),
+        )
+    )
+    // 提取参数
+    io.cmdOut.bits.baseA := iters(0)
+    io.cmdOut.bits.baseC := iters(1)
+    io.cmdOut.bits.hi := iters(2)
+    io.cmdOut.bits.wi := iters(3)
+
+    finish := io.cmdOut.fire && last
+
+    // 填写 Slice Request 信息
+    io.cmdOut.bits.is_pool := cmd.is_pool
+    io.cmdOut.bits.is_dummy := dummy
+    io.cmdOut.bits.op := cmd.op
+    io.cmdOut.bits.dt := cmd.dt
+    io.cmdOut.bits.swizzleA := cmd.csr.Src0SwizzleMBS
+    io.cmdOut.bits.swizzleC := cmd.csr.DstSwizzleMBS
+    io.cmdOut.bits.Hi := cmd.csr.Hi
+    io.cmdOut.bits.Wi := cmd.csr.Wi
+    io.cmdOut.bits.Hp := cmd.csr.Hp
+    io.cmdOut.bits.Wp := cmd.csr.Wp
+    io.cmdOut.bits.strideH := cmd.csr.strideH
+    io.cmdOut.bits.strideW := cmd.csr.strideW
+    io.cmdOut.bits.dilationH := cmd.csr.dilationH
+    io.cmdOut.bits.dilationW := cmd.csr.dilationW
+    io.cmdOut.bits.reduceCount := cmd.csr.Dim0
+}
+
+// 本模块接受来自 Ctrl 模块的请求，将连续到达的请求打包成 Batch 送给后续继续处理
+class VecReduceBatchGen(params: VecParams) extends Module {
+    val io = IO(new Bundle {
+        val cmdIn = Flipped(Decoupled(new VecReduceSliceReq(params)))
+        val cmdOut = Decoupled(new Bundle {
+            val sz = UInt(params.log2GenCounts.W)
+            val cmd = Vec(params.genCounts, new VecReduceSliceReq(params))
+        })
+    })
+    // 内部记录指令的存储器
+    val cmds = Reg(Vec(params.genCounts, new VecReduceSliceReq(params)))
+    // 记录当前 Batch 的尺寸
+    val sz = RegInit(0.U(params.log2GenCounts.W))
+
+    // 连续流状态记录
+    val streaming = RegInit(0.B)
+    val streamLatched = RegInit(0.B)
+
+    io.cmdIn.ready := streaming || (!streamLatched || io.cmdOut.fire)
+    io.cmdOut.valid := !streaming && streamLatched
+    io.cmdOut.bits.cmd := cmds
+    io.cmdOut.bits.sz := sz
+    when(io.cmdIn.fire) {
+        streamLatched := 1.B
+    }.elsewhen(io.cmdOut.fire) {
+        streamLatched := 0.B
+    }
+    when(io.cmdIn.fire) {
+        when(!streaming) {
+            cmds(0) := io.cmdIn.bits
+        }.otherwise {
+            cmds(sz + 1.U) := io.cmdIn.bits
+        }
+    }
+    when(!streaming) {
+        when(io.cmdIn.fire) {
+            streaming := 1.B
+            sz := 0.U
+        }
+    }.otherwise {
+        when(!io.cmdIn.fire) {
+            streaming := 0.B
+        }.otherwise {
+            sz := sz + 1.U
+            when(sz === (params.genCounts-2).U && !io.cmdOut.fire) {
+                streaming := 0.B
+            }
+        }
+    }
+}
+
+// 本模块接受来自 Batch Gen 模块的 Batch 请求，循环调度执行
+class VecReduceBatchLoop(params: VecParams) extends Module {
+    val io = IO(new Bundle {
+        val cmdIn = Flipped(Decoupled(new Bundle {
+            val sz = UInt(params.log2GenCounts.W)
+            val cmd = Vec(params.genCounts, new VecReduceSliceReq(params))
+        }))
+        val cmdOut = Decoupled(new VecCmd(params))
+    })
+
+    // 状态记录
+    val valid = RegInit(0.B)  // 开始循环处理 Batch
+    val sz = RegInit(0.U(params.log2GenCounts.W))
+    val finish = Wire(Bool()) // 当前 Batch 下一周期就要结束了
+    val ptr = RegInit(0.U(params.log2GenCounts.W))
+    val allLast = Reg(Bool())
+
+    val loopFinish = ptr === sz
+
+    val laneGens = VecInit(Seq.fill(4)(Module(new VecLaneCmdGen(params)).io))
+    io.cmdIn.ready := !valid || finish
+
+    val curVld = laneGens(ptr).cmdOut.valid
+    val curLast = laneGens(ptr).cmdOut.bits.last
+
+    when(io.cmdIn.fire) {
+        valid := 1.B
+        sz := io.cmdIn.bits.sz
+        ptr := 0.U
+        allLast := 1.B
+    }.elsewhen(valid & io.cmdOut.ready) {
+        when(loopFinish) {
+            when(allLast & (curLast || !curVld)) {
+                // 结束了
+                valid := 0.B
+            }
+            ptr := 0.U
+            allLast := 1.B
+        }.otherwise {
+            ptr := ptr + 1.U
+            allLast := allLast & (curLast || !curVld)
+        }
+    }
+
+    io.cmdOut.valid := laneGens(ptr).cmdOut.valid
+    io.cmdOut.bits  := laneGens(ptr).cmdOut.bits
+    finish := io.cmdOut.ready & curLast & loopFinish & allLast
     
+    laneGens.zipWithIndex.foreach { case (gen, idx) => {
+        gen.cmdIn.valid := io.cmdIn.fire && (idx.U <= io.cmdIn.bits.sz)
+        chisel3.assert(!(gen.cmdIn.valid && !gen.cmdIn.ready))
+        gen.cmdIn.bits := io.cmdIn.bits.cmd(idx)
+        gen.cmdOut.ready := io.cmdOut.ready && idx.U === ptr
+    }}
+
+    val realLast = !io.cmdIn.valid & curLast & loopFinish & allLast
+    io.cmdOut.bits.last := realLast
+    io.cmdOut.bits.ldA.bits.last := realLast
+    io.cmdOut.bits.ldB.bits.last := realLast
+    io.cmdOut.bits.stC.bits.last := realLast
 }
 
