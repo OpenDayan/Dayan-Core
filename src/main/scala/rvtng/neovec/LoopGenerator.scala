@@ -3,13 +3,9 @@ package rvtng.neovec
 import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
-import rvtng.uram._
-import coursier.cache.CachePolicy.Mixed
 
 // 该模块用于生成用于高维度遍历的状态机
-
 object LoopGenerator {
-    // apply函数：生成状态机逻辑
     // 参数：
     //   inFire:       输入触发信号（开始/初始化状态机）
     //   outFire:      输出消费信号（移动到下一个地址）
