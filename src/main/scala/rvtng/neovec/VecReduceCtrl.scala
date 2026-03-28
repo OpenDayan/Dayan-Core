@@ -238,11 +238,11 @@ class VecReduceBatchLoop(params: VecParams) extends Module {
 
     val loopFinish = ptr === sz
 
-    val laneGens = VecInit(Seq.fill(4)(Module(new VecLaneCmdGen(params)).io))
+    val laneGens = VecInit(Seq.fill(4)(Module(new VecReduceSlicer(params)).io))
     io.cmdIn.ready := !valid || finish
 
     val curVld = laneGens(ptr).cmdOut.valid
-    val curLast = laneGens(ptr).cmdOut.bits.last
+    val curLast = 0.B
 
     when(io.cmdIn.fire) {
         valid := 1.B
@@ -275,7 +275,6 @@ class VecReduceBatchLoop(params: VecParams) extends Module {
     }}
 
     val realLast = !io.cmdIn.valid & curLast & loopFinish & allLast
-    io.cmdOut.bits.last := realLast
     io.cmdOut.bits.ldA.bits.last := realLast
     io.cmdOut.bits.ldB.bits.last := realLast
     io.cmdOut.bits.stC.bits.last := realLast

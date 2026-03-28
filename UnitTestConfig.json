@@ -119,5 +119,8 @@
     },
     "VecUnarySFUArray": {
         "Package": "rvtng.neovec"
+    },
+    "LoopGeneratorHarness": {
+        "Package": "rvtng.neovec"
     }
 }

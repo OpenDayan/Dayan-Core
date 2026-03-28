@@ -4,6 +4,7 @@ import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
 import rvtng.uram._
+import coursier.cache.CachePolicy.Mixed
 
 // 该模块用于生成用于高维度遍历的状态机
 
@@ -31,13 +32,17 @@ object LoopGenerator {
         // 状态寄存器：curDims(d)表示维度d的当前计数 (d=0是最内层，d=numDims-1是最外层)
         val curDims = Reg(MixedVec(dims.map(_.cloneType)))
         // 状态寄存器：curAddrs(b)(d)表示第b个base在维度d的当前地址
-        // val curIters = Reg(Vec(numBases, Vec(numDims, UInt(addrBits.W))))
-        val curIters = Reg(MixedVec(strides.map(i => MixedVec(i.map(_.cloneType)))))
-
+        val curIters = Reg(MixedVec(inits.map(i => Vec(numDims, i.cloneType))))
+        val outIters = Wire(MixedVec(inits.map(_.cloneType)))
+        outIters := curIters.map(_(0))
         // 每个维度的next地址
-        val nxtIters = MixedVec(curIters.zip(strides).map{case(curs, strs) =>
-            MixedVec(curs.zip(strs).map{case(c, s) => c + s})
-        })
+        val nxtIters = Wire(MixedVec(inits.map(i => Vec(numDims, i.cloneType))))
+
+        for(b <- 0 until numBases) {
+            for(d <- 0 until numDims) {
+                nxtIters(b)(d) := curIters(b)(d) + strides(b)(d)
+            }
+        }
 
         // 维度边界条件 (dims输入已经是减1后的值)
         val lastDim = VecInit(curDims.zip(dims).map{case(cur, dim) => cur === dim})
@@ -55,7 +60,7 @@ object LoopGenerator {
                     }.otherwise {
                         curDims(d) := curDims(d) + 1.U
                         curIters.zip(nxtIters).foreach{ case (curs, nxts) =>
-                            curs.slice(0, d).foreach{ cur => cur := nxts(d) }
+                            curs.slice(0, d+1).foreach{ cur => cur := nxts(d) }
                         }
                     }
                 }
@@ -63,7 +68,7 @@ object LoopGenerator {
             updateLevel(0)
         }
 
-        (curDims, MixedVec(curIters.map(_(0))), lastDim.reduceTree(_ && _))
+        (curDims, outIters, lastDim.reduceTree(_ && _))
     }
 }
 
@@ -74,9 +79,9 @@ class LoopGeneratorHarness extends Module {
         val outFire = Input(Bool())
         val dims = Input(Vec(4, UInt(20.W)))
         val strides = Input(Vec(2, (Vec(4, UInt(32.W)))))
-        val inits = Input(Vec(2, UInt(32.W)))
-        val curDims = Output(Vec(4, UInt(20.W)))
-        val iters = Output(Vec(2, UInt(32.W)))
+        val inits = Input(MixedVec(UInt(32.W), UInt(64.W)))
+        val curDims = Output(MixedVec(UInt(20.W), UInt(21.W), UInt(22.W), UInt(23.W)))
+        val iters = Output(MixedVec(UInt(32.W), UInt(64.W)))
         val last = Output(Bool())
     })
 

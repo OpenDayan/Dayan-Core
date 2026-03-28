@@ -1,6 +1,21 @@
 {
     "files.associations": {
+        "*.rasi": "css",
+        "*.bbmodel": "json",
+        "*.sublime-snippet": "xml",
+        "*.hbs": "html",
+        "*.ejs": "html",
+        "*.emu": "html",
+        "lesskey": "lesskey",
+        "*.Xresources": "xdefaults",
+        "i3/config": "i3",
+        "i3/*.conf": "i3",
+        "polybar/config": "ini",
+        "polybar/*.conf": "ini",
+        "*.S": "loongarch",
         "*.inc": "c",
+        "*.x": "rust",
+        "*.bsv": "bluespec",
         "*.build": "meson",
         "random": "cpp",
         "functional": "cpp",
@@ -69,7 +84,10 @@
         "typeinfo": "cpp",
         "valarray": "cpp",
         "variant": "cpp",
-        "queue": "cpp"
+        "queue": "cpp",
+        "codecvt": "cpp",
+        "csignal": "cpp",
+        "span": "cpp"
     },
     "files.watcherExclude": {
         "**/target": true
