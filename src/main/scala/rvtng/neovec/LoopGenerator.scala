@@ -73,11 +73,11 @@ class LoopGeneratorHarness extends Module {
     val io = IO(new Bundle {
         val inFire = Input(Bool())
         val outFire = Input(Bool())
-        val dims = Input(Vec(4, UInt(20.W)))
+        val dims = Input(MixedVec(UInt(20.W), UInt(21.W), UInt(22.W), UInt(23.W)))
         val strides = Input(Vec(2, (Vec(4, UInt(32.W)))))
-        val inits = Input(MixedVec(UInt(32.W), UInt(64.W)))
+        val inits = Input(MixedVec(UInt(32.W), UInt(32.W)))
         val curDims = Output(MixedVec(UInt(20.W), UInt(21.W), UInt(22.W), UInt(23.W)))
-        val iters = Output(MixedVec(UInt(32.W), UInt(64.W)))
+        val iters = Output(MixedVec(UInt(32.W), UInt(32.W)))
         val last = Output(Bool())
     })
 

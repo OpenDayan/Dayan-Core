@@ -48,16 +48,12 @@ static inline void mainLoop()
         dut->io_strides_1_3 = stride1_3;
     } else {
         dut->io_inFire = 0;
-        if(dut->io_outFire) {
-            expected.pop();
-        }
-        if(expected.empty()) {
+        if(expected.size() == 1) {
             if(!dut->io_last) {
-                printf("Error: Expected last signal to be high when the last iteration is reached.\n");
+                printf("\033[41;32mError: Expected last signal to be high when the last iteration is reached.\033[0m\n");
                 stopFlag = 2;
+                return;
             }
-            stopFlag = 1;
-            return;
         }
         // Check Result
         auto top = expected.front();
@@ -66,7 +62,7 @@ static inline void mainLoop()
            dut->io_curDims_2 != top[2] ||
            dut->io_curDims_3 != top[3]
         ) {
-            printf("Error: Expected current dimensions to be [%u, %u, %u, %u], but got [%u, %u, %u, %u].\n",
+            printf("\033[41;32mError: Expected current dimensions to be [%u, %u, %u, %u], but got [%u, %u, %u, %u].\033[0m\n",
                    top[0], top[1], top[2], top[3],
                    dut->io_curDims_0, dut->io_curDims_1, dut->io_curDims_2, dut->io_curDims_3
             );
@@ -77,13 +73,21 @@ static inline void mainLoop()
         if(dut->io_iters_0 != iter0 ||
            dut->io_iters_1 != iter1
         ) {
-            printf("Error: Expected iteration counts to be [%u, %u], but got [%u, %u].\n",
+            printf("\033[41;32mError: Expected iteration counts to be [%u, %u], but got [%u, %u].\033[0m\n",
                    iter0, iter1,
                    dut->io_iters_0, dut->io_iters_1
             );
             stopFlag = 2;
         }
-        dut->io_outFire = rand() % 2;
+        dut->io_outFire = (sim_time % 3) == 1;
+        if(dut->io_outFire) {
+            expected.pop();
+            if(expected.empty()) {
+                printf("\033[42;32mAll iterations passed!\033[0m\n");
+                stopFlag = 1;
+                return;
+            }
+        }
     }
 }
 int main(int argc, char **argv)
