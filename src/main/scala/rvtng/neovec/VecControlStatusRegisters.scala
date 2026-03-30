@@ -33,6 +33,8 @@ class VecCSRStorage extends Bundle {
   val dilationH      = UInt(8.W)
   val strideW        = UInt(8.W)
   val strideH        = UInt(8.W)
+  val strideDilationW = UInt(20.W)
+  val strideDilationH = UInt(20.W)
 }
 
 class VecCSRGroupFetchIF(params: VecParams) extends Bundle {

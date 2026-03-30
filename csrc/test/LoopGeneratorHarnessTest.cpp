@@ -15,8 +15,8 @@ unsigned int stopFlag = 0;
 std::queue<std::array<unsigned int, 4>> expected;
 
 static int DIM0 = 5, DIM1 = 0, DIM2 = 4, DIM3 = 3, INIT0 = 233, INIT1 = 455,
-stride0_0 = 5, stride0_1 = 7, stride0_2 =  9, stride0_3 = 11,
-stride1_0 = 6, stride1_1 = 8, stride1_2 = 10, stride1_3 = 12;
+stride0_0 = 5, stride1_0 = 7, stride2_0 =  9, stride3_0 = 11,
+stride0_1 = 6, stride1_1 = 8, stride2_1 = 10, stride3_1 = 12;
 
 static inline void mainLoop()
 {
@@ -39,13 +39,13 @@ static inline void mainLoop()
         dut->io_inits_0 = INIT0;
         dut->io_inits_1 = INIT1;
         dut->io_strides_0_0 = stride0_0;
-        dut->io_strides_0_1 = stride0_1;
-        dut->io_strides_0_2 = stride0_2;
-        dut->io_strides_0_3 = stride0_3;
         dut->io_strides_1_0 = stride1_0;
+        dut->io_strides_2_0 = stride2_0;
+        dut->io_strides_3_0 = stride3_0;
+        dut->io_strides_0_1 = stride0_1;
         dut->io_strides_1_1 = stride1_1;
-        dut->io_strides_1_2 = stride1_2;
-        dut->io_strides_1_3 = stride1_3;
+        dut->io_strides_2_1 = stride2_1;
+        dut->io_strides_3_1 = stride3_1;
     } else {
         dut->io_inFire = 0;
         if(expected.size() == 1) {
@@ -68,8 +68,8 @@ static inline void mainLoop()
             );
             stopFlag = 2;
         }
-        auto iter0 = INIT0 + top[0] * stride0_0 + top[1] * stride0_1 + top[2] * stride0_2 + top[3] * stride0_3;
-        auto iter1 = INIT1 + top[0] * stride1_0 + top[1] * stride1_1 + top[2] * stride1_2 + top[3] * stride1_3;
+        auto iter0 = INIT0 + top[0] * stride0_0 + top[1] * stride1_0 + top[2] * stride2_0 + top[3] * stride3_0;
+        auto iter1 = INIT1 + top[0] * stride0_1 + top[1] * stride1_1 + top[2] * stride2_1 + top[3] * stride3_1;
         if(dut->io_iters_0 != iter0 ||
            dut->io_iters_1 != iter1
         ) {

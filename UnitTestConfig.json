@@ -122,5 +122,8 @@
     },
     "LoopGeneratorHarness": {
         "Package": "rvtng.neovec"
+    },
+    "VecReduceCtrl": {
+        "Package": "rvtng.neovec"
     }
 }

@@ -48,22 +48,39 @@ class VecALUCmd(params: VecParams) extends Bundle {
     val idxBase = UInt(32.W)
 }
 
-class VecLSUCmd(params: VecParams) extends Bundle {
+object PaddingType extends ChiselEnum {
+    val MaxFlt32, MinFlt32, MaxS32, MinS32, MaxU32, Zero = Value
+}
+
+class VecLSUReq(params: VecParams) extends Bundle {
+    val addr = UInt(params.uramAddrBits.W)
+    val swizzleMBS = UInt(24.W) // 负责配置执行 Swizzle 的参数
+    // 注意，这里的 sz 是实际访存尺寸
+    val sz = UInt((log2Ceil(params.vecBytes) + 1).W)
+}
+
+class VecLduCmd(params: VecParams) extends Bundle {
+    val req = new VecLSUReq(params)
     // 仅在 Reduce / Pool 操作中有效
     // - 表示该 Load 是否来自 ALU 的结果
     val is_alu = Bool()
-    val addr = UInt(params.uramAddrBits.W)
-    val swizzleMBS = UInt(24.W) // 负责配置执行 Swizzle 的参数
-    // 注意，这里的 sz 是实际访存尺寸 - 1
-    val sz = UInt(log2Ceil(params.vecBytes).W)
+    // 仅在 Elementwise 操作中有效
+    val is_broadcast = Bool()
+    // Padding Value，对于无效请求的位，返回的值
+    val paddingValue = PaddingType()
+}
 
+class VecStuCmd(params: VecParams) extends Bundle {
+    // 注意：写回允许一个额外通道，写回额外信息
+    val req0 = new VecLSUReq(params)
+    val req1 = new VecLSUReq(params)
     // 当某一个请求的最后一个 STORE 命令完成后，Scoreboard 逻辑更新，标记着指令执行流程结束
     val last = Bool()
 }
 
 class VecCmd(params: VecParams) extends Bundle {
     val alu = new VecALUCmd(params)
-    val ldA = Valid(new VecLSUCmd(params))
-    val ldB = Valid(new VecLSUCmd(params))
-    val stC = Valid(new VecLSUCmd(params))
+    val ldA = Valid(new VecLduCmd(params)) // Valid 标记用于说明， alu 中是否会对应等待数据就绪
+    val ldB = Valid(new VecLduCmd(params))
+    val stC = Valid(new VecStuCmd(params))
 }

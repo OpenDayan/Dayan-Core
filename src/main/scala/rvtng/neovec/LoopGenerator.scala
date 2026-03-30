@@ -25,6 +25,9 @@ object LoopGenerator {
         val numDims = dims.length
         val numBases = inits.length
 
+        require(strides.length == numDims)
+        strides.foreach(i => require(i.length == numBases))
+
         // 状态寄存器：curDims(d)表示维度d的当前计数 (d=0是最内层，d=numDims-1是最外层)
         val curDims = Reg(MixedVec(dims.map(_.cloneType)))
         // 状态寄存器：curAddrs(b)(d)表示第b个base在维度d的当前地址
@@ -36,7 +39,7 @@ object LoopGenerator {
 
         for(b <- 0 until numBases) {
             for(d <- 0 until numDims) {
-                nxtIters(b)(d) := curIters(b)(d) + strides(b)(d)
+                nxtIters(b)(d) := curIters(b)(d) + strides(d)(b)
             }
         }
 
@@ -74,7 +77,7 @@ class LoopGeneratorHarness extends Module {
         val inFire = Input(Bool())
         val outFire = Input(Bool())
         val dims = Input(MixedVec(UInt(20.W), UInt(21.W), UInt(22.W), UInt(23.W)))
-        val strides = Input(Vec(2, (Vec(4, UInt(32.W)))))
+        val strides = Input(Vec(4, (Vec(2, UInt(32.W)))))
         val inits = Input(MixedVec(UInt(32.W), UInt(32.W)))
         val curDims = Output(MixedVec(UInt(20.W), UInt(21.W), UInt(22.W), UInt(23.W)))
         val iters = Output(MixedVec(UInt(32.W), UInt(32.W)))
