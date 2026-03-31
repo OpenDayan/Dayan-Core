@@ -262,6 +262,8 @@ class VecReduceSliceExec(params: VecParams) extends Module {
     val valid = RegInit(0.B)
     // 下一拍开始可以接受新请求
     val finish = WireDefault(0.B)
+    val realLast = Wire(Bool())
+    finish := realLast & io.cmdOut.fire
     // 当前拍的请求是第一拍请求
     val first = Reg(Bool())
     // Valid 维护
@@ -337,6 +339,7 @@ class VecReduceSliceExec(params: VecParams) extends Module {
         reduceHistory(0).valid := !(cmd.is_dummy || cmd.is_pool)
         reduceHistory(0).writeB := io.cmdOut.bits.alu.writeB
         reduceHistory(0).first := !(cmd.is_dummy || cmd.is_pool) && first
+        reduceHistory(0).last := last
         reduceHistory(0).adrC := stCAdr
         reduceHistory(0).adrE := stEAdr
         for(i <- 1 until params.log2Lane32Count) {
@@ -348,6 +351,20 @@ class VecReduceSliceExec(params: VecParams) extends Module {
 
     // Cb 指示的真实访存尺寸
     val cbSz = Cat(cmd.Cb +& 1.U, 0.U(2.W))
+
+    // ALU 指令
+    io.cmdOut.bits.alu.op := cmd.op
+    io.cmdOut.bits.alu.dt := cmd.dt
+    io.cmdOut.bits.alu.is_elemwise := false.B
+    io.cmdOut.bits.alu.is_convert := false.B
+    io.cmdOut.bits.alu.is_sfu := false.B
+    io.cmdOut.bits.alu.is_reduce := !cmd.is_pool
+    io.cmdOut.bits.alu.is_pool := cmd.is_pool
+    io.cmdOut.bits.alu.last := realLast
+    io.cmdOut.bits.alu.writeB := Mux(cmd.is_pool, !last, !reduceHistory(params.log2Lane32Count - 1).last)
+    io.cmdOut.bits.alu.readA := io.cmdOut.bits.ldA.valid
+    io.cmdOut.bits.alu.readB := io.cmdOut.bits.ldB.valid
+    io.cmdOut.bits.alu.idxBase := Mux(cmd.is_pool, Cat(hi(15, 0), wi(15, 0)), Cat(dims(0), 0.U(params.log2Lane32Count.W)))
 
     // A 在非 Dummy 模式下始终有效
     io.cmdOut.bits.ldA.valid := !cmd.is_dummy
@@ -393,7 +410,7 @@ class VecReduceSliceExec(params: VecParams) extends Module {
 
     io.cmdOut.bits.stC := Mux(cmd.is_pool, poolStC, reduceStCDly)
     val any_reduce = reduceHistory.slice(0, params.log2Lane32Count - 1).map(_.valid).reduce(_ || _)
-    finish := Mux(cmd.is_dummy, reduceHistory(params.log2Lane32Count - 1).valid && !any_reduce, last)
+    realLast := Mux(cmd.is_dummy, reduceHistory(params.log2Lane32Count - 1).valid && !any_reduce, last)
 }
 
 // 本模块接受来自 Batch Gen 模块的 Batch 请求，循环调度执行

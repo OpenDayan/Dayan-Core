@@ -6,7 +6,7 @@ import chisel3.util._
 import rvtng.uram._
 
 case class VecParams(
-    vecBytes: Int = 64,
+    vecBytes: Int = 32,
     uramAddrBits: Int = 24,
     uramPortPerChannel: Int = 4,
     tcsrBanks: Int = 8,
@@ -25,16 +25,9 @@ class VecALUCmd(params: VecParams) extends Bundle {
     val is_sfu = Bool()
     val is_reduce = Bool()
     val is_pool = Bool()
-    // 仅在 Reduce / Pool 操作中有效
-    //    Reduce: 是否在计算前清零 B 输入最后一个 Lane (标量累加器寄存器)
-    //    Pool:   是否在计算前清零 B 输入向量的所有车道
-    val clear = Bool()
 
     // 当某一个请求的最后一个 ALU 命令进入写回队列后，VecCtrl 门控更新，开始接受下一条指令
     val last = Bool()
-
-    // 输入 A 的有效车道数 - 1
-    val readALane = UInt(params.log2Lane32Count.W)
 
     // 结果是否需要写回 B 寄存器
     val writeB = Bool()
