@@ -94,6 +94,10 @@ class VecElemCtrl(params: VecParams) extends Module {
         val loopOutMode = UInt(2.W)
         val BDim1Stride = UInt(20.W)
         val EDim1Stride = UInt(20.W)
+        val BDim2Stride = UInt(20.W)
+        val EDim2Stride = UInt(20.W)
+        val BDim3Stride = UInt(20.W)
+        val EDim3Stride = UInt(20.W)
     }
 
     val loopCountDP1 = io.cmdIn.bits.csr.Dim0(19, params.log2VecBytes - 0)
@@ -213,12 +217,15 @@ class VecElemCtrl(params: VecParams) extends Module {
         inDecode.loopLastSz := loopLeftDP4Sz4
         when(io.cmdIn.bits.op === VecOPCode.ADD || io.cmdIn.bits.op === VecOPCode.SUB) {
             inDecode.group := 2.U
+            inDecode.unit := Mux(io.cmdIn.bits.op === VecOPCode.ADD, 0.U, 1.U)
         }
         when(io.cmdIn.bits.op === VecOPCode.MAX || io.cmdIn.bits.op === VecOPCode.MIN) {
             inDecode.group := 1.U
+            inDecode.unit := Mux(io.cmdIn.bits.op === VecOPCode.MAX, 0.U, 1.U)
         }
         when(io.cmdIn.bits.op === VecOPCode.MUL) {
             inDecode.group := 3.U
+            inDecode.unit := 0.U
         }
     }
 
@@ -232,9 +239,25 @@ class VecElemCtrl(params: VecParams) extends Module {
 
     // 根据解码的输入输出循环模式，给定 Dim1 Stride
     inDecode.BDim1Stride := Mux(inDecode.loopInMode === 0.U,  io.cmdIn.bits.csr.Src0Dim1Stride, io.cmdIn.bits.csr.Src1Dim1Stride)
-    inDecode.EDim1Stride := Mux(inDecode.loopOutMode === 0.U, io.cmdIn.bits.csr.Src0Dim1Stride, io.cmdIn.bits.csr.Src1Dim1Stride)
+    inDecode.EDim1Stride := Mux(inDecode.loopOutMode === 0.U, io.cmdIn.bits.csr.DstDim1Stride,  io.cmdIn.bits.csr.Src1Dim1Stride)
+    inDecode.BDim2Stride := Mux(inDecode.loopInMode === 0.U,  io.cmdIn.bits.csr.Src0Dim2Stride, io.cmdIn.bits.csr.Src1Dim2Stride)
+    inDecode.EDim2Stride := Mux(inDecode.loopOutMode === 0.U, io.cmdIn.bits.csr.DstDim2Stride,  io.cmdIn.bits.csr.Src1Dim2Stride)
+    inDecode.BDim3Stride := Mux(inDecode.loopInMode === 0.U,  io.cmdIn.bits.csr.Src0Dim3Stride, io.cmdIn.bits.csr.Src1Dim3Stride)
+    inDecode.EDim3Stride := Mux(inDecode.loopOutMode === 0.U, io.cmdIn.bits.csr.DstDim3Stride,  io.cmdIn.bits.csr.Src1Dim3Stride)
 
     // 内部循环生成机制
+    /*
+    * 循环逻辑：
+    * for dim3 in Dim3:
+    *   for dim2 in Dim2:
+    *     for dim1 in Dim1:
+    *       for dim0 in Dim0, step = lane:
+    *         a = Load baseA + dim0 * Mux(broadcast, 0, Mux(dual_input, 2 * vecBytes, vecBytes)) + dim1 * stride1 + dim2 * stride2 + dim3 * stride3
+    *         b = Load baseB + dim0 * Mux(dual_input, 2 * vecBytes, vecBytes) + dim1 * stride1 + dim2 * stride2 + dim3 * stride3
+    *         c, e = a @ b
+    *         Store c -> baseC + dim0 * Mux(dual_output, 2 * vecBytes, vecBytes) + dim1 * stride1 + dim2 * stride2 + dim3 * stride3
+    *         Store e -> baseE + dim0 * Mux(dual_output, 2 * vecBytes, 1) + dim1 * stride1 + dim2 * stride2 + dim3 * stride3
+    * */
     val (dims, iters, last, lasts) = LoopGenerator(
         io.cmdIn.fire,
         io.cmdOut.fire,
@@ -253,17 +276,76 @@ class VecElemCtrl(params: VecParams) extends Module {
             Mux(inDecode.loopOutMode === 0.U, io.cmdIn.bits.baseC + (params.vecBytes / 2).U, io.cmdIn.bits.baseB)
         ),
         // Strides
-        // 输入地址-输出地址-hi-wi
+        // 输入地址A-输入地址B-输出地址C-输出地址E
         Seq(
-            // C
-            Seq(params.vecBytes.U, params.vecBytes.U, params.vecBytes.U, 0.U, 0.U),
-            // W == Dim1
-            Seq(cmd.csr.Src0Dim1Stride, cmd.csr.DstDim1Stride, cmd.csr.Src1Dim1Stride, 0.U, cmd.csr.strideW),
-            // H == Dim2
-            Seq(cmd.csr.Src0Dim2Stride, cmd.csr.DstDim2Stride, cmd.csr.Src1Dim2Stride, cmd.csr.strideH, 0.U),
-            // N == Dim3
-            Seq(cmd.csr.Src0Dim3Stride, cmd.csr.DstDim3Stride, cmd.csr.Src1Dim3Stride, 0.U, 0.U),
+            // Dim0
+            Seq(
+                // 输入A
+                Mux(cmd.is_broadcast, 0.U, Mux(decode.loopInMode === 0.U, (params.vecBytes * 2).U, params.vecBytes.U)),
+                // 输入B
+                Mux(decode.loopInMode === 0.U,  (params.vecBytes * 2).U, params.vecBytes.U),
+                // 输出C
+                Mux(decode.loopOutMode === 0.U, (params.vecBytes * 2).U, params.vecBytes.U),
+                // 输出E
+                Mux(decode.loopOutMode === 2.U, 1.U, Mux(decode.loopOutMode === 0.U, (params.vecBytes * 2).U, params.vecBytes.U))
+            ),
+            // Dim1
+            Seq(cmd.csr.Src0Dim1Stride, decode.BDim1Stride, cmd.csr.DstDim1Stride, decode.EDim1Stride),
+            // Dim2
+            Seq(cmd.csr.Src0Dim2Stride, decode.BDim2Stride, cmd.csr.DstDim2Stride, decode.EDim2Stride),
+            // Dim3
+            Seq(cmd.csr.Src0Dim3Stride, decode.BDim3Stride, cmd.csr.DstDim3Stride, decode.EDim3Stride),
         )
     )
 
+    // 第三部分，生成输出信号
+    val ldAAdr = iters(0)
+    val ldBAdr = iters(1)
+    val stCAdr = iters(2)
+    val stEAdr = iters(3)
+
+    io.cmdOut.valid := valid
+    io.cmdOut.bits.alu.group := decode.group
+    io.cmdOut.bits.alu.groupOp := decode.unit
+    io.cmdOut.bits.alu.idxBase := 0.U // 无用
+    io.cmdOut.bits.alu.is_convert  := cmd.is_convert
+    io.cmdOut.bits.alu.is_elemwise := cmd.is_elemwise
+    io.cmdOut.bits.alu.is_pool := false.B
+    io.cmdOut.bits.alu.is_reduce := false.B
+    io.cmdOut.bits.alu.is_sfu := true.B
+    io.cmdOut.bits.alu.last := realLast
+    io.cmdOut.bits.alu.readA := io.cmdOut.bits.ldA.valid
+    io.cmdOut.bits.alu.readB := io.cmdOut.bits.ldB.valid
+    io.cmdOut.bits.alu.rm := cmd.rm
+    io.cmdOut.bits.alu.writeB := false.B
+
+    io.cmdOut.bits.ldA.valid := true.B
+    io.cmdOut.bits.ldA.bits.is_alu := false.B
+    io.cmdOut.bits.ldA.bits.is_broadcast := cmd.is_broadcast
+    io.cmdOut.bits.ldA.bits.paddingValue := PaddingType.Zero
+    io.cmdOut.bits.ldA.bits.req.addr := ldAAdr
+    io.cmdOut.bits.ldA.bits.req.sz := params.vecBytes.U // TODO: Optimize me
+    io.cmdOut.bits.ldA.bits.req.swizzleMBS := cmd.csr.Src0SwizzleMBS
+
+    io.cmdOut.bits.ldB.valid := decode.loopInMode =/= 1.U
+    io.cmdOut.bits.ldB.bits.is_alu := false.B
+    io.cmdOut.bits.ldB.bits.is_broadcast := false.B
+    io.cmdOut.bits.ldB.bits.paddingValue := PaddingType.Zero
+    io.cmdOut.bits.ldB.bits.req.addr := ldBAdr
+    io.cmdOut.bits.ldB.bits.req.sz := params.vecBytes.U // TODO: Optimize me
+    io.cmdOut.bits.ldB.bits.req.swizzleMBS := Mux(decode.loopInMode === 0.U, cmd.csr.Src0SwizzleMBS, cmd.csr.Src1SwizzleMBS)
+
+    io.cmdOut.bits.stC.valid := true.B
+    io.cmdOut.bits.stC.bits.last := realLast
+    io.cmdOut.bits.stC.bits.req0.addr := stCAdr
+    io.cmdOut.bits.stC.bits.req0.sz := Mux(lasts(0), Mux(decode.loopLastSz > params.vecBytes.U, params.vecBytes.U, decode.loopLastSz), params.vecBytes.U)
+    io.cmdOut.bits.stC.bits.req0.swizzleMBS := cmd.csr.DstSwizzleMBS
+    io.cmdOut.bits.stC.bits.req1.addr := stEAdr
+    io.cmdOut.bits.stC.bits.req1.sz := Mux(decode.loopOutMode === 0.U, Mux(lasts(0),
+        Mux(decode.loopLastSz > params.vecBytes.U, decode.loopLastSz - params.vecBytes.U, 0.U),
+        params.vecBytes.U
+    ), Mux(decode.loopOutMode === 1.U , 0.U, 1.U))
+    io.cmdOut.bits.stC.bits.req1.swizzleMBS := Mux(decode.loopOutMode === 0.U, cmd.csr.Src0SwizzleMBS, cmd.csr.Src1SwizzleMBS)
+
+    realLast := last
 }
