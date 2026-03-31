@@ -324,7 +324,7 @@ class VecElemCtrl(params: VecParams) extends Module {
     io.cmdOut.bits.ldA.bits.is_broadcast := cmd.is_broadcast
     io.cmdOut.bits.ldA.bits.paddingValue := PaddingType.Zero
     io.cmdOut.bits.ldA.bits.req.addr := ldAAdr
-    io.cmdOut.bits.ldA.bits.req.sz := params.vecBytes.U // TODO: Optimize me
+    io.cmdOut.bits.ldA.bits.req.sz := Mux(cmd.is_broadcast, 4.U, params.vecBytes.U) // TODO: Optimize me
     io.cmdOut.bits.ldA.bits.req.swizzleMBS := cmd.csr.Src0SwizzleMBS
 
     io.cmdOut.bits.ldB.valid := decode.loopInMode =/= 1.U

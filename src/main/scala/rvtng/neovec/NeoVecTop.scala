@@ -55,17 +55,6 @@ class VecLSUReq(params: VecParams) extends Bundle {
     val sz = UInt((log2Ceil(params.vecBytes) + 1).W)
 }
 
-class VecLduCmd(params: VecParams) extends Bundle {
-    val req = new VecLSUReq(params)
-    // 仅在 Reduce / Pool 操作中有效
-    // - 表示该 Load 是否来自 ALU 的结果
-    val is_alu = Bool()
-    // 仅在 Elementwise 操作中有效
-    val is_broadcast = Bool()
-    // Padding Value，对于无效请求的位，返回的值
-    val paddingValue = PaddingType()
-}
-
 class VecStuCmd(params: VecParams) extends Bundle {
     // 注意：写回允许一个额外通道，写回额外信息
     val req0 = new VecLSUReq(params)
