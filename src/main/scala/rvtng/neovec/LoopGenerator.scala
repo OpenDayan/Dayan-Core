@@ -13,14 +13,14 @@ object LoopGenerator {
     //   inits:        迭代器初始值
     //   strides:      迭代器偏移 [Dims, Strides]
     // Return:
-    //   dims, iters, last
+    //   dims, iters, last, lasts
     def apply(
         inFire: Bool,
         outFire: Bool,
         dims: Seq[UInt],
         inits: Seq[UInt],
         strides: Seq[Seq[UInt]]
-    ): (MixedVec[UInt], MixedVec[UInt], Bool) = {
+    ): (MixedVec[UInt], MixedVec[UInt], Bool, Vec[Bool]) = {
 
         val numDims = dims.length
         val numBases = inits.length
@@ -67,7 +67,7 @@ object LoopGenerator {
             updateLevel(0)
         }
 
-        (curDims, outIters, lastDim.reduceTree(_ && _))
+        (curDims, outIters, lastDim.reduceTree(_ && _), lastDim)
     }
 }
 
@@ -84,7 +84,7 @@ class LoopGeneratorHarness extends Module {
         val last = Output(Bool())
     })
 
-    val (dims, iters, last) = LoopGenerator(
+    val (dims, iters, last, lasts) = LoopGenerator(
         io.inFire,
         io.outFire,
         io.dims,

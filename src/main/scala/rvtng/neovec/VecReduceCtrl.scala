@@ -132,7 +132,7 @@ class VecReduceSlicer(params: VecParams) extends Module {
     io.cmdIn.ready := !valid && !dummy
 
     // 内部循环生成机制
-    val (dims, iters, last) = LoopGenerator(
+    val (dims, iters, last, lasts) = LoopGenerator(
         io.cmdIn.fire,
         io.cmdOut.fire,
         // Dims
@@ -165,7 +165,7 @@ class VecReduceSlicer(params: VecParams) extends Module {
         )
     )
     // 最后一个通道
-    val lastC = dims(0) === cDims
+    val lastC = lasts(0)
 
     // 填写 Slice Request 信息
     val is_reduce = !(cmd.is_pool || dummy)
@@ -292,7 +292,7 @@ class VecReduceSliceExec(params: VecParams) extends Module {
      *     stCAdr = baseC + h * strideH + w * strideW
      *     stEAdr = baseE + h * strideH + w * strideW
      */
-    val (dims, iters, last) = LoopGenerator(
+    val (dims, iters, last, lasts) = LoopGenerator(
         io.cmdIn.fire,
         io.cmdOut.fire,
         Seq(cmd.Wp, cmd.Hp),
@@ -347,14 +347,16 @@ class VecReduceSliceExec(params: VecParams) extends Module {
         }
     }
 
-    val lastC = dims(0) === cmd.Wp
+    val lastC = lasts(0)
 
     // Cb 指示的真实访存尺寸
     val cbSz = Cat(cmd.Cb +& 1.U, 0.U(2.W))
 
     // ALU 指令
-    io.cmdOut.bits.alu.op := cmd.op
-    io.cmdOut.bits.alu.dt := cmd.dt
+    // io.cmdOut.bits.alu.op := cmd.op
+    // io.cmdOut.bits.alu.dt := cmd.dt
+    io.cmdOut.bits.alu.group := 1.U
+    io.cmdOut.bits.alu.groupOp := 1.U
     io.cmdOut.bits.alu.rm := cmd.rm
     io.cmdOut.bits.alu.is_elemwise := false.B
     io.cmdOut.bits.alu.is_convert := false.B

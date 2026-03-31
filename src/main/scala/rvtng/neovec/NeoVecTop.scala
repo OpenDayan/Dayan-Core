@@ -12,14 +12,16 @@ case class VecParams(
     tcsrBanks: Int = 8,
     genCounts: Int = 4
 ) {
+    val log2VecBytes = log2Ceil(vecBytes)
     val lane32Count = vecBytes / 4
     val log2Lane32Count = log2Ceil(vecBytes / 4)
     val log2GenCounts = log2Ceil(genCounts)
 }
 
 class VecALUCmd(params: VecParams) extends Bundle {
-    val op = UInt(6.W)
-    val dt = UInt(8.W)
+    val group = UInt(3.W)   // 选择运算器集群
+    val groupOp = UInt(7.W) // 运算器集群内运算器类型选择信号
+
     val rm = UInt(3.W) // Rounding Mode
     val is_elemwise = Bool()
     val is_convert = Bool()
