@@ -124,6 +124,11 @@
         "Package": "rvtng.neovec"
     },
     "VecReduceCtrl": {
-        "Package": "rvtng.neovec"
+        "Package": "rvtng.neovec",
+        "Threads": 1
+    },
+    "VecElemCtrl": {
+        "Package": "rvtng.neovec",
+        "Threads": 1
     }
 }

@@ -348,4 +348,19 @@ class VecElemCtrl(params: VecParams) extends Module {
     io.cmdOut.bits.stC.bits.req1.swizzleMBS := Mux(decode.loopOutMode === 0.U, cmd.csr.Src0SwizzleMBS, cmd.csr.Src1SwizzleMBS)
 
     realLast := last
+    io.cmdIn.ready := !valid
 }
+
+object VecElemCtrl extends App {
+  ChiselStage.emitSystemVerilog(
+    new VecElemCtrl(params = VecParams()),
+    firtoolOpts = Array(
+      "-disable-all-randomization",
+      "-strip-debug-info",
+      "-preserve-aggregate=vec",
+      "--split-verilog",
+      "-o=generated/VecElemCtrl"
+    )
+  )
+}
+
