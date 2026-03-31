@@ -20,6 +20,7 @@ case class VecParams(
 class VecALUCmd(params: VecParams) extends Bundle {
     val op = UInt(6.W)
     val dt = UInt(8.W)
+    val rm = UInt(3.W) // Rounding Mode
     val is_elemwise = Bool()
     val is_convert = Bool()
     val is_sfu = Bool()

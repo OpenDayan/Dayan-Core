@@ -3,15 +3,13 @@ package rvtng.neovec
 import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
-import rvtng.uram._
-import chisel3.experimental.dataview.DataViewable
-import rvtng.fpmath.DPArray.FP8BF16FusedDPArray.params
 
 // 注意0: Reduce 及 Pool 目前设计中，仅支持 FP32 / INT32 等 32 位数据格式。
 class VecReduceReq(params: VecParams) extends Bundle {
     val is_pool = Bool()
     val op = UInt(6.W)
     val dt = UInt(8.W)
+    val rm = UInt(3.W) // Rounding Mode
     val csr = new VecCSRStorage
     val baseA = UInt(params.uramAddrBits.W)
     val baseC = UInt(params.uramAddrBits.W)
@@ -23,6 +21,7 @@ class VecReduceSliceReq(params: VecParams) extends Bundle {
     val is_dummy = Bool() // Reduce DUMMY, 用于清除 Slice Ctrl 中未完成的请求
     val op = UInt(6.W)
     val dt = UInt(8.W)
+    val rm = UInt(3.W) // Rounding Mode
     // 输入基地址
     val baseA = UInt(params.uramAddrBits.W)
     val swizzleA = UInt(24.W) // 负责配置执行 Swizzle 的参数
@@ -183,6 +182,7 @@ class VecReduceSlicer(params: VecParams) extends Module {
     io.cmdOut.bits.is_dummy := dummy
     io.cmdOut.bits.op := cmd.op
     io.cmdOut.bits.dt := cmd.dt
+    io.cmdOut.bits.rm := cmd.rm
     io.cmdOut.bits.swizzleA := cmd.csr.Src0SwizzleMBS
     io.cmdOut.bits.swizzleC := cmd.csr.DstSwizzleMBS
     io.cmdOut.bits.swizzleE := cmd.csr.Src1SwizzleMBS
@@ -355,6 +355,7 @@ class VecReduceSliceExec(params: VecParams) extends Module {
     // ALU 指令
     io.cmdOut.bits.alu.op := cmd.op
     io.cmdOut.bits.alu.dt := cmd.dt
+    io.cmdOut.bits.alu.rm := cmd.rm
     io.cmdOut.bits.alu.is_elemwise := false.B
     io.cmdOut.bits.alu.is_convert := false.B
     io.cmdOut.bits.alu.is_sfu := false.B
