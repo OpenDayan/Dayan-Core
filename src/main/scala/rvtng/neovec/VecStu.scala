@@ -21,7 +21,7 @@ class VecStu(params: VecParams) extends Module {
         val cmdIn = Flipped(Decoupled(new VecStuCmd(params)))
         // ALU 数据流入接口
         val aluInC = Flipped(Decoupled(Vec(params.lane32Count, UInt(32.W))))
-        val aluInE = Vec(params.lane32Count, UInt(32.W)) // 额外数据通道
+        val aluInE = Input(Vec(params.lane32Count, UInt(32.W))) // 额外数据通道
 
         val uramReq  = Vec(uramPorts, Decoupled(
             new AdvURAMReq(params.uramAddrBits, 2, 64)))

@@ -48,7 +48,7 @@ class MinMaxGroup(params: VecParams) extends Module {
     val bIdxQ = Module(new Queue(Vec(params.lane32Count, UInt(32.W)), 4, false, false)).io
     val core = Module(new VecElemReduceArray(ElemReduceArrayParams(
         latency = 1,
-        log2N = 5,
+        log2N = params.log2Lane32Count,
         dataWidth = 64,
         opWidth = 2
     ),

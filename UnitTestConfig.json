@@ -130,5 +130,16 @@
     "VecElemCtrl": {
         "Package": "rvtng.neovec",
         "Threads": 1
+    },
+    "NeoVecHarness": {
+        "Package": "rvtng.neovec",
+        "AdditionDeps": {
+            "csrc/DRAMsim3/libdramsim3.a": {
+                "deps": "",
+                "cmd" : "$(MAKE) --directory=csrc/DRAMsim3 all",
+                "phony": true
+            }
+        },
+        "NeedEMU": true
     }
 }

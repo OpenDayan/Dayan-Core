@@ -4,7 +4,7 @@ import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
-import rvtng.uram.{AdvURAMReq, AdvURAMResp, AdvURAMWResp, SwizzleAddr}
+import rvtng.uram.{AdvURAMReq, AdvURAMResp, AdvURAMWResp, Neo1RWURAM}
 import rvtng.utils.InstScoreboard
 
 case class VecParams(
@@ -114,7 +114,7 @@ class NeoVecTop(params: VecParams) extends Module {
 
     // Resp 仲裁
     val respArb = Module(new Arbiter(new TensorResp(), 2)).io
-    respArb.in := Seq(csr.instResp, sb.instResp)
+    respArb.in <> Seq(csr.instResp, sb.instResp)
     io.instResp <> respArb.out
 
     // 访存接线
@@ -125,3 +125,49 @@ class NeoVecTop(params: VecParams) extends Module {
     io.uramWResp <> stu.uramResp
 
 }
+
+class NeoVecHarness(params: VecParams) extends Module {
+    private val uramPort = 2 * params.vecBytes / 8
+    private val uramPortPerChannel = params.uramPortPerChannel
+    private val uramChannel = uramPort / uramPortPerChannel
+        
+    // URAM Instance
+    private val uram = Module(new Neo1RWURAM(
+        r0Port = uramPort,
+        r1Port = 0,
+        w0Port = uramPort,
+        portsPerChannel = uramPortPerChannel,
+        fifoSize = 16, bank = 64, addrWidth = params.uramAddrBits, idWidth = 2, dataWidth = 64)).io
+
+    // VEC Instance
+    private val vec = Module(new NeoVecTop(params)).io
+
+    val instReq = IO(Flipped(Decoupled(new TensorInst)))
+    val instResp = IO(Decoupled(new TensorResp))
+    val sbComp  = IO(Decoupled(new ScoreboardComp()))
+
+    vec.instReq <> instReq
+    vec.instResp <> instResp
+    vec.sbComp <> sbComp
+
+    vec.uramRReq <> uram.r0Req
+    vec.uramRResp <> uram.r0Resp
+    vec.uramWReq <> uram.w0Req
+    vec.uramWResp <> uram.w0Resp
+    uram.w0Data := vec.uramWData
+
+}
+
+object NeoVecHarness extends App {
+  ChiselStage.emitSystemVerilog(
+    new NeoVecHarness(VecParams()),
+    firtoolOpts = Array(
+      "-disable-all-randomization",
+      "-strip-debug-info",
+      "-preserve-aggregate=vec",
+      "--split-verilog",
+      "-o=generated/NeoVecHarness"
+    )
+  )
+}
+
