@@ -55,14 +55,6 @@ class VecLSUReq(params: VecParams) extends Bundle {
     val sz = UInt((log2Ceil(params.vecBytes) + 1).W)
 }
 
-class VecStuCmd(params: VecParams) extends Bundle {
-    // 注意：写回允许一个额外通道，写回额外信息
-    val req0 = new VecLSUReq(params)
-    val req1 = new VecLSUReq(params)
-    // 当某一个请求的最后一个 STORE 命令完成后，Scoreboard 逻辑更新，标记着指令执行流程结束
-    val last = Bool()
-}
-
 class VecCmd(params: VecParams) extends Bundle {
     val alu = new VecALUCmd(params)
     val ldA = Valid(new VecLduCmd(params)) // Valid 标记用于说明， alu 中是否会对应等待数据就绪

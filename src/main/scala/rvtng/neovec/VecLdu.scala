@@ -71,7 +71,7 @@ class VecLdu(params: VecParams) extends Module {
 
     for(p <- 0 until uramPorts) {
         io.uramReq(p).valid := io.cmdIn.fire && (io.cmdIn.bits.req.sz > (p * 8).U)
-        io.uramReq(p).bits.address := SwizzleAddr(io.cmdIn.bits.req.addr, io.cmdIn.bits.req.swizzleMBS)
+        io.uramReq(p).bits.address := SwizzleAddr(io.cmdIn.bits.req.addr, io.cmdIn.bits.req.swizzleMBS) >> 3
         io.uramReq(p).bits.id := 0.U
         io.uramReq(p).bits.byteEnable := 255.U
     }
