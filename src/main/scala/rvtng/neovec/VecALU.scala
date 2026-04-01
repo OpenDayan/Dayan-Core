@@ -79,8 +79,11 @@ class VecALU(params: VecParams) extends Module {
         val stcOut = Decoupled(Vec(params.lane32Count, UInt(32.W)))
         val steOut = Output(Vec(params.lane32Count, UInt(32.W)))
     })
+    // 内部指令流队列
+    val cmdIn = Queue(io.cmdIn, 16, false, false)
+
     val minmax = Module(new MinMaxGroup(params)).io
-    io.cmdIn <> minmax.cmdIn
+    cmdIn <> minmax.cmdIn
     io.ldaIn <> minmax.ldaIn
     io.ldbIn <> minmax.ldbIn
     io.stbOut <> minmax.stbOut

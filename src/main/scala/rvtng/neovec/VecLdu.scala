@@ -40,6 +40,10 @@ class VecLdu(params: VecParams) extends Module {
         // ALU 数据流出接口
         val aluOut = Decoupled(Vec(params.lane32Count, UInt(32.W)))
     })
+
+    // 内部指令流队列
+    val cmdIn = Queue(io.cmdIn, 8, false, false)
+
     // 内部数据队列
     val regQ = Module(new Queue(Vec(params.lane32Count, UInt(32.W)), 8, false, false)).io
     io.aluOut <> regQ.deq
@@ -59,17 +63,17 @@ class VecLdu(params: VecParams) extends Module {
 
     // Resp Info Q
     val respInfoQ = Module(new Queue(new UramRespInfo, 16, false, false)).io
-    respInfoQ.enq.valid := io.cmdIn.fire
-    respInfoQ.enq.bits.sz := io.cmdIn.bits.req.sz
-    respInfoQ.enq.bits.is_alu := io.cmdIn.bits.is_alu
-    respInfoQ.enq.bits.is_broadcast := io.cmdIn.bits.is_broadcast
-    respInfoQ.enq.bits.paddingValue := io.cmdIn.bits.paddingValue
+    respInfoQ.enq.valid := cmdIn.fire
+    respInfoQ.enq.bits.sz := cmdIn.bits.req.sz
+    respInfoQ.enq.bits.is_alu := cmdIn.bits.is_alu
+    respInfoQ.enq.bits.is_broadcast := cmdIn.bits.is_broadcast
+    respInfoQ.enq.bits.paddingValue := cmdIn.bits.paddingValue
 
-    io.cmdIn.ready := respInfoQ.enq.ready & io.uramReq(0).ready
+    cmdIn.ready := respInfoQ.enq.ready & io.uramReq(0).ready
 
     for(p <- 0 until uramPorts) {
-        io.uramReq(p).valid := io.cmdIn.fire && (io.cmdIn.bits.req.sz > (p * 8).U)
-        io.uramReq(p).bits.address := SwizzleAddr(io.cmdIn.bits.req.addr, io.cmdIn.bits.req.swizzleMBS) >> 3
+        io.uramReq(p).valid := cmdIn.fire && (cmdIn.bits.req.sz > (p * 8).U)
+        io.uramReq(p).bits.address := SwizzleAddr(cmdIn.bits.req.addr, cmdIn.bits.req.swizzleMBS) >> 3
         io.uramReq(p).bits.id := 0.U
         io.uramReq(p).bits.byteEnable := 255.U
     }

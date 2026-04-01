@@ -5,6 +5,7 @@ import chisel3._
 import chisel3.util._
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
 import rvtng.uram.{AdvURAMReq, AdvURAMResp, AdvURAMWResp, SwizzleAddr}
+import rvtng.utils.InstScoreboard
 
 case class VecParams(
     vecBytes: Int = 32,
@@ -41,4 +42,86 @@ class NeoVecTop(params: VecParams) extends Module {
         val uramWResp = Flipped(Vec(uramChannel, Decoupled(Vec(params.uramPortPerChannel,
             new AdvURAMWResp(params.uramAddrBits, 2, 64)))))
     })
+
+    // 控制模块
+    val ctrl = Module(new VecCtrl(params)).io
+
+    // 执行 Ldu
+    val lda = Module(new VecLdu(params)).io
+    val ldb = Module(new VecLdu(params)).io
+
+    // 执行 ALU
+    val alu = Module(new VecALU(params)).io
+
+    // 执行 Stu
+    val stu = Module(new VecStu(params)).io
+
+    // ScoreBoard
+    val sb = Module(new InstScoreboard()).io
+
+    // CSR
+    val csr = Module(new VecControlStatusRegisters(params)).io
+
+    // 整体解码
+    val instWord = io.instReq.bits.instWord
+    val is_64b = instWord(6, 0) === 0b0111111.U(7.W)
+    val is_sb  = instWord(31, 23) === 0b000000000.U(9.W) & !is_64b
+    val is_csr = instWord(31, 23) === 0b000000100.U(9.W) & !is_64b
+    val is_err = !(is_64b || is_sb || is_csr)
+
+    // 执行锁，上一条指令完全执行结束后才开始下一条指令执行
+    val lock = RegInit(0.B)
+    val execIss = Wire(Bool())
+    val execCmt = Wire(Bool())
+    when(execIss) {
+        lock := 1.B
+    }.elsewhen(execCmt) {
+        lock := 0.B
+    }
+    execIss := ctrl.instReq.fire
+    execCmt := stu.finish
+
+    // 指令分派
+    ctrl.instReq.valid := is_64b & io.instReq.valid & !lock
+    sb.instReq.valid   := is_sb & io.instReq.valid
+    csr.instReq.valid  := is_csr & io.instReq.valid
+    io.instReq.ready := (is_64b && !lock && ctrl.instReq.ready) ||
+                        (is_sb  && sb.instReq.ready) ||
+                        (is_csr && csr.instReq.ready) ||
+                         is_err
+    chisel3.assert(!io.instReq.valid || !is_err)
+
+    // Scoreboard 统计接口
+    sb.instIssue := execIss
+    sb.instCommit := execCmt
+
+    // 指令响应接口
+    sb.sbComp <> io.sbComp
+
+    // 内部互联
+    ctrl.aluCmd <> alu.cmdIn
+    ctrl.ldaCmd <> lda.cmdIn
+    ctrl.ldbCmd <> ldb.cmdIn
+    ctrl.stcCmd <> stu.cmdIn
+    ctrl.csrIf <> csr.sel
+    alu.ldaIn <> lda.aluOut
+    alu.ldbIn <> ldb.aluOut
+    alu.stcOut <> stu.aluInC
+    stu.aluInE := alu.steOut
+    alu.stbOut <> ldb.aluIn
+    lda.aluIn.valid := 0.B
+    lda.aluIn.bits := DontCare
+
+    // Resp 仲裁
+    val respArb = Module(new Arbiter(new TensorResp(), 2)).io
+    respArb.in := Seq(csr.instResp, sb.instResp)
+    io.instResp <> respArb.out
+
+    // 访存接线
+    io.uramRReq  <> lda.uramReq  ++ ldb.uramReq
+    io.uramRResp <> lda.uramResp ++ ldb.uramResp
+    io.uramWReq  <> stu.uramReq
+    io.uramWData := stu.uramWData
+    io.uramWResp <> stu.uramResp
+
 }
