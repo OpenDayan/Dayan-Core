@@ -367,6 +367,7 @@ class VecReduceSliceExec(params: VecParams) extends Module {
     io.cmdOut.bits.alu.writeB := Mux(cmd.is_pool, !last, !reduceHistory(params.log2Lane32Count - 1).last)
     io.cmdOut.bits.alu.readA := io.cmdOut.bits.ldA.valid
     io.cmdOut.bits.alu.readB := io.cmdOut.bits.ldB.valid
+    io.cmdOut.bits.alu.ignoreB := !reduceHistory(0).writeB
     io.cmdOut.bits.alu.idxBase := Mux(cmd.is_pool, Cat(hi(15, 0), wi(15, 0)), Cat(dims(0), 0.U(params.log2Lane32Count.W)))
 
     // A 在非 Dummy 模式下始终有效

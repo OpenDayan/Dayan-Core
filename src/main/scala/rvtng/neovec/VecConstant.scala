@@ -2,6 +2,10 @@ package rvtng.neovec
 
 import chisel3._
 
+object PaddingType extends ChiselEnum {
+    val MaxFlt32, MinFlt32, MaxS32, MinS32, MaxU32, Zero = Value
+}
+
 object VecOPCode {
     val ADD = 0b000000.U(6.W)
     val SUB = 0b000001.U(6.W)

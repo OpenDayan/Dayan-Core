@@ -3,7 +3,8 @@ package rvtng.neovec
 import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
-import rvtng.uram._
+import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
+import rvtng.uram.{AdvURAMReq, AdvURAMResp, AdvURAMWResp, SwizzleAddr}
 
 case class VecParams(
     vecBytes: Int = 32,
@@ -18,36 +19,6 @@ case class VecParams(
     val log2GenCounts = log2Ceil(genCounts)
 }
 
-class VecALUCmd(params: VecParams) extends Bundle {
-    val group = UInt(3.W)   // 选择运算器集群
-    val groupOp = UInt(7.W) // 运算器集群内运算器类型选择信号
-
-    val rm = UInt(3.W) // Rounding Mode
-    val is_elemwise = Bool()
-    val is_convert = Bool()
-    val is_sfu = Bool()
-    val is_reduce = Bool()
-    val is_pool = Bool()
-
-    // 当某一个请求的最后一个 ALU 命令进入写回队列后，VecCtrl 门控更新，开始接受下一条指令
-    val last = Bool()
-
-    // 结果是否需要写回 B 寄存器
-    val writeB = Bool()
-
-    // 是否需要读取寄存器 A
-    val readA = Bool()
-    // 是否需要读取寄存器 B
-    val readB = Bool()
-
-    // 用于 Pool 和 Reduce 操作的额外控制信号，指示额外 A 输入的生成值
-    val idxBase = UInt(32.W)
-}
-
-object PaddingType extends ChiselEnum {
-    val MaxFlt32, MinFlt32, MaxS32, MinS32, MaxU32, Zero = Value
-}
-
 class VecLSUReq(params: VecParams) extends Bundle {
     val addr = UInt(params.uramAddrBits.W)
     val swizzleMBS = UInt(24.W) // 负责配置执行 Swizzle 的参数
@@ -60,4 +31,28 @@ class VecCmd(params: VecParams) extends Bundle {
     val ldA = Valid(new VecLduCmd(params)) // Valid 标记用于说明， alu 中是否会对应等待数据就绪
     val ldB = Valid(new VecLduCmd(params))
     val stC = Valid(new VecStuCmd(params))
+}
+
+class NeoVecTop(params: VecParams) extends Module {
+    private val halfPorts = params.vecBytes / 8
+    private val uramPorts = 2 * halfPorts
+    private val uramChannel = uramPorts / params.uramPortPerChannel
+    val io = IO(new Bundle {
+        val instReq = Flipped(Decoupled(new TensorInst()))
+        val instResp = Decoupled(new TensorResp())
+        val sbComp  = Decoupled(new ScoreboardComp())
+        // URAM RREQ
+        val uramRReq  = Vec(uramPorts, Decoupled(
+            new AdvURAMReq(params.uramAddrBits, 2, 64)))
+        // URAM RRESP
+        val uramRResp = Flipped(Vec(uramChannel, Decoupled(Vec(params.uramPortPerChannel,
+        new AdvURAMResp(params.uramAddrBits, 2, 64)))))
+        // URAM WREQ
+        val uramWReq  = Vec(uramPorts, Decoupled(
+            new AdvURAMReq(params.uramAddrBits, 2, 64)))
+        val uramWData = Output(Vec(uramPorts, UInt(64.W)))
+        // URAM WRESP
+        val uramWResp = Flipped(Vec(uramChannel, Decoupled(Vec(params.uramPortPerChannel,
+            new AdvURAMWResp(params.uramAddrBits, 2, 64)))))
+    })
 }

@@ -19,11 +19,12 @@ class VecMaxMinUnit extends Module with BinaryOpUnit {
     // Input
     val inValid = IO(Input(Bool()))
     val inOp = IO(Input(UInt(2.W)))
-    val a = IO(Input(UInt(32.W)))
-    val b = IO(Input(UInt(32.W)))
+    // 额外附带 32 bits 的额外信息
+    val a = IO(Input(UInt(64.W)))
+    val b = IO(Input(UInt(64.W)))
     // Output
     val outValid = IO(Output(Bool()))
-    val c = IO(Output(UInt(32.W)))
+    val c = IO(Output(UInt(64.W)))
 
     // 有效信号及控制信号处理（移位寄存器）
     private val ctrl = Seq.tabulate(latency + 1)(idx => Wire(Valid(UInt(2.W))))
@@ -43,7 +44,7 @@ class VecMaxMinUnit extends Module with BinaryOpUnit {
     private val a_is_neg = a(31).asBool
     private val b_is_neg = b(31).asBool
     private val a_bigger = a(30, 0) > b(30, 0)
-    private val s1MinMaxValue = Reg(UInt(32.W))
+    private val s1MinMaxValue = Reg(UInt(64.W))
     // Min
     val a_is_smaller = 
         (!b_is_neg && a_is_neg) ||
@@ -67,7 +68,7 @@ object VecElemReduceMaxMinArray extends App {
     new VecElemReduceArray(ElemReduceArrayParams(
         latency = 1,
         log2N = 5,
-        dataWidth = 32,
+        dataWidth = 64,
         opWidth = 2
     ),
     () => new VecMaxMinUnit,

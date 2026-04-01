@@ -3,9 +3,7 @@ package rvtng.neovec
 import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
-import rvtng.uram.AdvURAMReq
-import rvtng.uram.AdvURAMResp
-import rvtng.uram.SwizzleAddr
+import rvtng.uram.{AdvURAMReq, AdvURAMResp, SwizzleAddr}
 
 class VecLduCmd(params: VecParams) extends Bundle {
     val req = new VecLSUReq(params)

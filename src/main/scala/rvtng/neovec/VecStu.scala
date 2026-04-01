@@ -3,9 +3,7 @@ package rvtng.neovec
 import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
-import rvtng.uram.AdvURAMReq
-import rvtng.uram.AdvURAMWResp
-import rvtng.uram.SwizzleAddr
+import rvtng.uram.{AdvURAMReq, AdvURAMWResp, SwizzleAddr}
 
 class VecStuCmd(params: VecParams) extends Bundle {
     // 注意：写回允许一个额外通道，写回额外信息
@@ -18,7 +16,6 @@ class VecStuCmd(params: VecParams) extends Bundle {
 class VecStu(params: VecParams) extends Module {
     private val halfPorts = params.vecBytes / 8
     private val uramPorts = 2 * halfPorts
-    require(uramPorts == 4)
     private val uramChannel = uramPorts / params.uramPortPerChannel
     val io = IO(new Bundle {
         val cmdIn = Flipped(Decoupled(new VecStuCmd(params)))
@@ -26,12 +23,12 @@ class VecStu(params: VecParams) extends Module {
         val aluInC = Flipped(Decoupled(Vec(params.lane32Count, UInt(32.W))))
         val aluInE = Vec(params.lane32Count, UInt(32.W)) // 额外数据通道
 
-        val uramReq  = IO(Vec(uramPorts, Decoupled(
-            new AdvURAMReq(params.uramAddrBits, 2, 64))))
-        val uramWData = IO(Output(Vec(uramPorts, UInt(64.W))))
+        val uramReq  = Vec(uramPorts, Decoupled(
+            new AdvURAMReq(params.uramAddrBits, 2, 64)))
+        val uramWData = Output(Vec(uramPorts, UInt(64.W)))
 
-        val uramResp = IO(Flipped(Vec(uramChannel, Decoupled(Vec(params.uramPortPerChannel,
-            new AdvURAMWResp(params.uramAddrBits, 2, 64))))))
+        val uramResp = Flipped(Vec(uramChannel, Decoupled(Vec(params.uramPortPerChannel,
+            new AdvURAMWResp(params.uramAddrBits, 2, 64)))))
         
         // 返回给前端，指示一条指令执行流程结束
         val finish = Output(Bool())
