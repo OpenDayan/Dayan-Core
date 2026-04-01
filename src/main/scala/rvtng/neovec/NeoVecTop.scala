@@ -19,20 +19,6 @@ case class VecParams(
     val log2GenCounts = log2Ceil(genCounts)
 }
 
-class VecLSUReq(params: VecParams) extends Bundle {
-    val addr = UInt(params.uramAddrBits.W)
-    val swizzleMBS = UInt(24.W) // 负责配置执行 Swizzle 的参数
-    // 注意，这里的 sz 是实际访存尺寸
-    val sz = UInt((log2Ceil(params.vecBytes) + 1).W)
-}
-
-class VecCmd(params: VecParams) extends Bundle {
-    val alu = new VecALUCmd(params)
-    val ldA = Valid(new VecLduCmd(params)) // Valid 标记用于说明， alu 中是否会对应等待数据就绪
-    val ldB = Valid(new VecLduCmd(params))
-    val stC = Valid(new VecStuCmd(params))
-}
-
 class NeoVecTop(params: VecParams) extends Module {
     private val halfPorts = params.vecBytes / 8
     private val uramPorts = 2 * halfPorts
