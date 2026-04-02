@@ -43,6 +43,9 @@ class NeoVecTop(params: VecParams) extends Module {
             new AdvURAMWResp(params.uramAddrBits, 2, 64)))))
     })
 
+    // 输入指令缓冲区, 注意：目前配置为 16 项，允许至多 16 条指令异步执行
+    val instReq = Queue(io.instReq, 16, false, false)
+
     // 控制模块
     val ctrl = Module(new VecCtrl(params)).io
 
@@ -57,13 +60,13 @@ class NeoVecTop(params: VecParams) extends Module {
     val stu = Module(new VecStu(params)).io
 
     // ScoreBoard
-    val sb = Module(new InstScoreboard()).io
+    val sb = Module(new InstScoreboard(16)).io
 
     // CSR
     val csr = Module(new VecControlStatusRegisters(params)).io
 
     // 整体解码
-    val instWord = io.instReq.bits.instWord
+    val instWord = instReq.bits.instWord
     val is_64b = instWord(6, 0) === 0b0111111.U(7.W)
     val is_sb  = (instWord(31, 23) === 0b000000000.U(9.W)) && !is_64b
     val is_csr = (instWord(31, 23) === 0b000000100.U(9.W)) && !is_64b
@@ -82,17 +85,17 @@ class NeoVecTop(params: VecParams) extends Module {
     execCmt := stu.finish
 
     // 指令分派
-    ctrl.instReq.valid := is_64b & io.instReq.valid & !lock
-    ctrl.instReq.bits := io.instReq.bits
-    sb.instReq.valid   := is_sb & io.instReq.valid
-    sb.instReq.bits := io.instReq.bits
-    csr.instReq.valid  := is_csr & io.instReq.valid
-    csr.instReq.bits := io.instReq.bits
-    io.instReq.ready := (is_64b && !lock && ctrl.instReq.ready) ||
+    ctrl.instReq.valid := is_64b & instReq.valid & !lock
+    ctrl.instReq.bits := instReq.bits
+    sb.instReq.valid   := is_sb & instReq.valid
+    sb.instReq.bits := instReq.bits
+    csr.instReq.valid  := is_csr & instReq.valid
+    csr.instReq.bits := instReq.bits
+    instReq.ready := (is_64b && !lock && ctrl.instReq.ready) ||
                         (is_sb  && sb.instReq.ready) ||
                         (is_csr && csr.instReq.ready) ||
                          is_err
-    chisel3.assert(!io.instReq.valid || !is_err)
+    chisel3.assert(!instReq.valid || !is_err)
 
     // Scoreboard 统计接口
     sb.instIssue := execIss

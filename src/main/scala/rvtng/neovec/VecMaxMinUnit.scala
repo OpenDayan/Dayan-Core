@@ -8,8 +8,12 @@ import hardfloat._
 
 /* 1 Stages Latency
 * OP List:
-*  00 - FP32 Max
-*  01 - FP32 Min
+*  000 - FP32 Max
+*  001 - FP32 Min
+*  010 - S32 Max
+*  011 - S32 Min
+*  100 - U32 Max
+*  101 - U32 Min
 */
 
 class VecMaxMinUnit extends Module with BinaryOpUnit {
@@ -55,8 +59,19 @@ class VecMaxMinUnit extends Module with BinaryOpUnit {
         (!a_is_neg && b_is_neg) ||
         (a_is_neg && b_is_neg && !a_bigger) ||
         (!a_is_neg && !b_is_neg && a_bigger)
-    private val s0MinMaxSelA = Mux(inOp(0).asBool, a_is_smaller, a_is_bigger)
-    when(inValid && !stall && inOp(1).asBool) {
+    private val a_u32_is_bigger = a(31, 0) > b(31, 0)
+    private val a_s32_is_bigger = (a_is_neg === b_is_neg) && a_bigger
+    private val a_u32_is_smaller = a(31, 0) < b(31, 0)
+    private val a_s32_is_smaller = (a_is_neg === b_is_neg) && !a_bigger
+    private val s0MinMaxSelA = MuxLookup(oCtrl.bits, 0.B)(Seq(
+        "b000".U -> a_is_bigger,
+        "b001".U -> a_is_smaller,
+        "b010".U -> a_s32_is_bigger,
+        "b011".U -> a_s32_is_smaller,
+        "b100".U -> a_u32_is_bigger,
+        "b101".U -> a_u32_is_smaller
+    ))
+    when(inValid && !stall) {
         s1MinMaxValue := Mux(s0MinMaxSelA, a, b)
     }
 

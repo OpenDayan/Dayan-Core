@@ -163,10 +163,10 @@ class MinMaxGroup(params: VecParams) extends Module {
     // io.c(0) := Mux(core.outReduce, c(params.lane32Count - 1), c(0))
     // io.e(0) := Mux(core.outReduce, e(params.lane32Count - 1), e(0))
     bIdxQ.enq.bits := e
-    bIdxQ.enq.valid := io.aluResp.valid
-    bIdxQ.deq.ready := !io.aluReq.bits.is_elemwise && io.aluReq.bits.ignoreB && io.aluReq.valid
+    bIdxQ.enq.valid := io.aluResp.valid && io.aluResp.bits.writeB
+    bIdxQ.deq.ready := !io.aluReq.bits.is_elemwise && !io.aluReq.bits.ignoreB && io.aluReq.valid
     chisel3.assert(!(io.aluReq.valid && !bIdxQ.enq.ready))
-    chisel3.assert(!(!io.aluReq.bits.is_elemwise && io.aluReq.bits.ignoreB && io.aluReq.valid && !bIdxQ.deq.valid))
+    chisel3.assert(!(!io.aluReq.bits.is_elemwise && !io.aluReq.bits.ignoreB && io.aluReq.valid && !bIdxQ.deq.valid))
 
     // 流控
     io.aluBusy := 0.B

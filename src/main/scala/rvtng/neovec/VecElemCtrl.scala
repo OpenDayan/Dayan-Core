@@ -215,17 +215,25 @@ class VecElemCtrl(params: VecParams) extends Module {
         inDecode.loopOutMode := 1.U
         inDecode.loopCount := loopCountDP4
         inDecode.loopLastSz := loopLeftDP4Sz4
-        when(io.cmdIn.bits.op === VecOPCode.ADD || io.cmdIn.bits.op === VecOPCode.SUB) {
-            inDecode.group := 2.U
-            inDecode.unit := Mux(io.cmdIn.bits.op === VecOPCode.ADD, 0.U, 1.U)
+        val unitDt = WireDefault(0.U(2.W))
+        when(io.cmdIn.bits.dt === RVTDataType.FP32) {
+            unitDt := 0.U
+        }.elsewhen(io.cmdIn.bits.dt === RVTDataType.S32) {
+            unitDt := 1.U
+        }.elsewhen(io.cmdIn.bits.dt === RVTDataType.U32) {
+            unitDt := 2.U
         }
         when(io.cmdIn.bits.op === VecOPCode.MAX || io.cmdIn.bits.op === VecOPCode.MIN) {
             inDecode.group := 1.U
-            inDecode.unit := Mux(io.cmdIn.bits.op === VecOPCode.MAX, 0.U, 1.U)
+            inDecode.unit := Cat(unitDt, Mux(io.cmdIn.bits.op === VecOPCode.MAX, 0.U(1.W), 1.U(1.W)))
+        }
+        when(io.cmdIn.bits.op === VecOPCode.ADD || io.cmdIn.bits.op === VecOPCode.SUB) {
+            inDecode.group := 2.U
+            inDecode.unit := Cat(unitDt, Mux(io.cmdIn.bits.op === VecOPCode.ADD, 0.U(1.W), 1.U(1.W)))
         }
         when(io.cmdIn.bits.op === VecOPCode.MUL) {
             inDecode.group := 3.U
-            inDecode.unit := 0.U
+            inDecode.unit := Cat(unitDt, 0.U(1.W))
         }
     }
 
@@ -319,7 +327,7 @@ class VecElemCtrl(params: VecParams) extends Module {
     io.cmdOut.bits.alu.rm := cmd.rm
     io.cmdOut.bits.alu.writeB := false.B
     io.cmdOut.bits.alu.writeC := io.cmdOut.bits.stC.valid
-    io.cmdOut.bits.alu.ignoreB := false.B
+    io.cmdOut.bits.alu.ignoreB := true.B
 
     io.cmdOut.bits.ldA.valid := true.B
     io.cmdOut.bits.ldA.bits.is_alu := false.B
