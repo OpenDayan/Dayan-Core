@@ -38,6 +38,7 @@ class VecStu(params: VecParams) extends Module {
     // 追踪最后的请求组
     val respLastQ = Module(new Queue(Vec(uramChannel, Bool()), 4, false, false)).io
     // 当 cmdIn 和 aluIn 同时就绪时，发起 uramReq
+    cmdIn.ready := io.aluInC.fire
     io.aluInC.ready := cmdIn.valid && respLastQ.enq.ready && VecInit.tabulate(uramChannel)(c => io.uramReq(c * params.uramPortPerChannel).ready).reduceTree(_ & _)
     io.uramWData := VecInit(io.aluInC.bits ++ io.aluInE).asTypeOf(io.uramWData)
     for(p <- 0 until halfPorts) {

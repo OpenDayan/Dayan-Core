@@ -83,8 +83,11 @@ class NeoVecTop(params: VecParams) extends Module {
 
     // 指令分派
     ctrl.instReq.valid := is_64b & io.instReq.valid & !lock
+    ctrl.instReq.bits := io.instReq.bits
     sb.instReq.valid   := is_sb & io.instReq.valid
+    sb.instReq.bits := io.instReq.bits
     csr.instReq.valid  := is_csr & io.instReq.valid
+    csr.instReq.bits := io.instReq.bits
     io.instReq.ready := (is_64b && !lock && ctrl.instReq.ready) ||
                         (is_sb  && sb.instReq.ready) ||
                         (is_csr && csr.instReq.ready) ||

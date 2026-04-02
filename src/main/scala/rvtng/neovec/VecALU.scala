@@ -153,7 +153,7 @@ class VecALU(params: VecParams) extends Module {
     val cmdIn = Queue(io.cmdIn, 16, false, false)
     // 软流水 + Credit FIFO -> 硬流水
     val repipe = Module(new VecCreditFIFO(params)).io
-    repipe.cmdIn <> io.cmdIn
+    repipe.cmdIn <> cmdIn
     repipe.ldaIn <> io.ldaIn
     repipe.ldbIn <> io.ldbIn
     repipe.stbOut <> io.stbOut
