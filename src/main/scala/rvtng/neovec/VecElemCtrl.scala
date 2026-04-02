@@ -318,6 +318,8 @@ class VecElemCtrl(params: VecParams) extends Module {
     io.cmdOut.bits.alu.readB := io.cmdOut.bits.ldB.valid
     io.cmdOut.bits.alu.rm := cmd.rm
     io.cmdOut.bits.alu.writeB := false.B
+    io.cmdOut.bits.alu.writeC := io.cmdOut.bits.stC.valid
+    io.cmdOut.bits.alu.ignoreB := false.B
 
     io.cmdOut.bits.ldA.valid := true.B
     io.cmdOut.bits.ldA.bits.is_alu := false.B

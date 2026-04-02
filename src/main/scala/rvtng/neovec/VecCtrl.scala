@@ -57,8 +57,23 @@ class VecCtrl(params: VecParams) extends Module {
     val is_sfu = ext === VecExtCode.SFU
     val is_reduce = ext === VecExtCode.REDUCE
     val is_pool = ext === VecExtCode.POOL
+    val is_invalid = !(is_elemwise || is_convert || is_sfu || is_reduce || is_pool)
 
     // 解码 instReq，生成内部 Request
+    // Elementwise 和 Convert 解码部分
+    val elemCtl = Module(new VecElemCtrl(params)).io
+    elemCtl.cmdIn.valid := io.instReq.valid && (is_elemwise || is_convert || is_sfu)
+    elemCtl.cmdIn.bits.is_elemwise := is_elemwise
+    elemCtl.cmdIn.bits.is_convert := is_convert
+    elemCtl.cmdIn.bits.is_sfu := is_sfu
+    elemCtl.cmdIn.bits.is_broadcast := is_elemwise && hiWord(14)
+    elemCtl.cmdIn.bits.op := Mux(is_convert, hiWord(15, 8), hiWord(13, 8))
+    elemCtl.cmdIn.bits.dt := hiWord(7, 0)
+    elemCtl.cmdIn.bits.rm := rm
+    elemCtl.cmdIn.bits.csr := io.csrIf.ctrl
+    elemCtl.cmdIn.bits.baseA := io.instReq.bits.rs1Data
+    elemCtl.cmdIn.bits.baseB := io.instReq.bits.rs2Data
+    elemCtl.cmdIn.bits.baseC := io.instReq.bits.rdData
     // Reduce 解码部分
     val reduceCtl = Module(new VecReduceCtrl(params)).io
     reduceCtl.cmdIn.valid := io.instReq.valid && (is_pool || is_reduce)
@@ -70,10 +85,15 @@ class VecCtrl(params: VecParams) extends Module {
     reduceCtl.cmdIn.bits.baseA := io.instReq.bits.rs1Data
     reduceCtl.cmdIn.bits.baseE := io.instReq.bits.rs2Data
     reduceCtl.cmdIn.bits.baseC := io.instReq.bits.rdData
-    cmd <> reduceCtl.cmdOut
 
-    // TODO: Add Elementwise logic here
-    io.instReq.ready := reduceCtl.cmdIn.ready
+    // 仲裁部分
+    val arb = Module(new Arbiter(new VecCmd(params), 2)).io
+    cmd <> arb.out
+    arb.in <> Seq(elemCtl.cmdOut, reduceCtl.cmdOut)
+
+    io.instReq.ready := ((is_pool || is_reduce) && reduceCtl.cmdIn.ready) ||
+                        ((is_elemwise || is_convert || is_sfu) && elemCtl.cmdIn.ready) ||
+                        is_invalid
 
 }
 

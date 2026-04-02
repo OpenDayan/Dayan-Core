@@ -65,8 +65,8 @@ class NeoVecTop(params: VecParams) extends Module {
     // 整体解码
     val instWord = io.instReq.bits.instWord
     val is_64b = instWord(6, 0) === 0b0111111.U(7.W)
-    val is_sb  = instWord(31, 23) === 0b000000000.U(9.W) & !is_64b
-    val is_csr = instWord(31, 23) === 0b000000100.U(9.W) & !is_64b
+    val is_sb  = (instWord(31, 23) === 0b000000000.U(9.W)) && !is_64b
+    val is_csr = (instWord(31, 23) === 0b000000100.U(9.W)) && !is_64b
     val is_err = !(is_64b || is_sb || is_csr)
 
     // 执行锁，上一条指令完全执行结束后才开始下一条指令执行

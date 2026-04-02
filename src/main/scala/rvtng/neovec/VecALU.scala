@@ -91,6 +91,38 @@ class VecALUCmd(params: VecParams) extends Bundle {
     val idxBase = UInt(32.W)
 }
 
+class AddSubGroup(params: VecParams) extends Module {
+    val io = IO(new Bundle {
+        // 内部 Valid 硬流水接口
+        val aluBusy = Output(Bool()) // ALU 部件需要多拍处理时，拉高 busy
+        val aluReq = Input(Valid(new VecALUCmd(params: VecParams)))
+        val a = Input(Vec(params.lane32Count, UInt(32.W)))
+        val b = Input(Vec(params.lane32Count, UInt(32.W)))
+        val aluResp = Output(Valid(new VecALUCmd(params: VecParams)))
+        val c = Output(Vec(params.lane32Count, UInt(32.W)))
+    })
+    io.aluResp := Pipe(io.aluReq, 2)
+    // Stallable
+    val core = Module(new VecElemReduceArray(ElemReduceArrayParams(
+        latency = 2,
+        log2N = params.log2Lane32Count,
+        dataWidth = 32,
+        opWidth = 5
+    ),
+    () => new FPAddSubUnit,
+    "VecElemReduceFPAddSubArray"
+    )).io
+    core.reduce := io.aluReq.bits.is_pool || io.aluReq.bits.is_reduce
+    core.stall := 0.B
+    core.inValid := io.aluReq.valid
+    core.inOp := io.aluReq.bits.groupOp
+    core.a := io.a
+    core.b := io.b
+    io.c    := core.c
+    // 流控
+    io.aluBusy := 0.B
+}
+
 class MinMaxGroup(params: VecParams) extends Module {
     val io = IO(new Bundle {
         // 内部 Valid 硬流水接口
@@ -165,16 +197,20 @@ class VecALU(params: VecParams) extends Module {
     minmax.aluReq.valid := repipe.aluReq.valid && repipe.aluReq.bits.group === VecGroupCode.MINMAX
     minmax.a := repipe.a
     minmax.b := repipe.b
-    repipe.c := minmax.c
-    repipe.e := minmax.e
 
-    repipe.aluBusy := VecInit(Seq(
-        minmax.aluBusy
-    )).reduceTree(_ | _)
-    repipe.aluResp.valid := VecInit(Seq(
-        minmax.aluResp
-    ).map(_.valid)).reduceTree(_ | _)
-    repipe.aluResp.bits := Mux1H(Seq(
-        minmax.aluResp
-    ).map(i => (i.valid, i.bits)))
+    val addsub = Module(new AddSubGroup(params)).io
+    addsub.aluReq := repipe.aluReq
+    addsub.aluReq.valid := repipe.aluReq.valid && repipe.aluReq.bits.group === VecGroupCode.ADDSUB
+    addsub.a := repipe.a
+    addsub.b := repipe.b
+
+    val unitSeq = Seq(minmax, addsub)
+    val eSeq = Seq(minmax)
+    
+    repipe.c := Mux1H(unitSeq.map(_.aluResp.valid), unitSeq.map(_.c))
+    repipe.aluBusy := VecInit(unitSeq.map(_.aluBusy)).reduceTree(_ | _)
+    repipe.aluResp.valid := VecInit(unitSeq.map(_.aluResp.valid)).reduceTree(_ | _)
+    repipe.aluResp.bits := Mux1H(unitSeq.map(_.aluResp.valid), unitSeq.map(_.aluResp.bits))
+
+    repipe.e := Mux1H(eSeq.map(_.aluResp.valid), eSeq.map(_.e))
 }
