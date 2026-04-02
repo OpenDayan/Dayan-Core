@@ -33,13 +33,13 @@ class VecCtrl(params: VecParams) extends Module {
 
     // 内部选出的 Cmd
     val cmd = Wire(DecoupledIO(new VecCmd(params)))
-    io.aluCmd.valid := cmd.valid
+    io.aluCmd.valid := cmd.fire
     io.aluCmd.bits := cmd.bits.alu
-    io.ldaCmd.valid := cmd.valid & cmd.bits.ldA.valid
+    io.ldaCmd.valid := cmd.fire & cmd.bits.ldA.valid
     io.ldaCmd.bits := cmd.bits.ldA.bits
-    io.ldbCmd.valid := cmd.valid & cmd.bits.ldB.valid
+    io.ldbCmd.valid := cmd.fire & cmd.bits.ldB.valid
     io.ldbCmd.bits := cmd.bits.ldB.bits
-    io.stcCmd.valid := cmd.valid & cmd.bits.stC.valid
+    io.stcCmd.valid := cmd.fire & cmd.bits.stC.valid
     io.stcCmd.bits := cmd.bits.stC.bits
 
     cmd.ready := io.aluCmd.ready && io.ldaCmd.ready && io.ldbCmd.ready && io.stcCmd.ready

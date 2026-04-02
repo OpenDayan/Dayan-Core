@@ -73,17 +73,18 @@ class VecLdu(params: VecParams) extends Module {
 
     for(p <- 0 until uramPorts) {
         io.uramReq(p).valid := cmdIn.fire && (cmdIn.bits.req.sz > (p * 8).U)
-        io.uramReq(p).bits.address := SwizzleAddr(cmdIn.bits.req.addr, cmdIn.bits.req.swizzleMBS) >> 3
+        val rawAddr = SwizzleAddr(cmdIn.bits.req.addr + (p * 8).U, cmdIn.bits.req.swizzleMBS)
+        io.uramReq(p).bits.address := rawAddr >> 3
         io.uramReq(p).bits.id := 0.U
         io.uramReq(p).bits.byteEnable := 255.U
     }
 
     // 第二部分负责根据 respInfoQ，选择合适的数据源，填入写回数据队列 regQ
     for(c <- 0 until uramChannel) {
-        io.uramResp(c).ready := regQ.enq.ready && respInfoQ.deq.valid && !respInfoQ.deq.bits.is_alu
+        io.uramResp(c).ready := regQ.enq.ready && respInfoQ.deq.valid && !respInfoQ.deq.bits.is_alu && respInfoQ.deq.bits.sz =/= 0.U
     }
     io.aluIn.ready := regQ.enq.ready && respInfoQ.deq.valid && respInfoQ.deq.bits.is_alu
-    respInfoQ.deq.ready := io.uramResp(0).fire || io.aluIn.fire
+    respInfoQ.deq.ready := regQ.enq.fire
 
     val padMapping: Seq[(PaddingType.Type, UInt)] = Seq(
         PaddingType.MaxFlt32 -> "h7F800000".U(32.W),   // 32-bit 浮点最大正数表示
@@ -112,5 +113,5 @@ class VecLdu(params: VecParams) extends Module {
 
     // 第三部分入队逻辑
     regQ.enq.bits := padValues
-    regQ.enq.valid := (respInfoQ.deq.bits.sz === 0.U) || (respInfoQ.deq.bits.is_alu && io.aluIn.valid) || (!respInfoQ.deq.bits.is_alu && io.uramResp(0).valid)
+    regQ.enq.valid := respInfoQ.deq.valid && ((respInfoQ.deq.bits.sz === 0.U) || (respInfoQ.deq.bits.is_alu && io.aluIn.valid) || (!respInfoQ.deq.bits.is_alu && io.uramResp(0).valid))
 }
