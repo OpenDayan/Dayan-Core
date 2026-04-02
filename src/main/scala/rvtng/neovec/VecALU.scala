@@ -4,6 +4,63 @@ import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
 
+class VecCreditFIFO(params: VecParams) extends Module {
+    val io = IO(new Bundle {
+        val cmdIn  = Flipped(Decoupled(new VecALUCmd(params: VecParams)))
+        val ldaIn  = Flipped(Decoupled(Vec(params.lane32Count, UInt(32.W))))
+        val ldbIn  = Flipped(Decoupled(Vec(params.lane32Count, UInt(32.W))))
+        val stbOut = Decoupled(Vec(params.lane32Count, UInt(32.W)))
+        val stcOut = Decoupled(Vec(params.lane32Count, UInt(32.W)))
+        val steOut = Output(Vec(params.lane32Count, UInt(32.W)))
+
+        // 内部 Valid 硬流水接口
+        val aluBusy = Input(Bool()) // ALU 部件需要多拍处理时，拉高 busy
+        val aluReq = Output(Valid(new VecALUCmd(params: VecParams)))
+        val a = Output(Vec(params.lane32Count, UInt(32.W)))
+        val b = Output(Vec(params.lane32Count, UInt(32.W)))
+        val aluResp = Input(Valid(new VecALUCmd(params: VecParams)))
+        val c = Input(Vec(params.lane32Count, UInt(32.W)))
+        val e = Input(Vec(params.lane32Count, UInt(32.W)))
+    })
+
+    // 内部使用 8 项的 Queue，实现 Credit FIFO。
+    val ceFifo = Module(new Queue(new Bundle {
+        val cmd = new VecALUCmd(params)
+        val dat = Vec(params.lane32Count * 2, UInt(32.W))
+    }, 8, false, false)).io
+    ceFifo.enq.bits.cmd := io.aluReq.bits
+    ceFifo.enq.bits.dat := io.c ++ io.e
+    io.stbOut.bits := ceFifo.deq.bits.dat.slice(0, params.lane32Count)
+    io.stcOut.bits := ceFifo.deq.bits.dat.slice(0, params.lane32Count)
+    io.steOut := ceFifo.deq.bits.dat.slice(params.lane32Count, 2 * params.lane32Count)
+
+    // Credit 计数器
+    val credit = RegInit(8.U) // 初始化为 8 项
+    credit := credit - io.aluReq.valid + ceFifo.deq.fire.asUInt
+
+    // Credit 空了
+    val emptyCredit = credit === 0.U
+
+    ceFifo.enq.valid := io.aluResp.valid
+    chisel3.assert(!(ceFifo.enq.valid & !ceFifo.enq.ready))
+
+    // 指令传递
+    io.aluReq.valid := io.cmdIn.fire
+    io.aluReq.bits := io.cmdIn.bits
+    io.a := io.ldaIn.bits
+    io.b := io.ldbIn.bits
+
+    // 输入流控处理
+    io.ldaIn.ready := io.cmdIn.fire & io.cmdIn.bits.readA
+    io.ldbIn.ready := io.cmdIn.fire & io.cmdIn.bits.readB
+    io.cmdIn.ready := !io.aluBusy && (!io.cmdIn.bits.readA || io.ldaIn.valid) && (!io.cmdIn.bits.readB || io.ldbIn.valid) && !emptyCredit
+
+    // 输出流控处理
+    io.stbOut.valid := ceFifo.deq.fire && ceFifo.deq.bits.cmd.writeB
+    io.stcOut.valid := ceFifo.deq.fire && ceFifo.deq.bits.cmd.writeC
+    ceFifo.deq.ready := (io.stbOut.ready || !ceFifo.deq.bits.cmd.writeB) && (io.stcOut.ready || !ceFifo.deq.bits.cmd.writeC)
+}
+
 class VecALUCmd(params: VecParams) extends Bundle {
     val group = UInt(3.W)   // 选择运算器集群
     val groupOp = UInt(7.W) // 运算器集群内运算器类型选择信号
@@ -20,6 +77,8 @@ class VecALUCmd(params: VecParams) extends Bundle {
 
     // 结果是否需要写回 B 寄存器
     val writeB = Bool()
+    // 结果是否需要写入 C
+    val writeC = Bool()
 
     // 是否需要读取寄存器 A
     val readA = Bool()
@@ -34,18 +93,22 @@ class VecALUCmd(params: VecParams) extends Bundle {
 
 class MinMaxGroup(params: VecParams) extends Module {
     val io = IO(new Bundle {
-        val cmdIn  = Flipped(Decoupled(new VecALUCmd(params: VecParams)))
-        val ldaIn  = Flipped(Decoupled(Vec(params.lane32Count, UInt(32.W))))
-        val ldbIn  = Flipped(Decoupled(Vec(params.lane32Count, UInt(32.W))))
-        val stbOut = Decoupled(Vec(params.lane32Count, UInt(32.W)))
-        val stcOut = Decoupled(Vec(params.lane32Count, UInt(32.W)))
-        val steOut = Output(Vec(params.lane32Count, UInt(32.W)))
+        // 内部 Valid 硬流水接口
+        val aluBusy = Output(Bool()) // ALU 部件需要多拍处理时，拉高 busy
+        val aluReq = Input(Valid(new VecALUCmd(params: VecParams)))
+        val a = Input(Vec(params.lane32Count, UInt(32.W)))
+        val b = Input(Vec(params.lane32Count, UInt(32.W)))
+        val aluResp = Output(Valid(new VecALUCmd(params: VecParams)))
+        val c = Output(Vec(params.lane32Count, UInt(32.W)))
+        val e = Output(Vec(params.lane32Count, UInt(32.W)))
     })
     val aIdxGen = Wire(Vec(params.lane32Count, UInt(32.W)))
     for(idx <- 0 until params.lane32Count) {
-        aIdxGen(idx) := io.cmdIn.bits.idxBase + Mux(io.cmdIn.bits.is_reduce, idx.U, 0.U)
+        aIdxGen(idx) := io.aluReq.bits.idxBase + Mux(io.aluReq.bits.is_reduce, idx.U, 0.U)
     }
     val bIdxQ = Module(new Queue(Vec(params.lane32Count, UInt(32.W)), 4, false, false)).io
+    io.aluResp := Pipe(io.aluReq, 1)
+    // Stallable
     val core = Module(new VecElemReduceArray(ElemReduceArrayParams(
         latency = 1,
         log2N = params.log2Lane32Count,
@@ -55,19 +118,26 @@ class MinMaxGroup(params: VecParams) extends Module {
     () => new VecMaxMinUnit,
     "VecElemReduceMaxMinArray"
     )).io
-    core.a := aIdxGen.zip(io.ldaIn.bits).map{ case(idx, dat) => Cat(idx, dat) }
-    core.b := bIdxQ.deq.bits.zip(io.ldbIn.bits).map{ case(idx, dat) => Cat(idx, dat) }
+    core.reduce := io.aluReq.bits.is_pool || io.aluReq.bits.is_reduce
+    core.stall := 0.B
+    core.inValid := io.aluReq.valid
+    core.inOp := io.aluReq.bits.groupOp
+    core.a := aIdxGen.zip(io.a).map{ case(idx, dat) => Cat(idx, dat) }
+    core.b := bIdxQ.deq.bits.zip(io.b).map{ case(idx, dat) => Cat(idx, dat) }
     val c = VecInit(core.c.map(_(31,  0)))
     val e = VecInit(core.c.map(_(63, 32)))
-    io.stcOut.bits    := c
-    io.steOut         := e
-    io.stcOut.bits(0) := Mux(core.outReduce, c(params.lane32Count - 1), c(0))
-    io.steOut(0)      := Mux(core.outReduce, e(params.lane32Count - 1), e(0))
+    io.c    := c
+    io.e    := e
+    // io.c(0) := Mux(core.outReduce, c(params.lane32Count - 1), c(0))
+    // io.e(0) := Mux(core.outReduce, e(params.lane32Count - 1), e(0))
     bIdxQ.enq.bits := e
-    bIdxQ.enq.valid := io.stbOut.fire
-    bIdxQ.deq.ready := !io.cmdIn.bits.is_elemwise && io.cmdIn.bits.ignoreB && io.ldbIn.fire
-    chisel3.assert(!(io.stbOut.fire && !bIdxQ.enq.ready))
-    chisel3.assert(!(!io.cmdIn.bits.is_elemwise && io.cmdIn.bits.ignoreB && io.ldbIn.fire && !bIdxQ.deq.valid))
+    bIdxQ.enq.valid := io.aluResp.valid
+    bIdxQ.deq.ready := !io.aluReq.bits.is_elemwise && io.aluReq.bits.ignoreB && io.aluReq.valid
+    chisel3.assert(!(io.aluReq.valid && !bIdxQ.enq.ready))
+    chisel3.assert(!(!io.aluReq.bits.is_elemwise && io.aluReq.bits.ignoreB && io.aluReq.valid && !bIdxQ.deq.valid))
+
+    // 流控
+    io.aluBusy := 0.B
 }
 
 class VecALU(params: VecParams) extends Module {
@@ -81,12 +151,30 @@ class VecALU(params: VecParams) extends Module {
     })
     // 内部指令流队列
     val cmdIn = Queue(io.cmdIn, 16, false, false)
+    // 软流水 + Credit FIFO -> 硬流水
+    val repipe = Module(new VecCreditFIFO(params)).io
+    repipe.cmdIn <> io.cmdIn
+    repipe.ldaIn <> io.ldaIn
+    repipe.ldbIn <> io.ldbIn
+    repipe.stbOut <> io.stbOut
+    repipe.stcOut <> io.stcOut
+    repipe.steOut <> io.steOut
 
     val minmax = Module(new MinMaxGroup(params)).io
-    cmdIn <> minmax.cmdIn
-    io.ldaIn <> minmax.ldaIn
-    io.ldbIn <> minmax.ldbIn
-    io.stbOut <> minmax.stbOut
-    io.stcOut <> minmax.stcOut
-    io.steOut <> minmax.steOut
+    minmax.aluReq := repipe.aluReq
+    minmax.aluReq.valid := repipe.aluReq.valid && repipe.aluReq.bits.group === VecGroupCode.MINMAX
+    minmax.a := repipe.a
+    minmax.b := repipe.b
+    repipe.c := minmax.c
+    repipe.e := minmax.e
+
+    repipe.aluBusy := VecInit(Seq(
+        minmax.aluBusy
+    )).reduceTree(_ | _)
+    repipe.aluResp.valid := VecInit(Seq(
+        minmax.aluResp
+    ).map(_.valid)).reduceTree(_ | _)
+    repipe.aluResp.bits := Mux1H(Seq(
+        minmax.aluResp
+    ).map(i => (i.valid, i.bits)))
 }

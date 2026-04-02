@@ -83,6 +83,7 @@ class VecLdu(params: VecParams) extends Module {
         io.uramResp(c).ready := regQ.enq.ready && respInfoQ.deq.valid && !respInfoQ.deq.bits.is_alu
     }
     io.aluIn.ready := regQ.enq.ready && respInfoQ.deq.valid && respInfoQ.deq.bits.is_alu
+    respInfoQ.deq.ready := io.uramResp(0).fire || io.aluIn.fire
 
     val padMapping: Seq[(PaddingType.Type, UInt)] = Seq(
         PaddingType.MaxFlt32 -> "h7F800000".U(32.W),   // 32-bit 浮点最大正数表示

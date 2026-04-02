@@ -6,6 +6,14 @@ object PaddingType extends ChiselEnum {
     val MaxFlt32, MinFlt32, MaxS32, MinS32, MaxU32, Zero = Value
 }
 
+object VecGroupCode {
+    val CVT = 0.U
+    val MINMAX = 1.U
+    val ADDSUB = 2.U
+    val MUL = 3.U
+    val SFU = 4.U
+}
+
 object VecOPCode {
     val ADD = 0b000000.U(6.W)
     val SUB = 0b000001.U(6.W)

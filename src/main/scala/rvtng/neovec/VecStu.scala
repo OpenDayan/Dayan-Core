@@ -73,4 +73,5 @@ class VecStu(params: VecParams) extends Module {
     }
     respLastQ.deq.ready := lastGate
     respLastQ.enq.valid := cmdIn.fire && cmdIn.bits.last
+    io.finish := respLastQ.deq.fire
 }

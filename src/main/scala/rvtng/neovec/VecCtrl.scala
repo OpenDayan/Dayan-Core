@@ -72,5 +72,8 @@ class VecCtrl(params: VecParams) extends Module {
     reduceCtl.cmdIn.bits.baseC := io.instReq.bits.rdData
     cmd <> reduceCtl.cmdOut
 
+    // TODO: Add Elementwise logic here
+    io.instReq.ready := reduceCtl.cmdIn.ready
+
 }
 
