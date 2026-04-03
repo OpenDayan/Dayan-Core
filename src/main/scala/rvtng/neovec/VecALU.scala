@@ -91,38 +91,6 @@ class VecALUCmd(params: VecParams) extends Bundle {
     val idxBase = UInt(32.W)
 }
 
-class AddSubGroup(params: VecParams) extends Module {
-    val io = IO(new Bundle {
-        // 内部 Valid 硬流水接口
-        val aluBusy = Output(Bool()) // ALU 部件需要多拍处理时，拉高 busy
-        val aluReq = Input(Valid(new VecALUCmd(params: VecParams)))
-        val a = Input(Vec(params.lane32Count, UInt(32.W)))
-        val b = Input(Vec(params.lane32Count, UInt(32.W)))
-        val aluResp = Output(Valid(new VecALUCmd(params: VecParams)))
-        val c = Output(Vec(params.lane32Count, UInt(32.W)))
-    })
-    io.aluResp := Pipe(io.aluReq, 2)
-    // Stallable
-    val core = Module(new VecElemReduceArray(ElemReduceArrayParams(
-        latency = 2,
-        log2N = params.log2Lane32Count,
-        dataWidth = 32,
-        opWidth = 5
-    ),
-    () => new FPAddSubUnit,
-    "VecElemReduceFPAddSubArray"
-    )).io
-    core.reduce := io.aluReq.bits.is_pool || io.aluReq.bits.is_reduce
-    core.stall := 0.B
-    core.inValid := io.aluReq.valid
-    core.inOp := io.aluReq.bits.groupOp
-    core.a := io.a
-    core.b := io.b
-    io.c    := core.c
-    // 流控
-    io.aluBusy := 0.B
-}
-
 class MinMaxGroup(params: VecParams) extends Module {
     val io = IO(new Bundle {
         // 内部 Valid 硬流水接口
@@ -172,6 +140,71 @@ class MinMaxGroup(params: VecParams) extends Module {
     io.aluBusy := 0.B
 }
 
+class AddSubGroup(params: VecParams) extends Module {
+    val io = IO(new Bundle {
+        // 内部 Valid 硬流水接口
+        val aluBusy = Output(Bool()) // ALU 部件需要多拍处理时，拉高 busy
+        val aluReq = Input(Valid(new VecALUCmd(params: VecParams)))
+        val a = Input(Vec(params.lane32Count, UInt(32.W)))
+        val b = Input(Vec(params.lane32Count, UInt(32.W)))
+        val aluResp = Output(Valid(new VecALUCmd(params: VecParams)))
+        val c = Output(Vec(params.lane32Count, UInt(32.W)))
+    })
+    io.aluResp := Pipe(io.aluReq, 2)
+    // Stallable
+    val core = Module(new VecElemReduceArray(ElemReduceArrayParams(
+        latency = 2,
+        log2N = params.log2Lane32Count,
+        dataWidth = 32,
+        opWidth = 5
+    ),
+    () => new FPAddSubUnit,
+    "VecElemReduceFPAddSubArray"
+    )).io
+    core.reduce := io.aluReq.bits.is_pool || io.aluReq.bits.is_reduce
+    core.stall := 0.B
+    core.inValid := io.aluReq.valid
+    core.inOp := io.aluReq.bits.groupOp
+    core.a := io.a
+    core.b := io.b
+    io.c    := core.c
+    // 流控
+    io.aluBusy := 0.B
+}
+
+class MulGroup(params: VecParams) extends Module {
+    val io = IO(new Bundle {
+        // 内部 Valid 硬流水接口
+        val aluBusy = Output(Bool()) // ALU 部件需要多拍处理时，拉高 busy
+        val aluReq = Input(Valid(new VecALUCmd(params: VecParams)))
+        val a = Input(Vec(params.lane32Count, UInt(32.W)))
+        val b = Input(Vec(params.lane32Count, UInt(32.W)))
+        val aluResp = Output(Valid(new VecALUCmd(params: VecParams)))
+        val c = Output(Vec(params.lane32Count, UInt(32.W)))
+    })
+    io.aluResp := Pipe(io.aluReq, 3)
+    // Stallable
+    val core = Module(new VecElemReduceArray(ElemReduceArrayParams(
+        latency = 3,
+        log2N = params.log2Lane32Count,
+        dataWidth = 32,
+        opWidth = 5,
+        fixedMode = 1
+    ),
+    () => new MulUnit,
+    "VecElemMulArray"
+    )).io
+    core.reduce := 0.B
+    core.stall := 0.B
+    core.inValid := io.aluReq.valid
+    core.inOp := io.aluReq.bits.groupOp
+    core.a := io.a
+    core.b := io.b
+    io.c    := core.c
+    // 流控
+    io.aluBusy := 0.B
+}
+
 class VecALU(params: VecParams) extends Module {
     val io = IO(new Bundle {
         val cmdIn  = Flipped(Decoupled(new VecALUCmd(params: VecParams)))
@@ -204,7 +237,13 @@ class VecALU(params: VecParams) extends Module {
     addsub.a := repipe.a
     addsub.b := repipe.b
 
-    val unitSeq = Seq(minmax, addsub)
+    val mul = Module(new MulGroup(params)).io
+    mul.aluReq := repipe.aluReq
+    mul.aluReq.valid := repipe.aluReq.valid && repipe.aluReq.bits.group === VecGroupCode.MUL
+    mul.a := repipe.a
+    mul.b := repipe.b
+
+    val unitSeq = Seq(minmax, addsub, mul)
     val eSeq = Seq(minmax)
     
     repipe.c := Mux1H(unitSeq.map(_.aluResp.valid), unitSeq.map(_.c))
