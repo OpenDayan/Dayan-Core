@@ -241,6 +241,7 @@ class VecElemCtrl(params: VecParams) extends Module {
         inDecode.loopInMode := 1.U
         inDecode.loopOutMode := 1.U
         inDecode.group := 4.U
+        inDecode.unit := io.cmdIn.bits.op
         inDecode.loopCount := loopCountDP4
         inDecode.loopLastSz := loopLeftDP4Sz4
     }

@@ -205,6 +205,61 @@ class MulGroup(params: VecParams) extends Module {
     io.aluBusy := 0.B
 }
 
+class SFUGroup(params: VecParams) extends Module {
+    val sfuLaneWidth = params.lane32Count / params.sfuScale
+    val log2SfuLaneWidth = log2Ceil(sfuLaneWidth)
+    val io = IO(new Bundle {
+        // 内部 Valid 硬流水接口
+        val aluBusy = Output(Bool()) // ALU 部件需要多拍处理时，拉高 busy
+        val aluReq = Input(Valid(new VecALUCmd(params: VecParams)))
+        val a = Input(Vec(params.lane32Count, UInt(32.W)))
+        val aluResp = Output(Valid(new VecALUCmd(params: VecParams)))
+        val c = Output(Vec(params.lane32Count, UInt(32.W)))
+    })
+    io.aluResp := Pipe(io.aluReq, 9 + params.sfuScale - 1)
+    // 内部打拍逻辑
+    val inBeat = RegInit(0.U(params.log2SfuScale.W))
+    when(io.aluReq.valid || inBeat =/= 0.U) {
+        inBeat := Mux(inBeat === (params.sfuScale - 1).U, 0.U, inBeat + 1.U)
+    }
+    io.aluBusy := inBeat =/= 0.U
+    // 对输入暂存一拍
+    val a = Reg(Vec(params.sfuScale - 1, Vec(sfuLaneWidth, UInt(32.W))))
+    when(io.aluReq.valid && !io.aluBusy) {
+        a := VecInit(io.a.slice(sfuLaneWidth, params.lane32Count)).asTypeOf(a)
+    }
+    // Stallable
+    val core = Module(new VecUnaryArray(UnaryArrayParams(
+        latency = 9,
+        log2N = params.log2Lane32Count - params.log2SfuScale,
+        dataWidth = 32,
+        opWidth = 5
+    ),
+    () => new SFUUnit,
+    "UnarySFUArray"
+    )).io
+    core.stall := 0.B
+    core.inValid := io.aluReq.valid || io.aluBusy
+    core.inOp := io.aluReq.bits.groupOp
+    when(!io.aluBusy) {
+        core.a := io.a.slice(0, sfuLaneWidth)
+    }.otherwise {
+        core.a := a(inBeat - 1.U)
+    }
+    // 对输出暂存一拍
+    val c = Reg(Vec(params.sfuScale - 1, Vec(sfuLaneWidth, UInt(32.W))))
+    val outBeat = RegInit(0.U(params.log2SfuScale.W))
+    when(core.outValid || outBeat =/= 0.U) {
+        outBeat := Mux(outBeat === (params.sfuScale - 1).U, 0.U, outBeat + 1.U)
+    }
+    for(b <- 0 until params.sfuScale - 1) {
+        when(outBeat === b.U && core.outValid) {
+            c(b) := core.c
+        }
+    }
+    io.c := c.asTypeOf(Vec((params.sfuScale - 1) * sfuLaneWidth, UInt(32.W))) ++ core.c
+}
+
 class VecALU(params: VecParams) extends Module {
     val io = IO(new Bundle {
         val cmdIn  = Flipped(Decoupled(new VecALUCmd(params: VecParams)))
@@ -243,7 +298,12 @@ class VecALU(params: VecParams) extends Module {
     mul.a := repipe.a
     mul.b := repipe.b
 
-    val unitSeq = Seq(minmax, addsub, mul)
+    val sfu = Module(new SFUGroup(params)).io
+    sfu.aluReq := repipe.aluReq
+    sfu.aluReq.valid := repipe.aluReq.valid && repipe.aluReq.bits.group === VecGroupCode.SFU
+    sfu.a := repipe.a
+
+    val unitSeq = Seq(minmax, addsub, mul, sfu)
     val eSeq = Seq(minmax)
     
     repipe.c := Mux1H(unitSeq.map(_.aluResp.valid), unitSeq.map(_.c))

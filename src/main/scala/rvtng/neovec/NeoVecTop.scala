@@ -12,11 +12,13 @@ case class VecParams(
     uramAddrBits: Int = 24,
     uramPortPerChannel: Int = 4,
     tcsrBanks: Int = 8,
-    genCounts: Int = 4
+    genCounts: Int = 4,
+    sfuScale: Int = 2, // 2 Vec Lane == 1 SFU Unit
 ) {
     val log2VecBytes = log2Ceil(vecBytes)
     val lane32Count = vecBytes / 4
     val log2Lane32Count = log2Ceil(vecBytes / 4)
+    val log2SfuScale = log2Ceil(sfuScale)
     val log2GenCounts = log2Ceil(genCounts)
 }
 
