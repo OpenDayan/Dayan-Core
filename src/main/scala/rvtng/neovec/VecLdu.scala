@@ -101,14 +101,13 @@ class VecLdu(params: VecParams) extends Module {
         val gId = idx / 2
         val cId = gId / params.uramPortPerChannel
         val pId = gId % params.uramPortPerChannel
-        Mux(respInfoQ.deq.bits.sz > (idx * 4).U,
-            Mux(respInfoQ.deq.bits.is_alu, io.aluIn.bits(idx),
-                Mux(respInfoQ.deq.bits.is_broadcast,
-                      io.uramResp(0).bits(0).data(31, 0),
-                      io.uramResp(cId).bits(pId).data(hi * 32 + 31, hi * 32)
-                   )
-               )
-        , padValue)
+        Mux(respInfoQ.deq.bits.is_broadcast,
+            io.uramResp(0).bits(0).data(31, 0),
+            Mux(respInfoQ.deq.bits.sz > (idx * 4).U,
+                Mux(respInfoQ.deq.bits.is_alu, io.aluIn.bits(idx), io.uramResp(cId).bits(pId).data(hi * 32 + 31, hi * 32)),
+                padValue
+            )
+        )
     })
 
     // 第三部分入队逻辑
