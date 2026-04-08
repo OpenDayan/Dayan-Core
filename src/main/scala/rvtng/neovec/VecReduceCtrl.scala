@@ -80,6 +80,7 @@ class VecReduceSlicer(params: VecParams) extends Module {
     val io = IO(new Bundle {
         val cmdIn = Flipped(Decoupled(new VecReduceReq(params)))
         val cmdOut = Decoupled(new VecReduceSliceReq(params))
+        val dummyReset = Output(Bool())
     })
 
     // 内部遍历逻辑
@@ -102,7 +103,7 @@ class VecReduceSlicer(params: VecParams) extends Module {
     // 当前正在处理 Dummy
     val dummy = RegInit(0.B)
     // 当前需要 Dummy Bubble
-    val dummyBubble = Reg(Bool())
+    val dummyBubble = RegInit(0.B)
     // 剩余几个 Dummy 需要处理
     val dummyLeft = Reg(UInt(params.log2GenCounts.W))
     when(io.cmdIn.fire) {
@@ -229,6 +230,8 @@ class VecReduceSlicer(params: VecParams) extends Module {
     io.cmdOut.bits.dilationW := Mux(is_reduce, 1.U, cmd.csr.dilationW)
 
     io.cmdOut.valid := valid || (dummy && !dummyBubble)
+    io.dummyReset := dummyBubble
+    // io.cmdOut.valid := valid || dummy
 }
 
 // 本模块接受来自 Ctrl 模块的请求，将连续到达的请求打包成 Batch 送给后续继续处理
@@ -308,7 +311,7 @@ class VecReduceSliceExec(params: VecParams) extends Module {
         first := false.B
     }
 
-    io.cmdIn.ready := !valid || finish
+    io.cmdIn.ready := !valid // || finish
 
     val cmd = RegEnable(io.cmdIn.bits, io.cmdIn.fire)
 

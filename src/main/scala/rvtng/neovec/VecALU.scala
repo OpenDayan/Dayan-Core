@@ -114,7 +114,7 @@ class MinMaxGroup(params: VecParams) extends Module {
     for(idx <- 0 until params.lane32Count) {
         aIdxGen(idx) := io.aluReq.bits.idxBase + Mux(io.aluReq.bits.is_reduce, idx.U, 0.U)
     }
-    val bIdxQ = Module(new Queue(Vec(params.lane32Count, UInt(32.W)), 4, false, false)).io
+    val bIdxQ = Module(new Queue(Vec(params.lane32Count, UInt(32.W)), 4, true, false)).io
     io.aluResp := Pipe(io.aluReq, 1)
     // Stallable
     val core = Module(new VecElemReduceArray(ElemReduceArrayParams(

@@ -75,7 +75,8 @@ class VecCtrl(params: VecParams) extends Module {
     elemCtl.cmdIn.bits.baseB := io.instReq.bits.rs2Data
     elemCtl.cmdIn.bits.baseC := io.instReq.bits.rdData
     // Reduce 解码部分
-    val reduceCtl = Module(new VecReduceCtrl(params)).io
+    // val reduceCtl = Module(new VecReduceCtrl(params)).io
+    val reduceCtl = Module(new VecReduceCtrlV2(params)).io
     reduceCtl.cmdIn.valid := io.instReq.valid && (is_pool || is_reduce)
     reduceCtl.cmdIn.bits.is_pool := is_pool
     reduceCtl.cmdIn.bits.has_index := is_reduce && hiWord(14)
