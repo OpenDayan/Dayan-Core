@@ -357,6 +357,7 @@ class VecReduceSliceExec(params: VecParams) extends Module {
         val adrE = UInt(params.uramAddrBits.W)
     }
     val reduceHistory = RegInit(VecInit.fill(params.log2Lane32Count)(0.U.asTypeOf(new reduceHstr)))
+    val any_reduce = reduceHistory.slice(0, params.log2Lane32Count - 1).map(_.valid).reduce(_ || _)
     when(io.cmdOut.fire) {
         reduceHistory(0).valid := !(cmd.is_dummy || cmd.is_pool)
         reduceHistory(0).writeB := io.cmdOut.bits.alu.writeB
@@ -384,7 +385,7 @@ class VecReduceSliceExec(params: VecParams) extends Module {
     io.cmdOut.bits.alu.is_reduce := !cmd.is_pool
     io.cmdOut.bits.alu.is_pool := cmd.is_pool
     io.cmdOut.bits.alu.last := realLast
-    io.cmdOut.bits.alu.writeB := Mux(cmd.is_pool, !last, !reduceHistory(params.log2Lane32Count - 1).last)
+    io.cmdOut.bits.alu.writeB := Mux(cmd.is_pool, !last, !cmd.is_dummy || any_reduce)
     io.cmdOut.bits.alu.writeC := io.cmdOut.bits.stC.valid
     io.cmdOut.bits.alu.readA := io.cmdOut.bits.ldA.valid
     io.cmdOut.bits.alu.readB := io.cmdOut.bits.ldB.valid
@@ -434,7 +435,6 @@ class VecReduceSliceExec(params: VecParams) extends Module {
     reduceStCDly.bits.req1.sz := 4.U // 仅写入一个元素
 
     io.cmdOut.bits.stC := Mux(cmd.is_pool, poolStC, reduceStCDly)
-    val any_reduce = reduceHistory.slice(0, params.log2Lane32Count - 1).map(_.valid).reduce(_ || _)
     realLast := Mux(cmd.is_dummy, reduceHistory(params.log2Lane32Count - 1).valid && !any_reduce, last)
 }
 
