@@ -435,7 +435,7 @@ class VecReduceSliceExec(params: VecParams) extends Module {
     reduceStCDly.bits.req0.sz := 4.U // 仅写入一个元素
     reduceStCDly.bits.req1.addr := reduceHistory(params.log2Lane32Count - 1).adrE
     reduceStCDly.bits.req1.swizzleMBS := cmd.swizzleE
-    reduceStCDly.bits.req1.sz := 4.U // 仅写入一个元素
+    reduceStCDly.bits.req1.sz := Mux(cmd.has_index, 4.U, 0.U) // 仅写入一个元素
 
     io.cmdOut.bits.stC := Mux(cmd.is_pool, poolStC, reduceStCDly)
     realLast := Mux(cmd.is_dummy, reduceHistory(params.log2Lane32Count - 1).valid && !any_reduce, last)
