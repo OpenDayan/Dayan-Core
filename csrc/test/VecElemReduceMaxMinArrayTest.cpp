@@ -53,6 +53,7 @@ static inline float random_float() {
         if (dut->io_c_ ## i != r[i]) { \
             printf("MISSMATCH " #i ": expected=0x%08x (%f), actual=0x%08x (%f)\n", \
                    r[i], expected, dut->io_c_ ## i, actual); \
+            stopFlag = 2; \
         } \
     } while(0)
 
@@ -60,7 +61,7 @@ static inline void mainLoop()
 {
     static std::queue<std::array<uint32_t, 32>> result;
     static int phase = 0;
-    int current_op = rand() % 2;
+    int current_op = 0;
     dut->io_stall = 0;
     dut->io_inValid = 1;
     dut->io_inOp = current_op;

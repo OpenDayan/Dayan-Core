@@ -7,6 +7,7 @@ import chisel3.util._
 // 注意0: Reduce 及 Pool 目前设计中，仅支持 FP32 / INT32 等 32 位数据格式。
 class VecReduceReq(params: VecParams) extends Bundle {
     val is_pool = Bool()
+    val has_index = Bool()
     val op = UInt(6.W)
     val dt = UInt(8.W)
     val rm = UInt(3.W) // Rounding Mode
@@ -18,9 +19,13 @@ class VecReduceReq(params: VecParams) extends Bundle {
 
 class VecReduceSliceReq(params: VecParams) extends Bundle {
     val is_pool = Bool()
+    val has_index = Bool()
     val is_dummy = Bool() // Reduce DUMMY, 用于清除 Slice Ctrl 中未完成的请求
-    val op = UInt(6.W)
-    val dt = UInt(8.W)
+    val paddingValue = PaddingType()
+    // val op = UInt(6.W)
+    // val dt = UInt(8.W)
+    val group = UInt(3.W)   // 选择运算器集群
+    val groupOp = UInt(7.W) // 运算器集群内运算器类型选择信号
     val rm = UInt(3.W) // Rounding Mode
     // 输入基地址
     val baseA = UInt(params.uramAddrBits.W)
@@ -179,9 +184,34 @@ class VecReduceSlicer(params: VecParams) extends Module {
 
     finish := io.cmdOut.fire && last
     io.cmdOut.bits.is_pool := cmd.is_pool
+    io.cmdOut.bits.has_index := cmd.has_index
     io.cmdOut.bits.is_dummy := dummy
-    io.cmdOut.bits.op := cmd.op
-    io.cmdOut.bits.dt := cmd.dt
+    // Padding Value
+    io.cmdOut.bits.paddingValue := Mux(
+        cmd.op === VecOPCode.ADD || cmd.op === VecOPCode.SUB, PaddingType.Zero,
+            Mux(cmd.op === VecOPCode.MAX,
+                Mux(cmd.dt === RVTDataType.FP32, PaddingType.MinFlt32, Mux(cmd.dt === RVTDataType.S32, PaddingType.MinS32, PaddingType.Zero)),
+                Mux(cmd.dt === RVTDataType.FP32, PaddingType.MaxFlt32, Mux(cmd.dt === RVTDataType.S32, PaddingType.MaxS32, PaddingType.MaxU32))
+            )
+    )
+    val unitDt = WireDefault(0.U(2.W))
+    when(cmd.dt === RVTDataType.FP32) {
+        unitDt := 0.U
+    }.elsewhen(cmd.dt === RVTDataType.S32) {
+        unitDt := 1.U
+    }.elsewhen(cmd.dt === RVTDataType.U32) {
+        unitDt := 2.U
+    }
+    io.cmdOut.bits.group := 1.U
+    io.cmdOut.bits.groupOp := 0.U
+    when(cmd.op === VecOPCode.MAX || cmd.op === VecOPCode.MIN) {
+        io.cmdOut.bits.group := 1.U
+        io.cmdOut.bits.groupOp := Cat(unitDt, Mux(cmd.op === VecOPCode.MAX, 0.U(1.W), 1.U(1.W)))
+    }
+    when(cmd.op === VecOPCode.ADD || cmd.op === VecOPCode.SUB) {
+        io.cmdOut.bits.group := 2.U
+        io.cmdOut.bits.groupOp := Cat(unitDt, Mux(cmd.op === VecOPCode.ADD, 0.U(1.W), 1.U(1.W)))
+    }
     io.cmdOut.bits.rm := cmd.rm
     io.cmdOut.bits.swizzleA := cmd.csr.Src0SwizzleMBS
     io.cmdOut.bits.swizzleC := cmd.csr.DstSwizzleMBS
@@ -192,13 +222,13 @@ class VecReduceSlicer(params: VecParams) extends Module {
     io.cmdOut.bits.Hp := Mux(is_reduce, 0.U, cmd.csr.Hp)
     io.cmdOut.bits.Wp := Mux(is_reduce, cmd.csr.Dim0(19, params.log2Lane32Count), cmd.csr.Wp)
     io.cmdOut.bits.strideDilationH := cmd.csr.strideDilationH
-    io.cmdOut.bits.strideDilationW := cmd.csr.strideDilationW
+    io.cmdOut.bits.strideDilationW := Mux(is_reduce, params.vecBytes.U, cmd.csr.strideDilationW)
     io.cmdOut.bits.strideH := cmd.csr.strideH
     io.cmdOut.bits.strideW := cmd.csr.strideW
     io.cmdOut.bits.dilationH := cmd.csr.dilationH
     io.cmdOut.bits.dilationW := Mux(is_reduce, 1.U, cmd.csr.dilationW)
 
-    io.cmdOut.valid := valid || dummy
+    io.cmdOut.valid := valid || (dummy && !dummyBubble)
 }
 
 // 本模块接受来自 Ctrl 模块的请求，将连续到达的请求打包成 Batch 送给后续继续处理
@@ -316,14 +346,6 @@ class VecReduceSliceExec(params: VecParams) extends Module {
     val cmdOut = WireDefault(0.U.asTypeOf(new VecCmd(params)))
     io.cmdOut.valid := valid
     io.cmdOut.bits := cmdOut
-    // Padding Value
-    val padV = Mux(
-        cmd.op === VecOPCode.ADD || cmd.op === VecOPCode.SUB, PaddingType.Zero,
-            Mux(cmd.op === VecOPCode.MAX,
-                Mux(cmd.dt === RVTDataType.FP32, PaddingType.MinFlt32, Mux(cmd.dt === RVTDataType.S32, PaddingType.MinS32, PaddingType.Zero)),
-                Mux(cmd.dt === RVTDataType.FP32, PaddingType.MaxFlt32, Mux(cmd.dt === RVTDataType.S32, PaddingType.MaxS32, PaddingType.MaxU32))
-            )
-    )
 
     // 额外的逻辑，跟踪历史发射的 Reduce 指令
     class reduceHstr extends Bundle {
@@ -353,10 +375,8 @@ class VecReduceSliceExec(params: VecParams) extends Module {
     val cbSz = Cat(cmd.Cb +& 1.U, 0.U(2.W))
 
     // ALU 指令
-    // io.cmdOut.bits.alu.op := cmd.op
-    // io.cmdOut.bits.alu.dt := cmd.dt
-    io.cmdOut.bits.alu.group := 1.U
-    io.cmdOut.bits.alu.groupOp := 1.U
+    io.cmdOut.bits.alu.group := cmd.group
+    io.cmdOut.bits.alu.groupOp := cmd.groupOp
     io.cmdOut.bits.alu.rm := cmd.rm
     io.cmdOut.bits.alu.is_elemwise := false.B
     io.cmdOut.bits.alu.is_convert := false.B
@@ -365,6 +385,7 @@ class VecReduceSliceExec(params: VecParams) extends Module {
     io.cmdOut.bits.alu.is_pool := cmd.is_pool
     io.cmdOut.bits.alu.last := realLast
     io.cmdOut.bits.alu.writeB := Mux(cmd.is_pool, !last, !reduceHistory(params.log2Lane32Count - 1).last)
+    io.cmdOut.bits.alu.writeC := io.cmdOut.bits.stC.valid
     io.cmdOut.bits.alu.readA := io.cmdOut.bits.ldA.valid
     io.cmdOut.bits.alu.readB := io.cmdOut.bits.ldB.valid
     io.cmdOut.bits.alu.ignoreB := !reduceHistory(0).writeB
@@ -374,7 +395,7 @@ class VecReduceSliceExec(params: VecParams) extends Module {
     io.cmdOut.bits.ldA.valid := !cmd.is_dummy
     io.cmdOut.bits.ldA.bits.is_alu := false.B
     io.cmdOut.bits.ldA.bits.is_broadcast := false.B
-    io.cmdOut.bits.ldA.bits.paddingValue := padV
+    io.cmdOut.bits.ldA.bits.paddingValue := cmd.paddingValue
     io.cmdOut.bits.ldA.bits.req.addr := ldAAdr
     io.cmdOut.bits.ldA.bits.req.swizzleMBS := cmd.swizzleA
     io.cmdOut.bits.ldA.bits.req.sz := Mux(cmd.is_pool || lastC, cbSz, params.vecBytes.U)
@@ -383,7 +404,7 @@ class VecReduceSliceExec(params: VecParams) extends Module {
     io.cmdOut.bits.ldB.valid := 1.B
     io.cmdOut.bits.ldB.bits.is_alu := true.B
     io.cmdOut.bits.ldB.bits.is_broadcast := false.B
-    io.cmdOut.bits.ldB.bits.paddingValue := padV
+    io.cmdOut.bits.ldB.bits.paddingValue := cmd.paddingValue
     io.cmdOut.bits.ldB.bits.req.addr := 0.U
     io.cmdOut.bits.ldB.bits.req.swizzleMBS := 0.U
     // 如果前一条指令写入了，则读取有效，否之忽略读取
@@ -400,7 +421,7 @@ class VecReduceSliceExec(params: VecParams) extends Module {
     poolStC.bits.req0.sz := cbSz
     poolStC.bits.req1.addr := stEAdr
     poolStC.bits.req1.swizzleMBS := cmd.swizzleE
-    poolStC.bits.req1.sz := cbSz
+    poolStC.bits.req1.sz := Mux(cmd.has_index, cbSz, 0.U)
 
     // C 在执行 Reduce 时，仅最后一拍有效
     reduceStCDly.valid := reduceHistory(params.log2Lane32Count - 1).last

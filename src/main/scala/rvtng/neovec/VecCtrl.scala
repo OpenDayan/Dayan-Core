@@ -78,6 +78,7 @@ class VecCtrl(params: VecParams) extends Module {
     val reduceCtl = Module(new VecReduceCtrl(params)).io
     reduceCtl.cmdIn.valid := io.instReq.valid && (is_pool || is_reduce)
     reduceCtl.cmdIn.bits.is_pool := is_pool
+    reduceCtl.cmdIn.bits.has_index := is_reduce && hiWord(14)
     reduceCtl.cmdIn.bits.op := hiWord(13, 8)
     reduceCtl.cmdIn.bits.dt := hiWord(7, 0)
     reduceCtl.cmdIn.bits.rm := rm

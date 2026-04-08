@@ -69,10 +69,10 @@ class VecLdu(params: VecParams) extends Module {
     respInfoQ.enq.bits.is_broadcast := cmdIn.bits.is_broadcast
     respInfoQ.enq.bits.paddingValue := cmdIn.bits.paddingValue
 
-    cmdIn.ready := respInfoQ.enq.ready & io.uramReq(0).ready
+    cmdIn.ready := respInfoQ.enq.ready && (io.uramReq(0).ready || cmdIn.bits.is_alu)
 
     for(p <- 0 until uramPorts) {
-        io.uramReq(p).valid := cmdIn.fire && (cmdIn.bits.req.sz > (p * 8).U)
+        io.uramReq(p).valid := cmdIn.fire && (cmdIn.bits.req.sz > (p * 8).U) && !cmdIn.bits.is_alu
         val rawAddr = SwizzleAddr(cmdIn.bits.req.addr + (p * 8).U, cmdIn.bits.req.swizzleMBS)
         io.uramReq(p).bits.address := rawAddr >> 3
         io.uramReq(p).bits.id := 0.U
@@ -81,9 +81,9 @@ class VecLdu(params: VecParams) extends Module {
 
     // 第二部分负责根据 respInfoQ，选择合适的数据源，填入写回数据队列 regQ
     for(c <- 0 until uramChannel) {
-        io.uramResp(c).ready := regQ.enq.ready && respInfoQ.deq.valid && !respInfoQ.deq.bits.is_alu && respInfoQ.deq.bits.sz =/= 0.U
+        io.uramResp(c).ready := regQ.enq.ready && respInfoQ.deq.valid && !respInfoQ.deq.bits.is_alu && (respInfoQ.deq.bits.sz =/= 0.U)
     }
-    io.aluIn.ready := regQ.enq.ready && respInfoQ.deq.valid && respInfoQ.deq.bits.is_alu
+    io.aluIn.ready := regQ.enq.ready && respInfoQ.deq.valid && respInfoQ.deq.bits.is_alu && (respInfoQ.deq.bits.sz =/= 0.U)
     respInfoQ.deq.ready := regQ.enq.fire
 
     val padMapping: Seq[(PaddingType.Type, UInt)] = Seq(

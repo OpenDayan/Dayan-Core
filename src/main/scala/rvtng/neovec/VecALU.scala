@@ -28,11 +28,16 @@ class VecCreditFIFO(params: VecParams) extends Module {
         val cmd = new VecALUCmd(params)
         val dat = Vec(params.lane32Count * 2, UInt(32.W))
     }, 8, false, false)).io
-    ceFifo.enq.bits.cmd := io.aluReq.bits
+    ceFifo.enq.bits.cmd := io.aluResp.bits
     ceFifo.enq.bits.dat := io.c ++ io.e
     io.stbOut.bits := ceFifo.deq.bits.dat.slice(0, params.lane32Count)
     io.stcOut.bits := ceFifo.deq.bits.dat.slice(0, params.lane32Count)
     io.steOut := ceFifo.deq.bits.dat.slice(params.lane32Count, 2 * params.lane32Count)
+    // Reduce 时候的特殊处理
+    when(ceFifo.deq.bits.cmd.is_reduce) {
+        io.stcOut.bits(0) := ceFifo.deq.bits.dat(params.lane32Count - 1)
+        io.steOut(0) := ceFifo.deq.bits.dat(2 * params.lane32Count - 1)
+    }
 
     // Credit 计数器
     val credit = RegInit(8.U) // 初始化为 8 项
@@ -113,7 +118,7 @@ class MinMaxGroup(params: VecParams) extends Module {
         latency = 1,
         log2N = params.log2Lane32Count,
         dataWidth = 64,
-        opWidth = 2
+        opWidth = 3
     ),
     () => new VecMaxMinUnit,
     "VecElemReduceMaxMinArray"
@@ -128,8 +133,6 @@ class MinMaxGroup(params: VecParams) extends Module {
     val e = VecInit(core.c.map(_(63, 32)))
     io.c    := c
     io.e    := e
-    // io.c(0) := Mux(core.outReduce, c(params.lane32Count - 1), c(0))
-    // io.e(0) := Mux(core.outReduce, e(params.lane32Count - 1), e(0))
     bIdxQ.enq.bits := e
     bIdxQ.enq.valid := io.aluResp.valid && io.aluResp.bits.writeB
     bIdxQ.deq.ready := !io.aluReq.bits.is_elemwise && !io.aluReq.bits.ignoreB && io.aluReq.valid
@@ -298,12 +301,12 @@ class VecALU(params: VecParams) extends Module {
     mul.a := repipe.a
     mul.b := repipe.b
 
-    val sfu = Module(new SFUGroup(params)).io
-    sfu.aluReq := repipe.aluReq
-    sfu.aluReq.valid := repipe.aluReq.valid && repipe.aluReq.bits.group === VecGroupCode.SFU
-    sfu.a := repipe.a
+    // val sfu = Module(new SFUGroup(params)).io
+    // sfu.aluReq := repipe.aluReq
+    // sfu.aluReq.valid := repipe.aluReq.valid && repipe.aluReq.bits.group === VecGroupCode.SFU
+    // sfu.a := repipe.a
 
-    val unitSeq = Seq(minmax, addsub, mul, sfu)
+    val unitSeq = Seq(minmax, addsub, mul/*, sfu*/)
     val eSeq = Seq(minmax)
     
     repipe.c := Mux1H(unitSeq.map(_.aluResp.valid), unitSeq.map(_.c))
