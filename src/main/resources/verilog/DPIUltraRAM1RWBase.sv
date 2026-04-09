@@ -64,10 +64,6 @@ module DPIUltraRAM1RWBase #(
         .addr0(addr0),
         .dout0(dout0),
 
-        .enable1(1'b0),
-        .addr1('0),
-        .dout1(),
-
         .id(id)
     );
 `endif
