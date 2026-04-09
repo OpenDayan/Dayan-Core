@@ -25,7 +25,8 @@ class SyncBar(params: URAMChannelParms, srcId: Int) extends Module {
     private val creditEmpty = credit === 0.U
     private val creditSub = Wire(Bool())
     private val creditAdd = Wire(Bool())
-    credit := credit + creditAdd.asUInt - creditSub.asUInt
+    // credit := credit + creditAdd.asUInt - creditSub.asUInt
+    credit := Mux(creditAdd ^ creditSub, Mux(creditAdd, credit + 1.U, credit - 1.U), credit)
     
     // 输入寄存器
     val reqInQ = Queue(io.reqIn, 2, false, false)

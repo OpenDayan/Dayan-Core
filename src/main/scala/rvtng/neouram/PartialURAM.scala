@@ -4,8 +4,6 @@ import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
 import rvtng.uram.UltraRAM1RW
-import scala.tools.nsc.doc.html.HtmlTags.P
-import os.read
 
 class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms], stages: Seq[Int] = Seq(5, 9)) extends Module {
     val io = IO(new Bundle{
@@ -87,8 +85,13 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms], stages: Se
         cFifo.ready := VecInit(syncRespSel.zip(syncRespIn).map{ case(respSels, resps) => {
             val log2PortBank = log2Ceil(resps.length)
             val selIdx = b.U(log2PortBank - 1 , 0)
-            val hit = respSels(selIdx) === b.U
-            resps(selIdx).ready && hit
+            // val hit = respSels(selIdx) === b.U
+            val hit = respSels(selIdx)(params.log2Bank - 1, log2PortBank) === selIdx(params.log2Bank - 1, log2PortBank)
+            chisel3.assert(!hit || respSels(selIdx)(log2PortBank - 1, 0) === selIdx)
+            // 由于 Credit 机制存在，当 hit 的时候， resps一定 ready？
+            chisel3.assert(!(cFifo.valid && hit && !resps(selIdx).ready), "when hit, resp must be ready.")
+            // resps(selIdx).ready && hit
+            hit
         }}).asUInt.orR
     }}
 
