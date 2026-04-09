@@ -6,13 +6,15 @@ import chisel3.util._
 
 // 单个通道的 Sync Barrier
 class SyncBar(params: URAMChannelParms, srcId: Int) extends Module {
+    // 计算当前模块最大的 srcId，使用最大 srcId 为依据初始化 InternReq 和 InternResp 的 srcId 位数
+    private val curMaxSrcIdWidth = log2Ceil(srcId + params.portCount)
     val io = IO(new Bundle {
         val reqIn = Flipped(Decoupled(new URAMReq(params)))
-        val reqOut = Vec(params.portCount, Vec(params.portBank, Decoupled(new URAMInternReq(params.uramParams))))
+        val reqOut = Vec(params.portCount, Vec(params.portBank, Decoupled(new URAMInternReq(params.uramParams, curMaxSrcIdWidth))))
 
         // 响应
         val respSel = Output(Vec(params.portCount, Vec(params.portBank, UInt(params.uramParams.log2Bank.W))))
-        val respIn = Vec(params.portCount, Vec(params.portBank, Flipped(Decoupled(new URAMInternResp(params.uramParams)))))
+        val respIn = Vec(params.portCount, Vec(params.portBank, Flipped(Decoupled(new URAMInternResp(params.uramParams, curMaxSrcIdWidth)))))
         val respOut = Decoupled(new URAMResp(params))
     })
     // 输入地址中，需要被裁减的位数

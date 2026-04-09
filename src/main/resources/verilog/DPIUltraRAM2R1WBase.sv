@@ -56,7 +56,7 @@ module DPIUltraRAM2R1WBase #(
     /* verilator lint_on WIDTHEXPAND */
 `else
     wire [DWIDTH-1:0] w0_dout0, w1_dout0;
-    UltraRAMBase #(
+    UltraRAM1R1RWBase #(
         .AWIDTH(AWIDTH),
         .DWIDTH(DWIDTH)
     ) base0 (
@@ -73,7 +73,7 @@ module DPIUltraRAM2R1WBase #(
         .addr1(addrb0),
         .dout1(doutb0)
     );
-    UltraRAMBase #(
+    UltraRAM1R1RWBase #(
         .AWIDTH(AWIDTH),
         .DWIDTH(DWIDTH)
     ) base1 (

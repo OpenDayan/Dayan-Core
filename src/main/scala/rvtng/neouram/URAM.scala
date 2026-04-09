@@ -50,14 +50,14 @@ class URAMResp(params: URAMChannelParms) extends Bundle {
 }
 
 // URAM 内部请求及响应
-class URAMInternReq(params: URAMParms, srcId: Int = 0) extends Bundle {
+class URAMInternReq(params: URAMParms, srcIdWidth: Int) extends Bundle {
     val address = UInt(params.addrWidth.W)
     val writeEnable = Bool()
     val byteEnable = UInt(8.W)
     val data = UInt(64.W)
-    val src = UInt(srcId.W)
+    val src = UInt(srcIdWidth.W)
 }
-class URAMInternResp(params: URAMParms, srcId: Int = 0) extends Bundle {
+class URAMInternResp(params: URAMParms, srcIdWidth: Int) extends Bundle {
     val data = UInt(64.W)
-    val src = UInt(srcId.W)
+    val src = UInt(srcIdWidth.W)
 }

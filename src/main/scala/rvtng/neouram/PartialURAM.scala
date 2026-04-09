@@ -3,11 +3,116 @@ package rvtng.neouram
 import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
+import rvtng.uram.UltraRAM1RW
+import scala.tools.nsc.doc.html.HtmlTags.P
 
-class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms]) extends Module {
+class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms], stages: Seq[Int] = Seq(5, 9)) extends Module {
     val io = IO(new Bundle{
-        val req = VecInit(channels.map(iter => Flipped(Decoupled(new URAMReq(iter)))))
-        val resp = VecInit(channels.map(iter => Decoupled(new URAMResp(iter))))
+        val req = MixedVec(channels.map(iter => Flipped(Decoupled(new URAMReq(iter)))))
+        val resp = MixedVec(channels.map(iter => Decoupled(new URAMResp(iter))))
     })
+
+    // 生成 SyncBar
+    var curSrcId: Int = 0
+    val syncBars = channels.zipWithIndex.map{ case (channel, idx) => {
+        val syncBar = Module(new SyncBar(channel, curSrcId)).io
+        curSrcId = curSrcId + channel.portCount
+        syncBar.reqIn <> io.req(idx)
+        syncBar.respOut <> io.resp(idx)
+        syncBar
+    }}
+
+    // srcId 位宽
+    print("URAM Generated With " + curSrcId.toString() + " Ports \n")
+    private val srcIdWidth = log2Ceil(curSrcId)
+    val syncReq     = syncBars.map(_.reqOut).foldLeft(Seq.empty[Vec[DecoupledIO[URAMInternReq]]])((l, r) => l ++ r)
+    val syncRespSel = syncBars.map(_.respSel).foldLeft(Seq.empty[Vec[UInt]])((l, r) => l ++ r)
+    val syncRespIn  = syncBars.map(_.respIn).foldLeft(Seq.empty[Vec[DecoupledIO[URAMInternResp]]])((l, r) => l ++ r)
+    require(syncReq.length == curSrcId)
+
+    // Sync --REQ--> SRAM 的握手信号
+    val syncReqReady = Wire(Vec(curSrcId, Vec(params.uramBank, Bool())))
+
+    syncReq.zip(syncReqReady).foreach{ case(reqs, readyVec) => {
+        // reqs 共占据 reqs.length 个连续 Bank，且其中第 m 个端口，对应 reqs.length * k + m, 0 <= k < params.uramBank 号 Bank。
+        val readys = readyVec.asTypeOf(Vec(params.uramBank / reqs.length, UInt(reqs.length.W))).reduceTree(_ | _).asBools
+        reqs.zip(readys).foreach{ case(req, ready) => {
+            req.ready := ready
+        }}
+    }}
+
+    // SRAM 实例化
+    // URAM (2-Cycle Latency) Generation
+    // for(b <- 0 until params.uramBank) {
+    val sramResp = VecInit.tabulate(params.uramBank){b => {
+        // MultiStageArbiter，对有效输入做仲裁
+        val arb = Module(new MultiStageArbiter(new URAMInternReq(params, srcIdWidth), stages, curSrcId)).io
+        arb.in.zip(syncReq).zipWithIndex.foreach{ case((arb, reqs), idx) => {
+            val log2PortBank = log2Ceil(reqs.length)
+            val selIdx = b.U(log2PortBank - 1 , 0)
+            val selReq = reqs(selIdx)
+            val hit = selReq.bits.address(params.log2Bank + 3 - 1, log2PortBank + 3) === b.U(params.log2Bank - 1, log2PortBank)
+            arb.bits := selReq.bits
+            arb.valid := selReq.valid && hit
+            syncReqReady(idx)(b) := arb.ready && hit
+        }}
+
+        // 连接有效输入
+        val uram = Module(new UltraRAM1RW(params.uramBankSize / 8, 64, b))
+        uram.en0      := arb.out.fire
+        uram.we0      := arb.out.bits.writeEnable
+        uram.be0      := arb.out.bits.byteEnable
+        uram.wdata0   := arb.out.bits.data
+        uram.addr0    := arb.out.bits.address(params.addrWidth - 1, params.log2Bank + 3)
+
+        // SRAM -> 输出，做一个 3 项的 Credit FIFO
+        val credit = RegInit(3.U)
+        arb.out.ready := credit =/= 0.U
+        val cFifo = Module(new Queue(UInt(64.W), 3, false, false)).io
+        credit := Mux(arb.out.fire ^ cFifo.enq.fire,
+            Mux(cFifo.enq.fire, credit + 1.U, credit - 1.U), credit
+        )
+        cFifo.enq.bits := uram.rdata0
+        cFifo.enq.valid := RegNext(RegNext(arb.out.fire))
+        chisel3.assert(!(cFifo.enq.valid && !cFifo.enq.ready))
+
+        // Deq 的握手逻辑
+        // 扫描所有 Port 的对应 Bank，检查 Sel、检查 Ready，完成握手。
+        cFifo.deq.ready := VecInit(syncRespSel.zip(syncRespIn).map{ case(respSels, resps) => {
+            val log2PortBank = log2Ceil(resps.length)
+            val selIdx = b.U(log2PortBank - 1 , 0)
+            val hit = respSels(selIdx) === b.U
+            resps(selIdx).ready && hit
+        }}).asUInt.orR
+
+        cFifo.deq
+    }}
+
+    syncRespIn.zip(syncRespSel).foreach{ case(resps, sels) => {
+        val log2PortBank = log2Ceil(resps.length)
+        resps.zip(sels).zipWithIndex.foreach{ case ((resp, sel), index) => {
+            val realSel = sel(params.log2Bank - 1, log2PortBank)
+            chisel3.assert(index.U(log2PortBank.W) === sel(log2PortBank - 1, 0))
+            // 构建输入范围
+            val selRange = VecInit.tabulate(params.uramBank / (1 << log2PortBank))(i => {
+                sramResp(i * (1 << log2PortBank) + index)
+            })
+            resp.valid := selRange(realSel).valid
+            resp.bits := selRange(realSel).bits
+        }}
+    }}
+
+}
+
+object PartialURAM extends App {
+  ChiselStage.emitSystemVerilog(
+    new PartialURAM(URAMParms(), Seq(URAMChannelParms(), URAMChannelParms())),
+    firtoolOpts = Array(
+      "-disable-all-randomization",
+      "-strip-debug-info",
+      "-preserve-aggregate=vec",
+      "--split-verilog",
+      "-o=generated/PartialURAM")
+  )
 }
 
