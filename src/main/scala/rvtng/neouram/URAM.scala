@@ -1,0 +1,63 @@
+package rvtng.neouram
+
+import _root_.circt.stage.ChiselStage
+import chisel3._
+import chisel3.util._
+
+case class URAMParms(
+    val uramBank: Int = 64,
+    val uramBankSize: Int = 16 * 1024 // Bytes
+) {
+    val uramSize = uramBank * uramBankSize
+    val addrWidth = log2Ceil(uramSize) // 字节寻址
+    val log2Bank = log2Ceil(uramBank)
+}
+
+case class URAMChannelParms(
+    val portCount: Int = 1, // 这个 Channel 有几个 Ports
+    val portBytes: Int = 8, // 每个 Ports 的访问粒度，所有请求要对齐到该粒度
+    val uramParams: URAMParms = URAMParms(),
+    val readable: Boolean = true,
+    val writeable: Boolean = true,
+    val idWidth: Int = 4,
+    val fifoSize: Int = 16, // 返回 Queue 的尺寸，对于基本不暂停的模块可以改小，频繁暂停的模块可以改大
+    val earlyDeallocate: Boolean = false // 在响应到达 SyncBar 模块的同时就释放对应 Queue 中的表项以提高 FIFO 利用率，适用非阻塞模块。
+) {
+    // 接口对齐到 Port 尺寸
+    require(portBytes % 8 == 0)
+    // 接口非空
+    require(readable || writeable)
+    // 每个 Port 对应连续的几个 Bank
+    val portBank = portBytes / 8
+    val log2PortBytes = log2Ceil(portBytes)
+    val log2PortBank = log2Ceil(portBank)
+}
+
+// URAM Read or Write Response
+class URAMReq(params: URAMChannelParms) extends Bundle {
+    val id = UInt(params.idWidth.W)
+    val port = Vec(params.portCount, Valid(new Bundle {
+        val address     = UInt(params.uramParams.addrWidth.W)
+        val byteEnable  = UInt(params.portBytes.W)
+        val writeEnable = if (params.writeable) Some(Bool()) else None
+        val data        = if (params.writeable) Some(UInt((params.portBytes * 8).W)) else None
+    }))
+}
+
+class URAMResp(params: URAMChannelParms) extends Bundle {
+    val id   = UInt(params.idWidth.W)
+    val data = if (params.readable) Some(Vec(params.portCount, UInt((params.portBytes * 8).W))) else None
+}
+
+// URAM 内部请求及响应
+class URAMInternReq(params: URAMParms, srcId: Int = 0) extends Bundle {
+    val address = UInt(params.addrWidth.W)
+    val writeEnable = Bool()
+    val byteEnable = UInt(8.W)
+    val data = UInt(64.W)
+    val src = UInt(srcId.W)
+}
+class URAMInternResp(params: URAMParms, srcId: Int = 0) extends Bundle {
+    val data = UInt(64.W)
+    val src = UInt(srcId.W)
+}
