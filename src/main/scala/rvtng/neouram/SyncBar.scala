@@ -151,14 +151,16 @@ class SyncBar(params: URAMChannelParms, srcId: Int) extends Module {
     // 填写具体数据
     io.respOut.bits.id := respInfoQ.deq.bits.id
     io.respOut.bits.data.foreach(outDat => {
-        outDat.zip(respInfoQ.deq.bits.validVec).zip(dataQ).foreach{ case((out, vlds), datas) => {
-            out := VecInit(vlds.zip(datas).map{ case(vld, data) => {
-                // 当响应接口被响应，且对应 Port 的数据确实需要响应时，弹栈
-                data.deq.ready := io.respOut.fire && vld
-                data.deq.bits
-            }}).asTypeOf(out)
+        outDat.zip(dataQ).foreach{ case(out, datas) => {
+            out := VecInit(datas.map(_.deq.bits)).asUInt
         }}
     })
+    respInfoQ.deq.bits.validVec.zip(dataQ).foreach{ case(vlds, datas) => {
+        vlds.zip(datas).foreach{ case(vld, data) => {
+            // 当响应接口被响应，且对应 Port 的数据确实需要响应时，弹栈
+            data.deq.ready := io.respOut.fire && vld
+        }}
+    }}
 
 }
 object SyncBar extends App {
