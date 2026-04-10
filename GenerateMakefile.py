@@ -1,18 +1,53 @@
 import json
+import sys
 
 module_map = {}
 with open('UnitTestConfig.json', 'r') as f:
     module_map = json.load(f)
 
+# 收集所有依赖，用于去重
+# key: 依赖目标名称
+# value: (deps, cmd, phony, 首次出现的模块名)
+all_deps = {}
+dep_conflicts = []
+
+def collect_dependency(dep_target: str, dep_config: dict, module_name: str):
+    """收集依赖信息，处理冲突"""
+    if dep_target in all_deps:
+        # 检查冲突
+        existing_module = all_deps[dep_target][3]
+        if existing_module != module_name:
+            # 相同依赖在不同模块中：记录警告（使用第一次定义）
+            dep_conflicts.append((dep_target, existing_module, module_name))
+        return False  # 已存在，跳过
+    else:
+        # 首次定义
+        deps = dep_config.get('deps')
+        cmd = dep_config.get('cmd')
+        phony = dep_config.get('phony')
+        all_deps[dep_target] = (deps, cmd, phony, module_name)
+        return True
+
+# Generate dependency definitions section (only once per unique dependency)
+def generate_dependency_definitions():
+    """为所有唯一的依赖生成定义（每个依赖只生成一次）"""
+    str_builder = '\n# ====== Dependency Definitions (deduplicated) ======\n'
+    for dep_name in all_deps:
+        deps, cmd, phony, first_module = all_deps[dep_name]
+        if cmd != None:
+            str_builder += f'{dep_name}: {deps}\n\t{cmd}\n'
+        if phony == True:
+            str_builder += f'.PHONY: {dep_name}\n'
+    str_builder += '# ====== End Dependency Definitions ======\n\n'
+    return str_builder
+
 # Generate One Module Makefile
 def generateOneModuleMakefile(moduleName: str, modulePackage: str, AdditionDeps: dict, NeedEMU: bool, threads: int):
     str_builder = ''
+    # 只生成模块对依赖的引用，不生成依赖的完整定义
     for dep in AdditionDeps:
         str_builder +='build/V{Name}/V{Name}: {depName}\n'.format(Name=moduleName, depName=dep)
-        if(AdditionDeps[dep].get('deps') != None):
-            str_builder +='{depName}: {depDep}\n	{depCmd}\n'.format(depName=dep, depDep = AdditionDeps[dep]['deps'], depCmd = AdditionDeps[dep]['cmd'])
-            if(AdditionDeps[dep].get('phony') == True):
-                str_builder +='.PHONY: {depName}\n'.format(depName=dep)
+
     str_builder += '''
 build/V{Name}/V{Name}: generated/{Name}/filelist.f build/V{Name}
 	verilator --threads {Threads} --output-split 3000 --compiler clang --build-jobs 0 --assert --trace --trace-structs --trace-fst \
@@ -49,12 +84,29 @@ run_{Name}:
     return str_builder.format(Name=moduleName, Threads=threads, Package=modulePackage, ADDITION_DEPS = ''' csrc/utils/bar.cpp \
 csrc/utils/cliUtils.cpp csrc/utils/DPIAXI4.cpp -LDFLAGS ../../csrc/DRAMsim3/libdramsim3.a''' if(NeedEMU) else '')
 
+# 第一遍：收集所有依赖
+for name in module_map:
+    deps = module_map[name].get('AdditionDeps')
+    if deps == None:
+        continue
+    for dep_name in deps:
+        collect_dependency(dep_name, deps[dep_name], name)
+
+# 输出冲突警告
+# if dep_conflicts:
+#     print('Dependency configuration conflicts detected:', file=sys.stderr)
+#     for dep, first_module, current_module in dep_conflicts:
+#         print(f'  {dep}: using definition from {first_module} (conflicts with {current_module})', file=sys.stderr)
+
+# 先生成 'all' 目标
 str_builder = 'all:'
 for name in module_map:
     if module_map[name].get('NeedEMU') != True:
         str_builder += ' wave/{Name}.fst'.format(Name = name)
 
-str_builder += '\n'
+str_builder += '\n\n' + generate_dependency_definitions() + '\n'
+
+# 然后为每个模块生成规则
 for name in module_map:
     deps = module_map[name].get('AdditionDeps')
     threads = 2
