@@ -34,19 +34,26 @@ case class URAMChannelParms(
 }
 
 // URAM Read or Write Response
-class URAMReq(params: URAMChannelParms) extends Bundle {
+class URAMReq(val params: URAMChannelParms) extends Bundle {
     val id = UInt(params.idWidth.W)
     val port = Vec(params.portCount, Valid(new Bundle {
         val address     = UInt(params.uramParams.addrWidth.W)
         val byteEnable  = UInt(params.portBytes.W)
-        val writeEnable = if (params.writeable) Some(Bool()) else None
+        // 仅当接口同时支持读写时需要 writeEnable
+        val writeEnable = if (params.writeable && params.readable) Some(Bool()) else None
         val data        = if (params.writeable) Some(UInt((params.portBytes * 8).W)) else None
     }))
 }
 
-class URAMResp(params: URAMChannelParms) extends Bundle {
+class URAMResp(val params: URAMChannelParms) extends Bundle {
     val id   = UInt(params.idWidth.W)
     val data = if (params.readable) Some(Vec(params.portCount, UInt((params.portBytes * 8).W))) else None
+}
+
+// URAM 接口
+class URAMIf(val params: URAMChannelParms) extends Bundle {
+    val a = Decoupled(new URAMReq(params))
+    val d = Flipped(Decoupled(new URAMResp(params)))
 }
 
 // URAM 内部请求及响应

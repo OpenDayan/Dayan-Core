@@ -7,8 +7,7 @@ import rvtng.uram.UltraRAM1RW
 
 class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms], stages: Seq[Int] = Seq(5, 9)) extends Module {
     val io = IO(new Bundle{
-        val req = MixedVec(channels.map(iter => Flipped(Decoupled(new URAMReq(iter)))))
-        val resp = MixedVec(channels.map(iter => Decoupled(new URAMResp(iter))))
+        val ifs = MixedVec(channels.map(iter => Flipped(new URAMIf(iter))))
     })
 
     // 生成 SyncBar
@@ -16,8 +15,8 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms], stages: Se
     val syncBars = channels.zipWithIndex.map{ case (channel, idx) => {
         val syncBar = Module(new SyncBar(channel, curSrcId)).io
         curSrcId = curSrcId + channel.portCount
-        syncBar.reqIn <> io.req(idx)
-        syncBar.respOut <> io.resp(idx)
+        syncBar.reqIn <> io.ifs(idx).a
+        syncBar.respOut <> io.ifs(idx).d
         syncBar
     }}
 
@@ -132,7 +131,18 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms], stages: Se
 
 }
 
+
 object PartialURAM extends App {
+    def apply(uramIfs: Seq[URAMIf], stages: Seq[Int] = Seq(5, 9)): Module = {
+        uramIfs.foreach(iter => require(iter.params.uramParams == uramIfs(0).params.uramParams))
+        val m = Module(new PartialURAM(
+            uramIfs(0).params.uramParams,
+            uramIfs.map(_.params),
+            stages
+        ))
+        m.io.ifs.zip(uramIfs).foreach{ case(s, m) => s <> m }
+        m
+    }
   ChiselStage.emitSystemVerilog(
     new PartialURAM(URAMParms(), Seq(
         // Mat A

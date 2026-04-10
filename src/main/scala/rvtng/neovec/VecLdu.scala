@@ -3,7 +3,7 @@ package rvtng.neovec
 import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
-import rvtng.uram.{AdvURAMReq, AdvURAMResp, SwizzleAddr}
+import rvtng.neouram.{URAMIf, URAMChannelParms, SwizzleAddr}
 
 class VecLduCmd(params: VecParams) extends Bundle {
     val req = new VecLSUReq(params)
@@ -20,22 +20,21 @@ class VecLduCmd(params: VecParams) extends Bundle {
 * Vec 加载模块，目前设计中，约束仅支持一组四个 Ports == 4 * 8 == 32Bytes 以简化实现
 * */
 class VecLdu(params: VecParams) extends Module {
-    private val uramPorts = params.vecBytes / 8
-    require(uramPorts == 4)
-    private val uramChannel = uramPorts / params.uramPortPerChannel
+    private val uramPorts = params.vecBytes / 32
     val io = IO(new Bundle {
         // 指令流
         val cmdIn = Flipped(Decoupled(new VecLduCmd(params)))
         // ALU 数据流入接口
         val aluIn = Flipped(Decoupled(Vec(params.lane32Count, UInt(32.W))))
 
-        // URAM REQ
-        val uramReq  = Vec(uramPorts, Decoupled(
-           new AdvURAMReq(params.uramAddrBits, 2, 64)))
-
-        // URAM RESP
-        val uramResp = Flipped(Vec(uramChannel, Decoupled(Vec(params.uramPortPerChannel,
-           new AdvURAMResp(params.uramAddrBits, 2, 64)))))
+        val uramIf = new URAMIf(URAMChannelParms(
+            portCount = uramPorts,
+            portBytes = 32,
+            idWidth = 0,
+            uramParams = params.uramParms,
+            readable = true,
+            writeable = false
+        ))
 
         // ALU 数据流出接口
         val aluOut = Decoupled(Vec(params.lane32Count, UInt(32.W)))
@@ -69,21 +68,29 @@ class VecLdu(params: VecParams) extends Module {
     respInfoQ.enq.bits.is_broadcast := cmdIn.bits.is_broadcast
     respInfoQ.enq.bits.paddingValue := cmdIn.bits.paddingValue
 
-    cmdIn.ready := respInfoQ.enq.ready && (io.uramReq(0).ready || cmdIn.bits.is_alu)
+    // cmdIn.ready := respInfoQ.enq.ready && (io.uramReq(0).ready || cmdIn.bits.is_alu)
+    cmdIn.ready := respInfoQ.enq.ready && (io.uramIf.a.ready || cmdIn.bits.is_alu)
 
     for(p <- 0 until uramPorts) {
-        io.uramReq(p).valid := cmdIn.fire && (cmdIn.bits.req.sz > (p * 8).U) && !cmdIn.bits.is_alu
-        val rawAddr = SwizzleAddr(cmdIn.bits.req.addr + (p * 8).U, cmdIn.bits.req.swizzleMBS)
-        io.uramReq(p).bits.address := rawAddr >> 3
-        io.uramReq(p).bits.id := 0.U
-        io.uramReq(p).bits.byteEnable := 255.U
+        // io.uramReq(p).valid := cmdIn.fire && (cmdIn.bits.req.sz > (p * 8).U) && !cmdIn.bits.is_alu
+        // val rawAddr = SwizzleAddr(cmdIn.bits.req.addr + (p * 8).U, cmdIn.bits.req.swizzleMBS)
+        // io.uramReq(p).bits.address := rawAddr >> 3
+        // io.uramReq(p).bits.id := 0.U
+        // io.uramReq(p).bits.byteEnable := 255.U
+        io.uramIf.a.bits.port(p).valid := cmdIn.fire && (cmdIn.bits.req.sz > (p * 32).U) && !cmdIn.bits.is_alu
+        val rawAddr = SwizzleAddr(cmdIn.bits.req.addr + (p * 32).U, cmdIn.bits.req.swizzleMBS)
+        io.uramIf.a.bits.port(p).bits.address := rawAddr
+        io.uramIf.a.bits.port(p).bits.byteEnable := VecInit.tabulate(32)(i => cmdIn.bits.req.sz > (i + p * 32).U).asUInt
     }
+    io.uramIf.a.valid := cmdIn.fire && (cmdIn.bits.req.sz =/= 0.U) && !cmdIn.bits.is_alu
+    io.uramIf.a.bits.id := 0.U
 
     // 第二部分负责根据 respInfoQ，选择合适的数据源，填入写回数据队列 regQ
-    for(c <- 0 until uramChannel) {
-        io.uramResp(c).ready := regQ.enq.ready && respInfoQ.deq.valid && !respInfoQ.deq.bits.is_alu && (respInfoQ.deq.bits.sz =/= 0.U)
-    }
-    io.aluIn.ready := regQ.enq.ready && respInfoQ.deq.valid && respInfoQ.deq.bits.is_alu && (respInfoQ.deq.bits.sz =/= 0.U)
+    // for(c <- 0 until uramChannel) {
+    //     io.uramResp(c).ready := regQ.enq.ready && respInfoQ.deq.valid && !respInfoQ.deq.bits.is_alu && (respInfoQ.deq.bits.sz =/= 0.U)
+    // }
+    io.uramIf.d.ready := regQ.enq.ready && respInfoQ.deq.valid && !respInfoQ.deq.bits.is_alu && (respInfoQ.deq.bits.sz =/= 0.U)
+    io.aluIn.ready    := regQ.enq.ready && respInfoQ.deq.valid &&  respInfoQ.deq.bits.is_alu && (respInfoQ.deq.bits.sz =/= 0.U)
     respInfoQ.deq.ready := regQ.enq.fire
 
     val padMapping: Seq[(PaddingType.Type, UInt)] = Seq(
@@ -96,15 +103,14 @@ class VecLdu(params: VecParams) extends Module {
     )
     val padValue = MuxLookup(respInfoQ.deq.bits.paddingValue, 0.U(32.W))(padMapping.map { case (k, v) => k -> v})
 
+    val rawURAMData = io.uramIf.d.bits.data.getOrElse(0.U.asTypeOf(Vec(uramPorts, UInt(256.W))))
     val padValues = VecInit.tabulate(params.lane32Count)(idx => {
-        val hi = idx % 2
-        val gId = idx / 2
-        val cId = gId / params.uramPortPerChannel
-        val pId = gId % params.uramPortPerChannel
+        val wId = idx % 16
+        val pId = idx / 16
         Mux(respInfoQ.deq.bits.is_broadcast,
-            io.uramResp(0).bits(0).data(31, 0),
+            rawURAMData(0)(31, 0),
             Mux(respInfoQ.deq.bits.sz > (idx * 4).U,
-                Mux(respInfoQ.deq.bits.is_alu, io.aluIn.bits(idx), io.uramResp(cId).bits(pId).data(hi * 32 + 31, hi * 32)),
+                Mux(respInfoQ.deq.bits.is_alu, io.aluIn.bits(idx), rawURAMData(pId)(wId * 32 + 31, wId * 32)),
                 padValue
             )
         )
@@ -112,5 +118,5 @@ class VecLdu(params: VecParams) extends Module {
 
     // 第三部分入队逻辑
     regQ.enq.bits := padValues
-    regQ.enq.valid := respInfoQ.deq.valid && ((respInfoQ.deq.bits.sz === 0.U) || (respInfoQ.deq.bits.is_alu && io.aluIn.valid) || (!respInfoQ.deq.bits.is_alu && io.uramResp(0).valid))
+    regQ.enq.valid := respInfoQ.deq.valid && ((respInfoQ.deq.bits.sz === 0.U) || (respInfoQ.deq.bits.is_alu && io.aluIn.valid) || (!respInfoQ.deq.bits.is_alu && io.uramIf.d.valid))
 }

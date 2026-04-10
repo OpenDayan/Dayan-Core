@@ -3,7 +3,7 @@ package rvtng.neovec
 import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
-import rvtng.uram.{AdvURAMReq, AdvURAMWResp, SwizzleAddr}
+import rvtng.neouram.{URAMIf, URAMChannelParms, SwizzleAddr}
 
 class VecStuCmd(params: VecParams) extends Bundle {
     // 注意：写回允许一个额外通道，写回额外信息
@@ -14,65 +14,64 @@ class VecStuCmd(params: VecParams) extends Bundle {
 }
 
 class VecStu(params: VecParams) extends Module {
-    private val halfPorts = params.vecBytes / 8
-    private val uramPorts = 2 * halfPorts
-    private val uramChannel = uramPorts / params.uramPortPerChannel
+    private val uramPorts = params.vecBytes / 32
     val io = IO(new Bundle {
         val cmdIn = Flipped(Decoupled(new VecStuCmd(params)))
         // ALU 数据流入接口
         val aluInC = Flipped(Decoupled(Vec(params.lane32Count, UInt(32.W))))
         val aluInE = Input(Vec(params.lane32Count, UInt(32.W))) // 额外数据通道
 
-        val uramReq  = Vec(uramPorts, Decoupled(
-            new AdvURAMReq(params.uramAddrBits, 2, 64)))
-        val uramWData = Output(Vec(uramPorts, UInt(64.W)))
-
-        val uramResp = Flipped(Vec(uramChannel, Decoupled(Vec(params.uramPortPerChannel,
-            new AdvURAMWResp(params.uramAddrBits, 2, 64)))))
+        val uramIf = new URAMIf(URAMChannelParms(
+                portCount = 2 * uramPorts,
+                portBytes = 32,
+                idWidth = 1,
+                uramParams = params.uramParms,
+                fifoSize = 16, // None-Stalling Resp
+                readable = false,
+                writeable = true
+        ))
         
         // 返回给前端，指示一条指令执行流程结束
         val finish = Output(Bool())
     })
     // 输入 cmdIn 的队列
     val cmdIn = Queue(io.cmdIn, 16, false, false)
-    // 追踪最后的请求组
-    val respLastQ = Module(new Queue(Vec(uramChannel, Bool()), 4, false, false)).io
     // 当 cmdIn 和 aluIn 同时就绪时，发起 uramReq
     cmdIn.ready := io.aluInC.fire
-    io.aluInC.ready := cmdIn.valid && respLastQ.enq.ready && VecInit.tabulate(uramChannel)(c => io.uramReq(c * params.uramPortPerChannel).ready).reduceTree(_ & _)
-    io.uramWData := VecInit(io.aluInC.bits ++ io.aluInE).asTypeOf(io.uramWData)
-    for(p <- 0 until halfPorts) {
-        // C Ports
-        io.uramReq(p).valid := cmdIn.valid && io.aluInC.fire && (cmdIn.bits.req0.sz > (p * 8).U)
-        io.uramReq(p).bits.id := cmdIn.bits.last
-        val rawAddrC = SwizzleAddr(cmdIn.bits.req0.addr + (p * 8).U, cmdIn.bits.req0.swizzleMBS)
-        io.uramReq(p).bits.address := rawAddrC >> 3
-        val rawBeC = VecInit.tabulate(8)(b => cmdIn.bits.req0.sz > (p * 8 + b).U).asUInt
-        io.uramReq(p).bits.byteEnable := rawBeC
-        // E Ports
-        io.uramReq(p + halfPorts).valid := cmdIn.valid && io.aluInC.fire && (cmdIn.bits.req1.sz > (p * 8).U)
-        io.uramReq(p + halfPorts).bits.id := cmdIn.bits.last
-        val rawAddrE = SwizzleAddr(cmdIn.bits.req1.addr + (p * 8).U, cmdIn.bits.req1.swizzleMBS)
-        io.uramReq(p + halfPorts).bits.address := rawAddrE >> 3
-        val rawBeE = VecInit.tabulate(8)(b => cmdIn.bits.req1.sz > (p * 8 + b).U).asUInt
-        io.uramReq(p + halfPorts).bits.byteEnable := rawBeE
-        if(p == 0) {
-            // UnAligned Address Handling
-            // Note: We Only Support Sub-8-Bytes UnAligned Address with boundary aligned to 8B
-            io.uramReq(p).bits.byteEnable := rawBeC << rawAddrC(2, 0)
-            io.uramReq(p + halfPorts).bits.byteEnable := rawBeE << rawAddrE(2, 0)
-            chisel3.assert(!cmdIn.valid || rawAddrC(2, 0) === 0.U || (rawAddrC(2, 0) +& cmdIn.bits.req0.sz) <= 8.U)
-            chisel3.assert(!cmdIn.valid || rawAddrE(2, 0) === 0.U || (rawAddrE(2, 0) +& cmdIn.bits.req1.sz) <= 8.U)
+    io.aluInC.ready := cmdIn.valid && io.uramIf.a.ready
+    io.uramIf.a.valid := cmdIn.valid && io.aluInC.valid
+    // C 口连线
+    io.uramIf.a.bits.id := cmdIn.bits.last.asUInt
+    io.uramIf.a.bits.port.zipWithIndex.foreach{ case(p, ridx) => {
+        if(ridx < uramPorts) {
+            val idx = ridx
+            p.valid := cmdIn.valid && io.aluInC.fire && (cmdIn.bits.req0.sz > (idx * 32).U)
+            val rawAddrC = SwizzleAddr(cmdIn.bits.req0.addr + (idx * 32).U, cmdIn.bits.req0.swizzleMBS)
+            p.bits.address := rawAddrC
+            val rawBeC = VecInit.tabulate(32)(b => cmdIn.bits.req0.sz > (idx * 32 + b).U).asUInt
+            p.bits.byteEnable := rawBeC
+            p.bits.data.foreach(data => data := VecInit(io.aluInC.bits.slice(8 * idx, 8 * (idx + 1))).asUInt)
+            if(idx == 0) {
+                // 注意：对于小于 16Bytes 的非对齐访问，要求由外部完成自动填充 Padding
+                p.bits.byteEnable := rawBeC << rawAddrC(4, 0) // 32 Bytes
+                chisel3.assert(!cmdIn.valid || rawAddrC(4, 0) === 0.U || (rawAddrC(4, 0) +& cmdIn.bits.req0.sz) <= 32.U)
+            }
+        } else {
+            val idx = ridx - uramPorts
+            p.valid := cmdIn.valid && io.aluInC.fire && (cmdIn.bits.req1.sz > (idx * 32).U)
+            val rawAddrE = SwizzleAddr(cmdIn.bits.req1.addr + (idx * 32).U, cmdIn.bits.req1.swizzleMBS)
+            p.bits.address := rawAddrE
+            val rawBeE = VecInit.tabulate(32)(b => cmdIn.bits.req1.sz > (idx * 32 + b).U).asUInt
+            p.bits.byteEnable := rawBeE
+            p.bits.data.foreach(data => data := VecInit(io.aluInE.slice(8 * idx, 8 * (idx + 1))).asUInt)
+            if(idx == 0) {
+                // 注意：对于小于 16Bytes 的非对齐访问，要求由外部完成自动填充 Padding
+                p.bits.byteEnable := rawBeE << rawAddrE(4, 0) // 32 Bytes
+                chisel3.assert(!cmdIn.valid || rawAddrE(4, 0) === 0.U || (rawAddrE(4, 0) +& cmdIn.bits.req0.sz) <= 32.U)
+            }
         }
-    }
-    val lastGate = VecInit.tabulate(uramChannel)(c =>
-        !respLastQ.deq.bits(c) || (io.uramResp(c).valid && io.uramResp(c).bits(0).id(0)
-    )).reduceTree(_ & _)
-    for(c <- 0 until uramChannel) {
-        respLastQ.enq.bits(c) := io.uramReq(c * params.uramPortPerChannel).valid && io.uramReq(c * params.uramPortPerChannel).bits.id(0)
-        io.uramResp(c).ready := !io.uramResp(c).bits(0).id(0) || (lastGate & respLastQ.deq.bits(c))
-    }
-    respLastQ.deq.ready := lastGate
-    respLastQ.enq.valid := cmdIn.fire && cmdIn.bits.last
-    io.finish := respLastQ.deq.fire
+    }}
+    // 响应信号接回 finish 信号
+    io.uramIf.d.ready := 1.B
+    io.finish := io.uramIf.d.valid && io.uramIf.d.bits.id(0)
 }

@@ -4,13 +4,12 @@ import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
-import rvtng.uram.{AdvURAMReq, AdvURAMResp, AdvURAMWResp, Neo1RWURAM}
 import rvtng.utils.InstScoreboard
+import rvtng.neouram.{URAMParms, URAMChannelParms, PartialURAM, URAMIf}
 
 case class VecParams(
     vecBytes: Int = 32,
-    uramAddrBits: Int = 24,
-    uramPortPerChannel: Int = 4,
+    uramParms: URAMParms = URAMParms(),
     tcsrBanks: Int = 8,
     genCounts: Int = 4,
     sfuScale: Int = 2, // 2 Vec Lane == 1 SFU Unit
@@ -20,33 +19,11 @@ case class VecParams(
     val log2Lane32Count = log2Ceil(vecBytes / 4)
     val log2SfuScale = log2Ceil(sfuScale)
     val log2GenCounts = log2Ceil(genCounts)
+    val uramAddrBits = uramParms.addrWidth
 }
 
 class NeoVecTop(params: VecParams) extends Module {
-    private val halfPorts = params.vecBytes / 8
-    private val uramPorts = 2 * halfPorts
-    private val uramChannel = uramPorts / params.uramPortPerChannel
-    val io = IO(new Bundle {
-        val instReq = Flipped(Decoupled(new TensorInst()))
-        val instResp = Decoupled(new TensorResp())
-        val sbComp  = Decoupled(new ScoreboardComp())
-        // URAM RREQ
-        val uramRReq  = Vec(uramPorts, Decoupled(
-            new AdvURAMReq(params.uramAddrBits, 2, 64)))
-        // URAM RRESP
-        val uramRResp = Flipped(Vec(uramChannel, Decoupled(Vec(params.uramPortPerChannel,
-        new AdvURAMResp(params.uramAddrBits, 2, 64)))))
-        // URAM WREQ
-        val uramWReq  = Vec(uramPorts, Decoupled(
-            new AdvURAMReq(params.uramAddrBits, 2, 64)))
-        val uramWData = Output(Vec(uramPorts, UInt(64.W)))
-        // URAM WRESP
-        val uramWResp = Flipped(Vec(uramChannel, Decoupled(Vec(params.uramPortPerChannel,
-            new AdvURAMWResp(params.uramAddrBits, 2, 64)))))
-    })
-
-    // 输入指令缓冲区, 注意：目前配置为 16 项，允许至多 16 条指令异步执行
-    val instReq = Queue(io.instReq, 16, false, false)
+    private val uramPorts = params.vecBytes / 32
 
     // 控制模块
     val ctrl = Module(new VecCtrl(params)).io
@@ -66,6 +43,20 @@ class NeoVecTop(params: VecParams) extends Module {
 
     // CSR
     val csr = Module(new VecControlStatusRegisters(params)).io
+
+    val io = IO(new Bundle {
+        val instReq = Flipped(Decoupled(new TensorInst()))
+        val instResp = Decoupled(new TensorResp())
+        val sbComp  = Decoupled(new ScoreboardComp())
+        val uramIfs = MixedVec(Seq(
+            lda.uramIf.cloneType,
+            ldb.uramIf.cloneType,
+            stu.uramIf.cloneType,
+        ))
+    })
+
+    // 输入指令缓冲区, 注意：目前配置为 16 项，允许至多 16 条指令异步执行
+    val instReq = Queue(io.instReq, 16, false, false)
 
     // 整体解码
     val instWord = instReq.bits.instWord
@@ -126,27 +117,12 @@ class NeoVecTop(params: VecParams) extends Module {
     io.instResp <> respArb.out
 
     // 访存接线
-    io.uramRReq  <> lda.uramReq  ++ ldb.uramReq
-    io.uramRResp <> lda.uramResp ++ ldb.uramResp
-    io.uramWReq  <> stu.uramReq
-    io.uramWData := stu.uramWData
-    io.uramWResp <> stu.uramResp
-
+    io.uramIfs(0) <> lda.uramIf
+    io.uramIfs(1) <> ldb.uramIf
+    io.uramIfs(2) <> stu.uramIf
 }
 
 class NeoVecHarness(params: VecParams) extends Module {
-    private val uramPort = 2 * params.vecBytes / 8
-    private val uramPortPerChannel = params.uramPortPerChannel
-    private val uramChannel = uramPort / uramPortPerChannel
-        
-    // URAM Instance
-    private val uram = Module(new Neo1RWURAM(
-        r0Port = uramPort,
-        r1Port = 0,
-        w0Port = uramPort,
-        portsPerChannel = uramPortPerChannel,
-        fifoSize = 16, bank = 64, addrWidth = params.uramAddrBits, idWidth = 2, dataWidth = 64)).io
-
     // VEC Instance
     private val vec = Module(new NeoVecTop(params)).io
 
@@ -158,12 +134,8 @@ class NeoVecHarness(params: VecParams) extends Module {
     vec.instResp <> instResp
     vec.sbComp <> sbComp
 
-    vec.uramRReq <> uram.r0Req
-    vec.uramRResp <> uram.r0Resp
-    vec.uramWReq <> uram.w0Req
-    vec.uramWResp <> uram.w0Resp
-    uram.w0Data := vec.uramWData
-
+    // URAM Instance
+    private val uram = PartialURAM(vec.uramIfs, Seq(8, 8))
 }
 
 object NeoVecHarness extends App {

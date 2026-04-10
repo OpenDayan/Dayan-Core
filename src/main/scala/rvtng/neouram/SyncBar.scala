@@ -88,7 +88,7 @@ class SyncBar(params: URAMChannelParms, srcId: Int) extends Module {
             )
             port.bits.byteEnable := be
             port.bits.data := req.bits.data.getOrElse(DontCare)
-            port.bits.writeEnable := req.bits.writeEnable.getOrElse(false.B)
+            port.bits.writeEnable := req.bits.writeEnable.getOrElse(params.writeable.B)
             // ID 计算为基 ID + 端口偏移
             port.bits.src := (srcId + idx).U
             nxtIssued := issued | port.ready // 注意，对于无效的项目，不检查 Valid 就设置 Issued 并不影响正确性
