@@ -159,15 +159,12 @@ object PartialURAM extends App {
         URAMChannelParms(portCount = 8, portBytes = 8, readable = false),
 
         // Vec Load A
-        URAMChannelParms(portCount = 2, portBytes = 32, writeable = false),
+        URAMChannelParms(portCount = 1, portBytes = 32, writeable = false),
 
         // Vec Load B
-        URAMChannelParms(portCount = 2, portBytes = 32, writeable = false),
+        URAMChannelParms(portCount = 1, portBytes = 32, writeable = false),
 
-        // Vec Store C
-        URAMChannelParms(portCount = 2, portBytes = 32, readable = false),
-    
-        // Vec Store E
+        // Vec Store CE
         URAMChannelParms(portCount = 2, portBytes = 32, readable = false),
 
         // Direct Load/Store
