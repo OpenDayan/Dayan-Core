@@ -4,11 +4,24 @@ VERILATOR_FLAGS = --top-module $(TOP) \
 	--output-split-cfuncs 500 \
 	-I$(abspath generated)
 
+ifeq ($(filter clean _%, $(MAKECMDGOALS)),)
+_UNIT_TEST_DEPS := GenerateMakefile.py UnitTestConfig.json
+ifeq ($(wildcard UnitTest.mk),)
+_UNIT_TEST_NEED_GEN := 1
+else
+_UNIT_TEST_NEED_GEN := $(shell \
+	for dep in $(_UNIT_TEST_DEPS); do \
+		if [ "$$dep" -nt UnitTest.mk ]; then echo 1 && exit 0; fi; \
+	done; echo 0)
+endif
+ifeq ($(_UNIT_TEST_NEED_GEN),1)
+$(shell mkdir -p generated/testbenchTemplate && python3 GenerateMakefile.py)
+endif
+endif
+
 all: UnitTest.mk
 
 .PHONY: UnitTest.mk CodeStatistics Idea verilog sram-wrappers
-UnitTest.mk: GenerateMakefile.py UnitTestConfig.json generated/testbenchTemplate
-	python3 GenerateMakefile.py
 
 include UnitTest.mk
 
@@ -43,4 +56,3 @@ clean:
 	rm -rf generated
 	rm -rf wave
 	rm -rf UnitTest.mk
-	touch UnitTest.mk
