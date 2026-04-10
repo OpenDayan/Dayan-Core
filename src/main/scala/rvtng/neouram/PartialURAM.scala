@@ -81,18 +81,33 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms], stages: Se
     
     sramResp.zipWithIndex.foreach{ case(cFifo, b) => {
         // Deq 的握手逻辑
-        // 扫描所有 Port 的对应 Bank，检查 Sel、检查 Ready，完成握手。
-        cFifo.ready := VecInit(syncRespSel.zip(syncRespIn).map{ case(respSels, resps) => {
-            val log2PortBank = log2Ceil(resps.length)
+        // CAM 方法：扫描所有 Port 的对应 Bank，检查 Sel、检查 Ready，完成握手。
+        // cFifo.ready := VecInit(syncRespSel.zip(syncRespIn).zipWithIndex.map{ case((respSels, resps), idx) => {
+        //     val log2PortBank = log2Ceil(resps.length)
+        //     val selIdx = b.U(log2PortBank - 1 , 0)
+        //     // val hit = respSels(selIdx) === b.U
+        //     val hit = cFifo.bits.src === idx.U && respSels(selIdx)(params.log2Bank - 1, log2PortBank) === selIdx(params.log2Bank - 1, log2PortBank)
+        //     chisel3.assert(!hit || respSels(selIdx)(log2PortBank - 1, 0) === selIdx)
+        //     // 由于 Credit 机制存在，当 hit 的时候， resps一定 ready？
+        //     chisel3.assert(!(cFifo.valid && hit && !resps(selIdx).ready), "when hit, resp must be ready.")
+        //     // resps(selIdx).ready && hit
+        //     hit
+        // }}).asUInt.orR
+        // RAM 方法：先使用 cFifo.bits.src 索引出需要的 respSel，之后再比较判定是否命中
+        // 先构建索引
+        val respSelRange = VecInit(syncRespSel.map(iter => {
+            val log2PortBank = log2Ceil(iter.length)
             val selIdx = b.U(log2PortBank - 1 , 0)
-            // val hit = respSels(selIdx) === b.U
-            val hit = respSels(selIdx)(params.log2Bank - 1, log2PortBank) === selIdx(params.log2Bank - 1, log2PortBank)
-            chisel3.assert(!hit || respSels(selIdx)(log2PortBank - 1, 0) === selIdx)
-            // 由于 Credit 机制存在，当 hit 的时候， resps一定 ready？
-            chisel3.assert(!(cFifo.valid && hit && !resps(selIdx).ready), "when hit, resp must be ready.")
-            // resps(selIdx).ready && hit
-            hit
-        }}).asUInt.orR
+            iter(selIdx)
+        }))
+        // val respSrcRange = VecInit(syncRespIn.map(iter => {
+        //     val log2PortBank = log2Ceil(iter.length)
+        //     val selIdx = b.U(log2PortBank - 1 , 0)
+        //     iter(selIdx).bits.src
+        // }))
+        // 使用索引判定命中后，直接握手
+        val sel = respSelRange(cFifo.bits.src)
+        cFifo.ready := sel === b.U
     }}
 
     syncRespIn.zip(syncRespSel).foreach{ case(resps, sels) => {

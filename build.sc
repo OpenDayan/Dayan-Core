@@ -12,9 +12,11 @@ import $file.common
 object v {
   val scalaVersions = Map(
     "6.6.0" -> "2.13.15",
+    "7.10.0" -> "2.13.18",
   )
   val chiselCrossVersions = Map(
     "6.6.0" -> (ivy"org.chipsalliance::chisel:6.6.0", ivy"org.chipsalliance:::chisel-plugin:6.6.0", ivy"edu.berkeley.cs::chiseltest:6.0.0"),
+    "7.10.0" -> (ivy"org.chipsalliance::chisel:7.10.0", ivy"org.chipsalliance:::chisel-plugin:7.10.0", ivy"edu.berkeley.cs::chiseltest:6.0.0"),
   )
 }
 
