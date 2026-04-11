@@ -1,104 +1,63 @@
 # RVTNG NPU 项目文档
 
-RVTNG 是一个基于 Chisel 6.6.0 实现的高性能神经网络处理器（NPU）项目，专为深度学习推理加速设计。
+RISC-V Tensor accelerator - 基于 Chisel 6.6.0
 
 ## 文档目录
 
-### 01-部署指南
-- [构建指南](01-部署指南/01-构建指南.md) - 环境配置、编译和测试流程
-- [测试与仿真](01-部署指南/02-测试与仿真.md) - 测试框架和仿真环境
-
 ### 02-顶层架构
-- [项目概述](02-顶层架构/01-项目概述.md) - 项目简介、设计目标和应用场景
-- [系统架构](02-顶层架构/02-系统架构.md) - 整体架构、模块组织和数据流
-- [顶层模块](02-顶层架构/03-顶层模块.md) - RVTNGTop 和指令分发机制
-- [性能分析](02-顶层架构/04-性能分析.md) - 性能指标和优化建议
+- [项目概述](02-顶层架构/01-项目概述.md)
+- [系统架构](02-顶层架构/02-系统架构.md)
+- [顶层模块](02-顶层架构/03-顶层模块.md)
 
 ### 03-URAM模块
-- [URAM模块](03-URAM模块/01-URAM模块.md) - 统一随机访问存储器设计
+- [URAM模块](03-URAM模块/01-URAM模块.md)
 
 ### 04-MAT模块
-- [MAT模块](04-MAT模块/01-MAT模块.md) - 矩阵运算单元详解
-- [浮点运算模块](04-MAT模块/02-浮点运算模块.md) - 浮点运算和融合点积阵列
+- [MAT模块](04-MAT模块/01-MAT模块.md)
+- [浮点运算模块](04-MAT模块/02-浮点运算模块.md)
 
 ### 05-VPU模块
-- [VPU模块](05-VPU模块/01-VPU模块.md) - 向量处理单元详解
+- [Vec模块](05-VPU模块/01-VPU模块.md)
 
 ### 06-DMA模块
-- [DMA模块](06-DMA模块/01-DMA模块.md) - 内存控制器详解
+- [DMA模块](06-DMA模块/01-DMA模块.md)
 
 ### 07-总线接口
-- [总线接口](07-总线接口/01-总线接口.md) - AXI4 和 TileLink 总线接口
+- [总线接口](07-总线接口/01-总线接口.md)
 
-### 08-未来规划
-- [卷积支持设计](08-未来规划/01-卷积支持设计.md) - 在 NeoMAT 中集成卷积支持
-- [独立Im2Col方案](08-未来规划/02-独立Im2Col方案.md) - 独立 im2col 硬件单元设计
-- [Im2Col实现方案](08-未来规划/03-Im2Col实现方案.md) - im2col 实现计划
-- [实现总结](08-未来规划/04-实现总结.md) - im2col 实现总结
+## 项目结构
 
----
+```
+src/main/scala/rvtng/
+├── top/         ✅ 顶层
+├── neomat/      ✅ 矩阵处理 (用)
+├── neovec/      ✅ 向量处理 (用)
+├── neouram/     ✅ URAM (PartialURAM)
+├── uram/        ⚠️  传统 URAM (保留中，逐步废弃)
+├── vpu/         ❌ 旧版 VPU (已废弃)
+├── vec/         ❌ 旧版 VEC (已废弃)
+├── mat/         ❌ 旧版 MAT (已废弃)
+├── dma/         ✅ DMA 控制器
+├── fpmath/      ✅ 浮点运算
+├── rf/          ✅ 寄存器文件
+├── sfu/         ✅ 特殊函数单元
+└── utils/       ✅ 工具函数
+```
 
-## 快速开始
+## 核心接口
 
-### 环境要求
+```scala
+class TensorInst extends Bundle {
+  val instWord = UInt(64.W)
+  val rs1Data = UInt(64.W)
+  val rs2Data = UInt(64.W)
+  val rdData = UInt(64.W)
+}
+```
 
-- Scala 2.13.15
+## 依赖
+
 - Chisel 6.6.0
-- Mill 构建工具
-- Verilator 仿真器
-- DRAMsim3（可选，用于内存仿真）
-
-### 编译项目
-
-```bash
-# 生成测试 Makefile
-make UnitTest.mk
-
-# 编译项目
-make -j all
-
-# 生成 Verilog
-make verilog
-```
-
-### 运行测试
-
-```bash
-# 运行所有单元测试
-make -j testall
-
-# 运行矩阵运算专项测试
-make run_mattest
-```
-
-### 查看波形
-
-推荐使用 Surfer 作为波形查看器：
-
-```bash
-# 启动 Surfer 服务端
-make -j surver_FP8BF16FusedDPUnit
-
-# 客户端连接
-surfer http://127.0.0.1:4000/00000000
-```
-
-## 项目特点
-
-- **高性能**: 理论峰值性能 8-TFlops/GHz/Core
-- **多引擎**: 集成矩阵运算单元(MAT)、向量处理单元(VPU)和直接内存访问(DMA)
-- **灵活存储**: 采用 URAM 作为统一存储，支持多端口访问
-- **标准接口**: 支持 AXI4 和 TileLink 总线接口
-- **可配置**: 所有模块支持参数化配置
-
-## 技术栈
-
-- **硬件描述语言**: Chisel 6.6.0
-- **构建工具**: Mill
-- **仿真器**: Verilator
-- **浮点库**: Berkeley Hardfloat
-- **内存仿真**: DRAMsim3
-
-## 联系方式
-
-如有问题或建议，请通过项目 Issues 反馈。
+- Scala 2.13.15
+- Mill
+- Verilator
