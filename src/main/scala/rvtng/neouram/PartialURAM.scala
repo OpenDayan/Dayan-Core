@@ -11,9 +11,11 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms]) extends Mo
     })
 
     // 生成 SyncBar
+    val maxSrcId = channels.map(_.portCount).reduce(_ + _)
+    private val srcIdWidth = log2Ceil(maxSrcId)
     var curSrcId: Int = 0
     val syncBars = channels.zipWithIndex.map{ case (channel, idx) => {
-        val syncBar = Module(new SyncBar(channel, curSrcId)).io
+        val syncBar = Module(new SyncBar(channel, curSrcId, srcIdWidth)).io
         curSrcId = curSrcId + channel.portCount
         syncBar.reqIn <> io.ifs(idx).a
         syncBar.respOut <> io.ifs(idx).d
@@ -22,7 +24,6 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms]) extends Mo
 
     // srcId 位宽
     print("URAM Generated With " + curSrcId.toString() + " Ports \n")
-    private val srcIdWidth = log2Ceil(curSrcId)
     val syncReq     = syncBars.map(_.reqOut).foldLeft(Seq.empty[Vec[DecoupledIO[URAMInternReq]]])((l, r) => l ++ r)
     val syncRespSel = syncBars.map(_.respSel).foldLeft(Seq.empty[Vec[UInt]])((l, r) => l ++ r)
     val syncRespIn  = syncBars.map(_.respIn).foldLeft(Seq.empty[Vec[DecoupledIO[URAMInternResp]]])((l, r) => l ++ r)

@@ -5,16 +5,15 @@ import chisel3._
 import chisel3.util._
 
 // 单个通道的 Sync Barrier
-class SyncBar(params: URAMChannelParms, srcId: Int) extends Module {
+class SyncBar(params: URAMChannelParms, srcId: Int, srcIdWidth: Int) extends Module {
     // 计算当前模块最大的 srcId，使用最大 srcId 为依据初始化 InternReq 和 InternResp 的 srcId 位数
-    private val curMaxSrcIdWidth = log2Ceil(srcId + params.portCount)
     val io = IO(new Bundle {
         val reqIn = Flipped(Decoupled(new URAMReq(params)))
-        val reqOut = Vec(params.portCount, Vec(params.portBank, Decoupled(new URAMInternReq(params.uramParams, curMaxSrcIdWidth))))
+        val reqOut = Vec(params.portCount, Vec(params.portBank, Decoupled(new URAMInternReq(params.uramParams, srcIdWidth))))
 
         // 响应
         val respSel = Output(Vec(params.portCount, Vec(params.portBank, UInt(params.uramParams.log2Bank.W))))
-        val respIn = Vec(params.portCount, Vec(params.portBank, Flipped(Decoupled(new URAMInternResp(params.uramParams, curMaxSrcIdWidth)))))
+        val respIn = Vec(params.portCount, Vec(params.portBank, Flipped(Decoupled(new URAMInternResp(params.uramParams, srcIdWidth)))))
         val respOut = Decoupled(new URAMResp(params))
     })
     // 输入地址中，需要被裁减的位数
@@ -167,7 +166,7 @@ class SyncBar(params: URAMChannelParms, srcId: Int) extends Module {
 }
 object SyncBar extends App {
   ChiselStage.emitSystemVerilog(
-    new SyncBar(URAMChannelParms(), 0),
+    new SyncBar(URAMChannelParms(), 0, 4),
     firtoolOpts = Array(
       "-disable-all-randomization",
       "-strip-debug-info",
