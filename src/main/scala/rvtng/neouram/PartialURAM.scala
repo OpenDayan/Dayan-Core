@@ -24,9 +24,10 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms]) extends Mo
 
     // srcId 位宽
     print("URAM Generated With " + curSrcId.toString() + " Ports \n")
-    val syncReq     = syncBars.map(_.reqOut).foldLeft(Seq.empty[Vec[DecoupledIO[URAMInternReq]]])((l, r) => l ++ r)
-    val syncRespSel = syncBars.map(_.respSel).foldLeft(Seq.empty[Vec[UInt]])((l, r) => l ++ r)
-    val syncRespIn  = syncBars.map(_.respIn).foldLeft(Seq.empty[Vec[DecoupledIO[URAMInternResp]]])((l, r) => l ++ r)
+    val syncReq      = syncBars.map(_.reqOut).foldLeft(Seq.empty[Vec[DecoupledIO[URAMInternReq]]])((l, r) => l ++ r)
+    val syncReqDelay = syncReq.map(x => VecInit(x.map(y => RegEnable(y.bits, y.valid))))
+    val syncRespSel  = syncBars.map(_.respSel).foldLeft(Seq.empty[Vec[UInt]])((l, r) => l ++ r)
+    val syncRespIn   = syncBars.map(_.respIn).foldLeft(Seq.empty[Vec[DecoupledIO[URAMInternResp]]])((l, r) => l ++ r)
     require(syncReq.length == curSrcId)
 
     // Sync --REQ--> SRAM 的握手信号
@@ -47,12 +48,14 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms]) extends Mo
         // MultiStageArbiter，对有效输入做仲裁
         // val arb = Module(new MultiStageArbiter(new URAMInternReq(params, srcIdWidth), stages, curSrcId)).io
         val arb = Module(new AtomicArbiter(new URAMInternReq(params, srcIdWidth), curSrcId)).io
-        arb.in.zip(syncReq).zipWithIndex.foreach{ case((arbi, reqs), idx) => {
+        arb.in.zip(syncReqDelay).zip(arb.inDelay).zip(syncReq).zipWithIndex.foreach{ case((((arbi, reqDelays), arbd), reqs), idx) => {
             val log2PortBank = log2Ceil(reqs.length)
             val selIdx = b.U(log2PortBank - 1 , 0)
             val selReq = reqs(selIdx)
+            val selReqDelay = reqDelays(selIdx)
             val hit = selReq.bits.address(params.log2Bank + 3 - 1, log2PortBank + 3) === b.U(params.log2Bank - 1, log2PortBank)
             arbi.bits := selReq.bits
+            arbd := selReqDelay
             arbi.valid := selReq.valid && hit
             syncReqReady(idx)(b) := arbi.ready && hit
         }}
@@ -65,50 +68,24 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms]) extends Mo
         uram.wdata0   := arb.out.bits.data
         uram.addr0    := arb.out.bits.address(params.addrWidth - 1, params.log2Bank + 3)
 
-        // SRAM -> 输出，做一个 3 项的 Credit FIFO
-        val credit = RegInit(3.U)
-        arb.out.ready := credit =/= 0.U
-        val cFifo = Module(new Queue(new URAMInternResp(params, srcIdWidth), 3, false, false)).io
-        credit := Mux(arb.out.fire ^ cFifo.deq.fire,
-            Mux(cFifo.deq.fire, credit + 1.U, credit - 1.U), credit
-        )
-        cFifo.enq.bits.data := uram.rdata0
-        cFifo.enq.bits.src := RegNext(RegNext(arb.out.bits.src))
-        cFifo.enq.valid := RegNext(RegNext(arb.out.fire))
-        chisel3.assert(!(cFifo.enq.valid && !cFifo.enq.ready))
-
-        cFifo.deq
+        // Arbiter 之后为无阻塞逻辑
+        arb.out.ready := 1.B
+        val rawResp = Wire(Valid(new URAMInternResp(params, srcIdWidth)))
+        rawResp.valid := RegNext(RegNext(arb.out.fire))
+        rawResp.bits.src := RegNext(RegNext(arb.out.bits.src))
+        rawResp.bits.data := uram.rdata0
+        rawResp
     }}
     
-    sramResp.zipWithIndex.foreach{ case(cFifo, b) => {
-        // Deq 的握手逻辑
-        // CAM 方法：扫描所有 Port 的对应 Bank，检查 Sel、检查 Ready，完成握手。
-        // cFifo.ready := VecInit(syncRespSel.zip(syncRespIn).zipWithIndex.map{ case((respSels, resps), idx) => {
-        //     val log2PortBank = log2Ceil(resps.length)
-        //     val selIdx = b.U(log2PortBank - 1 , 0)
-        //     // val hit = respSels(selIdx) === b.U
-        //     val hit = cFifo.bits.src === idx.U && respSels(selIdx)(params.log2Bank - 1, log2PortBank) === selIdx(params.log2Bank - 1, log2PortBank)
-        //     chisel3.assert(!hit || respSels(selIdx)(log2PortBank - 1, 0) === selIdx)
-        //     // 由于 Credit 机制存在，当 hit 的时候， resps一定 ready？
-        //     chisel3.assert(!(cFifo.valid && hit && !resps(selIdx).ready), "when hit, resp must be ready.")
-        //     // resps(selIdx).ready && hit
-        //     hit
-        // }}).asUInt.orR
-        // RAM 方法：先使用 cFifo.bits.src 索引出需要的 respSel，之后再比较判定是否命中
-        // 先构建索引
+    sramResp.zipWithIndex.foreach{ case(rawResp, b) => {
         val respSelRange = VecInit(syncRespSel.map(iter => {
             val log2PortBank = log2Ceil(iter.length)
             val selIdx = b.U(log2PortBank - 1 , 0)
             iter(selIdx)
         }))
-        // val respSrcRange = VecInit(syncRespIn.map(iter => {
-        //     val log2PortBank = log2Ceil(iter.length)
-        //     val selIdx = b.U(log2PortBank - 1 , 0)
-        //     iter(selIdx).bits.src
-        // }))
-        // 使用索引判定命中后，直接握手
-        val sel = respSelRange(cFifo.bits.src)
-        cFifo.ready := sel === b.U
+        val sel = respSelRange(rawResp.bits.src)
+        // 检查丢拍的 assert
+        chisel3.assert(!rawResp.valid || sel === b.U)
     }}
 
     syncRespIn.zip(syncRespSel).foreach{ case(resps, sels) => {

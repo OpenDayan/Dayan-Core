@@ -174,10 +174,10 @@ int main(int argc, char **argv)
 
 void vl_fatal(const char* filename, int line, const char* func, const char* msg) {
     std::cerr << "Fatal error occurred at " << filename << ":" << line << " (function: " << func << ") - " << msg << std::endl;
-    stopFlag = 5;
+    stopFlag = 2;
 }
 
 void vl_stop(const char* filename, int line, const char* func) {
     std::cerr << "stop occurred at " << filename << ":" << line << " (function: " << func << ")" << std::endl;
-    stopFlag = 5;
+    stopFlag = 2;
 }
