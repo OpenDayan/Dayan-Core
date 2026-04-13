@@ -35,11 +35,9 @@ class VecCreditFIFO(params: VecParams) extends Module {
     io.steOut := ceFifo.deq.bits.dat.slice(params.lane32Count, 2 * params.lane32Count)
     // Reduce 时候的特殊处理
     when(ceFifo.deq.bits.cmd.is_reduce) {
-        io.stcOut.bits(0) := ceFifo.deq.bits.dat(params.lane32Count - 1)
-        io.steOut(0) := ceFifo.deq.bits.dat(2 * params.lane32Count - 1)
         // For 4Bytes write
-        io.stcOut.bits(1) := ceFifo.deq.bits.dat(params.lane32Count - 1)
-        io.steOut(1) := ceFifo.deq.bits.dat(2 * params.lane32Count - 1)
+        io.stcOut.bits := VecInit.tabulate(params.lane32Count)(i => ceFifo.deq.bits.dat(params.lane32Count - 1))
+        io.steOut := VecInit.tabulate(params.lane32Count)(i => ceFifo.deq.bits.dat(2 * params.lane32Count - 1))
     }
 
     // Credit 计数器

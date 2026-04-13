@@ -47,7 +47,7 @@ class VecStu(params: VecParams) extends Module {
             val idx = ridx
             p.valid := cmdIn.valid && io.aluInC.fire && (cmdIn.bits.req0.sz > (idx * 32).U)
             val rawAddrC = SwizzleAddr(cmdIn.bits.req0.addr + (idx * 32).U, cmdIn.bits.req0.swizzleMBS)
-            p.bits.address := rawAddrC
+            p.bits.address := Cat(rawAddrC(params.uramAddrBits - 1, 5), 0.U(5.W))
             val rawBeC = VecInit.tabulate(32)(b => cmdIn.bits.req0.sz > (idx * 32 + b).U).asUInt
             p.bits.byteEnable := rawBeC
             p.bits.data.foreach(data => data := VecInit(io.aluInC.bits.slice(8 * idx, 8 * (idx + 1))).asUInt)
@@ -60,7 +60,7 @@ class VecStu(params: VecParams) extends Module {
             val idx = ridx - uramPorts
             p.valid := cmdIn.valid && io.aluInC.fire && (cmdIn.bits.req1.sz > (idx * 32).U)
             val rawAddrE = SwizzleAddr(cmdIn.bits.req1.addr + (idx * 32).U, cmdIn.bits.req1.swizzleMBS)
-            p.bits.address := rawAddrE
+            p.bits.address := Cat(rawAddrE(params.uramAddrBits - 1, 5), 0.U(5.W))
             val rawBeE = VecInit.tabulate(32)(b => cmdIn.bits.req1.sz > (idx * 32 + b).U).asUInt
             p.bits.byteEnable := rawBeE
             p.bits.data.foreach(data => data := VecInit(io.aluInE.slice(8 * idx, 8 * (idx + 1))).asUInt)

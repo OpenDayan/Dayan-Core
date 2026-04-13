@@ -76,7 +76,7 @@ class SyncBar(params: URAMChannelParms, srcId: Int) extends Module {
     // 根据 reqInQ 和 IssuedVec 产生 reqOut
     io.reqOut.zip(routeQ).zip(nxtReqIssuedVec).zip(reqIssuedVec).zip(reqInQ.bits.port).zipWithIndex.foreach { case(((((ports, routes), nxtIssueds), issueds), req), idx) => {
         // 待裁切的地位地址为 0
-        chisel3.assert(!req.valid || req.bits.address(clippedAddrBits - 1, 0) === 0.U)
+        chisel3.assert(!(reqInQ.valid && req.valid) || req.bits.address(clippedAddrBits - 1, 0) === 0.U)
         val byteEnables = req.bits.byteEnable.asTypeOf(Vec(params.portBank, UInt(8.W)))
         val datas = req.bits.data.getOrElse(0.U).asTypeOf(Vec(params.portBank, UInt(64.W)))
         ports.zip(routes).zip(nxtIssueds).zip(issueds).zip(byteEnables).zip(datas).zipWithIndex.foreach { case ((((((port, route), nxtIssued), issued), be), data), bankPartialId) => {
@@ -92,7 +92,7 @@ class SyncBar(params: URAMChannelParms, srcId: Int) extends Module {
             port.bits.writeEnable := req.bits.writeEnable.getOrElse(params.writeable.B)
             // ID 计算为基 ID + 端口偏移
             port.bits.src := (srcId + idx).U
-            nxtIssued := issued | port.ready // 注意，对于无效的项目，不检查 Valid 就设置 Issued 并不影响正确性
+            nxtIssued := issued | port.ready | !(req.valid && be.orR) // 注意，对于无效的项目，不检查 Valid 就设置 Issued 并不影响正确性
             // 更新路径队列
             route.enq.valid := reqInQ.fire && (req.valid && be.orR) // 这里使用统一的发射信号即可
             // 注意： RouteQ 中，存储的实际上是每个 Ports 的根 Bank 号，其它 Bank 需要自行添加偏移

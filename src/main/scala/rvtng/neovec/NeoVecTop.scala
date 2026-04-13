@@ -135,7 +135,7 @@ class NeoVecHarness(params: VecParams) extends Module {
     vec.sbComp <> sbComp
 
     // URAM Instance
-    private val uram = PartialURAM(vec.uramIfs, Seq(8, 8))
+    private val uram = PartialURAM(vec.uramIfs)
 }
 
 object NeoVecHarness extends App {

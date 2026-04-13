@@ -5,7 +5,7 @@ import chisel3._
 import chisel3.util._
 import rvtng.uram.UltraRAM1RW
 
-class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms], stages: Seq[Int] = Seq(5, 9)) extends Module {
+class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms]) extends Module {
     val io = IO(new Bundle{
         val ifs = MixedVec(channels.map(iter => Flipped(new URAMIf(iter))))
     })
@@ -44,7 +44,8 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms], stages: Se
     // for(b <- 0 until params.uramBank) {
     val sramResp = VecInit.tabulate(params.uramBank){b => {
         // MultiStageArbiter，对有效输入做仲裁
-        val arb = Module(new MultiStageArbiter(new URAMInternReq(params, srcIdWidth), stages, curSrcId)).io
+        // val arb = Module(new MultiStageArbiter(new URAMInternReq(params, srcIdWidth), stages, curSrcId)).io
+        val arb = Module(new AtomicArbiter(new URAMInternReq(params, srcIdWidth), curSrcId)).io
         arb.in.zip(syncReq).zipWithIndex.foreach{ case((arbi, reqs), idx) => {
             val log2PortBank = log2Ceil(reqs.length)
             val selIdx = b.U(log2PortBank - 1 , 0)
@@ -133,12 +134,11 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms], stages: Se
 
 
 object PartialURAM extends App {
-    def apply(uramIfs: Seq[URAMIf], stages: Seq[Int] = Seq(5, 9)): Module = {
+    def apply(uramIfs: Seq[URAMIf]): Module = {
         uramIfs.foreach(iter => require(iter.params.uramParams == uramIfs(0).params.uramParams))
         val m = Module(new PartialURAM(
             uramIfs(0).params.uramParams,
-            uramIfs.map(_.params),
-            stages
+            uramIfs.map(_.params)
         ))
         m.io.ifs.zip(uramIfs).foreach{ case(s, m) => s <> m }
         m
@@ -169,7 +169,7 @@ object PartialURAM extends App {
 
         // Direct Load/Store
         URAMChannelParms(portCount = 1, portBytes = 64)
-    ), Seq(8, 8)),
+    )),
     firtoolOpts = Array(
       "-disable-all-randomization",
       "-strip-debug-info",
