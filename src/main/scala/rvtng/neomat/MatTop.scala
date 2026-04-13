@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.util._
 import _root_.circt.stage.ChiselStage
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
-import rvtng.uram._
+import rvtng.neouram.{PartialURAM, URAMParms, SwizzleAddr}
 
 case class MatParams(
   // 地址位宽
@@ -22,7 +22,8 @@ case class MatParams(
   // 写总线异构参数
   busWriteChannel: Int = 2,
   // TCSR Bank 个数
-  tcsrBanks: Int = 8
+  tcsrBanks: Int = 8,
+  uramParms: URAMParms = URAMParms()
 ) {
   // Tile 寄存器数量
   val log2SM = log2Ceil(sM)
@@ -43,11 +44,6 @@ case class MatParams(
 
 // 注意：所有指令顺序执行顺序完成，因此返回信号采用脉冲就绪格式。
 class MatTop(params: MatParams) extends Module {
-  private val readPorts   = (params.busChannel * params.channelWidth) / 8
-  private val readChannel = params.busChannel
-  private val writePorts = (params.busWriteChannel * params.channelWidth) / 8
-  private val writeChannel = params.busWriteChannel
-  private val portsPerChannel = params.channelWidth / 8
   private val aTileSize = params.cM * params.cK
   private val bTileSize = params.cN * params.cK
   private val cTileSize = params.cM * params.cN * 4
@@ -57,23 +53,28 @@ class MatTop(params: MatParams) extends Module {
   private val log2BTransactionCount = log2Ceil(bTransactionCount)
   private val cTransactionCount = (cTileSize + (params.busChannel * params.channelWidth) - 1) / (params.busChannel * params.channelWidth)
   private val log2CTransactionCount = log2Ceil(cTransactionCount)
+
+  // URAM Switch-0 (A/C Read)
+  private val us0 = Module(new MatMemLoadTaskIssue(params, 2, params.log2CountATile,
+    math.max(log2ATransactionCount, log2CTransactionCount))).io
+
+  // URAM Switch-1 (B Read)
+  private val us1 = Module(new MatMemLoadTaskIssue(params, 1, params.log2CountBTile, log2BTransactionCount)).io
+
+  // URAM Switch-2 (C Write)
+  private val us2 = Module(new MatMemStoreTaskIssue(params)).io
+
   val io = IO(new Bundle {
     val instReq = Flipped(Decoupled(new TensorInst))
     val instResp = Decoupled(new TensorResp)
     val sbComp = Decoupled(new ScoreboardComp())
     val finish = Output(Bool())
 
-    // URAM Interface
-    val uramRReq0 = Vec(readPorts, Decoupled(new AdvURAMReq(params.addrWidth, params.idWidth, 64)))
-    val uramRReq1 = Vec(readPorts, Decoupled(new AdvURAMReq(params.addrWidth, params.idWidth, 64)))
-    val uramWReq = Vec(writePorts, Decoupled(new AdvURAMReq(params.addrWidth, params.idWidth, 64)))
-    val uramWData = Output(Vec(writePorts, UInt(64.W)))
-    val uramRResp0 = Flipped(Vec(readChannel, Decoupled(Vec(portsPerChannel,
-      new AdvURAMResp(params.addrWidth, params.idWidth, 64)))))
-    val uramRResp1 = Flipped(Vec(readChannel, Decoupled(Vec(portsPerChannel,
-      new AdvURAMResp(params.addrWidth, params.idWidth, 64)))))
-    val uramWResp = Flipped(Vec(writeChannel, Decoupled(Vec(portsPerChannel,
-      new AdvURAMWResp(params.addrWidth, params.idWidth, 64)))))
+    // URAM Ifs
+    val uramIfs = MixedVec(Seq(
+        us0.uramIf.cloneType,
+        us1.uramIf.cloneType,
+    ) ++ us2.uramIfs.map(_.cloneType))
   })
 
   // MAT CSR
@@ -88,16 +89,6 @@ class MatTop(params: MatParams) extends Module {
 
   // Mat Post-Process
   private val pp = Module(new MatPostProcess(params)).io
-
-  // URAM Switch-0 (A/C Read)
-  private val us0 = Module(new MatMemLoadTaskIssue(params, 2, params.log2CountATile,
-    math.max(log2ATransactionCount, log2CTransactionCount))).io
-
-  // URAM Switch-1 (B Read)
-  private val us1 = Module(new MatMemLoadTaskIssue(params, 1, params.log2CountBTile, log2BTransactionCount)).io
-
-  // URAM Switch-2 (C Write)
-  private val us2 = Module(new MatMemStoreTaskIssue(params)).io
 
   // Mat Exec
   private val exe = Module(new MatExec(params)).io
@@ -181,71 +172,28 @@ class MatTop(params: MatParams) extends Module {
   pp.busWResp  := us2.busWResp
 
   // uram connection
-  us0.uramReq   <> io.uramRReq0
-  us0.uramResp  <> io.uramRResp0
-  us1.uramReq   <> io.uramRReq1
-  us1.uramResp  <> io.uramRResp1
-  us2.uramWReq  <> io.uramWReq
-  io.uramWData  := us2.uramWdata
-  us2.uramWResp <> io.uramWResp
+  us0.uramIf <> io.uramIfs(0)
+  us1.uramIf <> io.uramIfs(1)
+  us2.uramIfs <> io.uramIfs.slice(2, io.uramIfs.length)
 }
 
 
 class MatTestTop(params: MatParams) extends Module {
   private val mat = Module(new MatTop(params)).io
-  // URAM Instance
-  private val uram = Module(new Adv2R1WURAM(
-    R0Port = 1, R1Port = 1, W0Port = 1, GroupCount = params.cK / 8,
-    fifoSize = 16, N = (params.busChannel * params.channelWidth) / 8, addrWidth = params.addrWidth,
-    idWidth = params.idWidth, dataWidth = 64
-  ))
 
   val instReq = IO(Flipped(Decoupled(new TensorInst)))
   val instResp = IO(Decoupled(new TensorResp))
   val sbComp   = IO(Decoupled(new ScoreboardComp()))
   val finish = IO(Output(Bool()))
+
   mat.instReq <> instReq
   mat.instResp <> instResp
   mat.sbComp <> sbComp
 
   finish := mat.finish
-  uram.r0req_i(0) :<>= mat.uramRReq0
-  uram.r1req_i(0) :<>= mat.uramRReq1
-  mat.uramRResp0 :<>= uram.r0resp_o(0)
-  mat.uramRResp1 :<>= uram.r1resp_o(0)
-  private val ports = (params.busChannel * params.channelWidth) / 8
-  private val writePorts = (params.busWriteChannel * params.channelWidth) / 8
-  for(i <- 0 until ports) {
-    if(i < writePorts) {
-      uram.wreq_i(0)(i) <> mat.uramWReq(i)
-      uram.wdata_i(0)(i) := mat.uramWData(i)
-    } else {
-      uram.wreq_i(0)(i).valid := 0.B
-      uram.wreq_i(0)(i).bits := DontCare
-      uram.wdata_i(0)(i) := DontCare
-    }
-  }
-  for(i <- 0 until params.busChannel) {
-    if(i < params.busWriteChannel) {
-      mat.uramWResp(i) <> uram.wresp_o(0)(i)
-    } else {
-      uram.wresp_o(0)(i).ready := 1.B
-    }
-  }
 
-  // Export uram Interface to prevent Vivado Optimize it.
-//  val uram_r  = IO(Flipped(Vec(params.busWidth / 8, Decoupled(new AdvURAMReq(params.addressWidth, 0, 64)))))
-//  val uram_w  = IO(Flipped(Vec(params.busWidth / 8, Decoupled(new AdvURAMReq(params.addressWidth, 0, 64)))))
-//  val uram_rr = IO(Vec((params.busWidth / 8) / (params.cK / 8),
-//    Decoupled(Vec(params.cK / 8, new AdvURAMResp(params.addressWidth, 0, 64)))))
-//  val uram_wdata = IO(Input(Vec(params.busWidth / 8, UInt(64.W))))
-//  val uram_wr = IO(Vec((params.busWidth / 8) / (params.cK / 8),
-//    Decoupled(Vec((params.cK / 8), new AdvURAMWResp(params.addressWidth, 0, 64)))))
-//  uram.r0req_i(1)  <> uram_r
-//  uram.wreq_i(1)   <> uram_w
-//  uram.r0resp_o(1) <> uram_rr
-//  uram.wresp_o(1)  <> uram_wr
-//  uram.wdata_i(1) := uram_wdata
+  // URAM Instance
+  private val uram = PartialURAM(mat.uramIfs)
 }
 
 object MatTestTop extends App {

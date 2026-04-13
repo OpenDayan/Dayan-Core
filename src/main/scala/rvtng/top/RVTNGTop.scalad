@@ -97,13 +97,6 @@ class RVTNGTop(matParams: MatParams, vecParams: VecParams, dmaParams: DMAParams,
   mat.instReq <> disp.matReq
   mat.instResp <> disp.matResp
   mat.sbComp <> sb.sbComp(0)
-  mat.uramRReq0  <> uram.r0Req.slice(0, MATRP0PORT)
-  mat.uramRResp0 <> uram.r0Resp.slice(0, MATRP0CHAN)
-  mat.uramRReq1  <> uram.r1Req.slice(0, MATRP1PORT)
-  mat.uramRResp1 <> uram.r1Resp.slice(0, MATRP1CHAN)
-  mat.uramWReq  <> uram.w0Req.slice(0, MATWP0PORT)
-  mat.uramWResp <> uram.w0Resp.slice(0, MATWP0CHAN)
-  mat.uramWData <> uram.w0Data.slice(0, MATWP0PORT)
 
   // Vec Connection
   disp.vecReq.ready := 1.B

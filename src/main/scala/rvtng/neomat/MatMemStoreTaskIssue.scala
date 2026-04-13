@@ -3,41 +3,36 @@ package rvtng.neomat
 import chisel3._
 import chisel3.util._
 import rvtng.utils.PartialAssign
-import rvtng.uram.{AdvURAMReq, AdvURAMResp, AdvURAMWResp, SwizzleAddr}
+import rvtng.neouram.{URAMIf, URAMChannelParms, SwizzleAddr}
 
 class MatMemStoreTaskIssue(params: MatParams) extends Module {
-  private val ports = (params.busWriteChannel * params.channelWidth) / 8
-  private val portsPerChannel = params.channelWidth / 8
   val io = IO(new Bundle{
     val busWReq = Vec(params.busWriteChannel,
       Flipped(Decoupled(new MatInnerTileWriteReq(params)))
     )
     val busWResp = Output(Vec(params.busWriteChannel, new MatInnerTileChannelWriteResp))
 
-    val uramWReq   = Vec(ports, Decoupled(new AdvURAMReq(params.addrWidth, 1, 64)))
-    val uramWdata  = Output(Vec(ports, UInt(64.W)))
-    val uramWResp  = Flipped(Vec(params.busWriteChannel,
-      Decoupled(Vec(portsPerChannel, new AdvURAMWResp(params.addrWidth, 1, 64)))))
+    // URAM 写入外部接口，全速率
+    val uramIfs = Vec(params.busWriteChannel, new URAMIf(URAMChannelParms(
+      1, params.channelWidth, params.uramParms,
+      false, true, 1, 16
+    )))
   })
 
-  // 连接 WReq 到 uramWReq 及 uramWdata
-  for(i <- 0 until params.busWriteChannel) {
-    val wdata = io.busWReq(i).bits.data.asTypeOf(Vec(portsPerChannel, UInt(64.W)))
-    for(p <- 0 until portsPerChannel) {
-      io.uramWReq(i * portsPerChannel + p).valid := io.busWReq(i).valid
-      io.uramWReq(i * portsPerChannel + p).bits.address :=
-        SwizzleAddr(io.busWReq(i).bits.addr + (p * 8).U, io.busWReq(i).bits.swizzle) >> 3
-      io.uramWReq(i * portsPerChannel + p).bits.id := io.busWReq(i).bits.last.asUInt
-      io.uramWReq(i * portsPerChannel + p).bits.byteEnable := 255.U
-      io.uramWdata(i * portsPerChannel + p) := wdata(p)
-    }
-    io.busWReq(i).ready := io.uramWReq(i * portsPerChannel).ready
-  }
-
-  // 连接 uramWResp 到 WResp
-  for(i <- 0 until params.busWriteChannel) {
-    io.uramWResp(i).ready := 1.B
-    io.busWResp(i).valid := io.uramWResp(i).valid
-    io.busWResp(i).last := io.uramWResp(i).bits(0).id.asBool
+  for(c <- 0 until params.busWriteChannel) {
+    // 连接 WReq 到 uramWReq 及 uramWdata
+    io.uramIfs(c).a.valid := io.busWReq(c).valid
+    io.busWReq(c).ready := io.uramIfs(c).a.ready
+    io.uramIfs(c).a.bits.id := io.busWReq(c).bits.last.asUInt
+    io.uramIfs(c).a.bits.port(0).valid := 1.B
+    io.uramIfs(c).a.bits.port(0).bits.address := SwizzleAddr(io.busWReq(c).bits.addr, io.busWReq(c).bits.swizzle)
+    io.uramIfs(c).a.bits.port(0).bits.byteEnable := VecInit.tabulate(params.channelWidth)(i => 1.B).asUInt
+    io.uramIfs(c).a.bits.port(0).bits.data.foreach(data =>
+      data := io.busWReq(c).bits.data.asUInt
+    )
+    // 连接 uramWResp 到 WResp
+    io.uramIfs(c).d.ready := 1.B
+    io.busWResp(c).valid := io.uramIfs(c).d.valid
+    io.busWResp(c).last  := io.uramIfs(c).d.bits.id.asBool
   }
 }

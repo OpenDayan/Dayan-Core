@@ -3,12 +3,19 @@ package rvtng.neomat
 import chisel3._
 import chisel3.util._
 import rvtng.utils.PartialAssign
-import rvtng.uram.{AdvURAMReq, AdvURAMResp, SwizzleAddr}
+import rvtng.neouram.{URAMIf, URAMChannelParms, SwizzleAddr}
 
 class MatMemLoadTaskIssue(params: MatParams, srcCount: Int, regIdWidth: Int, posWidth: Int) extends Module {
-  val ports = (params.busChannel * params.channelWidth) / 8
-  val portsPerChannel = params.channelWidth / 8
   val log2SrcCount = log2Ceil(srcCount)
+
+  // Sideband Channel:
+  class ExtInfo extends Bundle {
+    val src = UInt(log2Ceil(srcCount).W)
+    val regId = UInt(regIdWidth.W)
+    val position = UInt(posWidth.W) // 一个 Tile Register Fetch 请求，可能会切分为多个 transaction 去执行，此时用 position 区别。
+    val last = Bool() // 最后一个请求
+  }
+
   val io = IO(new Bundle {
     // URAM 读取内部接口，全速率
     val busRReq = Vec(srcCount, Flipped(Decoupled(new MatInnerTileReadReq(params, regIdWidth, posWidth))))
@@ -16,10 +23,11 @@ class MatMemLoadTaskIssue(params: MatParams, srcCount: Int, regIdWidth: Int, pos
       new MatInnerTileChannelReadResp(params, regIdWidth, posWidth))))
 
     // URAM 读取外部接口，全速率
-    val uramReq  = Vec(ports,
-      Decoupled(new AdvURAMReq(params.addrWidth, 1 + regIdWidth + posWidth + log2SrcCount, 64)))
-    val uramResp = Flipped(Vec(params.busChannel,
-      Decoupled(Vec(portsPerChannel, new AdvURAMResp(params.addrWidth, 1 + regIdWidth + posWidth + log2SrcCount, 64)))))
+    val uramIf = new URAMIf(URAMChannelParms(
+      params.busChannel, params.channelWidth, params.uramParms,
+      true, false,
+      (new ExtInfo).getWidth, 16
+    ))
 
     // 响应接口，完成一次请求
     val busRAck = Output(Vec(srcCount, Bool()))
@@ -27,66 +35,37 @@ class MatMemLoadTaskIssue(params: MatParams, srcCount: Int, regIdWidth: Int, pos
   // 仲裁机制，仲裁内部 URAM 请求
   val arb = Module(new RRArbiter(new MatInnerTileReadReq(params, regIdWidth, posWidth), srcCount)).io
   arb.in <> io.busRReq
-  // 总线仲裁后消息包
-  class MatInnerArbTileReadReq extends Bundle {
-    val regId = UInt(regIdWidth.W)
-    val position = UInt(posWidth.W)
-    val src = UInt(log2SrcCount.W)
-    val addr = UInt(params.addrWidth.W)
-    val stride = UInt(params.addrWidth.W)
-    val swizzle = UInt(24.W)
-    val last = Bool()
-  }
-  // 将内部 URAM 请求，分派到 8 个 Channel 的处理队列中
-  val reqQ = VecInit.tabulate(params.busChannel)(i => {
-    Module(new Queue(new MatInnerArbTileReadReq, 4)).io
-  })
-  for(i <- 0 until params.busChannel) {
-    val m = reqQ(i)
-    m.enq.valid := arb.out.fire
-    PartialAssign(m.enq.bits, arb.out.bits)
-    // TODO: 适配 busChannelWidth =/= 主序长度（cK）的情况
-    m.enq.bits.addr := arb.out.bits.addr + arb.out.bits.stride * i.U
-    m.enq.bits.src := arb.chosen
-  }
-  arb.out.ready := VecInit(reqQ.map(_.enq.ready)).reduceTree(_ & _)
-  // 将 Channel 的处理队列，连接到 uram 接口
-  for(i <- 0 until ports) {
-    val channel = i / portsPerChannel
-    val subPortId = i % portsPerChannel
-    if(subPortId == 0) {
-      reqQ(channel).deq.ready := io.uramReq(i).ready
-    }
-    val pld = reqQ(channel).deq.bits
-    io.uramReq(i).valid := reqQ(channel).deq.valid
-    io.uramReq(i).bits.address := SwizzleAddr(pld.addr + (subPortId * 8).U, pld.swizzle) >> 3
-    io.uramReq(i).bits.id := pld.last ## pld.regId ## pld.position ## pld.src
-    io.uramReq(i).bits.byteEnable := 255.U
-  }
-  // 完成队列
-  val uramCompleteQ = VecInit.tabulate(params.busChannel)(i => Module(new Queue(UInt(log2SrcCount.W), 16)).io)
-  val uramCompleteRdy = VecInit(uramCompleteQ.map(_.deq.valid)).reduceTree(_ & _)
-  // 将 URAM 的返回接口，连接到 Channel 的响应端口
-  for(i <- 0 until params.busChannel) {
-    io.uramResp(i).ready := uramCompleteQ(i).enq.ready
-    val pld = io.uramResp(i).bits
-    val last = pld(0).id(log2SrcCount + posWidth + regIdWidth)
-    val regId = pld(0).id(log2SrcCount + posWidth + regIdWidth - 1, log2SrcCount + posWidth)
-    val pos = if(posWidth == 0) 0.U else pld(0).id(log2SrcCount + posWidth - 1, log2SrcCount)
-    val src = pld(0).id(log2SrcCount - 1, 0)
-    for(s <- 0 until srcCount) {
-      io.busRResp(s)(i).valid := (src === s.U) & io.uramResp(i).valid & uramCompleteQ(i).enq.ready
-      io.busRResp(s)(i).regId := regId
-      io.busRResp(s)(i).position := pos
-      io.busRResp(s)(i).data := VecInit(pld.map(_.data)).asTypeOf(io.busRResp(s)(i).data)
-    }
-    uramCompleteQ(i).enq.valid := io.uramResp(i).valid & last
-    uramCompleteQ(i).enq.bits := src
-    uramCompleteQ(i).deq.ready := uramCompleteRdy
+
+  io.uramIf.a.valid := arb.out.valid
+  arb.out.ready := io.uramIf.a.ready
+
+  val inInfo = Wire(new ExtInfo())
+
+  inInfo.src := arb.chosen
+  inInfo.regId := arb.out.bits.regId
+  inInfo.position := arb.out.bits.position
+  inInfo.last := arb.out.bits.last
+
+  // Req -> A
+  io.uramIf.a.bits.id := inInfo.asUInt
+  io.uramIf.a.bits.port.zipWithIndex.foreach{case(port, c) => {
+    port.valid := 1.B
+    port.bits.address := SwizzleAddr(arb.out.bits.addr + arb.out.bits.stride * c.U, arb.out.bits.swizzle)
+    port.bits.byteEnable := VecInit.tabulate(params.channelWidth)(i => 1.B).asUInt
+  }}
+
+  // D -> Resp
+  io.uramIf.d.ready := 1.B
+
+  val outInfo = io.uramIf.d.bits.id.asTypeOf(new ExtInfo)
+  for(s <- 0 until srcCount) {
+    io.busRAck(s) := io.uramIf.d.valid && outInfo.src === s.U && outInfo.last
+    io.busRResp(s).zipWithIndex.foreach{case(resp, idx) => {
+      resp.valid := io.uramIf.d.valid && outInfo.src === s.U
+      resp.regId := outInfo.regId
+      resp.position := outInfo.position
+      resp.data := io.uramIf.d.bits.data.map(_(idx)).getOrElse(0.U).asTypeOf(resp.data)
+    }}
   }
 
-  // 跟踪所有请求完成情况
-  for(i <- 0 until srcCount) {
-    io.busRAck(i) := (uramCompleteQ(0).deq.bits === i.U) && uramCompleteRdy
-  }
 }
