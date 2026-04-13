@@ -78,7 +78,8 @@ class SyncBar(params: URAMChannelParms, srcId: Int) extends Module {
         // 待裁切的地位地址为 0
         chisel3.assert(!req.valid || req.bits.address(clippedAddrBits - 1, 0) === 0.U)
         val byteEnables = req.bits.byteEnable.asTypeOf(Vec(params.portBank, UInt(8.W)))
-        ports.zip(routes).zip(nxtIssueds).zip(issueds).zip(byteEnables).zipWithIndex.foreach { case (((((port, route), nxtIssued), issued), be), bankPartialId) => {
+        val datas = req.bits.data.getOrElse(0.U).asTypeOf(Vec(params.portBank, UInt(64.W)))
+        ports.zip(routes).zip(nxtIssueds).zip(issueds).zip(byteEnables).zip(datas).zipWithIndex.foreach { case ((((((port, route), nxtIssued), issued), be), data), bankPartialId) => {
             // 当前请求有效，未被发射过，且 credit 非空才可发射
             port.valid := reqInQ.valid && req.valid && be.orR && !issued && !creditEmpty
             port.bits.address := Cat(
@@ -87,7 +88,7 @@ class SyncBar(params: URAMChannelParms, srcId: Int) extends Module {
                 0.U(3.W)                                                            // 8Bytes 强制对齐
             )
             port.bits.byteEnable := be
-            port.bits.data := req.bits.data.getOrElse(DontCare)
+            port.bits.data := data
             port.bits.writeEnable := req.bits.writeEnable.getOrElse(params.writeable.B)
             // ID 计算为基 ID + 端口偏移
             port.bits.src := (srcId + idx).U
