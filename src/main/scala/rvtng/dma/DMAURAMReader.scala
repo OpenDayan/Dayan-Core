@@ -13,7 +13,7 @@ class DMAURAMReader(params: DMAParams) extends Module {
     val readResp = Decoupled(new DMAReadComp(params))
     val uramIf = new URAMIf(URAMChannelParms(
       1, params.dataBits / 8, params.uramParams,
-      true, false, params.sourceBits - 1, 8, false
+      true, false, params.log2MaxOutStanding, 8, false
     ))
   })
 

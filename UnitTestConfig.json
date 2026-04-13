@@ -16,9 +16,6 @@
         },
         "NeedEMU": true
     },
-    "DMATopWithURAM": {
-        "Package": "rvtng.dma"
-    },
     "DPArrayCalcTaskSpilt": {
         "Package": "rvtng.mat"
     },

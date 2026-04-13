@@ -5,6 +5,7 @@ import chisel3._
 import chisel3.util._
 
 case class URAMParms(
+    val uramWord: Int = 8,
     val uramBank: Int = 64,
     val uramBankSize: Int = 16 * 1024 // Bytes
 ) {
@@ -24,11 +25,11 @@ case class URAMChannelParms(
     val earlyDeallocate: Boolean = false // 在响应到达 SyncBar 模块的同时就释放对应 Queue 中的表项以提高 FIFO 利用率，适用非阻塞模块。
 ) {
     // 接口对齐到 Port 尺寸
-    require(portBytes % 8 == 0)
+    require(portBytes % uramParams.uramWord == 0)
     // 接口非空
     require(readable || writeable)
     // 每个 Port 对应连续的几个 Bank
-    val portBank = portBytes / 8
+    val portBank = portBytes / uramParams.uramWord
     val log2PortBytes = log2Ceil(portBytes)
     val log2PortBank = log2Ceil(portBank)
 }
@@ -41,13 +42,13 @@ class URAMReq(val params: URAMChannelParms) extends Bundle {
         val byteEnable  = UInt(params.portBytes.W)
         // 仅当接口同时支持读写时需要 writeEnable
         val writeEnable = if (params.writeable && params.readable) Some(Bool()) else None
-        val data        = if (params.writeable) Some(UInt((params.portBytes * 8).W)) else None
+        val data        = if (params.writeable) Some(UInt((params.portBytes * params.uramParams.uramWord).W)) else None
     }))
 }
 
 class URAMResp(val params: URAMChannelParms) extends Bundle {
     val id   = UInt(params.idWidth.W)
-    val data = if (params.readable) Some(Vec(params.portCount, UInt((params.portBytes * 8).W))) else None
+    val data = if (params.readable) Some(Vec(params.portCount, UInt((params.portBytes * params.uramParams.uramWord).W))) else None
 }
 
 // URAM 接口
@@ -60,11 +61,11 @@ class URAMIf(val params: URAMChannelParms) extends Bundle {
 class URAMInternReq(params: URAMParms, srcIdWidth: Int) extends Bundle {
     val address = UInt(params.addrWidth.W)
     val writeEnable = Bool()
-    val byteEnable = UInt(8.W)
-    val data = UInt(64.W)
+    val byteEnable = UInt(params.uramWord.W)
+    val data = UInt((params.uramWord * 8).W)
     val src = UInt(srcIdWidth.W)
 }
 class URAMInternResp(params: URAMParms, srcIdWidth: Int) extends Bundle {
-    val data = UInt(64.W)
+    val data = UInt((params.uramWord * 8).W)
     val src = UInt(srcIdWidth.W)
 }

@@ -1,55 +1,35 @@
 package rvtng.dma
 
 import _root_.circt.stage.ChiselStage
-import rvtng.utils.RF1R1RWAsyncRamGen
-import rvtng.bus.{TLMessages, TLUH}
 import chisel3._
 import chisel3.util._
-import rvtng.uram.{AdvURAMReq, AdvURAMWResp, SwizzleAddr}
+import rvtng.neouram.URAMChannelParms
+import rvtng.neouram.URAMIf
+import rvtng.neouram.SwizzleAddr
 
 // URAM Adapter
 
 class DMAURAMWriter(params: DMAParams) extends Module {
-  val writeReq = IO(Flipped(Decoupled(new DMAWriteReq(params))))
-  val writeResp = IO(Decoupled(UInt(params.log2MaxOutStanding.W)))
+  val io = IO(new Bundle {
+    val writeReq = Flipped(Decoupled(new DMAWriteReq(params)))
+    val writeResp = Decoupled(UInt(params.log2MaxOutStanding.W))
+    val uramIf = new URAMIf(URAMChannelParms(
+      1, params.dataBits / 8, params.uramParams,
+      false, true, params.log2MaxOutStanding, 8, false
+    ))
+  })
 
-  private val uramPort = params.dataBits / 64
-  private val uramPortPerChannel = params.uramPortPerChannel
-  private val uramChannel = uramPort / uramPortPerChannel
+  io.uramIf.a.valid := io.writeReq.valid
+  io.writeReq.ready := io.uramIf.a.ready
+  io.uramIf.a.bits.id := io.writeReq.bits.id
+  io.uramIf.a.bits.port(0).valid := 1.B
+  io.uramIf.a.bits.port(0).bits.address := SwizzleAddr(io.writeReq.bits.addr,
+    io.writeReq.bits.UramSwizzleS, io.writeReq.bits.UramSwizzleB, io.writeReq.bits.UramSwizzleM)
+  io.uramIf.a.bits.port(0).bits.byteEnable := VecInit.tabulate(params.dataBits / 8)(i => 1.B).asUInt
+  io.uramIf.a.bits.port(0).bits.data.foreach(data =>
+    data := io.writeReq.bits.data.asTypeOf(data))
 
-  val uramReq  = IO(Vec(uramPort, Decoupled(
-    new AdvURAMReq(params.uramAddrBits, params.sourceBits - 1, 64))))
-  val uramWData = IO(Output(Vec(uramPort, UInt(64.W))))
-
-  val uramResp = IO(Flipped(Vec(uramChannel, Decoupled(Vec(uramPortPerChannel,
-    new AdvURAMWResp(params.uramAddrBits,  params.sourceBits - 1, 64))))))
-
-  val issuedVec = Wire(Vec(uramChannel, Bool()))
-  val issuedAll = issuedVec.asUInt.andR
-  writeReq.ready := issuedAll
-  uramWData := writeReq.bits.data.asTypeOf(uramWData)
-  for(i <- 0 until uramPort) {
-    val issuedMask = RegInit(0.B)
-    uramReq(i).valid := writeReq.valid & !issuedMask
-    if((i % uramPortPerChannel) == 0) {
-      // TODO: I Think the handshake logic here can be further simplified.
-      issuedVec(i / uramPortPerChannel) := issuedMask | uramReq((i / uramPortPerChannel) * uramPortPerChannel).fire
-    }
-    issuedMask := (issuedMask | uramReq((i / uramPortPerChannel) * uramPortPerChannel).fire) & !issuedAll
-    val addr = writeReq.bits.addr + (i * 8).U
-    uramReq(i).bits.address := SwizzleAddr(addr,
-      writeReq.bits.UramSwizzleS, writeReq.bits.UramSwizzleB, writeReq.bits.UramSwizzleM) >> 3
-    uramReq(i).bits.id := writeReq.bits.id
-    // TODO: Support Smaller(<64B) URAM Transaction Size
-    uramReq(i).bits.byteEnable := 255.U
-  }
-
-  val respVec = Wire(Vec(uramChannel, Bool()))
-  val respAll = respVec.asUInt.andR
-  writeResp.valid := respAll
-  for(i <- 0 until uramChannel) {
-    respVec(i) := uramResp(i).valid
-    uramResp(i).ready := writeResp.fire
-  }
-  writeResp.bits := uramResp(0).bits(0).id
+  io.writeResp.valid := io.uramIf.d.valid
+  io.uramIf.d.ready := io.writeResp.ready
+  io.writeResp.bits := io.uramIf.d.bits.id
 }

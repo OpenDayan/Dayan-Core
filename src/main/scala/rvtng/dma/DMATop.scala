@@ -4,8 +4,8 @@ import chisel3._
 import chisel3.util._
 import rvtng.bus._
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
+import rvtng.neouram.{URAMParms, PartialURAM}
 import _root_.circt.stage.ChiselStage
-import rvtng.neouram.URAMParms
 
 case class DMAParams(
                       addressBits: Int = 48,
@@ -16,7 +16,7 @@ case class DMAParams(
                       transposeLog2CNSize: Int = 3,
                       byteType: UInt = UInt(8.W),
                       dmaIQSize: Int = 32,
-                      uramParams: URAMParms = URAMParms) {
+                      uramParams: URAMParms = URAMParms()) {
   val log2MaxOutStanding: Int = sourceBits - 1
   val log2N: Int = log2Ceil(dataBits / byteType.getWidth)
   val genD: UInt = byteType
@@ -39,81 +39,51 @@ case class DMAParams(
 *
 */
 class DMATop(params: DMAParams, useAxi: Boolean) extends Module {
-  // 指令接口
-  val instReq = IO(Flipped(Decoupled(new TensorInst())))
-  val instResp = IO(Decoupled(new TensorResp()))
-  val sbComp  = IO(Decoupled(new ScoreboardComp()))
 
-  private val uramPort = params.dataBits / 64
-  private val uramPortAlign = uramPort
-  private val uramPortPerChannel = params.uramPortPerChannel
-  private val uramChannel = uramPort / uramPortPerChannel
-  private val uramChannelAlign = uramPortAlign / uramPortPerChannel
+  // Note: Two Independent Tilelink Bus for Read / Write
+  // tlWr can be mapped to AXI4 - AW+W+B, with no Burst Transaction, no ID reuse.
+  // tlRd can be mapped to AXI4 - AR+R, with no Burst Transaction, no ID reuse.
+  private val axi4Parms = AXI4BundleParameters(
+    addressBits = params.addressBits, dataBits = params.dataBits, idBits = params.sourceBits
+  )
+  private val tlParms = TLBundleParameters(addressBits = params.addressBits, dataBits = params.dataBits,
+    sourceBits = params.sourceBits, sinkBits = params.sinkBits, sizeBits = log2Ceil(params.dataBits / 8), hasBCE = false)
 
-  // URAM 读口
-  val uramRReq  = IO(Vec(uramPortAlign, Decoupled(
-    new AdvURAMReq(params.uramAddrBits, params.sourceBits - 1, 64))))
-  val uramRResp = IO(Flipped(Vec(uramChannelAlign, Decoupled(Vec(uramPortPerChannel,
-    new AdvURAMResp(params.uramAddrBits,  params.sourceBits - 1, 64))))))
-
-  val uramRReqRaw  = Wire(Vec(uramPort, Decoupled(
-    new AdvURAMReq(params.uramAddrBits, params.sourceBits - 1, 64))))
-  val uramRRespRaw = Wire(Vec(uramChannel, Decoupled(Vec(uramPortPerChannel,
-    new AdvURAMResp(params.uramAddrBits,  params.sourceBits - 1, 64)))))
-
-  // URAM 写口
-  val uramWReq = IO(Vec(uramPortAlign, Decoupled(
-    new AdvURAMReq(params.uramAddrBits, params.sourceBits - 1, 64))))
-  val uramWResp = IO(Flipped(Vec(uramChannelAlign, Decoupled(Vec(uramPortPerChannel,
-    new AdvURAMWResp(params.uramAddrBits,  params.sourceBits - 1, 64))))))
-  val uramWData = IO(Output(Vec(uramPortAlign, UInt(64.W))))
-
-  val uramWReqRaw = Wire(Vec(uramPort, DecoupledIO(
-    new AdvURAMReq(params.uramAddrBits, params.sourceBits - 1, 64))))
-  val uramWRespRaw = Wire(Vec(uramChannel, DecoupledIO(Vec(uramPortPerChannel,
-    new AdvURAMWResp(params.uramAddrBits,  params.sourceBits - 1, 64)))))
-  val uramWDataRaw = Wire(Vec(uramPort, UInt(64.W)))
-
-  // 连线补全 uram 接口
-  for(i <- 0 until uramPortAlign) {
-    if(i < uramPort) {
-      uramRReq(i) <> uramRReqRaw(i)
-      uramWReq(i) <> uramWReqRaw(i)
-      uramWData(i) := uramWDataRaw(i)
-    } else {
-      uramRReq(i).valid := 0.B
-      uramRReq(i).bits := DontCare
-      uramWReq(i).valid := 0.B
-      uramWReq(i).bits := DontCare
-      uramWData(i) := DontCare
-    }
-  }
-  for(c <- 0 until uramChannelAlign) {
-    if(c < uramChannel) {
-      uramRResp(c) <> uramRRespRaw(c)
-      uramWResp(c) <> uramWRespRaw(c)
-    } else {
-      uramRResp(c).ready := 1.B
-      uramWResp(c).ready := 1.B
-    }
-  }
 
   // 子模块
   private val issueQueue = Module(new DMAIssueQueue(params))
   private val csr = Module(new DMAControlStatusRegisters(params))
   private val taskGen = Module(new DMATaskGen(params))
   private val tlReader = Module(new DMATLReader(params))
-  private val uramReader = Module(new DMAURAMReader(params))
+  private val uramReader = Module(new DMAURAMReader(params)).io
   private val rotb = Module(new DMAReorderTransposeBuffer(params))
   private val pubWriter = Module(new DMAPublicWriter(params))
   private val tlWriter = Module(new DMATLWriter(params))
-  private val uramWriter = Module(new DMAURAMWriter(params))
+  private val uramWriter = Module(new DMAURAMWriter(params)).io
+
+  val io = IO(new Bundle {
+    // 指令接口
+    val instReq  = Flipped(Decoupled(new TensorInst()))
+    val instResp = Decoupled(new TensorResp())
+    val sbComp   = Decoupled(new ScoreboardComp())
+
+    // URAM 接口
+    val uramIfs = MixedVec(Seq(
+        uramReader.uramIf.cloneType,
+        uramWriter.uramIf.cloneType,
+    ))
+
+    // 内存接口
+    val axi4 = if(useAxi)  Some(new AXI4Bundle(axi4Parms)) else None
+    val tlWr = if(!useAxi) Some(new TLBundle(tlParms))     else None
+    val tlRd = if(!useAxi) Some(new TLBundle(tlParms))     else None
+  })
 
   // 连线
   // IssueQueue 连线
-  issueQueue.instReq <> instReq
-  issueQueue.instResp <> instResp
-  issueQueue.sbComp <> sbComp
+  issueQueue.instReq <> io.instReq
+  issueQueue.instResp <> io.instResp
+  issueQueue.sbComp <> io.sbComp
   issueQueue.csrReq <> csr.io.instReq
   issueQueue.csrResp <> csr.io.instResp
   issueQueue.taskSpiltReq <> taskGen.instReq
@@ -153,50 +123,22 @@ class DMATop(params: DMAParams, useAxi: Boolean) extends Module {
   pubWriter.outReqStream.ready := (tlWriter.writeReq.ready & pubWriter.outReqStream.bits.isDRAM) |
                                   (uramWriter.writeReq.ready & !pubWriter.outReqStream.bits.isDRAM)
 
-  uramReader.uramReq <> uramRReqRaw
-  uramReader.uramResp <> uramRRespRaw
-  uramWriter.uramReq <> uramWReqRaw
-  uramWriter.uramWData <> uramWDataRaw
-  uramWriter.uramResp <> uramWRespRaw
-  // Note: Two Independent Tilelink Bus for Read / Write
-  // tlWr can be mapped to AXI4 - AW+W+B, with no Burst Transaction, no ID reuse.
-  // tlRd can be mapped to AXI4 - AR+R, with no Burst Transaction, no ID reuse.
-  private val axi4Parms = AXI4BundleParameters(
-    addressBits = params.addressBits, dataBits = params.dataBits, idBits = params.sourceBits
-  )
-  private val tlParms = TLBundleParameters(addressBits = params.addressBits, dataBits = params.dataBits,
-    sourceBits = params.sourceBits, sinkBits = params.sinkBits, sizeBits = log2Ceil(params.dataBits / 8), hasBCE = false)
-  val axi4 = if(useAxi) IO(new AXI4Bundle(axi4Parms)) else WireDefault(0.U.asTypeOf(new AXI4Bundle(axi4Parms)))
-  val tlWr = if(!useAxi) IO(new TLBundle(tlParms)) else WireDefault(0.U.asTypeOf(new TLBundle(tlParms)))
-  val tlRd = if(!useAxi) IO(new TLBundle(tlParms)) else WireDefault(0.U.asTypeOf(new TLBundle(tlParms)))
-
+  io.uramIfs(0) <> uramReader.uramIf
+  io.uramIfs(1) <> uramWriter.uramIf
   if(useAxi) {
     val tlToAxi4 = Module(new TilelinkUHToAXI(tlParms))
-    tlToAxi4.axi4 <> axi4
+    io.axi4.foreach(_ <> tlToAxi4.axi4)
     tlReader.tl <> tlToAxi4.tlRd
     tlWriter.tl <> tlToAxi4.tlWr
-  }else {
+  } else {
     // Reader 连线
-    tlReader.tl <> tlRd
+    io.tlRd.foreach(_ <> tlReader.tl)
     // Writer 连线
-    tlWriter.tl <> tlWr
+    io.tlWr.foreach(_ <> tlWriter.tl)
   }
 }
 
-class DMATopWithURAM(params: DMAParams) extends Module {
-  private val uramPort = params.dataBits / 64
-  private val uramPortPerChannel = params.uramPortPerChannel
-  private val uramChannel = uramPort / uramPortPerChannel
-
-  // URAM Instance
-  private val uram = Module(new Neo1RWURAM(
-    r0Port = uramPort,
-    r1Port = 0,
-    w0Port = uramPort,
-    portsPerChannel = uramPortPerChannel,
-    fifoSize = 16, bank = 64, addrWidth = 24, idWidth = params.sourceBits, dataWidth = 64)).io
-
-
+class DMATestTop(params: DMAParams) extends Module {
   private val axi4Parms = AXI4BundleParameters(
     addressBits = params.addressBits, dataBits = params.dataBits, idBits = params.sourceBits
   )
@@ -205,59 +147,18 @@ class DMATopWithURAM(params: DMAParams) extends Module {
   val axi4 = IO(new AXI4Bundle(axi4Parms))
 
   // DMA Instance
-  private val dma = Module(new DMATop(params, true))
+  private val dma = Module(new DMATop(params, true)).io
 
   val instReq = IO(Flipped(Decoupled(new TensorInst)))
   val instResp = IO(Decoupled(new TensorResp))
   val sbComp  = IO(Decoupled(new ScoreboardComp()))
-
+  dma.axi4.foreach(_ <> axi4)
   dma.instReq <> instReq
   dma.instResp <> instResp
   dma.sbComp <> sbComp
-  dma.uramRReq <> uram.r0Req
-  dma.uramRResp <> uram.r0Resp
-  dma.uramWReq <> uram.w0Req
-  dma.uramWResp <> uram.w0Resp
-  dma.axi4 <> axi4
-  uram.w0Data := dma.uramWData
-
-}
-
-class DMATestTop(params: DMAParams) extends Module {
-  private val uramPort = params.dataBits / 64
-  private val uramPortPerChannel = params.uramPortPerChannel
-  private val uramChannel = uramPort / uramPortPerChannel
 
   // URAM Instance
-  private val uram = Module(new Neo1RWURAM(
-    r0Port = uramPort,
-    r1Port = 0,
-    w0Port = uramPort,
-    portsPerChannel = uramPortPerChannel,
-    fifoSize = 16, bank = 64, addrWidth = 24, idWidth = params.sourceBits, dataWidth = 64)).io
-
-  private val axi4Parms = AXI4BundleParameters(
-    addressBits = params.addressBits, dataBits = params.dataBits, idBits = params.sourceBits
-  )
-  // DPI Instance
-  val axi4 = Module(new DPIAXI4(axi4Parms, 0)).axi
-
-  // DMA Instance
-  private val dma = Module(new DMATop(params, true))
-
-  val instReq = IO(Flipped(Decoupled(new TensorInst)))
-  val instResp = IO(Decoupled(new TensorResp))
-  val sbComp  = IO(Decoupled(new ScoreboardComp()))
-
-  dma.instReq <> instReq
-  dma.instResp <> instResp
-  dma.sbComp <> sbComp
-  dma.uramRReq <> uram.r0Req
-  dma.uramRResp <> uram.r0Resp
-  dma.uramWReq <> uram.w0Req
-  dma.uramWResp <> uram.w0Resp
-  dma.axi4 <> axi4
-  uram.w0Data := dma.uramWData
+  private val uram = PartialURAM(dma.uramIfs)
 }
 
 object DMATop extends App {
@@ -273,25 +174,12 @@ object DMATop extends App {
   )
 }
 
-object DMATopWithURAM extends App {
-  ChiselStage.emitSystemVerilog(
-    new DMATopWithURAM(DMAParams()),
-    firtoolOpts = Array(
-      "-disable-all-randomization",
-      "-strip-debug-info",
-      "-preserve-aggregate=vec",
-      "--split-verilog",
-      "-o=generated/DMATopWithURAM"
-    )
-  )
-}
-
 object DMATestTop extends App {
   ChiselStage.emitSystemVerilog(
     new DMATestTop(DMAParams(
       addressBits = 48, dataBits = 512, sourceBits = 9,
       sinkBits = 4, tcsrBanks = 8, transposeLog2CNSize = 3,
-      byteType = UInt(8.W), uramAddrBits = 20, uramPortPerChannel = 4, dmaIQSize = 32
+      byteType = UInt(8.W), dmaIQSize = 32, uramParams = URAMParms()
     )),
     firtoolOpts = Array(
       "-disable-all-randomization",
