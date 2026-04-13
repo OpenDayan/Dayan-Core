@@ -4,8 +4,8 @@ import chisel3._
 import chisel3.util._
 import rvtng.bus._
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
-import rvtng.uram.{Adv2R1WURAM, AdvURAMReq, AdvURAMResp, AdvURAMWResp, Neo1RWURAM}
 import _root_.circt.stage.ChiselStage
+import rvtng.neouram.URAMParms
 
 case class DMAParams(
                       addressBits: Int = 48,
@@ -15,9 +15,8 @@ case class DMAParams(
                       tcsrBanks: Int = 8,
                       transposeLog2CNSize: Int = 3,
                       byteType: UInt = UInt(8.W),
-                      uramAddrBits: Int = 20,
-                      uramPortPerChannel: Int = 4,
-                      dmaIQSize: Int = 32) {
+                      dmaIQSize: Int = 32,
+                      uramParams: URAMParms = URAMParms) {
   val log2MaxOutStanding: Int = sourceBits - 1
   val log2N: Int = log2Ceil(dataBits / byteType.getWidth)
   val genD: UInt = byteType

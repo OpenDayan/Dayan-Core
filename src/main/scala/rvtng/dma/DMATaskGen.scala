@@ -20,7 +20,7 @@ class DMAWriteTaskInfo(params: DMAParams) extends Bundle{
 
 class DMAReadReq(params: DMAParams) extends Bundle {
   private val log2MaxOutStanding: Int = params.sourceBits - 1
-  val addr = UInt(params.addressBits.W) // Address Should be Aligned to 64B in DRAM Access, Aligned to 8B in URAM Access
+  val addr = UInt(params.addressBits.W) // Address Should be Aligned to 64B in DRAM Access, Aligned to 32B in URAM Access
   val id   = UInt(log2MaxOutStanding.W) // Outstanding Transaction ID
   val isDRAM = Bool()
   // For URAMReader Swizzle algorithm

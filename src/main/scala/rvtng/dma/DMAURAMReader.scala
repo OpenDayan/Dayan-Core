@@ -1,53 +1,34 @@
 package rvtng.dma
 
 import _root_.circt.stage.ChiselStage
-import rvtng.utils.RF1R1RWAsyncRamGen
-import rvtng.bus.{TLMessages, TLUH}
 import chisel3._
 import chisel3.util._
-import rvtng.uram.{AdvURAMReq, AdvURAMResp, SwizzleAddr}
+import rvtng.neouram.{URAMIf, URAMChannelParms, SwizzleAddr}
 
 // URAM Adapter
 
 class DMAURAMReader(params: DMAParams) extends Module {
-  val readReq = IO(Flipped(Decoupled(new DMAReadReq(params))))
-  val readResp = IO(Decoupled(new DMAReadComp(params)))
+  val io = IO(new Bundle {
+    val readReq = Flipped(Decoupled(new DMAReadReq(params)))
+    val readResp = Decoupled(new DMAReadComp(params))
+    val uramIf = new URAMIf(URAMChannelParms(
+      1, params.dataBits / 8, params.uramParams,
+      true, false, params.sourceBits - 1, 8, false
+    ))
+  })
 
-  private val uramPort = params.dataBits / 64
-  private val uramPortPerChannel = params.uramPortPerChannel
-  private val uramChannel = uramPort / uramPortPerChannel
-
-  val uramReq  = IO(Vec(params.dataBits / 64, Decoupled(
-    new AdvURAMReq(params.uramAddrBits, params.sourceBits - 1, 64))))
-  val uramResp = IO(Flipped(Vec(uramChannel, Decoupled(Vec(uramPortPerChannel,
-    new AdvURAMResp(params.uramAddrBits,  params.sourceBits - 1, 64))))))
-
-  val issuedVec = Wire(Vec(uramChannel, Bool()))
-  val issuedAll = issuedVec.asUInt.andR
-  readReq.ready := issuedAll
-  for(i <- 0 until uramPort) {
-    val issuedMask = RegInit(0.B)
-    uramReq(i).valid := readReq.valid & !issuedMask
-    if((i % uramPortPerChannel) == 0) {
-      // TODO: I Think the handshake logic here can be further simplified.
-      issuedVec(i / uramPortPerChannel) := issuedMask | uramReq((i / uramPortPerChannel) * uramPortPerChannel).fire
-    }
-    issuedMask := (issuedMask | uramReq((i / uramPortPerChannel) * uramPortPerChannel).fire) & !issuedAll
-    val addr = readReq.bits.addr + (i * 8).U
-    uramReq(i).bits.address := SwizzleAddr(addr,
-      readReq.bits.UramSwizzleS, readReq.bits.UramSwizzleB, readReq.bits.UramSwizzleM) >> 3
-    uramReq(i).bits.id := readReq.bits.id
-    uramReq(i).bits.byteEnable := 255.U
-  }
-
-  val respVec = Wire(Vec(uramChannel, Bool()))
-  val respAll = respVec.asUInt.andR
-  readResp.valid := respAll
-  for(i <- 0 until uramChannel) {
-    respVec(i) := uramResp(i).valid
-    uramResp(i).ready := readResp.fire
-  }
-  readResp.bits.tid := uramResp(0).bits(0).id
-  readResp.bits.data := VecInit(uramResp.map(c => VecInit(c.bits.map(_.data)))).asTypeOf(readResp.bits.data)
-
+  // readReq -> uram.a
+  io.uramIf.a.valid   := io.readReq.valid
+  io.readReq.ready    := io.uramIf.a.ready
+  io.uramIf.a.bits.id := io.readReq.bits.id
+  io.uramIf.a.bits.port(0).valid := 1.B
+  io.uramIf.a.bits.port(0).bits.address := SwizzleAddr(io.readReq.bits.addr,
+    io.readReq.bits.UramSwizzleS, io.readReq.bits.UramSwizzleB, io.readReq.bits.UramSwizzleM)
+  io.uramIf.a.bits.port(0).bits.byteEnable := VecInit.tabulate(params.dataBits / 8)(i => 1.B).asUInt
+  
+  // uram.d -> readResp
+  io.readResp.valid     := io.uramIf.d.valid
+  io.uramIf.d.ready     := io.readResp.ready
+  io.readResp.bits.tid  := io.uramIf.d.bits.id
+  io.readResp.bits.data := io.uramIf.d.bits.data.map(_.asUInt).getOrElse(0.U).asTypeOf(io.readResp.bits.data)
 }
