@@ -45,14 +45,14 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms], stages: Se
     val sramResp = VecInit.tabulate(params.uramBank){b => {
         // MultiStageArbiter，对有效输入做仲裁
         val arb = Module(new MultiStageArbiter(new URAMInternReq(params, srcIdWidth), stages, curSrcId)).io
-        arb.in.zip(syncReq).zipWithIndex.foreach{ case((arb, reqs), idx) => {
+        arb.in.zip(syncReq).zipWithIndex.foreach{ case((arbi, reqs), idx) => {
             val log2PortBank = log2Ceil(reqs.length)
             val selIdx = b.U(log2PortBank - 1 , 0)
             val selReq = reqs(selIdx)
             val hit = selReq.bits.address(params.log2Bank + 3 - 1, log2PortBank + 3) === b.U(params.log2Bank - 1, log2PortBank)
-            arb.bits := selReq.bits
-            arb.valid := selReq.valid && hit
-            syncReqReady(idx)(b) := arb.ready && hit
+            arbi.bits := selReq.bits
+            arbi.valid := selReq.valid && hit
+            syncReqReady(idx)(b) := arbi.ready && hit
         }}
 
         // 连接有效输入
@@ -67,8 +67,8 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms], stages: Se
         val credit = RegInit(3.U)
         arb.out.ready := credit =/= 0.U
         val cFifo = Module(new Queue(new URAMInternResp(params, srcIdWidth), 3, false, false)).io
-        credit := Mux(arb.out.fire ^ cFifo.enq.fire,
-            Mux(cFifo.enq.fire, credit + 1.U, credit - 1.U), credit
+        credit := Mux(arb.out.fire ^ cFifo.deq.fire,
+            Mux(cFifo.deq.fire, credit + 1.U, credit - 1.U), credit
         )
         cFifo.enq.bits.data := uram.rdata0
         cFifo.enq.bits.src := RegNext(RegNext(arb.out.bits.src))

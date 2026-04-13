@@ -80,7 +80,7 @@ class SyncBar(params: URAMChannelParms, srcId: Int) extends Module {
         val byteEnables = req.bits.byteEnable.asTypeOf(Vec(params.portBank, UInt(8.W)))
         ports.zip(routes).zip(nxtIssueds).zip(issueds).zip(byteEnables).zipWithIndex.foreach { case (((((port, route), nxtIssued), issued), be), bankPartialId) => {
             // 当前请求有效，未被发射过，且 credit 非空才可发射
-            port.valid := (req.valid && be.orR) && !issued && !creditEmpty
+            port.valid := reqInQ.valid && req.valid && be.orR && !issued && !creditEmpty
             port.bits.address := Cat(
                 req.bits.address(params.uramParams.addrWidth - 1, clippedAddrBits), // 输入地址
                 bankPartialId.U(params.log2PortBank.W),                             // 拼接固定 Bank 地址
@@ -93,7 +93,7 @@ class SyncBar(params: URAMChannelParms, srcId: Int) extends Module {
             port.bits.src := (srcId + idx).U
             nxtIssued := issued | port.ready // 注意，对于无效的项目，不检查 Valid 就设置 Issued 并不影响正确性
             // 更新路径队列
-            route.enq.valid := reqInQ.fire // 这里使用统一的发射信号即可
+            route.enq.valid := reqInQ.fire && (req.valid && be.orR) // 这里使用统一的发射信号即可
             // 注意： RouteQ 中，存储的实际上是每个 Ports 的根 Bank 号，其它 Bank 需要自行添加偏移
             route.enq.bits := req.bits.address(params.uramParams.log2Bank + 3 - 1, params.log2PortBank + 3)
             // 该队列不能溢出
