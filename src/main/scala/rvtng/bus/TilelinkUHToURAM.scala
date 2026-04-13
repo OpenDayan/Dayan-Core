@@ -3,107 +3,62 @@ package rvtng.bus
 import chisel3._
 import chisel3.util._
 import rvtng.bus.TLMessages._
-import rvtng.uram._
+import rvtng.neouram.{URAMParms, URAMChannelParms, URAMIf}
 
-class TilelinkUHToURAM(val tlParms: TLBundleParameters, val uramAddrBits: Int, val uramPortPerChannel: Int) extends Module {
-  // tl can be mapped to URAM - R+RResp / W+WResp, with no Burst Transaction, no ID reuse.
-  val tl = IO(Flipped(new TLBundle(tlParms)))
+class TilelinkUHToURAM(val tlParms: TLBundleParameters, val uramParms: URAMParms) extends Module {
+  private val portBytes = tlParms.dataBits / 8
 
-  private val uramPorts = tlParms.dataBits / 64
-  private val uramChannel = uramPorts / uramPortPerChannel
+  class ExtInfo extends Bundle {
+    val source = UInt(tlParms.sourceBits.W)
+    val size   = UInt(tlParms.sizeBits.W)
+    val isPut  = Bool()
+  }
 
-  // TODO: Support More than one channel in future
-  assert(uramChannel == 1)
-
-  val uramRReq  = IO(Vec(uramPorts, Decoupled(
-    new AdvURAMReq(uramAddrBits, tlParms.sourceBits, 64))))
-  val uramRResp = IO(Flipped(Vec(uramChannel, Decoupled(Vec(uramPortPerChannel,
-    new AdvURAMResp(uramAddrBits, tlParms.sourceBits, 64))))))
-
-  val uramWReq  = IO(Vec(uramPorts, Decoupled(
-    new AdvURAMReq(uramAddrBits, tlParms.sourceBits, 64))))
-  val uramWData = IO(Output(Vec(uramPorts, UInt(64.W))))
-  val uramWResp = IO(Flipped(Vec(uramChannel, Decoupled(Vec(uramPortPerChannel,
-    new AdvURAMWResp(uramAddrBits,  tlParms.sourceBits, 64))))))
+  val io = IO(new Bundle {
+    // tl can be mapped to URAM - R+RResp / W+WResp, with no Burst Transaction, no ID reuse.
+    val tl = Flipped(new TLBundle(tlParms))
+    val uramIf = new URAMIf(new URAMChannelParms(
+      1, portBytes, uramParms, true, true, (new ExtInfo).getWidth, 8, false
+    ))
+  })
 
   // Aligned Address to Bus Width
-  val alignedAddr = tl.a.bits.address(uramAddrBits - 1 + 3, 3 + log2Ceil(uramPorts)) ## 0.U(log2Ceil(uramPorts).W)
+  val alignedAddr = io.tl.a.bits.address(uramParms.addrWidth - 1, log2Ceil(portBytes)) ## 0.U(log2Ceil(portBytes).W)
 
   // Decode
-  val tlGetVld = tl.a.valid && (tl.a.bits.opcode === Get)
-  val tlPutFullVld = tl.a.valid && (tl.a.bits.opcode === PutFullData)
-  val tlPutPartVld = tl.a.valid && (tl.a.bits.opcode === PutPartialData)
-  val tlPutVld = tl.a.valid && (tl.a.bits.opcode =/= Get)
+  val tlGetVld     = io.tl.a.bits.opcode === Get
+  val tlPutFullVld = io.tl.a.bits.opcode === PutFullData
+  val tlPutPartVld = io.tl.a.bits.opcode === PutPartialData
+  val tlPutVld     = io.tl.a.bits.opcode =/= Get
 
-  // R Meta FIFO
-  val rreqMetaFIFO = Module(new Queue(new Bundle {
-    val source = UInt(tlParms.sourceBits.W)
-    val size   = UInt(tlParms.sizeBits.W)
-  }, 32, false, false)).io
-  rreqMetaFIFO.enq.valid := tlGetVld & uramRReq(0).ready
-  rreqMetaFIFO.enq.bits.source := tl.a.bits.source
-  rreqMetaFIFO.enq.bits.size   := tl.a.bits.size
+  // 提取额外信息
+  val inInfo = Wire(new ExtInfo)
+  inInfo.source := io.tl.a.bits.source
+  inInfo.size   := io.tl.a.bits.size
+  inInfo.isPut  := tlPutVld
 
-  // A Channel To RReq
-  for(i <- 0 until uramPorts) {
-    uramRReq(i).valid := tlGetVld & rreqMetaFIFO.enq.ready
-    uramRReq(i).bits.address := alignedAddr + i.U
-    uramRReq(i).bits.id := DontCare
-    uramRReq(i).bits.byteEnable := 255.U
-  }
+  // TL A Channel To URAM A Part
+  io.uramIf.a.valid := io.tl.a.valid
+  io.tl.a.ready := io.uramIf.a.ready
+  io.uramIf.a.bits.id := inInfo.asUInt
+  io.uramIf.a.bits.port(0).valid := 1.B
+  io.uramIf.a.bits.port(0).bits.address := alignedAddr
+  io.uramIf.a.bits.port(0).bits.byteEnable := io.tl.a.bits.mask
+  io.uramIf.a.bits.port(0).bits.data.foreach(_ := io.tl.a.bits.data)
+  io.uramIf.a.bits.port(0).bits.writeEnable.foreach(_ := tlPutVld)
 
-  // W Meta FIFO
-  val wreqMetaFIFO = Module(new Queue(new Bundle {
-    val source = UInt(tlParms.sourceBits.W)
-    val size   = UInt(tlParms.sizeBits.W)
-  }, 32, false, false)).io
-  wreqMetaFIFO.enq.valid := tlPutVld & uramWReq(0).ready
-  wreqMetaFIFO.enq.bits.source := tl.a.bits.source
-  wreqMetaFIFO.enq.bits.size   := tl.a.bits.size
-  // A Channel To WReq
-  for(i <- 0 until uramPorts) {
-    uramWReq(i).valid := tlPutVld & wreqMetaFIFO.enq.ready
-    uramWReq(i).bits.address := alignedAddr + i.U
-    uramWReq(i).bits.id := DontCare
-    uramWReq(i).bits.byteEnable := tl.a.bits.mask.asTypeOf(Vec(uramPorts, UInt(8.W)))(i)
-  }
-  uramWData := tl.a.bits.data.asTypeOf(uramWData)
+  // 额外信息通道
+  val outInfo = io.uramIf.d.bits.id.asTypeOf(new ExtInfo)
 
-  // A Channel Ready
-  tl.a.ready :=
-  ((tl.a.bits.opcode === Get) & uramRReq(0).ready & rreqMetaFIFO.enq.ready) |
-  ((tl.a.bits.opcode =/= Get) & uramWReq(0).ready & wreqMetaFIFO.enq.ready)
-
-  // Resp To D Channel
-  val accessAckData = Wire(DecoupledIO(new TLBundleD(tlParms)))
-  accessAckData.valid := uramRResp(0).valid
-  uramRResp(0).ready := accessAckData.ready
-  accessAckData.bits.opcode := AccessAckData
-  accessAckData.bits.param := 0.U
-  accessAckData.bits.size := rreqMetaFIFO.deq.bits.size
-  accessAckData.bits.source := rreqMetaFIFO.deq.bits.source
-  accessAckData.bits.sink := 0.U
-  accessAckData.bits.denied := 0.B
-  accessAckData.bits.corrupt := 0.B
-  accessAckData.bits.data := VecInit(uramRResp(0).bits.map(_.data)).asTypeOf(accessAckData.bits.data)
-  rreqMetaFIFO.deq.ready := accessAckData.fire
-
-  val accessAck = Wire(DecoupledIO(new TLBundleD(tlParms)))
-  accessAck.valid := uramWResp(0).valid
-  uramWResp(0).ready := accessAck.ready
-  accessAck.bits.opcode := AccessAck
-  accessAck.bits.param := 0.U
-  accessAck.bits.size := wreqMetaFIFO.deq.bits.size
-  accessAck.bits.source := wreqMetaFIFO.deq.bits.source
-  accessAck.bits.sink := 0.U
-  accessAck.bits.denied := 0.B
-  accessAck.bits.corrupt := 0.B
-  accessAck.bits.data := DontCare
-  wreqMetaFIFO.deq.ready := accessAck.fire
-
-  // Arb
-  val dArb = Module(new RRArbiter(new TLBundleD(tlParms), 2)).io
-  dArb.in(0) <> Queue(accessAck, 2)
-  dArb.in(1) <> Queue(accessAckData, 2)
-  tl.d <> dArb.out
+  // URAM D Part to TL D Channel
+  io.tl.d.valid        := io.uramIf.d.valid
+  io.uramIf.d.ready    := io.tl.d.ready
+  io.tl.d.bits.opcode  := Mux(outInfo.isPut, AccessAckData, AccessAck)
+  io.tl.d.bits.param   := 0.U
+  io.tl.d.bits.size    := outInfo.size
+  io.tl.d.bits.source  := outInfo.source
+  io.tl.d.bits.sink    := 0.U
+  io.tl.d.bits.denied  := 0.B
+  io.tl.d.bits.corrupt := 0.B
+  io.tl.d.bits.data    := io.uramIf.d.bits.data.map(_.asUInt).getOrElse(0.U)
 }
