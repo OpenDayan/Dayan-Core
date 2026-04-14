@@ -40,11 +40,8 @@ class RVTNGTop(
   mat.instReq <> disp.matReq
   mat.instResp <> disp.matResp
   mat.sbComp <> sb.sbComp(0)
-  disp.vecReq.ready := 1.B
-  disp.vecResp.valid := 0.B
-  disp.vecResp.bits := DontCare
-  vec.instReq <> disp.vpuReq
-  vec.instResp <> disp.vpuResp
+  vec.instReq <> disp.macroReq
+  vec.instResp <> disp.macroResp
   vec.sbComp <> sb.sbComp(1)
   dma.instReq <> disp.dmaReq
   dma.instResp <> disp.dmaResp

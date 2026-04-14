@@ -4,6 +4,8 @@ import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
 import rvtng.top.{TensorInst, TensorResp, ScoreboardComp}
+import rvtng.utils.InstScoreboard
+import scala.annotation.meta.param
 
 /*
 * 需求：
@@ -71,42 +73,12 @@ class DMAIssueQueue(params: DMAParams) extends Module {
 
   chisel3.assert(!(instReq.valid & decodeIllegal))
 
-  private class scoreboardInfo extends Bundle {
-    val isBar = Bool()
-    val rd = UInt(5.W)
-    val rdData = UInt(64.W)
-    val id = UInt((params.log2MaxOutStanding + 2).W)
-  }
+  // ScoreBoard
+  val sb = Module(new InstScoreboard(1 << params.log2MaxOutStanding)).io
+  sb.instReq <> compReq
+  sb.instResp <> compResp
+  sb.sbComp <> sbComp
+  sb.instCommit := instFinish
+  sb.instIssue := taskSpiltReq.fire
 
-  // Inner Counter
-  private val isCounter = RegInit(0.U((params.log2MaxOutStanding + 2).W))
-  private val cmCounter = RegInit(0.U((params.log2MaxOutStanding + 2).W))
-
-  // TODO: Queue Size
-  // May Fail?
-  private val compQ = Module(new Queue(new scoreboardInfo, 8, false, false)).io
-  compQ.enq.bits.isBar  := compReq.bits.instWord(12)
-  compQ.enq.bits.rd     := compReq.bits.instWord(11, 7)
-  compQ.enq.bits.rdData := compReq.bits.rdData
-  compQ.enq.bits.id     := isCounter
-  compQ.enq.valid := compReq.valid
-  compReq.ready := compQ.enq.ready
-
-  when(taskSpiltReq.fire) {
-    isCounter := isCounter + 1.U
-  }
-  when(instFinish) {
-    cmCounter := cmCounter + 1.U
-  }
-
-  // Dequeue and completion logic
-  private val lowBitsCmp  = cmCounter(params.log2MaxOutStanding, 0) >= compQ.deq.bits.id(params.log2MaxOutStanding, 0)
-  private val highBitsCmp = cmCounter(params.log2MaxOutStanding + 1) === compQ.deq.bits.id(params.log2MaxOutStanding + 1)
-  private val hasCommit = Mux(highBitsCmp, lowBitsCmp, !lowBitsCmp)
-  sbComp.bits.entryId := compQ.deq.bits.rdData
-  sbComp.valid := hasCommit & compQ.deq.valid & !compQ.deq.bits.isBar
-  compResp.bits.data := compQ.deq.bits.rdData
-  compResp.bits.rd := compQ.deq.bits.rd
-  compResp.valid := hasCommit & compQ.deq.valid & compQ.deq.bits.isBar
-  compQ.deq.ready := hasCommit & Mux(compQ.deq.bits.isBar, compResp.ready, sbComp.ready)
 }

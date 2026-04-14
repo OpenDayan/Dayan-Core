@@ -10,54 +10,50 @@ class RVTNGInstDispatch extends Module {
 
   val matReq = IO(Decoupled(new TensorInst))
   val matResp = IO(Flipped(Decoupled(new TensorResp)))
-  val vecReq = IO(Decoupled(new TensorInst))
-  val vecResp = IO(Flipped(Decoupled(new TensorResp)))
   val dmaReq = IO(Decoupled(new TensorInst))
   val dmaResp = IO(Flipped(Decoupled(new TensorResp)))
+  val macroReq = IO(Decoupled(new TensorInst))
+  val macroResp = IO(Flipped(Decoupled(new TensorResp)))
   val sbReq = IO(Decoupled(new TensorInst))
   val sbResp = IO(Flipped(Decoupled(new TensorResp)))
-  val vpuReq = IO(Decoupled(new TensorInst))
-  val vpuResp = IO(Flipped(Decoupled(new TensorResp)))
 
   private val instQ = Queue(instReq, 2)
 
   // Decoder Logic here
   private val inst = instQ.bits.instWord
-  private val decodeIsTCSRorScoreboard = inst(31, 28) === 0.U
+  private val decodeIsTCSRorScoreboard = inst(31, 27) === 0.U
+  private val decodeUnit = inst(26, 23)
+  private val decodeUnitSb = inst(16, 13)
 
   private val decodeIs64B = inst(6, 0) === "h3f".U
   private val decodeIs32B = inst(6, 0) === "h0b".U
 
-  private val decodeIsScoreboard = decodeIsTCSRorScoreboard & inst(26, 25) === 3.U & decodeIs32B
-  private val decodeIsMat = ((decodeIsTCSRorScoreboard & inst(26, 25) === 0.U) | (inst(31, 28) === 1.U)) & decodeIs32B
-  private val decodeIsDma = ((decodeIsTCSRorScoreboard & inst(26, 25) === 2.U) | (inst(31, 29) === 1.U)) & decodeIs32B
-  private val decodeIsVec = ((decodeIsTCSRorScoreboard & inst(26, 25) === 1.U) | (inst(31, 30) > 0.U))   & decodeIs32B
-  private val decodeIsVpu = decodeIs64B
-  private val illegal = !(decodeIsScoreboard | decodeIsMat | decodeIsDma | decodeIsVec | decodeIsVpu)
+  private val decodeIsScoreboard = decodeIsTCSRorScoreboard && decodeUnit === 0.U && decodeUnitSb === 0.U && decodeIs32B
+  private val decodeIsDma = ((decodeIsTCSRorScoreboard  && (decodeUnit === 1.U || decodeUnit === 0.U && decodeUnitSb === 1.U)) || (inst(31, 27) === 1.U)) && decodeIs32B
+  private val decodeIsMat = ((decodeIsTCSRorScoreboard  && (decodeUnit === 2.U || decodeUnit === 0.U && decodeUnitSb === 2.U)) || (inst(31, 29) === 1.U)) && decodeIs32B
+  private val decodeIsMacro = (decodeIsTCSRorScoreboard && (decodeUnit === 4.U || decodeUnit === 0.U && decodeUnitSb === 4.U) && decodeIs32B) || decodeIs64B
+  private val illegal = !(decodeIsScoreboard | decodeIsMat | decodeIsDma | decodeIsMacro)
   chisel3.assert(!(illegal & instQ.valid))
 
-  sbReq.bits  := instQ.bits
-  matReq.bits := instQ.bits
-  dmaReq.bits := instQ.bits
-  vecReq.bits := instQ.bits
-  vpuReq.bits := instQ.bits
+  sbReq.bits    := instQ.bits
+  matReq.bits   := instQ.bits
+  dmaReq.bits   := instQ.bits
+  macroReq.bits := instQ.bits
   sbReq.valid  := instQ.valid & decodeIsScoreboard
   matReq.valid := instQ.valid & decodeIsMat
   dmaReq.valid := instQ.valid & decodeIsDma
-  vecReq.valid := instQ.valid & decodeIsVec
-  vpuReq.valid := instQ.valid & decodeIsVpu
+  macroReq.valid := instQ.valid & decodeIsMacro
 
   instQ.ready := (sbReq.ready  & decodeIsScoreboard) | (matReq.ready & decodeIsMat) |
-                 (dmaReq.ready & decodeIsDma)        | (vecReq.ready & decodeIsVec) | 
-                 (vpuReq.ready & decodeIsVpu) | illegal
+                 (dmaReq.ready & decodeIsDma)        | (macroReq.ready & decodeIsMacro) |
+                  illegal
 
   // RR-Arbiter of write-back
-  private val arb = Module(new RRArbiter(instResp.bits.cloneType, 5)).io
+  private val arb = Module(new RRArbiter(instResp.bits.cloneType, 4)).io
   arb.in(0) <> sbResp
   arb.in(1) <> matResp
   arb.in(2) <> dmaResp
-  arb.in(3) <> vecResp
-  arb.in(4) <> vpuResp
+  arb.in(3) <> macroResp
   instResp <> arb.out
 
 }

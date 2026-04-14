@@ -1,7 +1,4 @@
 {
-    "DMAControlStatusRegisters": {
-        "Package": "rvtng.dma"
-    },
     "DMAReorderTransposeBuffer": {
         "Package": "rvtng.dma"
     },

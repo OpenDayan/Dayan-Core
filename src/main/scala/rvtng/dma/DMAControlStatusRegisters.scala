@@ -62,18 +62,3 @@ class DMAControlStatusRegisters(params: DMAParams) extends Module {
   csr.groupCtrlAddr := io.sel.addr
   io.sel.ctrl := csr.groupCtrlOut
 }
-
-object DMAControlStatusRegisters extends App {
-  ChiselStage.emitSystemVerilog(
-    new DMAControlStatusRegisters(DMAParams(
-      addressBits = 48, dataBits = 64, sourceBits = 10, sinkBits = 4, tcsrBanks = 8
-    )),
-    firtoolOpts = Array(
-      "-disable-all-randomization",
-      "-strip-debug-info",
-      "-preserve-aggregate=vec",
-      "--split-verilog",
-      "-o=generated/DMAControlStatusRegisters"
-    )
-  )
-}
