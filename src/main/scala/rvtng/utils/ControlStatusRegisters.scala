@@ -63,14 +63,13 @@ class ControlStatusRegistersCore[T <: Bundle](
   // CSR storage elements
   csrPrototype.elements.toSeq.reverse.zipWithIndex.foreach {
     case ((name, fieldGen), idx) =>
-      val mem = Module(new RF1R1RWAsyncRamGen(log2Ceil(tcsrBanks), 0, fieldGen))
-      mem.raddr := groupCtrlAddr
-      groupCtrlOut.elements(name) := mem.rdata
-      mem.waddr := instDecode.bank
-      mem.we    := instDecode.we & instDecode.subAddr === idx.U
-      mem.wdata := instDecode.wData
+      val mem = Mem(tcsrBanks, fieldGen)
+      groupCtrlOut.elements(name) := mem(groupCtrlAddr)
       when(instDecode.subAddr === idx.U) {
-        instRespRaw.bits.data := mem.rwdata
+        instRespRaw.bits.data := mem(instDecode.bank)
+        when(instDecode.we) {
+          mem(instDecode.bank) := instDecode.wData
+        }
       }
   }
 }

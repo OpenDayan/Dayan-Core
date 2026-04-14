@@ -1,6 +1,5 @@
 package rvtng.neomat
 
-import rvtng.utils.RF1R1RWAsyncRamGen
 import chisel3._
 import chisel3.util._
 import rvtng.top.{TensorInst, TensorResp}

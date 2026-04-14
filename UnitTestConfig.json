@@ -16,9 +16,6 @@
     "DPArrayCalcTaskSpilt": {
         "Package": "rvtng.mat"
     },
-    "FakeURAM": {
-        "Package": "rvtng.uram"
-    },
     "FP8BF16FusedDPArray": {
         "Package": "rvtng.fpmath.DPArray",
         "AdditionDeps": {

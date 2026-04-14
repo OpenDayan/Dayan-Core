@@ -41,26 +41,24 @@ class ReorderScoreboard(depth: Int, maxGroupSize: Int) extends Module {
 
   if(maxGroupSize > 1) {
     // Counter Register File
-    val counterRF = Module(new RF1RWAsyncRam(addressWidth = log2Ceil(depth), dataWidth = log2Ceil(maxGroupSize), selfReset = 1))
-    counterRF.waddr := comp.reqGroupID
-    counterRF.wdata := Mux(compFinish, 0.U, counterRF.rwdata + 1.U)
-    counterRF.we := comp.valid
-    compFinish := counterRF.rwdata === comp.reqGroupSize
+    val counterReg = RegInit(VecInit.fill(depth)(0.U(log2Ceil(maxGroupSize).W)))
+    when(comp.valid) {
+      counterReg(comp.reqGroupID) := Mux(compFinish, 0.U, counterReg(comp.reqGroupID) + 1.U)
+    }
+    compFinish := counterReg(comp.reqGroupID) === comp.reqGroupSize
   } else {
     compFinish := 1.B
   }
 
   // Valid Register File
-  private val validRF = Module(new XorRF2RWAsyncRam(addressWidth = log2Ceil(depth), dataWidth = 1, selfReset = 1))
-
-  validRF.wp(0).we := comp.valid & compFinish
-  validRF.wp(0).waddr := comp.reqGroupID
-  validRF.wp(0).wdata := 1.U
-
-  validRF.wp(1).we := check.fire
-  validRF.wp(1).waddr := check.reqGroupID
-  validRF.wp(1).wdata := 0.U
-  check.reqGroupValid := validRF.wp(1).rwdata.asBool
+  val validReg = RegInit(VecInit.fill(depth)(false.B))
+  when(check.fire) {
+    validReg(check.reqGroupID) := false.B
+  }
+  when(comp.valid && compFinish) {
+    validReg(comp.reqGroupID) := true.B
+  }
+  check.reqGroupValid := validReg(check.reqGroupID)
 }
 
 object ReorderScoreboard extends App {

@@ -1,7 +1,7 @@
 package rvtng.dma
 
 import _root_.circt.stage.ChiselStage
-import rvtng.utils.{RF1R1RWAsyncRamGen, ReorderScoreboard}
+import rvtng.utils.ReorderScoreboard
 import rvtng.bus.{TLMessages, TLUH}
 import chisel3._
 import chisel3.util._

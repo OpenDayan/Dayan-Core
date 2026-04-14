@@ -1,7 +1,6 @@
 package rvtng.mat
 
 import _root_.circt.stage.ChiselStage
-import rvtng.utils.RF1R1RWAsyncRamGen
 import chisel3._
 import chisel3.util._
 import rvtng.top.{TensorInst, TensorResp}
@@ -50,35 +49,5 @@ class MatControlStatusRegisters(params: MatParams) extends Module {
     val bank    = addr(9, 5)
     val wData   = instReq.bits.rdData
     val subAddr = addr(4, 0)
-  }
-  instReq.ready := instRespRaw.ready | !instDecode.re
-
-  instRespRaw.bits.rd  := instDecode.rd
-  instRespRaw.bits.data := DontCare
-
-  instRespRaw.valid    := instReq.valid & instDecode.re
-
-  private val cksumArray = VecInit.tabulate(params.tcsrBanks)(i => {
-    val wSum = RegInit(0.U(20.W))
-    when(instDecode.we && i.U === instDecode.bank) {
-      wSum := wSum + 1.U
-    }
-    wSum
-  })
-  when(instDecode.subAddr === 31.U) {
-    instRespRaw.bits.data := cksumArray(instDecode.bank(log2Ceil(params.tcsrBanks) - 1, 0))
-  }
-  private val TCSRPrototype = new MatCSRStorage
-  TCSRPrototype.elements.toSeq.reverse.zipWithIndex.foreach {
-    case ((name, fieldGen), idx) =>
-      val mem = Module(new RF1R1RWAsyncRamGen(log2Ceil(params.tcsrBanks), 0, fieldGen))
-      mem.raddr := sel.addr
-      sel.ctrl.elements(name) := mem.rdata
-      mem.waddr := instDecode.bank
-      mem.we    := instDecode.we & instDecode.subAddr === idx.U
-      mem.wdata := instDecode.wData
-      when(instDecode.subAddr === idx.U) {
-        instRespRaw.bits.data := mem.rwdata
-      }
   }
 }

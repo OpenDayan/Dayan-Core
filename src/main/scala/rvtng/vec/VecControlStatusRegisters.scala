@@ -1,7 +1,6 @@
 package rvtng.vec
 
 import _root_.circt.stage.ChiselStage
-import rvtng.utils.RF1R1RWAsyncRamGen
 import chisel3._
 import chisel3.util._
 import rvtng.top.{TensorInst, TensorResp}
@@ -49,57 +48,7 @@ class VecControlStatusRegisters(params: VecParams) extends Module {
   instResp <> Queue(instRespRaw, 2, false, false)
   val csrInfo = IO(Output(new VecCSRStorage(params)))
 
-  val instRebuild = VecInstRebuild(instReq.bits)
-
-  private val instDecode = new Bundle {
-    val re      = instReq.valid & instRebuild(14)
-    val we      = instReq.valid & !instRebuild(14)
-    val rd      = instRebuild(11,  7)
-    val addr    = instRebuild(24, 15)
-    val bank    = addr(9, 5)
-    val wData   = instReq.bits.rdData
-    val subAddr = addr(4, 0)
-  }
-  instReq.ready := instRespRaw.ready | !instDecode.re
-
-  instRespRaw.bits.rd  := instDecode.rd
-  instRespRaw.bits.data := DontCare
-  instRespRaw.valid    := instReq.valid & instDecode.re
-
-  private val cksumArray = VecInit.tabulate(params.tcsrBanks)(i => {
-    val wSum = RegInit(0.U(20.W))
-    when(instDecode.we && i.U === instDecode.bank) {
-      wSum := wSum + 1.U
-    }
-    wSum
-  })
-  val ridxReg = RegInit(0.U(3.W))
-  when(instDecode.subAddr === 0.U & instDecode.bank === params.tcsrBanks.U) {
-    when(instDecode.we) {
-      ridxReg := instDecode.wData
-    }
-    instRespRaw.bits.data := ridxReg
-  }
-  when(instDecode.subAddr === 31.U) {
-    instRespRaw.bits.data := cksumArray(instDecode.bank(log2Ceil(params.tcsrBanks) - 1, 0))
-  }
-  val TCSRPrototype = new VecCSRStorage(params)
-  TCSRPrototype.elements.toSeq.reverse.zipWithIndex.foreach {
-    case ((name, fieldGen), idx) =>
-      val mem = Module(new RF1R1RWAsyncRamGen(log2Ceil(params.tcsrBanks), 0, fieldGen))
-      mem.raddr := ridxReg
-      csrInfo.elements(name) := mem.rdata
-      mem.waddr := instDecode.bank
-      mem.we    := instDecode.we & instDecode.subAddr === idx.U && instDecode.bank < params.tcsrBanks.U
-      mem.wdata := instDecode.wData
-      when(instDecode.subAddr === idx.U && instDecode.bank < params.tcsrBanks.U) {
-        instRespRaw.bits.data := mem.rwdata
-      }
-//      println(name + ": " + idx.toString)
-  }
 }
-
-
 
 object VecControlStatusRegisters extends App {
   ChiselStage.emitSystemVerilog(
