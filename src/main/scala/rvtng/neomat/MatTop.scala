@@ -98,7 +98,7 @@ class MatTop(params: MatParams) extends Module {
   // 1. Input Instruction -> tgen / tcsr
   private val decodeTaskSpilt = io.instReq.bits.instWord(31, 29) === 0b001.U
   private val decodeCsrReq    = io.instReq.bits.instWord(31, 23) === 0b000000010.U
-  private val decodeCompReq   = io.instReq.bits.instWord(31, 27) === 0b000000000.U
+  private val decodeCompReq   = io.instReq.bits.instWord(31, 23) === 0b000000000.U
   private val decodeIllegal   = !(decodeTaskSpilt | decodeCsrReq | decodeCompReq)
 
   // SB
