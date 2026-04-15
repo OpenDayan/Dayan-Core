@@ -34,7 +34,7 @@ class AtomicArbiter[T <: Data](gen: T, N: Int) extends Module {
     arb.out.ready := s1.enq.ready
 
     // Stage-2 输出打拍
-    val s2 = Module(new Queue(gen, 2, false, false)).io
+    val s2 = Module(new Queue(gen, 1, true, false)).io
 
     s2.enq.bits := io.inDelay(s1.deq.bits.chosen)
     s2.enq.valid := s1.deq.valid
