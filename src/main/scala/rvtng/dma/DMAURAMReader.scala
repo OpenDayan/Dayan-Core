@@ -8,11 +8,12 @@ import rvtng.neouram.{URAMIf, URAMChannelParms, SwizzleAddr}
 // URAM Adapter
 
 class DMAURAMReader(params: DMAParams) extends Module {
+  private val portCount = params.dataBits / (8 * 32)
   val io = IO(new Bundle {
     val readReq = Flipped(Decoupled(new DMAReadReq(params)))
     val readResp = Decoupled(new DMAReadComp(params))
     val uramIf = new URAMIf(URAMChannelParms(
-      1, params.dataBits / 8, params.uramParams,
+      portCount, 32, params.uramParams,
       true, false, params.log2MaxOutStanding, 8, false
     ))
   })
@@ -21,10 +22,12 @@ class DMAURAMReader(params: DMAParams) extends Module {
   io.uramIf.a.valid   := io.readReq.valid
   io.readReq.ready    := io.uramIf.a.ready
   io.uramIf.a.bits.id := io.readReq.bits.id
-  io.uramIf.a.bits.port(0).valid := 1.B
-  io.uramIf.a.bits.port(0).bits.address := SwizzleAddr(io.readReq.bits.addr,
+  for(p <- 0 until portCount) {
+    io.uramIf.a.bits.port(p).valid := 1.B
+    io.uramIf.a.bits.port(p).bits.address := SwizzleAddr(io.readReq.bits.addr + (p * 32).U,
     io.readReq.bits.UramSwizzleS, io.readReq.bits.UramSwizzleB, io.readReq.bits.UramSwizzleM)
-  io.uramIf.a.bits.port(0).bits.byteEnable := VecInit.tabulate(params.dataBits / 8)(i => 1.B).asUInt
+    io.uramIf.a.bits.port(p).bits.byteEnable := VecInit.tabulate(32)(i => 1.B).asUInt
+  }
   
   // uram.d -> readResp
   io.readResp.valid     := io.uramIf.d.valid

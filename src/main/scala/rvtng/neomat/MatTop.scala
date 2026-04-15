@@ -5,6 +5,7 @@ import chisel3.util._
 import _root_.circt.stage.ChiselStage
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
 import rvtng.neouram.{PartialURAM, URAMParms, SwizzleAddr}
+import rvtng.utils.InstScoreboard
 
 case class MatParams(
   // 地址位宽
@@ -82,7 +83,7 @@ class MatTop(params: MatParams) extends Module {
   private val csr = Module(new MatControlStatusRegisters(params)).io
 
   // Mat Scoreboard
-  private val sb = Module(new MatScoreboard(params)).io
+  private val sb = Module(new InstScoreboard(32)).io
 
   // Mat Task Generator
   private val tgen = Module(new MatTaskGen(params)).io
@@ -95,9 +96,9 @@ class MatTop(params: MatParams) extends Module {
 
   // 互联部分
   // 1. Input Instruction -> tgen / tcsr
-  private val decodeTaskSpilt = io.instReq.bits.instWord(31, 28) === 0b0001.U
-  private val decodeCsrReq    = io.instReq.bits.instWord(31, 27) === 0b00000.U
-  private val decodeCompReq   = io.instReq.bits.instWord(31, 27) === 0b00001.U
+  private val decodeTaskSpilt = io.instReq.bits.instWord(31, 29) === 0b001.U
+  private val decodeCsrReq    = io.instReq.bits.instWord(31, 23) === 0b000000010.U
+  private val decodeCompReq   = io.instReq.bits.instWord(31, 27) === 0b000000000.U
   private val decodeIllegal   = !(decodeTaskSpilt | decodeCsrReq | decodeCompReq)
 
   // SB
@@ -130,7 +131,7 @@ class MatTop(params: MatParams) extends Module {
   csr.sel.addr := io.instReq.bits.instWord(27, 25)
   tgen.cmdIn.valid := io.instReq.valid & decodeTaskSpilt
   tgen.cmdIn.bits.bf16 := curIsBF16
-  tgen.cmdIn.bits.mma  := !io.instReq.bits.instWord(12) // 是否是 MMA 指令
+  tgen.cmdIn.bits.mma  := io.instReq.bits.instWord(12) // 是否是 MMA 指令
   tgen.cmdIn.bits.aBaseAddr := io.instReq.bits.rs1Data
   tgen.cmdIn.bits.bBaseAddr := io.instReq.bits.rs2Data
   tgen.cmdIn.bits.cBaseAddr := io.instReq.bits.rdData
