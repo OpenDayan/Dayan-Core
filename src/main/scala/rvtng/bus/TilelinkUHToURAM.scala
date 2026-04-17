@@ -53,7 +53,7 @@ class TilelinkUHToURAM(val tlParms: TLBundleParameters, val uramParms: URAMParms
   // URAM D Part to TL D Channel
   io.tl.d.valid        := io.uramIf.d.valid
   io.uramIf.d.ready    := io.tl.d.ready
-  io.tl.d.bits.opcode  := Mux(outInfo.isPut, AccessAckData, AccessAck)
+  io.tl.d.bits.opcode  := Mux(outInfo.isPut, AccessAck, AccessAckData)
   io.tl.d.bits.param   := 0.U
   io.tl.d.bits.size    := outInfo.size
   io.tl.d.bits.source  := outInfo.source
