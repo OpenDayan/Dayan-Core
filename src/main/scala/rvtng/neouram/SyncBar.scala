@@ -76,7 +76,7 @@ class SyncBar(params: URAMChannelParms, srcId: Int, srcIdWidth: Int) extends Mod
     io.reqOut.zip(routeQ).zip(nxtReqIssuedVec).zip(reqIssuedVec).zip(reqInQ.bits.port).zipWithIndex.foreach { case(((((ports, routes), nxtIssueds), issueds), req), idx) => {
         // 待裁切的地位地址为 0
         chisel3.assert(!(reqInQ.valid && req.valid) || req.bits.address(clippedAddrBits - 1, 0) === 0.U)
-        val byteEnables = req.bits.byteEnable.asTypeOf(Vec(params.portBank, UInt(8.W)))
+        val byteEnables = req.bits.byteEnable.asTypeOf(Vec(params.portBank, UInt(params.uramParams.uramWord.W)))
         val datas = req.bits.data.getOrElse(0.U).asTypeOf(Vec(params.portBank, UInt(64.W)))
         ports.zip(routes).zip(nxtIssueds).zip(issueds).zip(byteEnables).zip(datas).zipWithIndex.foreach { case ((((((port, route), nxtIssued), issued), be), data), bankPartialId) => {
             // 当前请求有效，未被发射过，且 credit 非空才可发射

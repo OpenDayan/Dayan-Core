@@ -5,7 +5,7 @@ import chisel3._
 import chisel3.util._
 
 case class URAMParms(
-    val uramWord: Int = 8,
+    val uramWord: Int = 8,            // Bytes
     val uramBank: Int = 64,
     val uramBankSize: Int = 16 * 1024 // Bytes
 ) {
@@ -42,13 +42,13 @@ class URAMReq(val params: URAMChannelParms) extends Bundle {
         val byteEnable  = UInt(params.portBytes.W)
         // 仅当接口同时支持读写时需要 writeEnable
         val writeEnable = if (params.writeable && params.readable) Some(Bool()) else None
-        val data        = if (params.writeable) Some(UInt((params.portBytes * params.uramParams.uramWord).W)) else None
+        val data        = if (params.writeable) Some(UInt((params.portBytes * 8).W)) else None
     }))
 }
 
 class URAMResp(val params: URAMChannelParms) extends Bundle {
     val id   = UInt(params.idWidth.W)
-    val data = if (params.readable) Some(Vec(params.portCount, UInt((params.portBytes * params.uramParams.uramWord).W))) else None
+    val data = if (params.readable) Some(Vec(params.portCount, UInt((params.portBytes * 8).W))) else None
 }
 
 // URAM 接口
