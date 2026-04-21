@@ -61,7 +61,7 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms]) extends Mo
         }}
 
         // 连接有效输入
-        val uram = Module(new UltraRAM1RW(params.uramBankSize / 8, 64, b))
+        val uram = Module(new UltraRAM1RW(params.uramBankSize / 8, 64, b, true))
         uram.en0      := arb.out.fire
         uram.we0      := arb.out.bits.writeEnable
         uram.be0      := arb.out.bits.byteEnable
