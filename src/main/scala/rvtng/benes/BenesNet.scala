@@ -43,8 +43,9 @@ class BenesNet[T <: Data](gen: T, N: Int /* 元素个数 */, InDepth: Int = 0 /*
 
     val midRawIn = Wire(Vec(N, gen))
     for(i <- 0 until (N / 2)) {
-        midRawIn(i)         := Mux(inControl(0)(i), io.in(i + N / 2), io.in(i))
-        midRawIn(i + N / 2) := Mux(inControl(0)(i), io.in(i), io.in(i + N / 2))
+        val base = i * 2
+        midRawIn(i)         := Mux(inControl(0)(i), io.in(base + 1), io.in(base))
+        midRawIn(i + N / 2) := Mux(inControl(0)(i), io.in(base), io.in(base + 1))
     }
 
     // 打拍
@@ -78,8 +79,8 @@ class BenesNet[T <: Data](gen: T, N: Int /* 元素个数 */, InDepth: Int = 0 /*
         val outRaw = Wire(Vec(N, gen))
         // 输出交换网络
         for(i <- 0 until (N / 2)) {
-            outRaw(i)         := Mux(outControl(i), upper.io.out(i), lower.io.out(i))
-            outRaw(i + N / 2) := Mux(outControl(i), lower.io.out(i), upper.io.out(i))
+            outRaw(i * 2)     := Mux(outControl(i), upper.io.out(i), lower.io.out(i))
+            outRaw(i * 2 + 1) := Mux(outControl(i), lower.io.out(i), upper.io.out(i))
         }
     
         curLatency = lower.curLatency

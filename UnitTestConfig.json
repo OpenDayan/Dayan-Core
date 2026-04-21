@@ -132,5 +132,8 @@
             }
         },
         "NeedEMU": true
+    },
+    "BenesNet": {
+        "Package": "rvtng.benes"
     }
 }
