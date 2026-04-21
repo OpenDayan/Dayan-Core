@@ -126,8 +126,8 @@ class UltraRAM1R1RW(depth: Int, dataWidth: Int, ID: Int) extends Module {
   uBase.io.id := ID.U(32.W)
 }
 
-class DPIUltraRAM1RWBase(DWIDTH: Int = 64, AWIDTH: Int = 12) extends
-  BlackBox(Map("DWIDTH" -> DWIDTH, "AWIDTH" -> AWIDTH))
+class DPIUltraRAM1RWBase(DWIDTH: Int = 64, AWIDTH: Int = 12, ASIC: Boolean = false) extends
+  BlackBox(Map("DWIDTH" -> DWIDTH, "AWIDTH" -> AWIDTH, "ASIC" -> (if (ASIC) 1 else 0)))
   with HasBlackBoxResource {
 
   val io = IO(new Bundle {
@@ -149,7 +149,7 @@ class DPIUltraRAM1RWBase(DWIDTH: Int = 64, AWIDTH: Int = 12) extends
   require(AWIDTH <= 12, "In URAM, address width should be equal or less than 12bits")
 }
 
-class UltraRAM1RW(depth: Int, dataWidth: Int, ID: Int) extends Module {
+class UltraRAM1RW(depth: Int, dataWidth: Int, ID: Int, ASIC: Boolean = false) extends Module {
   val log2Depth = log2Ceil(depth)
   val latency: Int = 2
 
@@ -160,7 +160,7 @@ class UltraRAM1RW(depth: Int, dataWidth: Int, ID: Int) extends Module {
   val addr0: UInt = IO(Input(UInt(log2Depth.W)))
   val rdata0: UInt = IO(Output(UInt(dataWidth.W)))
 
-  val uBase = Module(new DPIUltraRAM1RWBase(dataWidth, log2Depth))
+  val uBase = Module(new DPIUltraRAM1RWBase(dataWidth, log2Depth, ASIC))
   uBase.io.core_clk := clock
   uBase.io.reset := reset
   

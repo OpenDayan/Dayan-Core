@@ -4,7 +4,8 @@
 // Fixed 2 Cycle Latency
 module DPIUltraRAM1RWBase #(
     parameter AWIDTH = 12,   // Address Width
-    parameter DWIDTH = 64    // Data Width
+    parameter DWIDTH = 64,   // Data Width
+    parameter ASIC = 0
 ) (
     input wire core_clk,               // Clock
     input wire reset,                  // Reset
@@ -52,7 +53,8 @@ module DPIUltraRAM1RWBase #(
 `else
     UltraRAM1RWBase #(
         .AWIDTH(AWIDTH),
-        .DWIDTH(DWIDTH)
+        .DWIDTH(DWIDTH),
+        .ASIC(ASIC)
     ) base (
         .core_clk(core_clk),
         .reset(reset),
