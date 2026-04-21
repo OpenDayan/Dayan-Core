@@ -92,7 +92,7 @@ class DMAReorderTransposeBuffer(params: DMAParams) extends Module {
   outFreeEntryCount := 0.U // Default: No Release
 
   // Padding FIFO
-  private val padFIFO = Module(new Queue(UInt(log2MaxOutStanding.W), maxOutStanding / 2, false, false, true)).io
+  private val padFIFO = Module(new Queue(UInt(log2MaxOutStanding.W), maxOutStanding / 2, false, false, useSyncReadMem = true)).io
 
   // transaction Info Ram
   private val transactionInfoRam = Module(new RF1R1WRamGenEN(log2MaxOutStanding, new Bundle {
@@ -113,7 +113,7 @@ class DMAReorderTransposeBuffer(params: DMAParams) extends Module {
   private val blockInfoQ = Module(new Queue(new Bundle {
     val keepInfo  = new DMAWriteTaskInfo(params)
     val transpose = UInt(log2Ceil(log2N).W) // 64 -> 0, 1, 2, 3, 4, 5
-  }, maxOutStanding, false, false, true)).io
+  }, maxOutStanding, false, false, useSyncReadMem = true)).io
   blockInfoQ.enq.bits.keepInfo := blockReqQ.bits.keepInfo
   blockInfoQ.enq.bits.transpose := blockReqQ.bits.transpose
   blockInfoQ.enq.valid := transactionIssued & inCurIsFirst
