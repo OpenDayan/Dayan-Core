@@ -78,6 +78,10 @@ npu-kernels 中的测试编译依赖 [npu-runtime](https://git.rvnpu.cn/rvnpu/np
 
 surver 打开波形后，会在机器的 4000 端口上启动一个服务。我们可以通过将该 4000 端口映射到本地，并使用本地 surfer 打开该端口上的服务来查看波形。
 
+### surfer 插件
+
+我们额外提供一套 surfer 插件，支持对 RVTNG 指令进行反汇编等操作 [rvt-plugin](https://git.rvnpu.cn/rvnpu/surfer-rvt-plugins)。
+
 ## 构建方式：
 使用 `make UnitTest.mk` 构建单元测试 Makefile 文件
 
