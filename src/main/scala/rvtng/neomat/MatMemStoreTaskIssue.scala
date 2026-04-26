@@ -20,12 +20,13 @@ class MatMemStoreTaskIssue(params: MatParams) extends Module {
   })
 
   for(c <- 0 until params.busWriteChannel) {
+    val swizzledAddr = SwizzleAddr(io.busWReq(c).bits.addr, io.busWReq(c).bits.swizzle)
     // 连接 WReq 到 uramWReq 及 uramWdata
     io.uramIfs(c).a.valid := io.busWReq(c).valid
     io.busWReq(c).ready := io.uramIfs(c).a.ready
     io.uramIfs(c).a.bits.id := io.busWReq(c).bits.last.asUInt
     io.uramIfs(c).a.bits.port(0).valid := 1.B
-    io.uramIfs(c).a.bits.port(0).bits.address := SwizzleAddr(io.busWReq(c).bits.addr, io.busWReq(c).bits.swizzle)
+    io.uramIfs(c).a.bits.port(0).bits.address := swizzledAddr
     io.uramIfs(c).a.bits.port(0).bits.byteEnable := VecInit.tabulate(params.channelWidth)(i => 1.B).asUInt
     io.uramIfs(c).a.bits.port(0).bits.data.foreach(data =>
       data := io.busWReq(c).bits.data.asUInt

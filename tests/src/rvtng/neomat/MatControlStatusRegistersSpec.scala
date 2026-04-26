@@ -1,0 +1,99 @@
+package rvtng.neomat
+
+import chisel3._
+import chiseltest._
+import org.scalatest.flatspec.AnyFlatSpec
+
+class MatControlStatusRegistersSpec extends AnyFlatSpec with ChiselScalatestTester {
+  private val params = MatParams(
+    addrWidth = 20,
+    MNKWidth = 16,
+    sM = 2,
+    sN = 2,
+    sK = 4,
+    cM = 4,
+    cN = 4,
+    cK = 8,
+    tcsrBanks = 8
+  )
+
+  private def csrInstWord(bank: Int, subAddr: Int, isRead: Boolean = false, rd: Int = 0): BigInt = {
+    val readBit = if (isRead) 1 else 0
+    (BigInt(bank) << 18) | (BigInt(subAddr) << 13) | (BigInt(readBit) << 12) | (BigInt(rd) << 7)
+  }
+
+  private def writeCsr(
+    dut: MatControlStatusRegisters,
+    bank: Int,
+    subAddr: Int,
+    data: BigInt
+  ): Unit = {
+    dut.io.instReq.valid.poke(true.B)
+    dut.io.instReq.bits.instWord.poke(csrInstWord(bank, subAddr).U)
+    dut.io.instReq.bits.rs1Data.poke(0.U)
+    dut.io.instReq.bits.rs2Data.poke(0.U)
+    dut.io.instReq.bits.rdData.poke(data.U)
+    while (!dut.io.instReq.ready.peek().litToBoolean) {
+      dut.clock.step()
+    }
+    dut.clock.step()
+    dut.io.instReq.valid.poke(false.B)
+  }
+
+  behavior of "MatControlStatusRegisters"
+
+  it should "map shared GEMM and CONV fields onto the spec-defined offsets" in {
+    test(new MatControlStatusRegisters(params)) { dut =>
+      dut.io.instReq.valid.poke(false.B)
+      dut.io.sel.addr.poke(0.U)
+      dut.clock.step()
+
+      writeCsr(dut, bank = 0, subAddr = 0, data = 11)      // C / K
+      writeCsr(dut, bank = 0, subAddr = 3, data = 22)      // Wo / M
+      writeCsr(dut, bank = 0, subAddr = 7, data = 33)      // Co / N
+      writeCsr(dut, bank = 0, subAddr = 8, data = 44)      // WiStride / AStride
+      writeCsr(dut, bank = 0, subAddr = 12, data = 55)     // CoStride / BStride
+      writeCsr(dut, bank = 0, subAddr = 13, data = 66)     // WoStride / CStride
+      writeCsr(dut, bank = 0, subAddr = 15, data = 0x1234) // ISwizzle / ASwizzle
+      writeCsr(dut, bank = 0, subAddr = 24, data = 2)      // PadL
+      writeCsr(dut, bank = 0, subAddr = 29, data = 3)      // StrideH
+      dut.clock.step()
+
+      dut.io.sel.ctrl.C.expect(11.U)
+      dut.io.sel.ctrl.K.expect(11.U)
+      dut.io.sel.ctrl.Wo.expect(22.U)
+      dut.io.sel.ctrl.M.expect(22.U)
+      dut.io.sel.ctrl.Co.expect(33.U)
+      dut.io.sel.ctrl.N.expect(33.U)
+      dut.io.sel.ctrl.WiStride.expect(44.U)
+      dut.io.sel.ctrl.AStride.expect(44.U)
+      dut.io.sel.ctrl.CoStride.expect(55.U)
+      dut.io.sel.ctrl.BStride.expect(55.U)
+      dut.io.sel.ctrl.WoStride.expect(66.U)
+      dut.io.sel.ctrl.CStride.expect(66.U)
+      dut.io.sel.ctrl.ISwizzleMBS.expect(0x1234.U)
+      dut.io.sel.ctrl.ASwizzleMBS.expect(0x1234.U)
+      dut.io.sel.ctrl.PadL.expect(2.U)
+      dut.io.sel.ctrl.padL.expect(2.U)
+      dut.io.sel.ctrl.StrideH.expect(3.U)
+      dut.io.sel.ctrl.strideH.expect(3.U)
+    }
+  }
+
+  it should "keep per-bank CSR contents isolated" in {
+    test(new MatControlStatusRegisters(params)) { dut =>
+      dut.io.instReq.valid.poke(false.B)
+
+      writeCsr(dut, bank = 1, subAddr = 0, data = 101)
+      writeCsr(dut, bank = 2, subAddr = 0, data = 202)
+
+      dut.io.sel.addr.poke(1.U)
+      dut.clock.step()
+      dut.io.sel.ctrl.C.expect(101.U)
+
+      dut.io.sel.addr.poke(2.U)
+      dut.clock.step()
+      dut.io.sel.ctrl.C.expect(202.U)
+    }
+  }
+}

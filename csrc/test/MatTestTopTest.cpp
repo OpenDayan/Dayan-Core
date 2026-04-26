@@ -138,6 +138,20 @@ static int startTime = 0;
 static int finishTime = 0;
 static long int totalFinishGap = 0;
 
+static inline unsigned int matCsrInstWord(int bank, int subAddr, bool isRead = false, int rd = 0) {
+    return (0x2u << 23) |
+           ((unsigned int)bank << 18) |
+           ((unsigned int)subAddr << 13) |
+           ((unsigned int)(isRead ? 1 : 0) << 12) |
+           ((unsigned int)rd << 7);
+}
+
+static inline unsigned int matTaskInstWord(int bank, bool mma = false) {
+    return (0x1u << 29) |
+           ((unsigned int)bank << 25) |
+           ((unsigned int)(mma ? 0x1 : 0x0) << 12);
+}
+
 static int handleCCompare(int m, int n, float ref) {
     float dut = getMatrixElemFP32(CAddr, m, n);
     float refAbs = fabs(ref);
@@ -179,52 +193,52 @@ static inline void mainLoop()
     if(sim_time == 0) {
         // problemM
         dut->instReq_bits_rdData = M - 1;
-        dut->instReq_bits_instWord = (0b0000000 << 25) | (0 << 15) | 0xb;
+        dut->instReq_bits_instWord = matCsrInstWord(0, 3);
     } else if(sim_time == 1) {
         // problemN
         dut->instReq_bits_rdData = N - 1;
-        dut->instReq_bits_instWord = (0b0000000 << 25) | (1 << 15) | 0xb;
+        dut->instReq_bits_instWord = matCsrInstWord(0, 7);
     } else if(sim_time == 2) {
         // problemK
         dut->instReq_bits_rdData = K - 1;
-        dut->instReq_bits_instWord = (0b0000000 << 25) | (2 << 15) | 0xb;
+        dut->instReq_bits_instWord = matCsrInstWord(0, 0);
     } else if(sim_time == 3) {
         // strideA
         dut->instReq_bits_rdData = K;
-        dut->instReq_bits_instWord = (0b0000000 << 25) | (3 << 15) | 0xb;
+        dut->instReq_bits_instWord = matCsrInstWord(0, 8);
     } else if(sim_time == 4) {
         // strideB
         dut->instReq_bits_rdData = K;
-        dut->instReq_bits_instWord = (0b0000000 << 25) | (4 << 15) | 0xb;
+        dut->instReq_bits_instWord = matCsrInstWord(0, 12);
     } else if(sim_time == 5) {
         // strideC
         dut->instReq_bits_rdData = N * 4;
-        dut->instReq_bits_instWord = (0b0000000 << 25) | (5 << 15) | 0xb;
+        dut->instReq_bits_instWord = matCsrInstWord(0, 13);
     } else if(sim_time == 6) {
         // A Swizzle MBS
         dut->instReq_bits_rdData = 0;
-        dut->instReq_bits_instWord = (0b0000000 << 25) | (6 << 15) | 0xb;
+        dut->instReq_bits_instWord = matCsrInstWord(0, 15);
     } else if(sim_time == 7) {
         // B Swizzle MBS
         dut->instReq_bits_rdData = 0;
-        dut->instReq_bits_instWord = (0b0000000 << 25) | (7 << 15) | 0xb;
+        dut->instReq_bits_instWord = matCsrInstWord(0, 16);
     } else if(sim_time == 8) {
         // C Swizzle MBS
         dut->instReq_bits_rdData = 0;
-        dut->instReq_bits_instWord = (0b0000000 << 25) | (8 << 15) | 0xb;
+        dut->instReq_bits_instWord = matCsrInstWord(0, 17);
     } else if(sim_time == 9) {
         // Persistent Mode
         dut->instReq_bits_rdData = persistentMode;
-        dut->instReq_bits_instWord = (0b0000000 << 25) | (9 << 15) | 0xb;
+        dut->instReq_bits_instWord = matCsrInstWord(0, 9);
     } else if(sim_time == 10) {
         // Data Type
         dut->instReq_bits_rdData = 1;
-        dut->instReq_bits_instWord = (0b0000000 << 25) | (10 << 15) | 0xb;
+        dut->instReq_bits_instWord = matCsrInstWord(0, 18);
     } else {
         dut->instReq_bits_rs1Data = AAddr;
         dut->instReq_bits_rs2Data = BAddr;
         dut->instReq_bits_rdData  = CAddr;
-        dut->instReq_bits_instWord = (0b0001000 << 25) | (5 << 15) | 0xb;
+        dut->instReq_bits_instWord = matTaskInstWord(0, false);
         if(startTime == 0) startTime = sim_time;
     }
     if(dut->finish) {

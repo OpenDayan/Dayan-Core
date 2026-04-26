@@ -1,0 +1,157 @@
+package rvtng.neomat
+
+import chisel3._
+import chisel3.util._
+import _root_.circt.stage.ChiselStage
+import rvtng.fpmath.signedFP.FNFromSignedFP
+
+class MatExecBF16OneHotProbe(params: MatParams) extends Module {
+  private val aRespT = new MatInnerTileChannelReadResp(params, params.log2CountATile, 1)
+  private val bRespT = new MatInnerTileChannelReadResp(params, params.log2CountBTile, 1)
+
+  val io = IO(new Bundle {
+    val start = Input(Bool())
+    val regC = Input(UInt(params.log2CountCTile.W))
+    val done = Output(Bool())
+    val out = Output(Vec(params.cM, Vec(params.cN, UInt(32.W))))
+  })
+
+  val exe = Module(new MatExec(params))
+
+  val sIdle :: sLoadA :: sLoadB :: sCalc :: sWait :: sDone :: Nil = Enum(6)
+  val state = RegInit(sIdle)
+
+  val holdAResp = RegInit(false.B)
+  val holdBResp = RegInit(false.B)
+  val resultReg = RegInit(VecInit(Seq.fill(params.cM)(VecInit(Seq.fill(params.cN)(0.U(32.W))))))
+
+  exe.io.ldA.valid := state === sLoadA
+  exe.io.ldA.bits.regId := 0.U
+  exe.io.ldA.bits.addr := 0.U
+  exe.io.ldA.bits.stride := 32.U
+  exe.io.ldA.bits.swizzle := 0.U
+  exe.io.ldA.bits.zeroPad.hiValid := true.B
+  exe.io.ldA.bits.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
+
+  exe.io.ldB.valid := state === sLoadB
+  exe.io.ldB.bits.regId := 0.U
+  exe.io.ldB.bits.addr := "h1000".U
+  exe.io.ldB.bits.stride := 64.U
+  exe.io.ldB.bits.swizzle := 0.U
+  exe.io.ldB.bits.zeroPad.hiValid := true.B
+  exe.io.ldB.bits.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
+
+  exe.io.calc.valid := state === sCalc
+  exe.io.calc.bits.regA := 0.U
+  exe.io.calc.bits.regB := 0.U
+  exe.io.calc.bits.regC := io.regC
+  exe.io.calc.bits.releaseA := false.B
+  exe.io.calc.bits.releaseB := false.B
+  exe.io.calc.bits.bf16 := true.B
+  exe.io.calc.bits.clear := true.B
+  exe.io.calc.bits.writeback := true.B
+
+  exe.io.result.ready := true.B
+  exe.io.busAReq.ready := true.B
+  exe.io.busBReq.ready := true.B
+  exe.io.busAAck := false.B
+  exe.io.busBAck := false.B
+
+  val zeroAResp = 0.U.asTypeOf(Vec(params.busChannel, aRespT))
+  val zeroBResp = 0.U.asTypeOf(Vec(params.busChannel, bRespT))
+  exe.io.busAResp := zeroAResp
+  exe.io.busBResp := zeroBResp
+
+  when(state === sLoadA && exe.io.busAReq.fire) {
+    holdAResp := true.B
+  }
+  when(state === sLoadB && exe.io.busBReq.fire) {
+    holdBResp := true.B
+  }
+
+  when(holdAResp) {
+    for (c <- 0 until params.busChannel) {
+      exe.io.busAResp(c).valid := true.B
+      exe.io.busAResp(c).regId := 0.U
+      exe.io.busAResp(c).position := 0.U
+      exe.io.busAResp(c).data := VecInit.tabulate(params.channelWidth) { idx =>
+        if (c == 3 && idx == 10) "h80".U(8.W)
+        else if (c == 3 && idx == 11) "h3f".U(8.W)
+        else 0.U(8.W)
+      }
+    }
+  }
+
+  when(holdBResp) {
+    for (c <- 0 until params.busChannel) {
+      exe.io.busBResp(c).valid := true.B
+      exe.io.busBResp(c).regId := 0.U
+      exe.io.busBResp(c).position := 0.U
+      exe.io.busBResp(c).data := VecInit.tabulate(params.channelWidth) { idx =>
+        if (c == 7 && idx == 10) "h80".U(8.W)
+        else if (c == 7 && idx == 11) "h3f".U(8.W)
+        else 0.U(8.W)
+      }
+    }
+  }
+
+  when(exe.io.result.fire) {
+    resultReg := VecInit(
+      exe.io.result.bits
+        .asTypeOf(Vec(params.cM, Vec(params.cN, MatInnerSingedFP(params))))
+        .map(row => VecInit(row.map(FNFromSignedFP(_))))
+    )
+  }
+
+  switch(state) {
+    is(sIdle) {
+      when(io.start) { state := sLoadA }
+    }
+    is(sLoadA) {
+      when(holdAResp) {
+        holdAResp := false.B
+        state := sLoadB
+      }
+    }
+    is(sLoadB) {
+      when(holdBResp) {
+        holdBResp := false.B
+        state := sCalc
+      }
+    }
+    is(sCalc) {
+      when(exe.io.calc.fire) { state := sWait }
+    }
+    is(sWait) {
+      when(exe.io.result.fire) { state := sDone }
+    }
+    is(sDone) {
+      when(!io.start) { state := sIdle }
+    }
+  }
+
+  io.done := state === sDone
+  io.out := resultReg
+}
+
+object MatExecBF16OneHotProbeEmit extends App {
+  ChiselStage.emitSystemVerilog(
+    new MatExecBF16OneHotProbe(MatParams(
+      addrWidth = 20,
+      MNKWidth = 16,
+      sM = 2,
+      sN = 2,
+      sK = 16,
+      cM = 8,
+      cN = 8,
+      cK = 32
+    )),
+    firtoolOpts = Array(
+      "-disable-all-randomization",
+      "-strip-debug-info",
+      "-preserve-aggregate=vec",
+      "--split-verilog",
+      "-o=generated/MatExecBF16OneHotProbe"
+    )
+  )
+}

@@ -131,7 +131,58 @@ class MatPostProcess(params: MatParams) extends Module {
   // pp cmdIn 信号拆分两组队列，分别负责 load 和 store 事务完成
   val loadCmdQ = Module(new Queue(new DPAPostProcessCmd(params), 2)).io
   val storeCmdQ = Module(new Queue(new DPAPostProcessCmd(params), 2)).io
-  io.cmdIn.ready := loadCmdQ.enq.ready & storeCmdQ.enq.ready
+
+  // clear=false commands perform read-modify-write on C.  A following RMW of
+  // the same C tile must not start before the older store reaches URAM,
+  // otherwise conv R/S accumulation can read stale C and overwrite a partial
+  // sum.  Different C tiles stay pipelined so large GEMM writeback is not
+  // globally serialized.
+  private val pendingStoreDepth = 8
+  private val pendingStorePtrWidth = log2Ceil(pendingStoreDepth)
+  private val pendingStoreCountWidth = log2Ceil(pendingStoreDepth + 1)
+  private val writeResponsesPerCmd = cWriteTransactionCount * params.busWriteChannel
+  private val writeRespCountWidth = log2Ceil(writeResponsesPerCmd + params.busWriteChannel + 1)
+  val pendingStoreAddrs = Reg(Vec(pendingStoreDepth, UInt(params.addrWidth.W)))
+  val pendingStoreValid = RegInit(VecInit(Seq.fill(pendingStoreDepth)(false.B)))
+  val pendingStoreHead = RegInit(0.U(pendingStorePtrWidth.W))
+  val pendingStoreTail = RegInit(0.U(pendingStorePtrWidth.W))
+  val pendingStoreCount = RegInit(0.U(pendingStoreCountWidth.W))
+  val writeRespCountInCmd = RegInit(0.U(writeRespCountWidth.W))
+
+  val writeRespCount = PopCount(VecInit(io.busWResp.map(_.valid)))
+  val writeRespCountNext = writeRespCountInCmd +& writeRespCount
+  val storeCmdCompleted = writeRespCount =/= 0.U && writeRespCountNext >= writeResponsesPerCmd.U
+
+  val pendingStoreConflict = VecInit.tabulate(pendingStoreDepth) { idx =>
+    pendingStoreValid(idx) && pendingStoreAddrs(idx) === io.cmdIn.bits.addr
+  }.reduceTree(_ || _)
+  val pendingStoreFull = pendingStoreCount === pendingStoreDepth.U
+  val canAcceptStoreCmd = !pendingStoreFull
+  val canAcceptRmwCmd = !pendingStoreConflict
+  val cmdQueuesReady = loadCmdQ.enq.ready & storeCmdQ.enq.ready
+
+  when(io.cmdIn.fire) {
+    pendingStoreAddrs(pendingStoreTail) := io.cmdIn.bits.addr
+    pendingStoreValid(pendingStoreTail) := true.B
+    pendingStoreTail := pendingStoreTail + 1.U
+  }
+  when(storeCmdCompleted) {
+    pendingStoreValid(pendingStoreHead) := false.B
+    pendingStoreHead := pendingStoreHead + 1.U
+  }
+  when(io.cmdIn.fire =/= storeCmdCompleted) {
+    pendingStoreCount := pendingStoreCount + io.cmdIn.fire.asUInt - storeCmdCompleted.asUInt
+  }
+  when(writeRespCount =/= 0.U) {
+    when(storeCmdCompleted) {
+      writeRespCountInCmd := writeRespCountNext - writeResponsesPerCmd.U
+    }.otherwise {
+      writeRespCountInCmd := writeRespCountNext
+    }
+  }
+
+  io.cmdIn.ready := cmdQueuesReady &
+    canAcceptStoreCmd & (io.cmdIn.bits.clear || canAcceptRmwCmd)
   loadCmdQ.enq.valid  := io.cmdIn.fire & !io.cmdIn.bits.clear
   storeCmdQ.enq.valid := io.cmdIn.fire
   loadCmdQ.enq.bits := io.cmdIn.bits

@@ -1,0 +1,173 @@
+package rvtng.neomat
+
+import chisel3._
+import chiseltest._
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
+
+class MatMemIssueSpec extends AnyFlatSpec with ChiselScalatestTester with Matchers {
+  private val loadParams = MatParams(
+    addrWidth = 20,
+    MNKWidth = 16,
+    busChannel = 4,
+    channelWidth = 8
+  )
+
+  private val storeParams = MatParams(
+    addrWidth = 20,
+    MNKWidth = 16,
+    busChannel = 4,
+    channelWidth = 8,
+    busWriteChannel = 2
+  )
+
+  behavior of "MatMemLoadTaskIssue"
+
+  it should "preserve port-to-channel payload ordering on URAM read responses" in {
+    test(new MatMemLoadTaskIssue(loadParams, srcCount = 1, regIdWidth = 2, posWidth = 2)) { dut =>
+      dut.io.busRReq(0).valid.poke(false.B)
+      dut.io.uramIf.a.ready.poke(true.B)
+      dut.io.uramIf.d.valid.poke(false.B)
+      dut.io.uramIf.d.bits.id.poke(0.U)
+      dut.io.uramIf.d.bits.data.get.foreach(_.poke(0.U))
+
+      dut.io.busRReq(0).bits.regId.poke(1.U)
+      dut.io.busRReq(0).bits.position.poke(2.U)
+      dut.io.busRReq(0).bits.addr.poke("h100".U)
+      dut.io.busRReq(0).bits.stride.poke("h20".U)
+      dut.io.busRReq(0).bits.swizzle.poke(0.U)
+      dut.io.busRReq(0).bits.last.poke(true.B)
+      dut.io.busRReq(0).valid.poke(true.B)
+
+      while (!dut.io.uramIf.a.valid.peek().litToBoolean) {
+        dut.clock.step()
+      }
+      val capturedId = dut.io.uramIf.a.bits.id.peek().litValue
+      dut.clock.step()
+      dut.io.busRReq(0).valid.poke(false.B)
+
+      val portWords = Seq.tabulate(loadParams.busChannel) { port =>
+        BigInt((0 until loadParams.channelWidth).map(byteIdx => ((port + 1) * 16 + byteIdx) & 0xff).reverse
+          .map(v => f"$v%02x").mkString, 16)
+      }
+      dut.io.uramIf.d.bits.id.poke(capturedId.U)
+      dut.io.uramIf.d.bits.data.get.zip(portWords).foreach { case (sink, word) => sink.poke(word.U) }
+      dut.io.uramIf.d.valid.poke(true.B)
+
+      dut.io.busRAck(0).expect(true.B)
+      for (chan <- 0 until loadParams.busChannel) {
+        dut.io.busRResp(0)(chan).valid.expect(true.B)
+        dut.io.busRResp(0)(chan).regId.expect(1.U)
+        dut.io.busRResp(0)(chan).position.expect(2.U)
+        val expectedBytes = (0 until loadParams.channelWidth).map(byteIdx => ((chan + 1) * 16 + byteIdx) & 0xff)
+        dut.io.busRResp(0)(chan).data.zip(expectedBytes).foreach { case (got, exp) =>
+          got.expect(exp.U)
+        }
+      }
+    }
+  }
+
+  it should "route shared read responses back to the originating source" in {
+    test(new MatMemLoadTaskIssue(loadParams, srcCount = 2, regIdWidth = 3, posWidth = 2)) { dut =>
+      dut.io.busRReq.foreach { req =>
+        req.valid.poke(false.B)
+        req.bits.regId.poke(0.U)
+        req.bits.position.poke(0.U)
+        req.bits.addr.poke(0.U)
+        req.bits.stride.poke(0.U)
+        req.bits.swizzle.poke(0.U)
+        req.bits.last.poke(false.B)
+      }
+      dut.io.uramIf.a.ready.poke(true.B)
+      dut.io.uramIf.d.valid.poke(false.B)
+      dut.io.uramIf.d.bits.id.poke(0.U)
+      dut.io.uramIf.d.bits.data.get.foreach(_.poke(0.U))
+
+      def issueRead(src: Int, regId: Int, position: Int, addr: Int, stride: Int): BigInt = {
+        val req = dut.io.busRReq(src)
+        req.bits.regId.poke(regId.U)
+        req.bits.position.poke(position.U)
+        req.bits.addr.poke(addr.U)
+        req.bits.stride.poke(stride.U)
+        req.bits.swizzle.poke(0.U)
+        req.bits.last.poke(true.B)
+        req.valid.poke(true.B)
+        while (!dut.io.uramIf.a.valid.peek().litToBoolean) {
+          dut.clock.step()
+        }
+        dut.io.uramIf.a.bits.port(0).bits.address.expect(addr.U)
+        val capturedId = dut.io.uramIf.a.bits.id.peek().litValue
+        dut.clock.step()
+        req.valid.poke(false.B)
+        capturedId
+      }
+
+      val id0 = issueRead(src = 0, regId = 2, position = 1, addr = 0x100, stride = 0x20)
+      val id1 = issueRead(src = 1, regId = 5, position = 3, addr = 0x300, stride = 0x40)
+
+      def pokeResponse(capturedId: BigInt, base: Int): Unit = {
+        val words = Seq.tabulate(loadParams.busChannel) { port =>
+          BigInt((0 until loadParams.channelWidth).map(byteIdx => (base + port * 16 + byteIdx) & 0xff).reverse
+            .map(v => f"$v%02x").mkString, 16)
+        }
+        dut.io.uramIf.d.bits.id.poke(capturedId.U)
+        dut.io.uramIf.d.bits.data.get.zip(words).foreach { case (sink, word) => sink.poke(word.U) }
+        dut.io.uramIf.d.valid.poke(true.B)
+      }
+
+      pokeResponse(id1, base = 0x40)
+      dut.io.busRAck(0).expect(false.B)
+      dut.io.busRAck(1).expect(true.B)
+      for (chan <- 0 until loadParams.busChannel) {
+        dut.io.busRResp(0)(chan).valid.expect(false.B)
+        dut.io.busRResp(1)(chan).valid.expect(true.B)
+        dut.io.busRResp(1)(chan).regId.expect(5.U)
+        dut.io.busRResp(1)(chan).position.expect(3.U)
+      }
+      dut.clock.step()
+
+      pokeResponse(id0, base = 0x80)
+      dut.io.busRAck(0).expect(true.B)
+      dut.io.busRAck(1).expect(false.B)
+      for (chan <- 0 until loadParams.busChannel) {
+        dut.io.busRResp(0)(chan).valid.expect(true.B)
+        dut.io.busRResp(0)(chan).regId.expect(2.U)
+        dut.io.busRResp(0)(chan).position.expect(1.U)
+        dut.io.busRResp(1)(chan).valid.expect(false.B)
+      }
+    }
+  }
+
+  behavior of "MatMemStoreTaskIssue"
+
+  it should "preserve channel payload ordering on URAM write requests" in {
+    test(new MatMemStoreTaskIssue(storeParams)) { dut =>
+      dut.io.busWReq.foreach(_.valid.poke(false.B))
+      dut.io.uramIfs.foreach { ifc =>
+        ifc.a.ready.poke(true.B)
+        ifc.d.valid.poke(false.B)
+        ifc.d.bits.id.poke(0.U)
+      }
+
+      val ch0Bytes = (0 until storeParams.channelWidth).map(i => (0x20 + i) & 0xff)
+      val ch1Bytes = (0 until storeParams.channelWidth).map(i => (0x40 + i) & 0xff)
+      val payloads = Seq(ch0Bytes, ch1Bytes)
+
+      dut.io.busWReq.zipWithIndex.foreach { case (req, ch) =>
+        req.bits.addr.poke((0x2000 + ch * 0x40).U)
+        req.bits.swizzle.poke(0.U)
+        req.bits.last.poke((ch == 1).B)
+        req.bits.data.zip(payloads(ch)).foreach { case (byte, value) => byte.poke(value.U) }
+        req.valid.poke(true.B)
+      }
+
+      dut.io.uramIfs.zipWithIndex.foreach { case (ifc, ch) =>
+        ifc.a.valid.expect(true.B)
+        ifc.a.bits.port(0).valid.expect(true.B)
+        ifc.a.bits.port(0).bits.address.expect((0x2000 + ch * 0x40).U)
+        val expectedWord = BigInt(payloads(ch).reverse.map(v => f"$v%02x").mkString, 16)
+        ifc.a.bits.port(0).bits.data.get.expect(expectedWord.U)
+      }
+    }
+  }
+}

@@ -22,6 +22,17 @@ class MatInnerTileReadReq(params: MatParams, regIdWidth: Int, posWidth: Int) ext
   val last = Bool() // 最后一个请求
 }
 
+// Tile Register 和 MatExec 之间的内部读取请求，添加 padding 信号
+class MatTileReadReq(params: MatParams, regIdWidth: Int, posWidth: Int) extends Bundle {
+  val regId = UInt(regIdWidth.W)
+  val position = UInt(posWidth.W)
+  val addr = UInt(params.addrWidth.W)
+  val stride = UInt(params.addrWidth.W)
+  val swizzle = UInt(24.W)
+  val last = Bool()
+  val zeroPad = new ConvAZeroPadMask(params)
+}
+
 class MatInnerTileChannelReadResp(params: MatParams, regIdWidth: Int, posWidth: Int) extends Bundle {
   val valid = Bool()
   val regId = UInt(regIdWidth.W)
@@ -62,8 +73,8 @@ class MatExec(params: MatParams) extends Module {
     val result = Decoupled(Vec(params.cM * params.cN, MatInnerSingedFP(params)))
 
     // 简化总线接口
-    val busAReq = Decoupled(new MatInnerTileReadReq(params, params.log2CountATile, log2ATransactionCount))
-    val busBReq = Decoupled(new MatInnerTileReadReq(params, params.log2CountBTile, log2BTransactionCount))
+  val busAReq = Decoupled(new MatInnerTileReadReq(params, params.log2CountATile, log2ATransactionCount))
+  val busBReq = Decoupled(new MatInnerTileReadReq(params, params.log2CountBTile, log2BTransactionCount))
     val busAResp = Input(Vec(params.busChannel, new MatInnerTileChannelReadResp(params, params.log2CountATile, log2ATransactionCount)))
     val busBResp = Input(Vec(params.busChannel, new MatInnerTileChannelReadResp(params, params.log2CountBTile, log2BTransactionCount)))
     val busAAck = Input(Bool())
@@ -104,16 +115,37 @@ class MatExec(params: MatParams) extends Module {
   // Tile Command Interface
   aTile.io.cmdIn <> io.ldA
   io.ldAAck := io.busAAck
-  io.busAReq <> aTile.io.busReq
+  val aTileReq = Wire(Decoupled(new MatTileReadReq(params, params.log2CountATile, log2ATransactionCount)))
+  aTile.io.busReq <> aTileReq
+  io.busAReq.valid := aTileReq.valid
+  aTileReq.ready := io.busAReq.ready
+  io.busAReq.bits.regId := aTileReq.bits.regId
+  io.busAReq.bits.position := aTileReq.bits.position
+  io.busAReq.bits.addr := aTileReq.bits.addr
+  io.busAReq.bits.stride := aTileReq.bits.stride
+  io.busAReq.bits.swizzle := aTileReq.bits.swizzle
+  io.busAReq.bits.last := aTileReq.bits.last
   aTile.io.busResp := io.busAResp
+
   bTile.io.cmdIn <> io.ldB
   io.ldBAck := io.busBAck
-  io.busBReq <> bTile.io.busReq
+  val bTileReq = Wire(Decoupled(new MatTileReadReq(params, params.log2CountBTile, log2BTransactionCount)))
+  bTile.io.busReq <> bTileReq
+  io.busBReq.valid := bTileReq.valid
+  bTileReq.ready := io.busBReq.ready
+  io.busBReq.bits.regId := bTileReq.bits.regId
+  io.busBReq.bits.position := bTileReq.bits.position
+  io.busBReq.bits.addr := bTileReq.bits.addr
+  io.busBReq.bits.stride := bTileReq.bits.stride
+  io.busBReq.bits.swizzle := bTileReq.bits.swizzle
+  io.busBReq.bits.last := bTileReq.bits.last
   bTile.io.busResp := io.busBResp
 
   // 时序模块，硬流水处理 r0 及 cout 的输出问题
   val delayedVld = genPipe(io.calc.fire, dpa.r0Latency + 3)
   val delayedCmd = genPipe(io.calc.bits, dpa.r0Latency + 3)
+  val calcCmdD1 = RegEnable(io.calc.bits, io.calc.fire)
+  val calcFireD1 = RegNext(io.calc.fire, false.B)
 
   // Calc Handshake
   val cRegPipe = Reg(Vec(3, new Bundle {

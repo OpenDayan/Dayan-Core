@@ -17,7 +17,7 @@ class MatTileRegisters(params: MatParams, log2CountXTile: Int, dataWidth: Int) e
     // 读取命令执行接口
     val cmdIn = Flipped(Decoupled(new DPALoadCmd(params, log2CountXTile)))
     // URAM 或者其它总线接口
-    val busReq = Decoupled(new MatInnerTileReadReq(params, log2CountXTile, log2TransactionCount))
+    val busReq = Decoupled(new MatTileReadReq(params, log2CountXTile, log2TransactionCount))
     val busResp = Input(Vec(params.busChannel,
       new MatInnerTileChannelReadResp(params, log2CountXTile, log2TransactionCount)))
     // 读取接口，单周期返回结果
@@ -60,6 +60,11 @@ class MatTileRegisters(params: MatParams, log2CountXTile: Int, dataWidth: Int) e
   io.busReq.bits.swizzle := cmd.swizzle
   io.busReq.bits.position := curPos
   io.busReq.bits.last := curPos === (transactionCount - 1).U
+  io.busReq.bits.zeroPad := cmd.zeroPad
+
+  // zeroPad all-valid 对原 GEMM/B-tile 无影响。
+  val zeroPadActive = !(cmd.zeroPad.hiValid && cmd.zeroPad.wiValidMask.andR)
+  val zeroChannel = 0.U.asTypeOf(Vec(params.channelWidth, UInt(8.W)))
 
   // 内部存储器结构: 1R1W
   val rawData = Wire(Vec(transactionCount, Vec(params.busChannel, Vec(params.channelWidth, UInt(8.W)))))
@@ -70,9 +75,18 @@ class MatTileRegisters(params: MatParams, log2CountXTile: Int, dataWidth: Int) e
       storage.raddr := io.regId
       rawData(pos)(c) := storage.rdata
 
+      // padding
+      val laneIdx = pos * params.busChannel + c
+      val laneValid = if (laneIdx < params.cM) cmd.zeroPad.wiValidMask(laneIdx) else true.B
+      val writeData = Mux(
+        zeroPadActive,
+        Mux(cmd.zeroPad.hiValid && laneValid, io.busResp(c).data, zeroChannel),
+        io.busResp(c).data
+      )
+
       storage.we    := io.busResp(c).valid & (io.busResp(c).position === pos.U)
       storage.waddr := io.busResp(c).regId
-      storage.wdata := io.busResp(c).data
+      storage.wdata := writeData
     }
   }
   io.data := rawData.asTypeOf(io.data.cloneType)

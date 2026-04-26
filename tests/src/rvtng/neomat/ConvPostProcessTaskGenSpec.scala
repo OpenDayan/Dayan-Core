@@ -1,0 +1,256 @@
+package rvtng.neomat
+
+import chisel3._
+import chiseltest._
+import org.scalatest.flatspec.AnyFlatSpec
+
+class ConvPostProcessTaskGenSpec extends AnyFlatSpec with ChiselScalatestTester {
+  private val params = MatParams(
+    addrWidth = 32,
+    MNKWidth = 8,
+    sM = 2,
+    sN = 2,
+    sK = 2,
+    cM = 2,
+    cN = 2,
+    cK = 2
+  )
+
+  private def pokeCmd(
+    dut: ConvPostProcessTaskGen,
+    addr: BigInt,
+    hoStride: BigInt,
+    woStride: BigInt,
+    taskCi: BigInt,
+    taskCo: BigInt,
+    taskHk: BigInt,
+    taskWk: BigInt,
+    taskHo: BigInt,
+    taskWo: BigInt,
+    accumulate: Boolean
+  ): Unit = {
+    dut.io.cmdIn.bits.addr.poke(addr.U)
+    dut.io.cmdIn.bits.hoStride.poke(hoStride.U)
+    dut.io.cmdIn.bits.woStride.poke(woStride.U)
+    dut.io.cmdIn.bits.swizzle.poke(7.U)
+    dut.io.cmdIn.bits.taskCi.poke(taskCi.U)
+    dut.io.cmdIn.bits.taskCo.poke(taskCo.U)
+    dut.io.cmdIn.bits.taskHk.poke(taskHk.U)
+    dut.io.cmdIn.bits.taskWk.poke(taskWk.U)
+    dut.io.cmdIn.bits.taskHo.poke(taskHo.U)
+    dut.io.cmdIn.bits.taskWo.poke(taskWo.U)
+    dut.io.cmdIn.bits.accumulate.poke((if (accumulate) 1 else 0).B)
+  }
+
+  private def issueCmd(dut: ConvPostProcessTaskGen): Unit = {
+    dut.io.cmdOut.ready.poke(true.B)
+    dut.io.cmdIn.valid.poke(true.B)
+    while (!dut.io.cmdIn.ready.peek().litToBoolean) {
+      dut.clock.step()
+    }
+    dut.clock.step()
+    dut.io.cmdIn.valid.poke(false.B)
+  }
+
+  behavior of "ConvPostProcessTaskGen"
+
+  it should "map output tiles onto Ho/Wo/Co addresses" in {
+    test(new ConvPostProcessTaskGen(params)) { dut =>
+      pokeCmd(
+        dut,
+        addr = 100,
+        hoStride = 1000,
+        woStride = 20,
+        taskCi = 4,
+        taskCo = 4,
+        taskHk = 1,
+        taskWk = 1,
+        taskHo = 1,
+        taskWo = 4,
+        accumulate = false
+      )
+      issueCmd(dut)
+
+      dut.io.cmdOut.valid.expect(true.B)
+      dut.io.cmdOut.bits.addr.expect(100.U)
+      dut.io.cmdOut.bits.stride.expect(20.U)
+      dut.io.cmdOut.bits.swizzle.expect(7.U)
+      dut.io.cmdOut.bits.clear.expect(true.B)
+      dut.io.cmdOut.bits.last.expect(false.B)
+
+      dut.clock.step()
+      dut.io.cmdOut.bits.addr.expect(108.U)
+      dut.io.cmdOut.bits.clear.expect(true.B)
+      dut.io.cmdOut.bits.last.expect(false.B)
+
+      dut.clock.step()
+      dut.io.cmdOut.bits.addr.expect(140.U)
+      dut.io.cmdOut.bits.clear.expect(true.B)
+      dut.io.cmdOut.bits.last.expect(false.B)
+
+      dut.clock.step()
+      dut.io.cmdOut.bits.addr.expect(148.U)
+      dut.io.cmdOut.bits.clear.expect(true.B)
+      dut.io.cmdOut.bits.last.expect(true.B)
+    }
+  }
+
+  it should "only clear on the first reduction pass for each output tile" in {
+    test(new ConvPostProcessTaskGen(params)) { dut =>
+      pokeCmd(
+        dut,
+        addr = 256,
+        hoStride = 512,
+        woStride = 32,
+        taskCi = 8,
+        taskCo = 4,
+        taskHk = 1,
+        taskWk = 1,
+        taskHo = 1,
+        taskWo = 4,
+        accumulate = false
+      )
+      issueCmd(dut)
+
+      dut.io.cmdOut.valid.expect(true.B)
+      dut.io.cmdOut.bits.addr.expect(256.U)
+      dut.io.cmdOut.bits.clear.expect(true.B)
+      dut.io.cmdOut.bits.last.expect(false.B)
+
+      dut.clock.step()
+      dut.io.cmdOut.bits.addr.expect(264.U)
+      dut.io.cmdOut.bits.clear.expect(true.B)
+      dut.io.cmdOut.bits.last.expect(false.B)
+
+      dut.clock.step()
+      dut.io.cmdOut.bits.addr.expect(320.U)
+      dut.io.cmdOut.bits.clear.expect(true.B)
+      dut.io.cmdOut.bits.last.expect(false.B)
+
+      dut.clock.step()
+      dut.io.cmdOut.bits.addr.expect(328.U)
+      dut.io.cmdOut.bits.clear.expect(true.B)
+      dut.io.cmdOut.bits.last.expect(false.B)
+
+      dut.clock.step()
+      dut.io.cmdOut.bits.addr.expect(256.U)
+      dut.io.cmdOut.bits.clear.expect(false.B)
+      dut.io.cmdOut.bits.last.expect(false.B)
+    }
+  }
+
+  it should "clear again on the first reduction pass of each output row" in {
+    test(new ConvPostProcessTaskGen(params)) { dut =>
+      pokeCmd(
+        dut,
+        addr = 256,
+        hoStride = 512,
+        woStride = 32,
+        taskCi = 8,
+        taskCo = 4,
+        taskHk = 1,
+        taskWk = 1,
+        taskHo = 2,
+        taskWo = 4,
+        accumulate = false
+      )
+      issueCmd(dut)
+
+      dut.io.cmdOut.valid.expect(true.B)
+      dut.io.cmdOut.bits.addr.expect(256.U)
+      dut.io.cmdOut.bits.clear.expect(true.B)
+
+      dut.clock.step()
+      dut.clock.step()
+      dut.clock.step()
+      dut.clock.step()
+
+      dut.io.cmdOut.bits.addr.expect(256.U)
+      dut.io.cmdOut.bits.clear.expect(false.B)
+
+      dut.clock.step()
+      dut.clock.step()
+      dut.clock.step()
+      dut.clock.step()
+
+      dut.io.cmdOut.bits.addr.expect(768.U)
+      dut.io.cmdOut.bits.clear.expect(true.B)
+    }
+  }
+
+  it should "stop after the active Wo and Co tail inside one resident tile" in {
+    test(new ConvPostProcessTaskGen(params)) { dut =>
+      pokeCmd(
+        dut,
+        addr = 512,
+        hoStride = 256,
+        woStride = 16,
+        taskCi = 2,
+        taskCo = 2,
+        taskHk = 1,
+        taskWk = 1,
+        taskHo = 1,
+        taskWo = 2,
+        accumulate = false
+      )
+      issueCmd(dut)
+
+      dut.io.cmdOut.valid.expect(true.B)
+      dut.io.cmdOut.bits.addr.expect(512.U)
+      dut.io.cmdOut.bits.last.expect(true.B)
+    }
+  }
+
+  it should "emit 32B-aligned full-tile addresses for the real BF16 1x1 conv case" in {
+    val realParams = MatParams(
+      addrWidth = 20,
+      MNKWidth = 16,
+      sM = 2,
+      sN = 2,
+      sK = 16,
+      cM = 8,
+      cN = 8,
+      cK = 32
+    )
+
+    test(new ConvPostProcessTaskGen(realParams)) { dut =>
+      dut.io.cmdOut.ready.poke(true.B)
+      dut.io.cmdIn.valid.poke(true.B)
+      dut.io.cmdIn.bits.addr.poke("h2000".U)
+      dut.io.cmdIn.bits.hoStride.poke(1024.U)
+      dut.io.cmdIn.bits.woStride.poke(64.U)
+      dut.io.cmdIn.bits.swizzle.poke(0.U)
+      dut.io.cmdIn.bits.taskCi.poke(32.U)
+      dut.io.cmdIn.bits.taskCo.poke(16.U)
+      dut.io.cmdIn.bits.taskHk.poke(1.U)
+      dut.io.cmdIn.bits.taskWk.poke(1.U)
+      dut.io.cmdIn.bits.taskHo.poke(1.U)
+      dut.io.cmdIn.bits.taskWo.poke(16.U)
+      dut.io.cmdIn.bits.accumulate.poke(false.B)
+
+      while (!dut.io.cmdIn.ready.peek().litToBoolean) {
+        dut.clock.step()
+      }
+      dut.clock.step()
+      dut.io.cmdIn.valid.poke(false.B)
+
+      dut.io.cmdOut.valid.expect(true.B)
+      dut.io.cmdOut.bits.addr.expect("h2000".U)
+      dut.io.cmdOut.bits.stride.expect(64.U)
+      dut.io.cmdOut.bits.clear.expect(true.B)
+      dut.io.cmdOut.bits.last.expect(false.B)
+
+      dut.clock.step()
+      dut.io.cmdOut.bits.addr.expect("h2020".U)
+      dut.io.cmdOut.bits.last.expect(false.B)
+
+      dut.clock.step()
+      dut.io.cmdOut.bits.addr.expect("h2200".U)
+      dut.io.cmdOut.bits.last.expect(false.B)
+
+      dut.clock.step()
+      dut.io.cmdOut.bits.addr.expect("h2220".U)
+      dut.io.cmdOut.bits.last.expect(true.B)
+    }
+  }
+}

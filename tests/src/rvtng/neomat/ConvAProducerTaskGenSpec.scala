@@ -1,0 +1,107 @@
+package rvtng.neomat
+
+import chisel3._
+import chiseltest._
+import org.scalatest.flatspec.AnyFlatSpec
+
+class ConvAProducerTaskGenSpec extends AnyFlatSpec with ChiselScalatestTester {
+  private val params = MatParams(
+    addrWidth = 20,
+    MNKWidth = 16,
+    sM = 2,
+    sN = 1,
+    sK = 2,
+    cM = 2,
+    cN = 1,
+    cK = 2
+  )
+
+  private def pokeCmd(
+    dut: ConvAProducerTaskGen,
+    addr: BigInt,
+    hiStride: BigInt,
+    wiStride: BigInt,
+    taskWi: BigInt,
+    padL: BigInt
+  ): Unit = {
+    dut.io.cmdIn.bits.bf16.poke(false.B)
+    dut.io.cmdIn.bits.addr.poke(addr.U)
+    dut.io.cmdIn.bits.hiStride.poke(hiStride.U)
+    dut.io.cmdIn.bits.wiStride.poke(wiStride.U)
+    dut.io.cmdIn.bits.swizzle.poke(0.U)
+    dut.io.cmdIn.bits.taskHi.poke(8.U)
+    dut.io.cmdIn.bits.taskWi.poke(taskWi.U)
+    dut.io.cmdIn.bits.taskCi.poke(8.U)
+    dut.io.cmdIn.bits.taskHk.poke(1.U)
+    dut.io.cmdIn.bits.taskWk.poke(1.U)
+    dut.io.cmdIn.bits.taskHo.poke(1.U)
+    dut.io.cmdIn.bits.taskWo.poke(8.U)
+    dut.io.cmdIn.bits.strideH.poke(1.U)
+    dut.io.cmdIn.bits.strideW.poke(1.U)
+    dut.io.cmdIn.bits.dilationH.poke(1.U)
+    dut.io.cmdIn.bits.dilationW.poke(1.U)
+    dut.io.cmdIn.bits.padU.poke(0.U)
+    dut.io.cmdIn.bits.padL.poke(padL.U)
+  }
+
+  private def issueCmd(dut: ConvAProducerTaskGen): Unit = {
+    dut.io.ackIn.poke(false.B)
+    dut.io.releaseIn.poke(false.B)
+    dut.io.cmdOut.ready.poke(true.B)
+    dut.io.cmdIn.valid.poke(true.B)
+    while (!dut.io.cmdIn.ready.peek().litToBoolean) {
+      dut.clock.step()
+    }
+    dut.clock.step()
+    dut.io.cmdIn.valid.poke(false.B)
+  }
+
+  private def expectCmd(
+    dut: ConvAProducerTaskGen,
+    expectedAddr: BigInt,
+    expectedStride: BigInt,
+    expectedRegId: BigInt,
+    expectedHiValid: Boolean,
+    expectedMask: BigInt
+  ): Unit = {
+    dut.io.cmdOut.valid.expect(true.B)
+    dut.io.cmdOut.bits.addr.expect(expectedAddr.U)
+    dut.io.cmdOut.bits.stride.expect(expectedStride.U)
+    dut.io.cmdOut.bits.regId.expect(expectedRegId.U)
+    dut.io.cmdOut.bits.zeroPad.hiValid.expect((if (expectedHiValid) 1 else 0).B)
+    dut.io.cmdOut.bits.zeroPad.wiValidMask.expect(expectedMask.U)
+  }
+
+  behavior of "ConvAProducerTaskGen"
+
+  it should "emit the expected first load for a simple in-range configuration" in {
+    test(new ConvAProducerTaskGen(params)) { dut =>
+      pokeCmd(dut, addr = 16, hiStride = 100, wiStride = 10, taskWi = 8, padL = 0)
+      issueCmd(dut)
+      expectCmd(dut, expectedAddr = 16, expectedStride = 10, expectedRegId = 0, expectedHiValid = true, expectedMask = 0x3)
+    }
+  }
+
+  it should "mask off left-padded lanes on the first tile" in {
+    test(new ConvAProducerTaskGen(params)) { dut =>
+      pokeCmd(dut, addr = 16, hiStride = 100, wiStride = 10, taskWi = 8, padL = 1)
+      issueCmd(dut)
+      expectCmd(dut, expectedAddr = 16, expectedStride = 10, expectedRegId = 0, expectedHiValid = true, expectedMask = 0x2)
+    }
+  }
+
+  it should "advance address and regId across subW and subCi iterations" in {
+    test(new ConvAProducerTaskGen(params)) { dut =>
+      pokeCmd(dut, addr = 16, hiStride = 100, wiStride = 10, taskWi = 8, padL = 0)
+      issueCmd(dut)
+
+      expectCmd(dut, expectedAddr = 16, expectedStride = 10, expectedRegId = 0, expectedHiValid = true, expectedMask = 0x3)
+      dut.clock.step()
+      expectCmd(dut, expectedAddr = 36, expectedStride = 10, expectedRegId = 1, expectedHiValid = true, expectedMask = 0x3)
+      dut.clock.step()
+      expectCmd(dut, expectedAddr = 18, expectedStride = 10, expectedRegId = 2, expectedHiValid = true, expectedMask = 0x3)
+      dut.clock.step()
+      expectCmd(dut, expectedAddr = 38, expectedStride = 10, expectedRegId = 3, expectedHiValid = true, expectedMask = 0x3)
+    }
+  }
+}

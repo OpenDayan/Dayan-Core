@@ -20,6 +20,8 @@ class DPALoadCmd(params: MatParams, log2CountXTile: Int) extends Bundle {
   val addr = UInt(params.addrWidth.W)
   val stride = UInt(params.addrWidth.W)
   val swizzle = UInt(24.W)
+
+  val zeroPad = new ConvAZeroPadMask(params)
 }
 
 // MatProducer Ack
@@ -174,6 +176,10 @@ class MatProducerTaskGen(params: MatParams, log2CountXTile: Int, sMajor: Int, sM
   io.cmdOut.bits.swizzle := cmd.swizzle
   io.cmdOut.bits.stride := cmd.stride
   io.cmdOut.bits.addr := cmd.addr + cmd.stride * curMajor * majorStride.U + minorStride.U * curMinor
+
+  // 全有效，不触发实际paddding只是对齐接口
+  io.cmdOut.bits.zeroPad.hiValid := true.B
+  io.cmdOut.bits.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
 }
 
 object MatProducerTaskGen extends App {
@@ -190,4 +196,3 @@ object MatProducerTaskGen extends App {
     )
   )
 }
-

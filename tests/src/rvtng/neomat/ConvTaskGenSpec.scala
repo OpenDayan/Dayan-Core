@@ -1,0 +1,247 @@
+package rvtng.neomat
+
+import chisel3._
+import chiseltest._
+import org.scalatest.flatspec.AnyFlatSpec
+
+class ConvTaskGenSpec extends AnyFlatSpec with ChiselScalatestTester {
+  private val params = MatParams(
+    addrWidth = 20,
+    MNKWidth = 16,
+    sM = 2,
+    sN = 2,
+    sK = 2,
+    cM = 2,
+    cN = 2,
+    cK = 2
+  )
+
+  private def initIO(dut: ConvTaskGen): Unit = {
+    dut.io.cmdIn.valid.poke(false.B)
+    dut.io.ldA.ready.poke(true.B)
+    dut.io.ldB.ready.poke(true.B)
+    dut.io.calc.ready.poke(true.B)
+    dut.io.pp.ready.poke(true.B)
+    dut.io.ldAAck.poke(false.B)
+    dut.io.ldARelease.poke(false.B)
+    dut.io.ldBAck.poke(false.B)
+    dut.io.ldBRelease.poke(false.B)
+    dut.io.ppAlloc.valid.poke(true.B)
+    dut.io.ppAlloc.bits.poke(false.B)
+  }
+
+  private def pokeCmd(dut: ConvTaskGen, padL: Int = 0): Unit = {
+    dut.io.cmdIn.bits.bf16.poke(false.B)
+    dut.io.cmdIn.bits.mma.poke(false.B)
+    dut.io.cmdIn.bits.aBaseAddr.poke(16.U)
+    dut.io.cmdIn.bits.bBaseAddr.poke(32.U)
+    dut.io.cmdIn.bits.cBaseAddr.poke(100.U)
+    dut.io.cmdIn.bits.hiStride.poke(100.U)
+    dut.io.cmdIn.bits.wiStride.poke(10.U)
+    dut.io.cmdIn.bits.coStride.poke(100.U)
+    dut.io.cmdIn.bits.hkStride.poke(1000.U)
+    dut.io.cmdIn.bits.wkStride.poke(10000.U)
+    dut.io.cmdIn.bits.hoStride.poke(1000.U)
+    dut.io.cmdIn.bits.woStride.poke(20.U)
+    dut.io.cmdIn.bits.taskHi.poke(4.U)
+    dut.io.cmdIn.bits.taskWi.poke(4.U)
+    dut.io.cmdIn.bits.taskCi.poke(4.U)
+    dut.io.cmdIn.bits.taskCo.poke(4.U)
+    dut.io.cmdIn.bits.taskHk.poke(1.U)
+    dut.io.cmdIn.bits.taskWk.poke(1.U)
+    dut.io.cmdIn.bits.taskHo.poke(1.U)
+    dut.io.cmdIn.bits.taskWo.poke(4.U)
+    dut.io.cmdIn.bits.strideH.poke(1.U)
+    dut.io.cmdIn.bits.strideW.poke(1.U)
+    dut.io.cmdIn.bits.dilationH.poke(1.U)
+    dut.io.cmdIn.bits.dilationW.poke(1.U)
+    dut.io.cmdIn.bits.padU.poke(0.U)
+    dut.io.cmdIn.bits.padL.poke(padL.U)
+    dut.io.cmdIn.bits.ASwizzleMBS.poke(3.U)
+    dut.io.cmdIn.bits.BSwizzleMBS.poke(5.U)
+    dut.io.cmdIn.bits.CSwizzleMBS.poke(7.U)
+    dut.io.cmdIn.bits.persistentMode.poke(0.U)
+  }
+
+  private def issueCmd(dut: ConvTaskGen): Unit = {
+    dut.io.cmdIn.valid.poke(true.B)
+    while (!dut.io.cmdIn.ready.peek().litToBoolean) {
+      dut.clock.step()
+    }
+    dut.clock.step()
+    dut.io.cmdIn.valid.poke(false.B)
+  }
+
+  private def stepUntil(cond: => Boolean, dut: ConvTaskGen, limit: Int = 16): Unit = {
+    var cycles = 0
+    while (!cond && cycles < limit) {
+      dut.clock.step()
+      cycles += 1
+    }
+    assert(cond, s"condition was not met within $limit cycles")
+  }
+
+  behavior of "ConvTaskGen"
+
+  it should "fan out one conv task into A/B/calc/pp activity" in {
+    test(new ConvTaskGen(params)) { dut =>
+      initIO(dut)
+      pokeCmd(dut)
+      issueCmd(dut)
+
+      stepUntil(dut.io.ldA.valid.peek().litToBoolean, dut)
+      dut.io.ldA.valid.expect(true.B)
+      dut.io.ldA.bits.addr.expect(16.U)
+      dut.io.ldA.bits.stride.expect(10.U)
+      dut.io.ldA.bits.swizzle.expect(3.U)
+      dut.io.ldA.bits.zeroPad.hiValid.expect(true.B)
+      dut.io.ldA.bits.zeroPad.wiValidMask.expect("b11".U)
+
+      stepUntil(dut.io.ldB.valid.peek().litToBoolean, dut)
+      dut.io.ldB.valid.expect(true.B)
+      dut.io.ldB.bits.addr.expect(32.U)
+      dut.io.ldB.bits.stride.expect(100.U)
+      dut.io.ldB.bits.swizzle.expect(5.U)
+      dut.io.ldB.bits.zeroPad.hiValid.expect(true.B)
+      dut.io.ldB.bits.zeroPad.wiValidMask.expect("b11".U)
+
+      stepUntil(dut.io.pp.valid.peek().litToBoolean, dut)
+      dut.io.pp.valid.expect(true.B)
+      dut.io.pp.bits.addr.expect(100.U)
+      dut.io.pp.bits.stride.expect(20.U)
+      dut.io.pp.bits.swizzle.expect(7.U)
+      dut.io.pp.bits.clear.expect(true.B)
+
+      dut.io.ldAAck.poke(true.B)
+      dut.io.ldBAck.poke(true.B)
+      dut.clock.step()
+      dut.io.ldAAck.poke(false.B)
+      dut.io.ldBAck.poke(false.B)
+
+      stepUntil(dut.io.calc.valid.peek().litToBoolean, dut)
+      dut.io.calc.valid.expect(true.B)
+      dut.io.calc.bits.regA.expect(0.U)
+      dut.io.calc.bits.regB.expect(0.U)
+      dut.io.calc.bits.regC.expect(0.U)
+      dut.io.calc.bits.clear.expect(true.B)
+    }
+  }
+
+  it should "propagate A-side zero padding from the top-level conv task" in {
+    test(new ConvTaskGen(params)) { dut =>
+      initIO(dut)
+      pokeCmd(dut, padL = 1)
+      issueCmd(dut)
+
+      stepUntil(dut.io.ldA.valid.peek().litToBoolean, dut)
+      dut.io.ldA.valid.expect(true.B)
+      dut.io.ldA.bits.zeroPad.hiValid.expect(true.B)
+      dut.io.ldA.bits.zeroPad.wiValidMask.expect("b10".U)
+
+      stepUntil(dut.io.ldB.valid.peek().litToBoolean, dut)
+      dut.io.ldB.valid.expect(true.B)
+      dut.io.ldB.bits.zeroPad.wiValidMask.expect("b11".U)
+    }
+  }
+
+  it should "backpressure cmdIn once the per-stage command queues are filled" in {
+    test(new ConvTaskGen(params)) { dut =>
+      initIO(dut)
+      dut.io.ldA.ready.poke(false.B)
+      dut.io.ldB.ready.poke(false.B)
+      dut.io.calc.ready.poke(false.B)
+      dut.io.pp.ready.poke(false.B)
+
+      pokeCmd(dut)
+      issueCmd(dut)
+
+      pokeCmd(dut)
+      issueCmd(dut)
+
+      pokeCmd(dut)
+      issueCmd(dut)
+
+      pokeCmd(dut)
+      dut.io.cmdIn.valid.poke(true.B)
+      dut.io.cmdIn.ready.expect(false.B)
+    }
+  }
+
+  it should "emit aligned first ldA/ldB/pp commands for the real BF16 1x1 full-tile case" in {
+    val realParams = MatParams(
+      addrWidth = 20,
+      MNKWidth = 16,
+      sM = 2,
+      sN = 2,
+      sK = 16,
+      cM = 8,
+      cN = 8,
+      cK = 32
+    )
+
+    test(new ConvTaskGen(realParams)) { dut =>
+      dut.io.cmdIn.valid.poke(false.B)
+      dut.io.ldA.ready.poke(true.B)
+      dut.io.ldB.ready.poke(true.B)
+      dut.io.calc.ready.poke(true.B)
+      dut.io.pp.ready.poke(true.B)
+      dut.io.ldAAck.poke(false.B)
+      dut.io.ldARelease.poke(false.B)
+      dut.io.ldBAck.poke(false.B)
+      dut.io.ldBRelease.poke(false.B)
+      dut.io.ppAlloc.valid.poke(true.B)
+      dut.io.ppAlloc.bits.poke(false.B)
+
+      dut.io.cmdIn.bits.bf16.poke(true.B)
+      dut.io.cmdIn.bits.mma.poke(false.B)
+      dut.io.cmdIn.bits.aBaseAddr.poke(0.U)
+      dut.io.cmdIn.bits.bBaseAddr.poke("h1000".U)
+      dut.io.cmdIn.bits.cBaseAddr.poke("h2000".U)
+      dut.io.cmdIn.bits.hiStride.poke(512.U)
+      dut.io.cmdIn.bits.wiStride.poke(32.U)
+      dut.io.cmdIn.bits.coStride.poke(32.U)
+      dut.io.cmdIn.bits.hkStride.poke(32.U)
+      dut.io.cmdIn.bits.wkStride.poke(32.U)
+      dut.io.cmdIn.bits.hoStride.poke(1024.U)
+      dut.io.cmdIn.bits.woStride.poke(64.U)
+      dut.io.cmdIn.bits.taskHi.poke(1.U)
+      dut.io.cmdIn.bits.taskWi.poke(16.U)
+      dut.io.cmdIn.bits.taskCi.poke(32.U)
+      dut.io.cmdIn.bits.taskCo.poke(16.U)
+      dut.io.cmdIn.bits.taskHk.poke(1.U)
+      dut.io.cmdIn.bits.taskWk.poke(1.U)
+      dut.io.cmdIn.bits.taskHo.poke(1.U)
+      dut.io.cmdIn.bits.taskWo.poke(16.U)
+      dut.io.cmdIn.bits.strideH.poke(1.U)
+      dut.io.cmdIn.bits.strideW.poke(1.U)
+      dut.io.cmdIn.bits.dilationH.poke(1.U)
+      dut.io.cmdIn.bits.dilationW.poke(1.U)
+      dut.io.cmdIn.bits.padU.poke(0.U)
+      dut.io.cmdIn.bits.padL.poke(0.U)
+      dut.io.cmdIn.bits.ASwizzleMBS.poke(0.U)
+      dut.io.cmdIn.bits.BSwizzleMBS.poke(0.U)
+      dut.io.cmdIn.bits.CSwizzleMBS.poke(0.U)
+      dut.io.cmdIn.bits.persistentMode.poke(0.U)
+
+      dut.io.cmdIn.valid.poke(true.B)
+      while (!dut.io.cmdIn.ready.peek().litToBoolean) {
+        dut.clock.step()
+      }
+      dut.clock.step()
+      dut.io.cmdIn.valid.poke(false.B)
+
+      stepUntil(dut.io.ldA.valid.peek().litToBoolean, dut, limit = 8)
+      dut.io.ldA.bits.addr.expect(0.U)
+      dut.io.ldA.bits.stride.expect(32.U)
+
+      stepUntil(dut.io.ldB.valid.peek().litToBoolean, dut, limit = 8)
+      dut.io.ldB.bits.addr.expect("h1000".U)
+      dut.io.ldB.bits.stride.expect(32.U)
+
+      stepUntil(dut.io.pp.valid.peek().litToBoolean, dut, limit = 8)
+      dut.io.pp.bits.addr.expect("h2000".U)
+      dut.io.pp.bits.stride.expect(64.U)
+      dut.io.pp.bits.clear.expect(true.B)
+    }
+  }
+}

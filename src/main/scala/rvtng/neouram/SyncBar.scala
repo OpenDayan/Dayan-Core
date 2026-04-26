@@ -75,6 +75,11 @@ class SyncBar(params: URAMChannelParms, srcId: Int, srcIdWidth: Int) extends Mod
     // 根据 reqInQ 和 IssuedVec 产生 reqOut
     io.reqOut.zip(routeQ).zip(nxtReqIssuedVec).zip(reqIssuedVec).zip(reqInQ.bits.port).zipWithIndex.foreach { case(((((ports, routes), nxtIssueds), issueds), req), idx) => {
         // 待裁切的地位地址为 0
+        when(reqInQ.valid && req.valid && req.bits.address(clippedAddrBits - 1, 0) =/= 0.U) {
+            printf(p"[SYNCDBG] srcBase=${srcId.U} port=${idx.U} addr=0x${Hexadecimal(req.bits.address)} " +
+                p"low=0x${Hexadecimal(req.bits.address(clippedAddrBits - 1, 0))} we=${req.bits.writeEnable.getOrElse(params.writeable.B)} " +
+                p"id=0x${Hexadecimal(reqInQ.bits.id)} credit=${credit}\n")
+        }
         chisel3.assert(!(reqInQ.valid && req.valid) || req.bits.address(clippedAddrBits - 1, 0) === 0.U)
         val byteEnables = req.bits.byteEnable.asTypeOf(Vec(params.portBank, UInt(params.uramParams.uramWord.W)))
         val datas = req.bits.data.getOrElse(0.U).asTypeOf(Vec(params.portBank, UInt(64.W)))

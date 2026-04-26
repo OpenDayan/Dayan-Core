@@ -1,0 +1,174 @@
+package rvtng.neomat
+
+import chisel3._
+import chiseltest._
+import org.scalatest.flatspec.AnyFlatSpec
+
+class ConvConsumerTaskGenSpec extends AnyFlatSpec with ChiselScalatestTester {
+  private val params = MatParams(
+    addrWidth = 20,
+    MNKWidth = 16,
+    sM = 2,
+    sN = 2,
+    sK = 2,
+    cM = 2,
+    cN = 2,
+    cK = 2
+  )
+  private val realParams = MatParams(
+    addrWidth = 20,
+    MNKWidth = 16,
+    sM = 2,
+    sN = 2,
+    sK = 16,
+    cM = 8,
+    cN = 8,
+    cK = 32
+  )
+
+  private def pokeCmd(dut: ConvConsumerTaskGen): Unit = {
+    dut.io.cmdIn.bits.bf16.poke(false.B)
+    dut.io.cmdIn.bits.taskCi.poke(4.U)
+    dut.io.cmdIn.bits.taskCo.poke(8.U)
+    dut.io.cmdIn.bits.taskHk.poke(1.U)
+    dut.io.cmdIn.bits.taskWk.poke(1.U)
+    dut.io.cmdIn.bits.taskHo.poke(1.U)
+    dut.io.cmdIn.bits.taskWo.poke(4.U)
+  }
+
+  private def issueCmd(dut: ConvConsumerTaskGen): Unit = {
+    dut.io.cmdOut.ready.poke(true.B)
+    dut.io.aAck.valid.poke(true.B)
+    dut.io.bAck.valid.poke(true.B)
+    dut.io.ppAlloc.valid.poke(true.B)
+    dut.io.cmdIn.valid.poke(true.B)
+    while (!dut.io.cmdIn.ready.peek().litToBoolean) {
+      dut.clock.step()
+    }
+    dut.clock.step()
+    dut.io.cmdIn.valid.poke(false.B)
+  }
+
+  behavior of "ConvConsumerTaskGen"
+
+  it should "fetch on first use, reuse scoreboards, and assert release/writeback on conv boundaries" in {
+    test(new ConvConsumerTaskGen(params)) { dut =>
+      pokeCmd(dut)
+      issueCmd(dut)
+
+      var nextA = 0
+      var nextB = 0
+
+      def driveSources(): Unit = {
+        dut.io.aAck.bits.regId.poke(nextA.U)
+        dut.io.bAck.bits.regId.poke(nextB.U)
+      }
+
+      def expectCalc(
+        regA: BigInt,
+        regB: BigInt,
+        regC: BigInt,
+        releaseA: Boolean,
+        releaseB: Boolean,
+        clear: Boolean,
+        writeback: Boolean
+      ): Unit = {
+        driveSources()
+        dut.io.cmdOut.valid.expect(true.B)
+        dut.io.cmdOut.bits.regA.expect(regA.U)
+        dut.io.cmdOut.bits.regB.expect(regB.U)
+        dut.io.cmdOut.bits.regC.expect(regC.U)
+        dut.io.cmdOut.bits.releaseA.expect((if (releaseA) 1 else 0).B)
+        dut.io.cmdOut.bits.releaseB.expect((if (releaseB) 1 else 0).B)
+        dut.io.cmdOut.bits.clear.expect((if (clear) 1 else 0).B)
+        dut.io.cmdOut.bits.writeback.expect((if (writeback) 1 else 0).B)
+
+        val aReady = dut.io.aAck.ready.peek().litToBoolean
+        val bReady = dut.io.bAck.ready.peek().litToBoolean
+        dut.clock.step()
+        if (aReady) {
+          nextA = (nextA + 1) % params.countATile
+        }
+        if (bReady) {
+          nextB = (nextB + 1) % params.countBTile
+        }
+      }
+
+      expectCalc(regA = 0, regB = 0, regC = 0, releaseA = false, releaseB = false, clear = true, writeback = false)
+      expectCalc(regA = 0, regB = 1, regC = 1, releaseA = false, releaseB = false, clear = true, writeback = false)
+      expectCalc(regA = 1, regB = 0, regC = 2, releaseA = false, releaseB = true, clear = true, writeback = false)
+      expectCalc(regA = 1, regB = 1, regC = 3, releaseA = false, releaseB = true, clear = true, writeback = false)
+      expectCalc(regA = 2, regB = 2, regC = 0, releaseA = false, releaseB = false, clear = false, writeback = true)
+      expectCalc(regA = 2, regB = 3, regC = 1, releaseA = false, releaseB = false, clear = false, writeback = true)
+      expectCalc(regA = 3, regB = 2, regC = 2, releaseA = false, releaseB = true, clear = false, writeback = true)
+      expectCalc(regA = 3, regB = 3, regC = 3, releaseA = false, releaseB = true, clear = false, writeback = true)
+
+      expectCalc(regA = 0, regB = 0, regC = 0, releaseA = false, releaseB = false, clear = true, writeback = false)
+      expectCalc(regA = 0, regB = 1, regC = 1, releaseA = true, releaseB = false, clear = true, writeback = false)
+    }
+  }
+
+  it should "emit the expected first resident-tile schedule under real conv params" in {
+    test(new ConvConsumerTaskGen(realParams)) { dut =>
+      dut.io.cmdIn.bits.bf16.poke(true.B)
+      dut.io.cmdIn.bits.taskCi.poke(32.U)
+      dut.io.cmdIn.bits.taskCo.poke(16.U)
+      dut.io.cmdIn.bits.taskHk.poke(1.U)
+      dut.io.cmdIn.bits.taskWk.poke(1.U)
+      dut.io.cmdIn.bits.taskHo.poke(1.U)
+      dut.io.cmdIn.bits.taskWo.poke(16.U)
+
+      dut.io.cmdOut.ready.poke(true.B)
+      dut.io.aAck.valid.poke(true.B)
+      dut.io.bAck.valid.poke(true.B)
+      dut.io.ppAlloc.valid.poke(true.B)
+      dut.io.cmdIn.valid.poke(true.B)
+      while (!dut.io.cmdIn.ready.peek().litToBoolean) {
+        dut.clock.step()
+      }
+      dut.clock.step()
+      dut.io.cmdIn.valid.poke(false.B)
+
+      var nextA = 0
+      var nextB = 0
+
+      def driveSources(): Unit = {
+        dut.io.aAck.bits.regId.poke(nextA.U)
+        dut.io.bAck.bits.regId.poke(nextB.U)
+      }
+
+      def expectCalc(
+        regA: BigInt,
+        regB: BigInt,
+        regC: BigInt,
+        releaseA: Boolean,
+        releaseB: Boolean
+      ): Unit = {
+        driveSources()
+        dut.io.cmdOut.valid.expect(true.B)
+        dut.io.cmdOut.bits.regA.expect(regA.U)
+        dut.io.cmdOut.bits.regB.expect(regB.U)
+        dut.io.cmdOut.bits.regC.expect(regC.U)
+        dut.io.cmdOut.bits.releaseA.expect((if (releaseA) 1 else 0).B)
+        dut.io.cmdOut.bits.releaseB.expect((if (releaseB) 1 else 0).B)
+        dut.io.cmdOut.bits.clear.expect(true.B)
+        dut.io.cmdOut.bits.writeback.expect(true.B)
+
+        val aReady = dut.io.aAck.ready.peek().litToBoolean
+        val bReady = dut.io.bAck.ready.peek().litToBoolean
+        dut.clock.step()
+        if (aReady) {
+          nextA = (nextA + 1) % realParams.countATile
+        }
+        if (bReady) {
+          nextB = (nextB + 1) % realParams.countBTile
+        }
+      }
+
+      expectCalc(regA = 0, regB = 0, regC = 0, releaseA = false, releaseB = false)
+      expectCalc(regA = 0, regB = 1, regC = 1, releaseA = true, releaseB = false)
+      expectCalc(regA = 1, regB = 0, regC = 2, releaseA = false, releaseB = true)
+      expectCalc(regA = 1, regB = 1, regC = 3, releaseA = true, releaseB = true)
+    }
+  }
+}

@@ -5,23 +5,81 @@ import chisel3.util._
 import rvtng.top.{TensorInst, TensorResp}
 import rvtng.utils.ControlStatusRegistersCore
 
-class MatCSRStorage extends Bundle {
-  val M = UInt(20.W)
-  val N = UInt(20.W)
-  val K = UInt(20.W)
-  val AStride  = UInt(20.W)
-  val BStride  = UInt(20.W)
-  val CStride  = UInt(20.W)
-  val ASwizzleMBS  = UInt(24.W)
-  val BSwizzleMBS  = UInt(24.W)
-  val CSwizzleMBS  = UInt(24.W)
-  val PersistentMode = UInt(2.W)
-  val DataType = UInt(8.W)
+class MatCSRStorage(params: MatParams) extends Bundle {
+  // spec Table 4.1 对应的新寄存器实现，用别名保留原有命名
+  val C = UInt(params.MNKWidth.W)                // offset 0
+  val Wi = UInt(params.MNKWidth.W)               // offset 1
+  val Hi = UInt(params.MNKWidth.W)               // offset 2
+  val Wo = UInt(params.MNKWidth.W)               // offset 3
+  val Ho = UInt(params.MNKWidth.W)               // offset 4
+  val Wk = UInt(params.MNKWidth.W)               // offset 5
+  val Hk = UInt(params.MNKWidth.W)               // offset 6
+  val Co = UInt(params.MNKWidth.W)               // offset 7
+  val WiStride = UInt(params.addrWidth.W)        // offset 8
+  val HiStride = UInt(params.addrWidth.W)        // offset 9
+  val WkStride = UInt(params.addrWidth.W)        // offset 10
+  val HkStride = UInt(params.addrWidth.W)        // offset 11
+  val CoStride = UInt(params.addrWidth.W)        // offset 12
+  val WoStride = UInt(params.addrWidth.W)        // offset 13
+  val HoStride = UInt(params.addrWidth.W)        // offset 14
+  val ISwizzleMBS = UInt(24.W)                   // offset 15
+  val KSwizzleMBS = UInt(24.W)                   // offset 16
+  val OSwizzleMBS = UInt(24.W)                   // offset 17
+  val DataType = UInt(8.W)                       // offset 18
+  val ScaleWiStride = UInt(params.addrWidth.W)   // offset 19
+  val ScaleHiStride = UInt(params.addrWidth.W)   // offset 20
+  val ScaleWkStride = UInt(params.addrWidth.W)   // offset 21
+  val ScaleHkStride = UInt(params.addrWidth.W)   // offset 22
+  val ScaleCoStride = UInt(params.addrWidth.W)   // offset 23
+  val PadL = UInt(params.MNKWidth.W)             // offset 24
+  val PadU = UInt(params.MNKWidth.W)             // offset 25
+  val DilationW = UInt(params.MNKWidth.W)        // offset 26
+  val DilationH = UInt(params.MNKWidth.W)        // offset 27
+  val StrideW = UInt(params.MNKWidth.W)          // offset 28
+  val StrideH = UInt(params.MNKWidth.W)          // offset 29
+  val StrideDilationW = UInt(params.addrWidth.W) // offset 30
+  val StrideDilationH = UInt(params.addrWidth.W) // offset 31
+
+  // GEMM aliase
+  def K: UInt = C
+  def M: UInt = Wo
+  def N: UInt = Co
+  def AStride: UInt = WiStride
+  def BStride: UInt = CoStride
+  def CStride: UInt = WoStride
+  def ASwizzleMBS: UInt = ISwizzleMBS
+  def BSwizzleMBS: UInt = KSwizzleMBS
+  def CSwizzleMBS: UInt = OSwizzleMBS
+  def AScaleStride: UInt = ScaleWiStride
+  def BScaleStride: UInt = ScaleCoStride
+
+  // CONV aliase
+  def taskCi: UInt = C
+  def taskWi: UInt = Wi
+  def taskHi: UInt = Hi
+  def taskWo: UInt = Wo
+  def taskHo: UInt = Ho
+  def taskWk: UInt = Wk
+  def taskHk: UInt = Hk
+  def taskCo: UInt = Co
+  def wiStride: UInt = WiStride
+  def hiStride: UInt = HiStride
+  def wkStride: UInt = WkStride
+  def hkStride: UInt = HkStride
+  def coStride: UInt = CoStride
+  def woStride: UInt = WoStride
+  def hoStride: UInt = HoStride
+  def padL: UInt = PadL
+  def padU: UInt = PadU
+  def dilationW: UInt = DilationW
+  def dilationH: UInt = DilationH
+  def strideW: UInt = StrideW
+  def strideH: UInt = StrideH
 }
 
 class MatCSRGroupFetchIF(params: MatParams) extends Bundle {
   val addr = Input(UInt(log2Ceil(params.tcsrBanks).W))
-  val ctrl = Output(new MatCSRStorage)
+  val ctrl = Output(new MatCSRStorage(params))
 }
 
 /*
@@ -42,7 +100,7 @@ class MatControlStatusRegisters(params: MatParams) extends Module {
 
   private val csr = Module(new ControlStatusRegistersCore(
     tcsrBanks = params.tcsrBanks,
-    csrPrototype = new MatCSRStorage,
+    csrPrototype = new MatCSRStorage(params),
     enableCksum = false
   ))
 

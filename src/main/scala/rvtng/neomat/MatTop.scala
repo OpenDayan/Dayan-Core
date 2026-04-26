@@ -76,35 +76,46 @@ class MatTop(params: MatParams) extends Module {
         us0.uramIf.cloneType,
         us1.uramIf.cloneType,
     ) ++ us2.uramIfs.map(_.cloneType))
+
   })
 
   // MAT CSR
   // Mat TCSR
-  private val csr = Module(new MatControlStatusRegisters(params)).io
+  val csr = Module(new MatControlStatusRegisters(params)).io
 
   // Mat Scoreboard
-  private val sb = Module(new InstScoreboard(32)).io
+  val sb = Module(new InstScoreboard(32)).io
 
   // Mat Task Generator
-  private val tgen = Module(new MatTaskGen(params)).io
+  val tgen = Module(new MatTaskGen(params)).io
+  val ctgen = Module(new ConvTaskGen(params)).io
+  val route = Module(new MatTaskRouteState).io
 
   // Mat Post-Process
-  private val pp = Module(new MatPostProcess(params)).io
+  val pp = Module(new MatPostProcess(params)).io
 
   // Mat Exec
-  private val exe = Module(new MatExec(params)).io
+  val exe = Module(new MatExec(params)).io
 
   // 互联部分
   // 1. Input Instruction -> tgen / tcsr
-  private val decodeTaskSpilt = io.instReq.bits.instWord(31, 29) === 0b001.U
-  private val decodeCsrReq    = io.instReq.bits.instWord(31, 23) === 0b000000010.U
-  private val decodeCompReq   = io.instReq.bits.instWord(31, 23) === 0b000000000.U
-  private val decodeIllegal   = !(decodeTaskSpilt | decodeCsrReq | decodeCompReq)
+  // MAT task sub-op is encoded in inst[14:12]:
+  // 000 mm, 001 mma, 010 conv2d, 011 conv2da, 100 setptr.
+  // bit12 is reused as mma/accumulate within each task family, so decode
+  // families by the upper two bits and keep inst[12] for the mode bit.
+  private val decodeMatTaskClass = io.instReq.bits.instWord(31, 29) === 0b001.U
+  private val decodeTaskFunc3    = io.instReq.bits.instWord(14, 12)
+  private val decodeMatTaskSplit = decodeMatTaskClass && (decodeTaskFunc3(2, 1) === 0b00.U)
+  private val decodeConvTaskSplit = decodeMatTaskClass && (decodeTaskFunc3(2, 1) === 0b01.U)
+  private val decodeTaskSplit    = decodeMatTaskSplit | decodeConvTaskSplit
+  private val decodeCsrReq       = io.instReq.bits.instWord(31, 23) === 0b000000010.U
+  private val decodeCompReq      = io.instReq.bits.instWord(31, 23) === 0b000000000.U
+  private val decodeIllegal      = !(decodeTaskSplit | decodeCsrReq | decodeCompReq)
 
   // SB
   sb.instReq.bits := io.instReq.bits
   sb.instReq.valid := io.instReq.valid & decodeCompReq
-  sb.instIssue := tgen.cmdIn.fire
+  sb.instIssue := tgen.cmdIn.fire | ctgen.cmdIn.fire
   sb.instCommit := pp.finish
   sb.sbComp <> io.sbComp
   io.finish := pp.finish
@@ -112,11 +123,6 @@ class MatTop(params: MatParams) extends Module {
   // CSR
   csr.instReq.bits  := io.instReq.bits
   csr.instReq.valid := io.instReq.valid & decodeCsrReq
-
-  // instReq Ready
-  io.instReq.ready := (decodeTaskSpilt & tgen.cmdIn.ready) |
-    (decodeCsrReq    & csr.instReq.ready) |
-    (decodeCompReq   & sb.instReq.ready) | decodeIllegal
 
   chisel3.assert(!(io.instReq.valid & decodeIllegal))
 
@@ -128,8 +134,11 @@ class MatTop(params: MatParams) extends Module {
 
   // mat tgen cmdIn generation
   private val curIsBF16 = csr.sel.ctrl.DataType === 0.U
+  private val taskIsConv = decodeConvTaskSplit
+  private val taskCmdReady = Mux(taskIsConv, ctgen.cmdIn.ready, tgen.cmdIn.ready)
+
   csr.sel.addr := io.instReq.bits.instWord(27, 25)
-  tgen.cmdIn.valid := io.instReq.valid & decodeTaskSpilt
+  tgen.cmdIn.valid := io.instReq.valid & decodeMatTaskSplit
   tgen.cmdIn.bits.bf16 := curIsBF16
   tgen.cmdIn.bits.mma  := io.instReq.bits.instWord(12) // 是否是 MMA 指令
   tgen.cmdIn.bits.aBaseAddr := io.instReq.bits.rs1Data
@@ -144,20 +153,85 @@ class MatTop(params: MatParams) extends Module {
   tgen.cmdIn.bits.ASwizzleMBS := csr.sel.ctrl.ASwizzleMBS
   tgen.cmdIn.bits.BSwizzleMBS := csr.sel.ctrl.BSwizzleMBS
   tgen.cmdIn.bits.CSwizzleMBS := csr.sel.ctrl.CSwizzleMBS
-  tgen.cmdIn.bits.persistentMode := csr.sel.ctrl.PersistentMode
+  tgen.cmdIn.bits.persistentMode := 0.U
+
+  ctgen.cmdIn.valid := io.instReq.valid & decodeConvTaskSplit
+  ctgen.cmdIn.bits.bf16 := curIsBF16
+  ctgen.cmdIn.bits.mma := io.instReq.bits.instWord(12)
+  ctgen.cmdIn.bits.aBaseAddr := io.instReq.bits.rs1Data
+  ctgen.cmdIn.bits.bBaseAddr := io.instReq.bits.rs2Data
+  ctgen.cmdIn.bits.cBaseAddr := io.instReq.bits.rdData
+  ctgen.cmdIn.bits.hiStride := csr.sel.ctrl.hiStride
+  ctgen.cmdIn.bits.wiStride := csr.sel.ctrl.wiStride
+  ctgen.cmdIn.bits.coStride := csr.sel.ctrl.coStride
+  ctgen.cmdIn.bits.hkStride := csr.sel.ctrl.hkStride
+  ctgen.cmdIn.bits.wkStride := csr.sel.ctrl.wkStride
+  ctgen.cmdIn.bits.hoStride := csr.sel.ctrl.hoStride
+  ctgen.cmdIn.bits.woStride := csr.sel.ctrl.woStride
+  ctgen.cmdIn.bits.taskHi := csr.sel.ctrl.taskHi
+  ctgen.cmdIn.bits.taskWi := csr.sel.ctrl.taskWi
+  ctgen.cmdIn.bits.taskCi := Mux(curIsBF16, csr.sel.ctrl.taskCi << 1, csr.sel.ctrl.taskCi)
+  ctgen.cmdIn.bits.taskCo := csr.sel.ctrl.taskCo
+  ctgen.cmdIn.bits.taskHk := csr.sel.ctrl.taskHk
+  ctgen.cmdIn.bits.taskWk := csr.sel.ctrl.taskWk
+  ctgen.cmdIn.bits.taskHo := csr.sel.ctrl.taskHo
+  ctgen.cmdIn.bits.taskWo := csr.sel.ctrl.taskWo
+  ctgen.cmdIn.bits.strideH := csr.sel.ctrl.strideH
+  ctgen.cmdIn.bits.strideW := csr.sel.ctrl.strideW
+  ctgen.cmdIn.bits.dilationH := csr.sel.ctrl.dilationH
+  ctgen.cmdIn.bits.dilationW := csr.sel.ctrl.dilationW
+  ctgen.cmdIn.bits.padU := csr.sel.ctrl.padU
+  ctgen.cmdIn.bits.padL := csr.sel.ctrl.padL
+  ctgen.cmdIn.bits.ASwizzleMBS := csr.sel.ctrl.ASwizzleMBS
+  ctgen.cmdIn.bits.BSwizzleMBS := csr.sel.ctrl.BSwizzleMBS
+  ctgen.cmdIn.bits.CSwizzleMBS := csr.sel.ctrl.CSwizzleMBS
+  ctgen.cmdIn.bits.persistentMode := 0.U
+  route.issueMat := tgen.cmdIn.fire
+  route.issueConv := ctgen.cmdIn.fire
+  route.finish := pp.finish
+  route.instValid := io.instReq.valid
+  route.instIsConv := taskIsConv
+  route.exeLdAAck := exe.ldAAck
+  route.exeLdARelease := exe.ldARelease
+  route.exeLdBAck := exe.ldBAck
+  route.exeLdBRelease := exe.ldBRelease
+  private val routeConv = route.routeConv
 
   // tgen connection
-  tgen.ldA        <> exe.ldA
-  tgen.ldAAck     := exe.ldAAck
-  tgen.ldARelease := exe.ldARelease
-  tgen.ldB        <> exe.ldB
-  tgen.ldBAck     := exe.ldBAck
-  tgen.ldBRelease := exe.ldBRelease
-  tgen.calc       <> exe.calc
+  exe.ldA.valid := Mux(routeConv, ctgen.ldA.valid, tgen.ldA.valid)
+  exe.ldA.bits := Mux(routeConv, ctgen.ldA.bits, tgen.ldA.bits)
+  tgen.ldA.ready := !routeConv && exe.ldA.ready
+  ctgen.ldA.ready := routeConv && exe.ldA.ready
+  tgen.ldAAck := route.matLdAAck
+  ctgen.ldAAck := route.convLdAAck
+  tgen.ldARelease := route.matLdARelease
+  ctgen.ldARelease := route.convLdARelease
+
+  exe.ldB.valid := Mux(routeConv, ctgen.ldB.valid, tgen.ldB.valid)
+  exe.ldB.bits := Mux(routeConv, ctgen.ldB.bits, tgen.ldB.bits)
+  tgen.ldB.ready := !routeConv && exe.ldB.ready
+  ctgen.ldB.ready := routeConv && exe.ldB.ready
+  tgen.ldBAck := route.matLdBAck
+  ctgen.ldBAck := route.convLdBAck
+  tgen.ldBRelease := route.matLdBRelease
+  ctgen.ldBRelease := route.convLdBRelease
+
+  exe.calc.valid := Mux(routeConv, ctgen.calc.valid, tgen.calc.valid)
+  exe.calc.bits := Mux(routeConv, ctgen.calc.bits, tgen.calc.bits)
+  tgen.calc.ready := !routeConv && exe.calc.ready
+  ctgen.calc.ready := routeConv && exe.calc.ready
 
   // pp connection
-  pp.cmdIn   <> tgen.pp
-  pp.ppAlloc <> tgen.ppAlloc
+  pp.cmdIn.valid := Mux(routeConv, ctgen.pp.valid, tgen.pp.valid)
+  pp.cmdIn.bits := Mux(routeConv, ctgen.pp.bits, tgen.pp.bits)
+  tgen.pp.ready := !routeConv && pp.cmdIn.ready
+  ctgen.pp.ready := routeConv && pp.cmdIn.ready
+
+  tgen.ppAlloc.valid := !routeConv && pp.ppAlloc.valid
+  tgen.ppAlloc.bits := pp.ppAlloc.bits
+  ctgen.ppAlloc.valid := routeConv && pp.ppAlloc.valid
+  ctgen.ppAlloc.bits := pp.ppAlloc.bits
+  pp.ppAlloc.ready := Mux(routeConv, ctgen.ppAlloc.ready, tgen.ppAlloc.ready)
   pp.result  <> exe.result
 
   // mem connection
@@ -176,6 +250,10 @@ class MatTop(params: MatParams) extends Module {
   us0.uramIf <> io.uramIfs(0)
   us1.uramIf <> io.uramIfs(1)
   us2.uramIfs <> io.uramIfs.slice(2, io.uramIfs.length)
+
+  io.instReq.ready := (decodeTaskSplit & taskCmdReady) |
+    (decodeCsrReq    & csr.instReq.ready) |
+    (decodeCompReq   & sb.instReq.ready) | decodeIllegal
 }
 
 
@@ -213,6 +291,3 @@ object MatTestTop extends App {
     )
   )
 }
-
-
-

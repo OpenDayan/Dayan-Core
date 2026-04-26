@@ -14,6 +14,8 @@ class MatMemLoadTaskIssue(params: MatParams, srcCount: Int, regIdWidth: Int, pos
     val regId = UInt(regIdWidth.W)
     val position = UInt(posWidth.W) // 一个 Tile Register Fetch 请求，可能会切分为多个 transaction 去执行，此时用 position 区别。
     val last = Bool() // 最后一个请求
+    
+    val zeroPad = new ConvAZeroPadMask(params)
   }
 
   val io = IO(new Bundle {
@@ -45,6 +47,10 @@ class MatMemLoadTaskIssue(params: MatParams, srcCount: Int, regIdWidth: Int, pos
   inInfo.regId := arb.out.bits.regId
   inInfo.position := arb.out.bits.position
   inInfo.last := arb.out.bits.last
+
+  // 对齐接口
+  inInfo.zeroPad.hiValid := true.B
+  inInfo.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
 
   // Req -> A
   io.uramIf.a.bits.id := inInfo.asUInt
