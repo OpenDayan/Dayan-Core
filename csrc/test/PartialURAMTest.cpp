@@ -30,10 +30,46 @@ extern "C" long long UltraRamWrite(int id, int byte_enable, int waddr, long long
 
 static inline uint64_t aligned_addr(int portBytes)
 {
-    uint64_t maxAddr = PartialURAM_Model::URAM_SIZE - portBytes;
+    uint64_t uramSize = 64ull * 16ull * 1024ull; // 64 banks * 16KB
+    uint64_t maxAddr = uramSize - portBytes;
     uint64_t raw = rand() % maxAddr;
     return raw & ~(uint64_t)(portBytes - 1);
 }
+
+static inline uint64_t full_byte_enable(int portBytes)
+{
+    if (portBytes >= 8) {
+        return 0xffffffffffffffffull >> ((8 - portBytes > 0) ? ((8 - portBytes) * 8) : 0);
+    }
+    return (1ull << portBytes) - 1ull;
+}
+
+static inline uint32_t rand32()
+{
+    return (uint32_t)rand();
+}
+
+static inline uint64_t rand64()
+{
+    return ((uint64_t)rand32() << 32) | rand32();
+}
+
+// 普通标量端口，例如 64-bit data
+template <typename T>
+static inline void set_random_data(T& data)
+{
+    data = (T)rand64();
+}
+
+// Verilator 宽端口，例如 VlWide<8>, VlWide<16>
+template <size_t N>
+static inline void set_random_data(VlWide<N>& data)
+{
+    for (size_t i = 0; i < N; i++) {
+        data[i] = rand32();
+    }
+}
+
 
 #define A_VALID(ch) dut->io_ifs_##ch##_a_valid
 #define A_ID(ch)    dut->io_ifs_##ch##_a_bits_id
@@ -42,136 +78,156 @@ static inline uint64_t aligned_addr(int portBytes)
 #define P_VALID(ch, p) dut->io_ifs_##ch##_a_bits_port_##p##_valid
 #define P_ADDR(ch, p)  dut->io_ifs_##ch##_a_bits_port_##p##_bits_address
 #define P_BE(ch, p)    dut->io_ifs_##ch##_a_bits_port_##p##_bits_byteEnable
-#define P_WEN(ch, p)   dut->io_ifs_##ch##_a_bits_port_##p##_bits_writeEnable
 
-#define SET_RO_PORT(ch, p, bytes)               \
-    do {                                        \
-        P_VALID(ch, p) = 1;                     \
-        P_ADDR(ch, p)  = aligned_addr(bytes);   \
-        P_BE(ch, p)    = (bytes >= 32) ? 0xffffffffu : ((1u << bytes) - 1u); \
+#define P_WEN(ch, p)   dut->io_ifs_##ch##_a_bits_port_##p##_bits_writeEnable
+#define P_DATA(ch, p)  dut->io_ifs_##ch##_a_bits_port_##p##_bits_data
+
+#define SET_READ_PORT(ch, p, bytes)              \
+    do {                                         \
+        P_VALID(ch, p) = 1;                      \
+        P_ADDR(ch, p)  = aligned_addr(bytes);    \
+        P_BE(ch, p)    = full_byte_enable(bytes);\
     } while (0)
 
-#define SET_WO_PORT(ch, p, bytes)               \
-    do {                                        \
-        P_VALID(ch, p) = 1;                     \
-        P_ADDR(ch, p)  = aligned_addr(bytes);   \
-        P_BE(ch, p)    = (bytes >= 32) ? 0xffffffffu : ((1u << bytes) - 1u); \
+#define SET_WRITE_PORT(ch, p, bytes)             \
+    do {                                         \
+        P_VALID(ch, p) = 1;                      \
+        P_ADDR(ch, p)  = aligned_addr(bytes);    \
+        P_BE(ch, p)    = full_byte_enable(bytes);\
+        set_random_data(P_DATA(ch, p));          \
     } while (0)
 
 #define SET_RW_PORT(ch, p, bytes, wen)           \
     do {                                         \
         P_VALID(ch, p) = 1;                      \
         P_ADDR(ch, p)  = aligned_addr(bytes);    \
-        P_BE(ch, p)    = (bytes >= 32) ? 0xffffffffu : ((1u << bytes) - 1u); \
+        P_BE(ch, p)    = full_byte_enable(bytes);\
         P_WEN(ch, p)   = wen;                    \
+        set_random_data(P_DATA(ch, p));          \
     } while (0)
 
-static inline void clear_all_valid()
-{
-    A_VALID(0) = 0; A_VALID(1) = 0; A_VALID(2) = 0; A_VALID(3) = 0; A_VALID(4) = 0;
-    A_VALID(5) = 0; A_VALID(6) = 0; A_VALID(7) = 0; A_VALID(8) = 0; A_VALID(9) = 0;
-}
-
-static inline void drive_ready()
-{
-    D_READY(0) = 1;
-    D_READY(1) = 1;
-    D_READY(2) = 1;
-    D_READY(3) = 1;
-    D_READY(4) = 1;
-    D_READY(5) = 1;
-    D_READY(6) = 1;
-    D_READY(7) = 1;
-    D_READY(8) = 1;
-    D_READY(9) = 1;
-}
-
-static inline void drive_stimulus()
-{
-    clear_all_valid();
-    drive_ready();
-
-    if (sim_time >= 200) return;
-
-    if ((rand() & 3) != 0) {
-        A_VALID(0) = 1;
-        A_ID(0) = rand() & 0xf;
-        SET_RO_PORT(0,0,32); SET_RO_PORT(0,1,32);
-        SET_RO_PORT(0,2,32); SET_RO_PORT(0,3,32);
-        SET_RO_PORT(0,4,32); SET_RO_PORT(0,5,32);
-        SET_RO_PORT(0,6,32); SET_RO_PORT(0,7,32);
-    }
-
-    if ((rand() & 3) != 0) {
-        A_VALID(1) = 1;
-        A_ID(1) = rand() & 0xf;
-        SET_RO_PORT(1,0,32); SET_RO_PORT(1,1,32);
-        SET_RO_PORT(1,2,32); SET_RO_PORT(1,3,32);
-        SET_RO_PORT(1,4,32); SET_RO_PORT(1,5,32);
-        SET_RO_PORT(1,6,32); SET_RO_PORT(1,7,32);
-    }
-
-    if ((rand() & 7) == 0) {
-        A_VALID(2) = 1;
-        A_ID(2) = rand() & 0xf;
-        SET_WO_PORT(2,0,32);
-    }
-
-    if ((rand() & 7) == 0) {
-        A_VALID(3) = 1;
-        A_ID(3) = rand() & 0xf;
-        SET_RO_PORT(3,0,32);
-    }
-
-    if ((rand() & 3) == 0) {
-        A_VALID(4) = 1;
-        A_ID(4) = rand() & 0xf;
-        SET_RO_PORT(4,0,8); SET_RO_PORT(4,1,8);
-        SET_RO_PORT(4,2,8); SET_RO_PORT(4,3,8);
-        SET_RO_PORT(4,4,8); SET_RO_PORT(4,5,8);
-        SET_RO_PORT(4,6,8); SET_RO_PORT(4,7,8);
-    }
-
-    if ((rand() & 3) == 0) {
-        A_VALID(5) = 1;
-        A_ID(5) = rand() & 0xf;
-        SET_WO_PORT(5,0,8); SET_WO_PORT(5,1,8);
-        SET_WO_PORT(5,2,8); SET_WO_PORT(5,3,8);
-        SET_WO_PORT(5,4,8); SET_WO_PORT(5,5,8);
-        SET_WO_PORT(5,6,8); SET_WO_PORT(5,7,8);
-    }
-
-    if ((rand() & 7) == 0) {
-        A_VALID(6) = 1;
-        A_ID(6) = rand() & 0xf;
-        SET_RO_PORT(6,0,32);
-    }
-
-    if ((rand() & 7) == 0) {
-        A_VALID(7) = 1;
-        A_ID(7) = rand() & 0xf;
-        SET_RO_PORT(7,0,32);
-    }
-
-    if ((rand() & 7) == 0) {
-        A_VALID(8) = 1;
-        A_ID(8) = rand() & 0xf;
-        SET_WO_PORT(8,0,32);
-        SET_WO_PORT(8,1,32);
-    }
-
-    if ((rand() & 7) == 0) {
-        A_VALID(9) = 1;
-        A_ID(9) = rand() & 0xf;
-        SET_RW_PORT(9,0,64, rand() & 1);
-    }
-}
 
 static inline void mainLoop()
 {
-    drive_stimulus();
-    monitor_handshakes(dut);
+    clear_all_valid(dut);
+    drive_all_ready(dut);
+
+    // 前 200 cycle 注入随机请求，后面停止注入，留时间 drain response
+    if (sim_time >= 200) {
+        return;
+    }
+
+    // ch0: Mat A, 8 ports, 32B, read-only
+    if ((rand() & 3) != 0) {
+        A_VALID(0) = 1;
+        A_ID(0) = rand() & 0xf;
+
+        SET_READ_PORT(0,0,32);
+        SET_READ_PORT(0,1,32);
+        SET_READ_PORT(0,2,32);
+        SET_READ_PORT(0,3,32);
+        SET_READ_PORT(0,4,32);
+        SET_READ_PORT(0,5,32);
+        SET_READ_PORT(0,6,32);
+        SET_READ_PORT(0,7,32);
+    }
+
+    // ch1: Mat B, 8 ports, 32B, read-only
+    if ((rand() & 3) != 0) {
+        A_VALID(1) = 1;
+        A_ID(1) = rand() & 0xf;
+
+        SET_READ_PORT(1,0,32);
+        SET_READ_PORT(1,1,32);
+        SET_READ_PORT(1,2,32);
+        SET_READ_PORT(1,3,32);
+        SET_READ_PORT(1,4,32);
+        SET_READ_PORT(1,5,32);
+        SET_READ_PORT(1,6,32);
+        SET_READ_PORT(1,7,32);
+    }
+
+    // ch2: Mat C Store, 1 port, 32B, write-only
+    if ((rand() & 7) == 0) {
+        A_VALID(2) = 1;
+        A_ID(2) = rand() & 0xf;
+
+        SET_WRITE_PORT(2,0,32);
+    }
+
+    // ch3: Mat C Load, 1 port, 32B, read-only
+    if ((rand() & 7) == 0) {
+        A_VALID(3) = 1;
+        A_ID(3) = rand() & 0xf;
+
+        SET_READ_PORT(3,0,32);
+    }
+
+    // ch4: DMA Load, 8 ports, 8B, read-only
+    if ((rand() & 3) == 0) {
+        A_VALID(4) = 1;
+        A_ID(4) = rand() & 0xf;
+
+        SET_READ_PORT(4,0,8);
+        SET_READ_PORT(4,1,8);
+        SET_READ_PORT(4,2,8);
+        SET_READ_PORT(4,3,8);
+        SET_READ_PORT(4,4,8);
+        SET_READ_PORT(4,5,8);
+        SET_READ_PORT(4,6,8);
+        SET_READ_PORT(4,7,8);
+    }
+
+    // ch5: DMA Store, 8 ports, 8B, write-only
+    if ((rand() & 3) == 0) {
+        A_VALID(5) = 1;
+        A_ID(5) = rand() & 0xf;
+
+        SET_WRITE_PORT(5,0,8);
+        SET_WRITE_PORT(5,1,8);
+        SET_WRITE_PORT(5,2,8);
+        SET_WRITE_PORT(5,3,8);
+        SET_WRITE_PORT(5,4,8);
+        SET_WRITE_PORT(5,5,8);
+        SET_WRITE_PORT(5,6,8);
+        SET_WRITE_PORT(5,7,8);
+    }
+
+    // ch6: Vec Load A, 1 port, 32B, read-only
+    if ((rand() & 7) == 0) {
+        A_VALID(6) = 1;
+        A_ID(6) = rand() & 0xf;
+
+        SET_READ_PORT(6,0,32);
+    }
+
+    // ch7: Vec Load B, 1 port, 32B, read-only
+    if ((rand() & 7) == 0) {
+        A_VALID(7) = 1;
+        A_ID(7) = rand() & 0xf;
+
+        SET_READ_PORT(7,0,32);
+    }
+
+    // ch8: Vec Store CE, 2 ports, 32B, write-only
+    if ((rand() & 7) == 0) {
+        A_VALID(8) = 1;
+        A_ID(8) = rand() & 0xf;
+
+        SET_WRITE_PORT(8,0,32);
+        SET_WRITE_PORT(8,1,32);
+    }
+
+    // ch9: Direct Load/Store, 1 port, 64B, read-write
+    if ((rand() & 7) == 0) {
+        A_VALID(9) = 1;
+        A_ID(9) = rand() & 0xf;
+
+        bool wen = rand() & 1;
+        SET_RW_PORT(9,0,64, wen);
+    }
 }
+
 
 int main(int argc, char **argv)
 {
@@ -212,6 +268,8 @@ int main(int argc, char **argv)
 
         dut->clock ^= 1;
         dut->eval();
+
+        monitor_handshakes(dut);
 
         m_trace->dump(contextp->time());
         contextp->timeInc(1);

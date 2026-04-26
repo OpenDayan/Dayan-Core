@@ -157,4 +157,57 @@ static inline void monitor_handshakes(VPartialURAM* dut) {
     monitor_resps(dut);
 }
 
+static inline void clear_all_valid(VPartialURAM* dut)
+{
+    A_VALID(0) = 0;
+    A_VALID(1) = 0;
+    A_VALID(2) = 0;
+    A_VALID(3) = 0;
+    A_VALID(4) = 0;
+    A_VALID(5) = 0;
+    A_VALID(6) = 0;
+    A_VALID(7) = 0;
+    A_VALID(8) = 0;
+    A_VALID(9) = 0;
+
+    P_VALID(0,0) = 0; P_VALID(0,1) = 0; P_VALID(0,2) = 0; P_VALID(0,3) = 0;
+    P_VALID(0,4) = 0; P_VALID(0,5) = 0; P_VALID(0,6) = 0; P_VALID(0,7) = 0;
+
+    P_VALID(1,0) = 0; P_VALID(1,1) = 0; P_VALID(1,2) = 0; P_VALID(1,3) = 0;
+    P_VALID(1,4) = 0; P_VALID(1,5) = 0; P_VALID(1,6) = 0; P_VALID(1,7) = 0;
+
+    P_VALID(2,0) = 0;
+    P_VALID(3,0) = 0;
+
+    P_VALID(4,0) = 0; P_VALID(4,1) = 0; P_VALID(4,2) = 0; P_VALID(4,3) = 0;
+    P_VALID(4,4) = 0; P_VALID(4,5) = 0; P_VALID(4,6) = 0; P_VALID(4,7) = 0;
+
+    P_VALID(5,0) = 0; P_VALID(5,1) = 0; P_VALID(5,2) = 0; P_VALID(5,3) = 0;
+    P_VALID(5,4) = 0; P_VALID(5,5) = 0; P_VALID(5,6) = 0; P_VALID(5,7) = 0;
+
+    P_VALID(6,0) = 0;
+    P_VALID(7,0) = 0;
+
+    P_VALID(8,0) = 0;
+    P_VALID(8,1) = 0;
+
+    P_VALID(9,0) = 0;
+}
+
+static inline void drive_all_ready(VPartialURAM* dut)
+{
+    D_READY(0) = 1;
+    D_READY(1) = 1;
+    D_READY(2) = 1;
+    D_READY(3) = 1;
+    D_READY(4) = 1;
+    D_READY(5) = 1;
+    D_READY(6) = 1;
+    D_READY(7) = 1;
+    D_READY(8) = 1;
+    D_READY(9) = 1;
+}
+
+
+
 #endif
