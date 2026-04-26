@@ -95,6 +95,9 @@
     "Neo1R1RWURAM": {
         "Package": "uram"
     },
+    "PartialURAM": {
+        "Package": "rvtng.neouram"
+    },
     "Neo1RWURAM": {
         "Package": "uram"
     },
