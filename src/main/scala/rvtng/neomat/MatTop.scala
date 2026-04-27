@@ -86,10 +86,8 @@ class MatTop(params: MatParams) extends Module {
   // Mat Scoreboard
   val sb = Module(new InstScoreboard(32)).io
 
-  // Mat Task Generator
-  val tgen = Module(new MatTaskGen(params)).io
+  // Mat/Conv Task Generator
   val ctgen = Module(new ConvTaskGen(params)).io
-  val route = Module(new MatTaskRouteState).io
 
   // Mat Post-Process
   val pp = Module(new MatPostProcess(params)).io
@@ -98,7 +96,7 @@ class MatTop(params: MatParams) extends Module {
   val exe = Module(new MatExec(params)).io
 
   // 互联部分
-  // 1. Input Instruction -> tgen / tcsr
+  // 1. Input Instruction -> task generator / tcsr
   // MAT task sub-op is encoded in inst[14:12]:
   // 000 mm, 001 mma, 010 conv2d, 011 conv2da, 100 setptr.
   // bit12 is reused as mma/accumulate within each task family, so decode
@@ -115,7 +113,7 @@ class MatTop(params: MatParams) extends Module {
   // SB
   sb.instReq.bits := io.instReq.bits
   sb.instReq.valid := io.instReq.valid & decodeCompReq
-  sb.instIssue := tgen.cmdIn.fire | ctgen.cmdIn.fire
+  sb.instIssue := ctgen.cmdIn.fire
   sb.instCommit := pp.finish
   sb.sbComp <> io.sbComp
   io.finish := pp.finish
@@ -132,106 +130,61 @@ class MatTop(params: MatParams) extends Module {
   respArb.in(0) <> csr.instResp
   respArb.in(1) <> sb.instResp
 
-  // mat tgen cmdIn generation
+  // unified task generator cmdIn generation
   private val curIsBF16 = csr.sel.ctrl.DataType === 0.U
   private val taskIsConv = decodeConvTaskSplit
-  private val taskCmdReady = Mux(taskIsConv, ctgen.cmdIn.ready, tgen.cmdIn.ready)
+  private val taskCmdReady = ctgen.cmdIn.ready
+  private val matTaskM = csr.sel.ctrl.M + 1.U
+  private val matTaskN = csr.sel.ctrl.N + 1.U
+  private val matTaskKBytes = Mux(curIsBF16, (csr.sel.ctrl.K << 1) + 2.U, csr.sel.ctrl.K + 1.U)
 
   csr.sel.addr := io.instReq.bits.instWord(27, 25)
-  tgen.cmdIn.valid := io.instReq.valid & decodeMatTaskSplit
-  tgen.cmdIn.bits.bf16 := curIsBF16
-  tgen.cmdIn.bits.mma  := io.instReq.bits.instWord(12) // 是否是 MMA 指令
-  tgen.cmdIn.bits.aBaseAddr := io.instReq.bits.rs1Data
-  tgen.cmdIn.bits.bBaseAddr := io.instReq.bits.rs2Data
-  tgen.cmdIn.bits.cBaseAddr := io.instReq.bits.rdData
-  tgen.cmdIn.bits.aStride   := csr.sel.ctrl.AStride
-  tgen.cmdIn.bits.bStride   := csr.sel.ctrl.BStride
-  tgen.cmdIn.bits.cStride   := csr.sel.ctrl.CStride
-  tgen.cmdIn.bits.taskM     := csr.sel.ctrl.M
-  tgen.cmdIn.bits.taskN     := csr.sel.ctrl.N
-  tgen.cmdIn.bits.taskK     := Mux(curIsBF16, Cat(csr.sel.ctrl.K, 1.U(1.W)), csr.sel.ctrl.K)
-  tgen.cmdIn.bits.ASwizzleMBS := csr.sel.ctrl.ASwizzleMBS
-  tgen.cmdIn.bits.BSwizzleMBS := csr.sel.ctrl.BSwizzleMBS
-  tgen.cmdIn.bits.CSwizzleMBS := csr.sel.ctrl.CSwizzleMBS
-  tgen.cmdIn.bits.persistentMode := 0.U
-
-  ctgen.cmdIn.valid := io.instReq.valid & decodeConvTaskSplit
+  ctgen.cmdIn.valid := io.instReq.valid & decodeTaskSplit
   ctgen.cmdIn.bits.bf16 := curIsBF16
   ctgen.cmdIn.bits.mma := io.instReq.bits.instWord(12)
   ctgen.cmdIn.bits.aBaseAddr := io.instReq.bits.rs1Data
   ctgen.cmdIn.bits.bBaseAddr := io.instReq.bits.rs2Data
   ctgen.cmdIn.bits.cBaseAddr := io.instReq.bits.rdData
-  ctgen.cmdIn.bits.hiStride := csr.sel.ctrl.hiStride
-  ctgen.cmdIn.bits.wiStride := csr.sel.ctrl.wiStride
-  ctgen.cmdIn.bits.coStride := csr.sel.ctrl.coStride
-  ctgen.cmdIn.bits.hkStride := csr.sel.ctrl.hkStride
-  ctgen.cmdIn.bits.wkStride := csr.sel.ctrl.wkStride
-  ctgen.cmdIn.bits.hoStride := csr.sel.ctrl.hoStride
-  ctgen.cmdIn.bits.woStride := csr.sel.ctrl.woStride
-  ctgen.cmdIn.bits.taskHi := csr.sel.ctrl.taskHi
-  ctgen.cmdIn.bits.taskWi := csr.sel.ctrl.taskWi
-  ctgen.cmdIn.bits.taskCi := Mux(curIsBF16, csr.sel.ctrl.taskCi << 1, csr.sel.ctrl.taskCi)
-  ctgen.cmdIn.bits.taskCo := csr.sel.ctrl.taskCo
-  ctgen.cmdIn.bits.taskHk := csr.sel.ctrl.taskHk
-  ctgen.cmdIn.bits.taskWk := csr.sel.ctrl.taskWk
-  ctgen.cmdIn.bits.taskHo := csr.sel.ctrl.taskHo
-  ctgen.cmdIn.bits.taskWo := csr.sel.ctrl.taskWo
-  ctgen.cmdIn.bits.strideH := csr.sel.ctrl.strideH
-  ctgen.cmdIn.bits.strideW := csr.sel.ctrl.strideW
-  ctgen.cmdIn.bits.dilationH := csr.sel.ctrl.dilationH
-  ctgen.cmdIn.bits.dilationW := csr.sel.ctrl.dilationW
-  ctgen.cmdIn.bits.padU := csr.sel.ctrl.padU
-  ctgen.cmdIn.bits.padL := csr.sel.ctrl.padL
+  ctgen.cmdIn.bits.hiStride := Mux(taskIsConv, csr.sel.ctrl.hiStride, 0.U)
+  ctgen.cmdIn.bits.wiStride := Mux(taskIsConv, csr.sel.ctrl.wiStride, csr.sel.ctrl.AStride)
+  ctgen.cmdIn.bits.coStride := Mux(taskIsConv, csr.sel.ctrl.coStride, csr.sel.ctrl.BStride)
+  ctgen.cmdIn.bits.hkStride := Mux(taskIsConv, csr.sel.ctrl.hkStride, 0.U)
+  ctgen.cmdIn.bits.wkStride := Mux(taskIsConv, csr.sel.ctrl.wkStride, 0.U)
+  ctgen.cmdIn.bits.hoStride := Mux(taskIsConv, csr.sel.ctrl.hoStride, 0.U)
+  ctgen.cmdIn.bits.woStride := Mux(taskIsConv, csr.sel.ctrl.woStride, csr.sel.ctrl.CStride)
+  ctgen.cmdIn.bits.taskHi := Mux(taskIsConv, csr.sel.ctrl.taskHi, 1.U)
+  ctgen.cmdIn.bits.taskWi := Mux(taskIsConv, csr.sel.ctrl.taskWi, matTaskM)
+  ctgen.cmdIn.bits.taskCi := Mux(taskIsConv, Mux(curIsBF16, csr.sel.ctrl.taskCi << 1, csr.sel.ctrl.taskCi), matTaskKBytes)
+  ctgen.cmdIn.bits.taskCo := Mux(taskIsConv, csr.sel.ctrl.taskCo, matTaskN)
+  ctgen.cmdIn.bits.taskHk := Mux(taskIsConv, csr.sel.ctrl.taskHk, 1.U)
+  ctgen.cmdIn.bits.taskWk := Mux(taskIsConv, csr.sel.ctrl.taskWk, 1.U)
+  ctgen.cmdIn.bits.taskHo := Mux(taskIsConv, csr.sel.ctrl.taskHo, 1.U)
+  ctgen.cmdIn.bits.taskWo := Mux(taskIsConv, csr.sel.ctrl.taskWo, matTaskM)
+  ctgen.cmdIn.bits.strideH := Mux(taskIsConv, csr.sel.ctrl.strideH, 1.U)
+  ctgen.cmdIn.bits.strideW := Mux(taskIsConv, csr.sel.ctrl.strideW, 1.U)
+  ctgen.cmdIn.bits.dilationH := Mux(taskIsConv, csr.sel.ctrl.dilationH, 1.U)
+  ctgen.cmdIn.bits.dilationW := Mux(taskIsConv, csr.sel.ctrl.dilationW, 1.U)
+  ctgen.cmdIn.bits.padU := Mux(taskIsConv, csr.sel.ctrl.padU, 0.U)
+  ctgen.cmdIn.bits.padL := Mux(taskIsConv, csr.sel.ctrl.padL, 0.U)
   ctgen.cmdIn.bits.ASwizzleMBS := csr.sel.ctrl.ASwizzleMBS
   ctgen.cmdIn.bits.BSwizzleMBS := csr.sel.ctrl.BSwizzleMBS
   ctgen.cmdIn.bits.CSwizzleMBS := csr.sel.ctrl.CSwizzleMBS
   ctgen.cmdIn.bits.persistentMode := 0.U
-  route.issueMat := tgen.cmdIn.fire
-  route.issueConv := ctgen.cmdIn.fire
-  route.finish := pp.finish
-  route.instValid := io.instReq.valid
-  route.instIsConv := taskIsConv
-  route.exeLdAAck := exe.ldAAck
-  route.exeLdARelease := exe.ldARelease
-  route.exeLdBAck := exe.ldBAck
-  route.exeLdBRelease := exe.ldBRelease
-  private val routeConv = route.routeConv
 
-  // tgen connection
-  exe.ldA.valid := Mux(routeConv, ctgen.ldA.valid, tgen.ldA.valid)
-  exe.ldA.bits := Mux(routeConv, ctgen.ldA.bits, tgen.ldA.bits)
-  tgen.ldA.ready := !routeConv && exe.ldA.ready
-  ctgen.ldA.ready := routeConv && exe.ldA.ready
-  tgen.ldAAck := route.matLdAAck
-  ctgen.ldAAck := route.convLdAAck
-  tgen.ldARelease := route.matLdARelease
-  ctgen.ldARelease := route.convLdARelease
+  // task generator connection
+  exe.ldA <> ctgen.ldA
+  ctgen.ldAAck := exe.ldAAck
+  ctgen.ldARelease := exe.ldARelease
 
-  exe.ldB.valid := Mux(routeConv, ctgen.ldB.valid, tgen.ldB.valid)
-  exe.ldB.bits := Mux(routeConv, ctgen.ldB.bits, tgen.ldB.bits)
-  tgen.ldB.ready := !routeConv && exe.ldB.ready
-  ctgen.ldB.ready := routeConv && exe.ldB.ready
-  tgen.ldBAck := route.matLdBAck
-  ctgen.ldBAck := route.convLdBAck
-  tgen.ldBRelease := route.matLdBRelease
-  ctgen.ldBRelease := route.convLdBRelease
+  exe.ldB <> ctgen.ldB
+  ctgen.ldBAck := exe.ldBAck
+  ctgen.ldBRelease := exe.ldBRelease
 
-  exe.calc.valid := Mux(routeConv, ctgen.calc.valid, tgen.calc.valid)
-  exe.calc.bits := Mux(routeConv, ctgen.calc.bits, tgen.calc.bits)
-  tgen.calc.ready := !routeConv && exe.calc.ready
-  ctgen.calc.ready := routeConv && exe.calc.ready
+  exe.calc <> ctgen.calc
 
   // pp connection
-  pp.cmdIn.valid := Mux(routeConv, ctgen.pp.valid, tgen.pp.valid)
-  pp.cmdIn.bits := Mux(routeConv, ctgen.pp.bits, tgen.pp.bits)
-  tgen.pp.ready := !routeConv && pp.cmdIn.ready
-  ctgen.pp.ready := routeConv && pp.cmdIn.ready
-
-  tgen.ppAlloc.valid := !routeConv && pp.ppAlloc.valid
-  tgen.ppAlloc.bits := pp.ppAlloc.bits
-  ctgen.ppAlloc.valid := routeConv && pp.ppAlloc.valid
-  ctgen.ppAlloc.bits := pp.ppAlloc.bits
-  pp.ppAlloc.ready := Mux(routeConv, ctgen.ppAlloc.ready, tgen.ppAlloc.ready)
+  pp.cmdIn <> ctgen.pp
+  ctgen.ppAlloc <> pp.ppAlloc
   pp.result  <> exe.result
 
   // mem connection

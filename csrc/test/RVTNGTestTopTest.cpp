@@ -30,13 +30,6 @@ extern "C" long long UltraRamRead(int id, int raddr)
 
 extern "C" long long UltraRamWrite(int id, int byte_enable, int waddr, long long wdata)
 {
-    unsigned long long linear_addr = ((static_cast<unsigned long long>(waddr) << LOG2BANK) |
-        static_cast<unsigned long long>(id)) << 3;
-    if (linear_addr >= 0x2080ull && linear_addr < 0x2100ull) {
-        printf("[URAMDBG][W] id=%d waddr=0x%x linear=0x%llx be=0x%x nz=%d data=0x%016llx\n",
-            id, waddr, linear_addr, byte_enable, wdata != 0,
-            static_cast<unsigned long long>(wdata));
-    }
     if (byte_enable == 0xff) [[likely]] {
         uram[id | (waddr << LOG2BANK)] = wdata;
     } else [[unlikely]] {
