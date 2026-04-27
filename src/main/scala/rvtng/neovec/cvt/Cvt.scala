@@ -36,6 +36,15 @@ object CvtUtils {
     fNFromRecFN(expWidth, sigWidth, cvt.io.out)
   }
 
+  def uIntToFN(in: UInt, intWidth: Int, expWidth: Int, sigWidth: Int, mode: UInt): UInt = {
+    val cvt = Module(new INToRecFN(intWidth, expWidth, sigWidth))
+    cvt.io.signedIn := false.B
+    cvt.io.in := in
+    cvt.io.roundingMode := mode
+    cvt.io.detectTininess := tininess_afterRounding
+    fNFromRecFN(expWidth, sigWidth, cvt.io.out)
+  }
+
   def fnToSInt(in: UInt, expWidth: Int, sigWidth: Int, intWidth: Int, mode: UInt): UInt = {
     val cvt = Module(new RecFNToIN(expWidth, sigWidth, intWidth))
     cvt.io.in := recFNFromFN(expWidth, sigWidth, in)
@@ -155,6 +164,46 @@ object CvtUtils {
 
     out
   }
+
+  def s4ToFP8E4M3(in: UInt): UInt = {
+    MuxLookup(in, 0.U(8.W))(Seq(
+      "h1".U -> "h38".U(8.W),
+      "h2".U -> "h40".U(8.W),
+      "h3".U -> "h44".U(8.W),
+      "h4".U -> "h48".U(8.W),
+      "h5".U -> "h4a".U(8.W),
+      "h6".U -> "h4c".U(8.W),
+      "h7".U -> "h4e".U(8.W),
+      "h8".U -> "hd0".U(8.W),
+      "h9".U -> "hce".U(8.W),
+      "ha".U -> "hcc".U(8.W),
+      "hb".U -> "hca".U(8.W),
+      "hc".U -> "hc8".U(8.W),
+      "hd".U -> "hc4".U(8.W),
+      "he".U -> "hc0".U(8.W),
+      "hf".U -> "hb8".U(8.W)
+    ))
+  }
+
+  def u4ToFP8E4M3(in: UInt): UInt = {
+    MuxLookup(in, 0.U(8.W))(Seq(
+      "h1".U -> "h38".U(8.W),
+      "h2".U -> "h40".U(8.W),
+      "h3".U -> "h44".U(8.W),
+      "h4".U -> "h48".U(8.W),
+      "h5".U -> "h4a".U(8.W),
+      "h6".U -> "h4c".U(8.W),
+      "h7".U -> "h4e".U(8.W),
+      "h8".U -> "h50".U(8.W),
+      "h9".U -> "h51".U(8.W),
+      "ha".U -> "h52".U(8.W),
+      "hb".U -> "h53".U(8.W),
+      "hc".U -> "h54".U(8.W),
+      "hd".U -> "h55".U(8.W),
+      "he".U -> "h56".U(8.W),
+      "hf".U -> "h57".U(8.W)
+    ))
+  }
 }
 
 class CvtS32_FP32 extends Module {
@@ -208,4 +257,19 @@ class CvtS8_S16 extends Module {
 class CvtS8_BF16 extends Module {
   val io = IO(new CvtIO(8, 16))
   io.out := CvtUtils.sIntToFN(io.in, 8, 8, 8, io.mode)
+}
+
+class CvtU8_BF16 extends Module {
+  val io = IO(new CvtIO(8, 16))
+  io.out := CvtUtils.uIntToFN(io.in, 8, 8, 8, io.mode)
+}
+
+class CvtS4_FP8E4M3 extends Module {
+  val io = IO(new CvtIO(4, 8))
+  io.out := CvtUtils.s4ToFP8E4M3(io.in)
+}
+
+class CvtU4_FP8E4M3 extends Module {
+  val io = IO(new CvtIO(4, 8))
+  io.out := CvtUtils.u4ToFP8E4M3(io.in)
 }

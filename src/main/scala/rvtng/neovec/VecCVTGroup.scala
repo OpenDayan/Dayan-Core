@@ -35,6 +35,7 @@ class VecCVTGroup(params: VecParams) extends Module {
     val a16 = aWords.asUInt.asTypeOf(Vec(params.vecBytes / 2, UInt(16.W)))
     val ab16 = abWords.asUInt.asTypeOf(Vec(params.vecBytes, UInt(16.W)))
     val a8 = aWords.asUInt.asTypeOf(Vec(params.vecBytes, UInt(8.W)))
+    val a4 = aWords.asUInt.asTypeOf(Vec(params.vecBytes * 2, UInt(4.W)))
 
     val s32ToFp32 = VecInit.tabulate(params.lane32Count * 2) { i =>
         val cvt = Module(new CvtS32_FP32).io
@@ -113,6 +114,30 @@ class VecCVTGroup(params: VecParams) extends Module {
         cvt.out
     }
 
+    val u8ToBf16 = VecInit.tabulate(params.vecBytes) { i =>
+        val cvt = Module(new CvtU8_BF16).io
+        cvt.in := a8(i)
+        cvt.mode := req.bits.rm
+        cvt.func := func
+        cvt.out
+    }
+
+    val s4ToFp8E4M3 = VecInit.tabulate(params.vecBytes * 2) { i =>
+        val cvt = Module(new CvtS4_FP8E4M3).io
+        cvt.in := a4(i)
+        cvt.mode := req.bits.rm
+        cvt.func := func
+        cvt.out
+    }
+
+    val u4ToFp8E4M3 = VecInit.tabulate(params.vecBytes * 2) { i =>
+        val cvt = Module(new CvtU4_FP8E4M3).io
+        cvt.in := a4(i)
+        cvt.mode := req.bits.rm
+        cvt.func := func
+        cvt.out
+    }
+
     val results_c = Wire(Vec(params.lane32Count, UInt(32.W)))
     val results_e = Wire(Vec(params.lane32Count, UInt(32.W)))
     results_c := 0.U.asTypeOf(results_c)
@@ -155,8 +180,26 @@ class VecCVTGroup(params: VecParams) extends Module {
                 val packed = s8ToS16.asUInt.asTypeOf(Vec(params.lane32Count * 2, UInt(32.W)))
                 results_c := VecInit.tabulate(params.lane32Count)(i => packed(i))
                 results_e := VecInit.tabulate(params.lane32Count)(i => packed(params.lane32Count + i))
-            }.elsewhen(func === 1.U) {
+            }
+        }
+        is(8.U) {
+            when(func === 0.U) {
                 val packed = s8ToBf16.asUInt.asTypeOf(Vec(params.lane32Count * 2, UInt(32.W)))
+                results_c := VecInit.tabulate(params.lane32Count)(i => packed(i))
+                results_e := VecInit.tabulate(params.lane32Count)(i => packed(params.lane32Count + i))
+            }.elsewhen(func === 1.U) {
+                val packed = u8ToBf16.asUInt.asTypeOf(Vec(params.lane32Count * 2, UInt(32.W)))
+                results_c := VecInit.tabulate(params.lane32Count)(i => packed(i))
+                results_e := VecInit.tabulate(params.lane32Count)(i => packed(params.lane32Count + i))
+            }
+        }
+        is(9.U) {
+            when(func === 0.U) {
+                val packed = s4ToFp8E4M3.asUInt.asTypeOf(Vec(params.lane32Count * 2, UInt(32.W)))
+                results_c := VecInit.tabulate(params.lane32Count)(i => packed(i))
+                results_e := VecInit.tabulate(params.lane32Count)(i => packed(params.lane32Count + i))
+            }.elsewhen(func === 1.U) {
+                val packed = u4ToFp8E4M3.asUInt.asTypeOf(Vec(params.lane32Count * 2, UInt(32.W)))
                 results_c := VecInit.tabulate(params.lane32Count)(i => packed(i))
                 results_e := VecInit.tabulate(params.lane32Count)(i => packed(params.lane32Count + i))
             }

@@ -16,7 +16,10 @@ import chisel3.util._
 * 7. BF16 -> MXFP8 (Loop: d * 2 / p * 2 = 1 dp) (U5F0) (G0) (0+2: A、B 用于读取连续输入，C、E 用于非连续输出)
 * 8. S16 -> S8     (Loop: d * 2 / p * 2 = 1 dp) (U6F0) (G0) (0+1: A、B 用于读取连续输入，C 用于输出)
 * 9. S8 -> S16     (Loop: d * 1 / p * 1 = 1 dp) (U7F0) (G0) (1+0: A 用于读取输入，C、E 用于连续输出)
-* 10. S8 -> BF16   (Loop: d * 1 / p * 1 = 1 dp) (U7F1) (G0) (1+0: A 用于读取输入，C、E 用于连续输出)
+* 10. S8 -> BF16   (Loop: d * 1 / p * 1 = 1 dp) (U8F0) (G0) (1+0: A 用于读取输入，C、E 用于连续输出)
+* 11. U8 -> BF16   (Loop: d * 1 / p * 1 = 1 dp) (U8F1) (G0) (1+0: A 用于读取输入，C、E 用于连续输出)
+* 12. S4 -> FP8    (Loop: d * 0.5 / p * 1 = 0.5 dp) (U9F0) (G0) (1+0: A 用于读取输入，C、E 用于连续输出)
+* 13. U4 -> FP8    (Loop: d * 0.5 / p * 1 = 0.5 dp) (U9F1) (G0) (1+0: A 用于读取输入，C、E 用于连续输出)
 * 
 *    关于 Elemwise：
 * 目前仅支持 FP32
@@ -103,9 +106,14 @@ class VecElemCtrl(params: VecParams) extends Module {
     val loopCountDP1 = io.cmdIn.bits.csr.Dim0(19, params.log2VecBytes - 0)
     val loopCountDP2 = io.cmdIn.bits.csr.Dim0(19, params.log2VecBytes - 1)
     val loopCountDP4 = io.cmdIn.bits.csr.Dim0(19, params.log2VecBytes - 2)
+    val loopCountDPHalf = io.cmdIn.bits.csr.Dim0(19, params.log2VecBytes + 1)
     val loopLeftDP1 = io.cmdIn.bits.csr.Dim0((params.log2VecBytes - 0) - 1, 0)
     val loopLeftDP2 = io.cmdIn.bits.csr.Dim0((params.log2VecBytes - 1) - 1, 0)
     val loopLeftDP4 = io.cmdIn.bits.csr.Dim0((params.log2VecBytes - 2) - 1, 0)
+    // S4/U4 input is half-byte packed, but loopLastSz is the number of output bytes to write.
+    // S4/U4 -> FP8 emits one byte per element, so the last write size uses the element remainder.
+    val loopLeftDPHalf = io.cmdIn.bits.csr.Dim0(params.log2VecBytes, 0)
+    val loopLeftDPHalfSz1 = loopLeftDPHalf +& 1.U
     val loopLeftDP1Sz1 = loopLeftDP1 +& 1.U
     val loopLeftDP1Sz2 = Cat(loopLeftDP1, 1.U(1.W)) +& 1.U
     val loopLeftDP2Sz2 = Cat(loopLeftDP2, 1.U(1.W)) +& 1.U
@@ -200,12 +208,42 @@ class VecElemCtrl(params: VecParams) extends Module {
                 inDecode.loopLastSz := loopLeftDP1Sz2
             }
             when(io.cmdIn.bits.op === RVTDataType.BF16) {
-                // 10. S8 -> BF16   (Loop: d * 1 / p * 1 = 1 dp) (U7F1) (G0) (1+0: A 用于读取输入，C、E 用于连续输出)
-                inDecode.unit := Cat(7.U(4.W), 1.U(3.W))
+                // 10. S8 -> BF16   (Loop: d * 1 / p * 1 = 1 dp) (U8F0) (G0) (1+0: A 用于读取输入，C、E 用于连续输出)
+                inDecode.unit := Cat(8.U(4.W), 0.U(3.W))
                 inDecode.loopInMode := 1.U
                 inDecode.loopOutMode := 0.U
                 inDecode.loopCount := loopCountDP1
                 inDecode.loopLastSz := loopLeftDP1Sz2
+            }
+        }
+        when(io.cmdIn.bits.dt === RVTDataType.U8) {
+            when(io.cmdIn.bits.op === RVTDataType.BF16) {
+                // 11. U8 -> BF16   (Loop: d * 1 / p * 1 = 1 dp) (U8F1) (G0) (1+0: A 用于读取输入，C、E 用于连续输出)
+                inDecode.unit := Cat(8.U(4.W), 1.U(3.W))
+                inDecode.loopInMode := 1.U
+                inDecode.loopOutMode := 0.U
+                inDecode.loopCount := loopCountDP1
+                inDecode.loopLastSz := loopLeftDP1Sz2
+            }
+        }
+        when(io.cmdIn.bits.dt === RVTDataType.S4) {
+            when(io.cmdIn.bits.op === RVTDataType.FP8E4M3) {
+                // 12. S4 -> FP8    (Loop: d * 0.5 / p * 1 = 0.5 dp) (U9F0) (G0) (1+0: A 用于读取输入，C、E 用于连续输出)
+                inDecode.unit := Cat(9.U(4.W), 0.U(3.W))
+                inDecode.loopInMode := 1.U
+                inDecode.loopOutMode := 0.U
+                inDecode.loopCount := loopCountDPHalf
+                inDecode.loopLastSz := loopLeftDPHalfSz1
+            }
+        }
+        when(io.cmdIn.bits.dt === RVTDataType.U4) {
+            when(io.cmdIn.bits.op === RVTDataType.FP8E4M3) {
+                // 13. U4 -> FP8    (Loop: d * 0.5 / p * 1 = 0.5 dp) (U9F1) (G0) (1+0: A 用于读取输入，C、E 用于连续输出)
+                inDecode.unit := Cat(9.U(4.W), 1.U(3.W))
+                inDecode.loopInMode := 1.U
+                inDecode.loopOutMode := 0.U
+                inDecode.loopCount := loopCountDPHalf
+                inDecode.loopLastSz := loopLeftDPHalfSz1
             }
         }
     }
@@ -375,4 +413,3 @@ object VecElemCtrl extends App {
     )
   )
 }
-

@@ -45,6 +45,8 @@ object RVTDataType {
     val U16 = 0b010011.U(6.W)
     val S8  = 0b010100.U(6.W)
     val U8  = 0b010101.U(6.W)
+    val S4  = 0b011000.U(6.W)
+    val U4  = 0b011001.U(6.W)
 }
 
 object RVTRondingMode {
