@@ -183,7 +183,7 @@ class VecElemCtrl(params: VecParams) extends Module {
             }
             when(io.cmdIn.bits.op === RVTDataType.S8) {
                 // 8. S16 -> S8     (Loop: d * 2 / p * 2 = 1 dp) (U6F0) (G0) (0+1: A、B 用于读取连续输入，C 用于输出)
-                inDecode.unit := Cat(6.U(4.W), 1.U(3.W))
+                inDecode.unit := Cat(6.U(4.W), 0.U(3.W))
                 inDecode.loopInMode := 0.U
                 inDecode.loopOutMode := 1.U
                 inDecode.loopCount := loopCountDP1
@@ -197,6 +197,7 @@ class VecElemCtrl(params: VecParams) extends Module {
                 inDecode.loopInMode := 1.U
                 inDecode.loopOutMode := 0.U
                 inDecode.loopCount := loopCountDP1
+                inDecode.loopLastSz := loopLeftDP1Sz2
             }
             when(io.cmdIn.bits.op === RVTDataType.BF16) {
                 // 10. S8 -> BF16   (Loop: d * 1 / p * 1 = 1 dp) (U7F1) (G0) (1+0: A 用于读取输入，C、E 用于连续输出)
