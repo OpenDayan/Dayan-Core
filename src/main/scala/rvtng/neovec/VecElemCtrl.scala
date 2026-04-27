@@ -278,11 +278,11 @@ class VecElemCtrl(params: VecParams) extends Module {
             // 输入地址 A
             io.cmdIn.bits.baseA,
             // 输入地址 B
-            Mux(inDecode.loopInMode === 0.U, io.cmdIn.bits.baseA + (params.vecBytes / 2).U, io.cmdIn.bits.baseB),
+            Mux(inDecode.loopInMode === 0.U, io.cmdIn.bits.baseA + params.vecBytes.U, io.cmdIn.bits.baseB),
             // 输出地址 C
             io.cmdIn.bits.baseC,
             // 输出地址 E
-            Mux(inDecode.loopOutMode === 0.U, io.cmdIn.bits.baseC + (params.vecBytes / 2).U, io.cmdIn.bits.baseB)
+            Mux(inDecode.loopOutMode === 0.U, io.cmdIn.bits.baseC + params.vecBytes.U, io.cmdIn.bits.baseB)
         ),
         // Strides
         // 输入地址A-输入地址B-输出地址C-输出地址E

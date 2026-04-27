@@ -284,6 +284,12 @@ class VecALU(params: VecParams) extends Module {
     repipe.stcOut <> io.stcOut
     repipe.steOut <> io.steOut
 
+    val cvt = Module(new VecCVTGroup(params)).io
+    cvt.aluReq := repipe.aluReq
+    cvt.aluReq.valid := repipe.aluReq.valid && repipe.aluReq.bits.group === VecGroupCode.CVT
+    cvt.a := repipe.a
+    cvt.b := repipe.b
+
     val minmax = Module(new MinMaxGroup(params)).io
     minmax.aluReq := repipe.aluReq
     minmax.aluReq.valid := repipe.aluReq.valid && repipe.aluReq.bits.group === VecGroupCode.MINMAX
@@ -307,8 +313,8 @@ class VecALU(params: VecParams) extends Module {
     // sfu.aluReq.valid := repipe.aluReq.valid && repipe.aluReq.bits.group === VecGroupCode.SFU
     // sfu.a := repipe.a
 
-    val unitSeq = Seq(minmax, addsub, mul/*, sfu*/)
-    val eSeq = Seq(minmax)
+    val unitSeq = Seq(cvt, minmax, addsub, mul/*, sfu*/)
+    val eSeq = Seq(cvt, minmax)
     
     repipe.c := Mux1H(unitSeq.map(_.aluResp.valid), unitSeq.map(_.c))
     repipe.aluBusy := VecInit(unitSeq.map(_.aluBusy)).reduceTree(_ | _)
