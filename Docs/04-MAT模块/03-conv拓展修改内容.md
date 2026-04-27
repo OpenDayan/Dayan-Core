@@ -129,6 +129,25 @@ clear=false 地址相同     -> 等前一个 store 完成后再发起读取
 ```
 
 这不是全局串行化 RMW，而是同地址 fence。它只阻塞会读到 stale C 的同地址快速回访场景；无关地址的 RMW 和 `clear=true` 覆盖写仍可继续流水。
+### RMW 触发统计
+#### 问题规模
+| case | shape `(Hi,Wi,Ci,Hk,Wk,Co,Ho,Wo)` | output elems | C tile cmds per tap |
+| --- | --- | ---: | ---: |
+| `3x3_h1_w16_co16` | `(3,18,16,3,3,16,1,16)` | 256 | 2 |
+| `3x3_h4_w32_co32` | `(6,34,16,3,3,32,4,32)` | 4096 | 32 |
+| `3x3_h8_w32_co32` | `(10,34,16,3,3,32,8,32)` | 8192 | 64 |
+| `3x3_h8_w64_co64` | `(10,66,16,3,3,64,8,64)` | 32768 | 256 |
+| `1x1_h8_w64_ci64_co64` | `(8,64,64,1,1,64,8,64)` | 32768 | 256 |
+
+#### 结果
+
+| case | host result | PP cmd | clear | RMW | RMW conflict stall | pending full stall | cmd backpressure stall | max pending |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `3x3_h1_w16_co16` | `matches=256 diffs=0` | 18 | 2 | 16 | 212 | 0 | 212 | 2 |
+| `3x3_h4_w32_co32` | `matches=4096 diffs=0` | 288 | 32 | 256 | 0 | 0 | 2332 | 4 |
+| `3x3_h8_w32_co32` | `matches=8192 diffs=0` | 576 | 64 | 512 | 0 | 0 | 4671 | 4 |
+| `3x3_h8_w64_co64` | `matches=32768 diffs=0` | 2304 | 256 | 2048 | 0 | 0 | 24342 | 4 |
+| `1x1_h8_w64_ci64_co64` | `matches=32768 diffs=0` | 256 | 256 | 0 | 0 | 0 | 2228 | 4 |
 
 ## Cosim覆盖
 
