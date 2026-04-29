@@ -8,11 +8,11 @@ import rvtng.utils.InstScoreboard
 import rvtng.neouram.{URAMParms, URAMChannelParms, PartialURAM, URAMIf}
 
 case class VecParams(
-    vecBytes: Int = 32,
+    vecBytes: Int = 128,
     uramParms: URAMParms = URAMParms(),
     tcsrBanks: Int = 8,
     genCounts: Int = 4,
-    sfuScale: Int = 2, // 2 Vec Lane == 1 SFU Unit
+    sfuScale: Int = 8, // 8 Vec Lane == 1 SFU Unit
 ) {
     val log2VecBytes = log2Ceil(vecBytes)
     val lane32Count = vecBytes / 4

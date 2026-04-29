@@ -51,7 +51,7 @@ class VecLdu(params: VecParams) extends Module {
     // 数据来源有三组，真实 URAM 请求、空请求（Padding）、ALU 环回请求
     // 因此需要，记录请求源 Sz，是否来自 Alu 以及 Padding Type
     class UramRespInfo extends Bundle {
-        val sz = UInt((log2Ceil(params.vecBytes) + 1).W)
+        val sz = UInt((log2Ceil(params.vecBytes + 1)).W)
         // - 表示该 Load 是否来自 ALU 的结果
         val is_alu = Bool()
         // 仅在 Elementwise 操作中有效
@@ -105,8 +105,8 @@ class VecLdu(params: VecParams) extends Module {
 
     val rawURAMData = io.uramIf.d.bits.data.getOrElse(0.U.asTypeOf(Vec(uramPorts, UInt(256.W))))
     val padValues = VecInit.tabulate(params.lane32Count)(idx => {
-        val wId = idx % 16
-        val pId = idx / 16
+        val wId = idx % 8
+        val pId = idx / 8
         Mux(respInfoQ.deq.bits.is_broadcast,
             rawURAMData(0)(31, 0),
             Mux(respInfoQ.deq.bits.sz > (idx * 4).U,

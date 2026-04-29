@@ -7,7 +7,7 @@ import rvtng.neovec.cvt._
 
 // 本模块负责所有的数据转换操作，固定两拍，第一拍接收输入，第二拍输出结果
 class VecCVTGroup(params: VecParams) extends Module {
-    require(params.vecBytes == 32, "VecCVTGroup currently expects 32-byte vector beats")
+    require(params.vecBytes % 32 == 0, "VecCVTGroup currently expects 32-byte aligned vector beats")
 
     val io = IO(new Bundle {
         // 内部 Valid 硬流水接口
@@ -85,11 +85,6 @@ class VecCVTGroup(params: VecParams) extends Module {
         cvt.out
     }
 
-    val bf16ToMxfp8 = Module(new CvtBF16_MXFP8).io
-    bf16ToMxfp8.in := ab16.asUInt
-    bf16ToMxfp8.mode := req.bits.rm
-    bf16ToMxfp8.func := func
-
     val s16ToS8 = VecInit.tabulate(params.vecBytes) { i =>
         val cvt = Module(new CvtS16_S8).io
         cvt.in := ab16(i)
@@ -140,8 +135,8 @@ class VecCVTGroup(params: VecParams) extends Module {
 
     val results_c = Wire(Vec(params.lane32Count, UInt(32.W)))
     val results_e = Wire(Vec(params.lane32Count, UInt(32.W)))
-    results_c := 0.U.asTypeOf(results_c)
-    results_e := 0.U.asTypeOf(results_e)
+    results_c := DontCare
+    results_e := DontCare
 
     // 根据指令配置的模式选择结果
     switch(req.bits.groupOp(6, 3)) {
@@ -167,10 +162,6 @@ class VecCVTGroup(params: VecParams) extends Module {
                 results_c := VecInit.tabulate(params.lane32Count)(i => s16ToS32(i))
                 results_e := VecInit.tabulate(params.lane32Count)(i => s16ToS32(params.lane32Count + i))
             }
-        }
-        is(5.U) {
-            results_c := bf16ToMxfp8.out(255, 0).asTypeOf(results_c)
-            results_e(0) := Cat(0.U(24.W), bf16ToMxfp8.out(263, 256))
         }
         is(6.U) {
             results_c := s16ToS8.asUInt.asTypeOf(results_c)
