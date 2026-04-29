@@ -135,5 +135,8 @@
     },
     "BenesNet": {
         "Package": "rvtng.benes"
+    },
+    "PrefixALU": {
+        "Package": "rvtng.prefix"
     }
 }
