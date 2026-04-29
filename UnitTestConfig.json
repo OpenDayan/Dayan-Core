@@ -142,5 +142,9 @@
     "Histogram": {
         "Package": "rvtng.network",
         "Threads": 1
+    },
+    "Compressor": {
+        "Package": "rvtng.network",
+        "Threads": 1
     }
 }

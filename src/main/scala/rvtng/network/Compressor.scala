@@ -36,6 +36,7 @@ class Compressor(width: Int, Lane: Int) extends Module {
         val out = WireDefault(0.U.asTypeOf(Vec(2 * Lane, UInt(width.W))))
         out(sft) := data
         out.asUInt
+        // (data << (sft * width.U)).asTypeOf(UInt((2 * Lane * width).W))
     }}).reduceTree(_ | _).asTypeOf(Vec(2 * Lane, UInt(width.W)))
 
     // 第三拍输出
