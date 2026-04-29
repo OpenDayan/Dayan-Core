@@ -243,3 +243,91 @@ void CalcFP8MatMul(uint8_t* a, uint8_t* b, resultHandlerT c, int tM, int tN, int
         }
     }
 }
+
+// ============ SignedFIX / SignedFP Utility Functions ============
+// SignedFIX(wI, wF): signed fixed-point, value = data * 2^(-wF)
+// SignedFP(wE, wI, wF): signed floating-point, value = frac_data * 2^(-wF) * 2^exp
+
+struct SignedFPRep {
+    int64_t exp;
+    int64_t frac_data;
+};
+
+// Convert float to SignedFIX data representation
+static inline int64_t floatToSignedFIX(float value, int wI, int wF) {
+    double scaled = (double)value * exp2((double)wF);
+    int width = wI + wF;
+    int64_t maxVal = (1LL << (width - 1)) - 1;
+    int64_t minVal = -(1LL << (width - 1));
+    int64_t data = (int64_t)round(scaled);
+    if (data > maxVal) data = maxVal;
+    if (data < minVal) data = minVal;
+    return data;
+}
+
+// Convert SignedFIX data back to FP32 (software reference model)
+static inline float signedFIXToFP32(int64_t data, int wF) {
+    return (float)((double)data * exp2((double)-wF));
+}
+
+// Convert float to SignedFP(wE, wI, wF) representation
+// Goal: find (exp, frac_data) such that value ≈ frac_data * 2^(-wF) * 2^exp
+// Normalization maximizes |frac_data| to use full bit-width for precision
+static inline SignedFPRep floatToSignedFP(float value, int wE, int wI, int wF) {
+    SignedFPRep rep = {0, 0};
+    int fracWidth = wI + wF;
+    int64_t maxFrac = (1LL << (fracWidth - 1)) - 1;
+    int64_t minFrac = -(1LL << (fracWidth - 1));
+    int64_t maxExp = (1LL << (wE - 1)) - 1;
+    int64_t minExp = -(1LL << (wE - 1));
+
+    if (value == 0.0f) return rep;
+
+    // Start with exp=0: frac_data = round(value * 2^wF)
+    double scaled = (double)value * exp2((double)wF);
+    int64_t frac = (int64_t)round(scaled);
+
+    // Normalize: shift frac left (increase precision) and decrease exp,
+    // or shift frac right (if overflow) and increase exp
+    if (frac == 0) {
+        // Value is too small, try to find a non-zero frac by decreasing exp
+        // frac = round(value * 2^(wF - exp)) with negative exp
+        for (int64_t e = -1; e >= minExp; e--) {
+            scaled = (double)value * exp2((double)(wF - e));
+            frac = (int64_t)round(scaled);
+            if (frac != 0) {
+                rep.exp = e;
+                rep.frac_data = frac;
+                break;
+            }
+        }
+    } else {
+        int64_t exp = 0;
+        // Left-shift normalization: maximize |frac| while exp allows
+        while (frac > minFrac && frac < maxFrac && exp > minExp) {
+            if (frac * 2 > maxFrac || frac * 2 < minFrac) break;
+            frac *= 2;
+            exp--;
+        }
+        // Right-shift if frac still overflows
+        while ((frac > maxFrac || frac < minFrac) && exp < maxExp) {
+            int64_t half = frac / 2;
+            int64_t rem = frac - half * 2;
+            frac = half + rem;  // round: add remainder (sticky bit)
+            exp++;
+        }
+        // Saturate if still out of range
+        if (frac > maxFrac) frac = maxFrac;
+        if (frac < minFrac) frac = minFrac;
+        if (exp > maxExp) exp = maxExp;
+        if (exp < minExp) exp = minExp;
+        rep.exp = exp;
+        rep.frac_data = frac;
+    }
+    return rep;
+}
+
+// Convert SignedFP representation back to FP32 (software reference model)
+static inline float signedFPToFP32(int64_t exp, int64_t frac_data, int wF) {
+    return (float)((double)frac_data * exp2((double)(-wF + exp)));
+}

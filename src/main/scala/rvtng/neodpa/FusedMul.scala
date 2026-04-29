@@ -17,9 +17,9 @@ class FusedMul extends Module {
         // 输出结果
         val validOut = Output(Bool())
         val p0Signal = Output(Bool()) // Nan 或者 Inf
-        val p0Result = Output(new SignedFP(8, 24))
+        val p0Result = Output(new SignedFP(8, 1, 23))
         val p1Signal = Output(Bool()) // Nan 或者 Inf
-        val p1Result = Output(new SignedFP(6, 10))
+        val p1Result = Output(new SignedFP(6, 1, 23))
 
         // 外部乘法器调用，二拍
         val mulValid = Output(Bool())

@@ -81,8 +81,11 @@
         "Package": "rvtng.vpu",
         "NeedEMU": true
     },
-    "SignedFPToFPModule": {
-        "Package": "rvtng.fpmath"
+    "SignedFIXToFN": {
+        "Package": "rvtng.neodpa"
+    },
+    "SignedFPToFN": {
+        "Package": "rvtng.neodpa"
     },
     "NeoSyncBarChannel": {
         "Package": "rvtng.uram"
