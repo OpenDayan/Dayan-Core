@@ -1,9 +1,14 @@
-package rvtng.prefix
+package rvtng.network
 
 import chisel3._
 import chisel3.util._
 import _root_.circt.stage.ChiselStage
-import scala.tools.nsc.doc.html.HtmlTags.P
+
+object PrefixAluStage {
+    def apply(N: Int): Int = {
+        2 * log2Ceil((N + 3) / 3) + 1
+    }
+}
 
 class PrefixALU[T <: Data, O <: Data](N: Int, opGen: O, dataGen: T, op: (T/*L*/, T/*R*/, O/*OP*/) => T, var pipe: Seq[Boolean], Name: String = "PrefixALU") extends Module {
     override def desiredName: String = Name
@@ -51,7 +56,7 @@ class PrefixALU[T <: Data, O <: Data](N: Int, opGen: O, dataGen: T, op: (T/*L*/,
         }
         // Mid Layer
         if(true) {
-            val midLayerCount = 2 * log2Ceil(N / 2) - 1
+            val midLayerCount = PrefixAluStage(N / 2)
             val midPipe = pipe.slice(0, midLayerCount)
             print(s"${Name}: Mid pipe is ${midPipe}\n")
             val mid = Module(new PrefixALU(N / 2, opGen, dataGen, op, midPipe, Name + s"P${N/2}"))
@@ -93,7 +98,7 @@ class PrefixALU[T <: Data, O <: Data](N: Int, opGen: O, dataGen: T, op: (T/*L*/,
 
 object PrefixALU extends App {
   ChiselStage.emitSystemVerilog(
-    new PrefixALU(33, UInt(2.W), UInt(32.W), (l: UInt, r: UInt, op: UInt) => l + r, Seq(false, true, false, true, false, true, false, true, false)),
+    new PrefixALU(33, UInt(2.W), UInt(32.W), (l: UInt, r: UInt, op: UInt) => l + r, Seq(true, false, false, true, false, false, true, false, true)),
     firtoolOpts = Array(
       "-disable-all-randomization",
       "-strip-debug-info",

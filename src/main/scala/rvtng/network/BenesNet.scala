@@ -1,4 +1,4 @@
-package rvtng.benes
+package rvtng.network
 
 import _root_.circt.stage.ChiselStage
 import chisel3._

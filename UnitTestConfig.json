@@ -134,9 +134,13 @@
         "NeedEMU": true
     },
     "BenesNet": {
-        "Package": "rvtng.benes"
+        "Package": "rvtng.network"
     },
     "PrefixALU": {
-        "Package": "rvtng.prefix"
+        "Package": "rvtng.network"
+    },
+    "Histogram": {
+        "Package": "rvtng.network",
+        "Threads": 1
     }
 }
