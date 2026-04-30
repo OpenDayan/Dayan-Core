@@ -253,6 +253,12 @@ struct SignedFPRep {
     int64_t frac_data;
 };
 
+// 辅助函数：对称舍入（远离零方向），用于右移时四舍五入
+static inline int64_t roundDiv2(int64_t a) {
+    // 等价于 (a + (a >= 0 ? 1 : -1)) >> 1，确保正负数对称
+    return (a >= 0) ? ((a + 1) >> 1) : ((a - 1) >> 1);
+}
+
 // Convert float to SignedFIX data representation
 static inline int64_t floatToSignedFIX(float value, int wI, int wF) {
     double scaled = (double)value * exp2((double)wF);
@@ -271,8 +277,6 @@ static inline float signedFIXToFP32(int64_t data, int wF) {
 }
 
 // Convert float to SignedFP(wE, wI, wF) representation
-// Goal: find (exp, frac_data) such that value ≈ frac_data * 2^(-wF) * 2^exp
-// Normalization maximizes |frac_data| to use full bit-width for precision
 static inline SignedFPRep floatToSignedFP(float value, int wE, int wI, int wF) {
     SignedFPRep rep = {0, 0};
     int fracWidth = wI + wF;
@@ -283,47 +287,56 @@ static inline SignedFPRep floatToSignedFP(float value, int wE, int wI, int wF) {
 
     if (value == 0.0f) return rep;
 
-    // Start with exp=0: frac_data = round(value * 2^wF)
+    // 1. 初始 exp = 0
     double scaled = (double)value * exp2((double)wF);
-    int64_t frac = (int64_t)round(scaled);
+    int64_t frac = (int64_t)round(scaled);   // 四舍五入（远离零）
 
-    // Normalize: shift frac left (increase precision) and decrease exp,
-    // or shift frac right (if overflow) and increase exp
     if (frac == 0) {
-        // Value is too small, try to find a non-zero frac by decreasing exp
-        // frac = round(value * 2^(wF - exp)) with negative exp
+        // 值过小，递减 exp 直到获得非零尾数
         for (int64_t e = -1; e >= minExp; e--) {
             scaled = (double)value * exp2((double)(wF - e));
             frac = (int64_t)round(scaled);
             if (frac != 0) {
                 rep.exp = e;
                 rep.frac_data = frac;
-                break;
+                return rep;
             }
         }
-    } else {
-        int64_t exp = 0;
-        // Left-shift normalization: maximize |frac| while exp allows
-        while (frac > minFrac && frac < maxFrac && exp > minExp) {
-            if (frac * 2 > maxFrac || frac * 2 < minFrac) break;
-            frac *= 2;
-            exp--;
-        }
-        // Right-shift if frac still overflows
-        while ((frac > maxFrac || frac < minFrac) && exp < maxExp) {
-            int64_t half = frac / 2;
-            int64_t rem = frac - half * 2;
-            frac = half + rem;  // round: add remainder (sticky bit)
-            exp++;
-        }
-        // Saturate if still out of range
-        if (frac > maxFrac) frac = maxFrac;
-        if (frac < minFrac) frac = minFrac;
-        if (exp > maxExp) exp = maxExp;
-        if (exp < minExp) exp = minExp;
-        rep.exp = exp;
-        rep.frac_data = frac;
+        // 即使达到最小 exp 仍为零，强制设为最小非零值（保留符号）
+        rep.exp = minExp;
+        rep.frac_data = (value > 0.0f) ? 1 : -1;
+        return rep;
     }
+
+    int64_t exp = 0;
+
+    // 2. 左移归一化：尽可能扩大尾数以保留精度（同时降低指数）
+    // 安全比较，避免 frac*2 溢出
+    while (exp > minExp) {
+        if (frac >= 0) {
+            if (frac > maxFrac / 2) break;        // 左移会溢出
+            frac *= 2;
+        } else {
+            if (frac < minFrac / 2) break;        // 注意：负边界也要防溢出
+            frac *= 2;
+        }
+        exp--;
+    }
+
+    // 3. 右移处理溢出（尾数超出可表示范围）
+    while ((frac > maxFrac || frac < minFrac) && exp < maxExp) {
+        frac = roundDiv2(frac);                  // 对称舍入
+        exp++;
+    }
+
+    // 4. 饱和处理
+    if (frac > maxFrac) frac = maxFrac;
+    if (frac < minFrac) frac = minFrac;
+    if (exp > maxExp) exp = maxExp;
+    if (exp < minExp) exp = minExp;
+
+    rep.exp = exp;
+    rep.frac_data = frac;
     return rep;
 }
 

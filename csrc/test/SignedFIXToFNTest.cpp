@@ -12,86 +12,50 @@ VSignedFIXToFN *dut;
 unsigned long long sim_time = 0;
 unsigned int stopFlag = 0;
 
-// Module parameters: wI=1, wF=23, expWidth=8, sigWidth=23 (FP32 output)
 static constexpr int wI = 1;
 static constexpr int wF = 23;
-static constexpr int fracWidth = wI + wF; // 24
-
+static constexpr int fracWidth = wI + wF;
 static int errorCount = 0;
 
 static inline void mainLoop()
 {
-    // Generate random float in a reasonable range
+    // For combinational logic: set input -> eval -> read output
+    // We do this each cycle: drive input, eval, then compare
+
     float value = GenRandomFloat(1e10f);
-
-    // Software reference: convert float -> SignedFIX -> FP32
     int64_t fixData = floatToSignedFIX(value, wI, wF);
-    float expected = signedFIXToFP32(fixData, wF);
 
-    // Drive hardware input
+    // Inject special edge cases at specific times
+    if (sim_time == 0) fixData = 0;
+    if (sim_time == 1) fixData = (1LL << (fracWidth - 1)) - 1;
+    if (sim_time == 2) fixData = -(1LL << (fracWidth - 1));
+    if (sim_time == 3) fixData = 1;
+    if (sim_time == 4) fixData = -1;
+    if (sim_time == 5) fixData = (1LL << 22);
+
+    // Drive hardware input, then eval to propagate combinational logic
     dut->data = (int32_t)fixData;
     dut->eval();
+    dut->eval(); // double eval to ensure all combinational paths settle
 
-    // Read hardware output and reinterpret as float
+    // Read output
     uint32_t hwBits = dut->fp;
     float hwResult = *(float*)&hwBits;
+    float expected = signedFIXToFP32(fixData, wF);
 
-    // Compare: both are FP32, check bit-exact or close enough
     if (expected != expected && hwResult != hwResult) {
-        // Both NaN — acceptable
+        // Both NaN
     } else if (expected == 0.0f && hwResult == 0.0f) {
-        // Both zero — acceptable (sign may differ for -0 vs +0)
+        // Both zero
     } else {
         uint32_t expBits = *(uint32_t*)&expected;
-        uint32_t hwBits2 = *(uint32_t*)&hwResult;
-        // Allow 1 ULP difference due to rounding differences
-        int64_t diff = (int64_t)expBits - (int64_t)hwBits2;
+        int64_t diff = (int64_t)expBits - (int64_t)hwBits;
         if (diff < 0) diff = -diff;
         if (diff > 1) {
-            printf("FAIL @t%llu: value=%.9g fixData=%ld expected=0x%08x(%g) hw=0x%08x(%g) ULP=%lld\n",
-                   sim_time, value, (long)fixData, expBits, expected, hwBits, hwResult, diff);
+            printf("FAIL @t%llu: fixData=%ld expected=0x%08x(%g) hw=0x%08x(%g) ULP=%lld\n",
+                   sim_time, (long)fixData, expBits, expected, hwBits, hwResult, diff);
             errorCount++;
             if (errorCount >= 10) stopFlag = 3;
-        }
-    }
-
-    // Also test zero
-    if (sim_time == 0) {
-        dut->data = 0;
-        dut->eval();
-        if (dut->fp != 0) {
-            printf("FAIL: zero input gave non-zero output 0x%08x\n", dut->fp);
-            stopFlag = 3;
-        }
-    }
-
-    // Also test edge cases: +/-1, +/-max
-    if (sim_time == 1) {
-        int64_t maxVal = (1LL << (fracWidth - 1)) - 1;  // 0x7FFFFF
-        dut->data = (int32_t)maxVal;
-        dut->eval();
-        float maxExpected = signedFIXToFP32(maxVal, wF);
-        uint32_t maxExpBits = *(uint32_t*)&maxExpected;
-        uint32_t maxHwBits = dut->fp;
-        int64_t maxDiff = (int64_t)maxExpBits - (int64_t)maxHwBits;
-        if (maxDiff < 0) maxDiff = -maxDiff;
-        if (maxDiff > 1) {
-            printf("FAIL: maxVal expected=0x%08x hw=0x%08x\n", maxExpBits, maxHwBits);
-            errorCount++;
-        }
-    }
-    if (sim_time == 2) {
-        int64_t minVal = -(1LL << (fracWidth - 1)); // -0x800000
-        dut->data = (int32_t)minVal;
-        dut->eval();
-        float minExpected = signedFIXToFP32(minVal, wF);
-        uint32_t minExpBits = *(uint32_t*)&minExpected;
-        uint32_t minHwBits = dut->fp;
-        int64_t minDiff = (int64_t)minExpBits - (int64_t)minHwBits;
-        if (minDiff < 0) minDiff = -minDiff;
-        if (minDiff > 1) {
-            printf("FAIL: minVal expected=0x%08x hw=0x%08x\n", minExpBits, minHwBits);
-            errorCount++;
         }
     }
 
