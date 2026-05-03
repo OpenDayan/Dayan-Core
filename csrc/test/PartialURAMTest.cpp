@@ -9,7 +9,7 @@
 #include "PartialURAM_Model.h"
 #include "PartialURAM_Probes.h"
 
-#define MAX_SIM_TIME 1000
+#define MAX_SIM_TIME 2000
 
 VerilatedContext *contextp;
 VPartialURAM *dut;
@@ -18,6 +18,35 @@ unsigned int stopFlag = 0;
 
 PartialURAM_Model g_model;
 unsigned int g_seed = 0;
+
+// --- Loopback test state ---
+// Phase 0: random (cycle 0-199)
+// Phase 1: directed writes (cycle 200-399)
+// Phase 2: directed reads at same addresses (cycle 400-599)
+// Phase 3: drain
+int testPhase = 0;
+static const int PHASE_RANDOM  = 0;
+static const int PHASE_WRITE   = 1;
+static const int PHASE_READ    = 2;
+static const int PHASE_DRAIN   = 3;
+
+// Fixed addresses for loopback test (aligned to 64B for ch9, also valid for 32B/8B ports)
+// ch9 portBytes=64, need 64B alignment; other WO channels need 32B/8B alignment
+// Use addresses that are 64B-aligned so they work for all port sizes
+static const uint64_t LB_ADDR_CH2  = 0x0000;  // ch2: C Store, 32B WO
+static const uint64_t LB_ADDR_CH5  = 0x0040;  // ch5: DMA Store, 8B WO
+static const uint64_t LB_ADDR_CH8  = 0x0080;  // ch8: Vec Store CE, 32B WO
+static const uint64_t LB_ADDR_CH9  = 0x00C0;  // ch9: Direct, 64B RW
+
+// Deterministic data patterns for loopback writes
+static const uint64_t LB_DATA_CH2  = 0xDEADBEEFCAFEBABEull;
+static const uint64_t LB_DATA_CH5  = 0x123456789ABCDEF0ull;
+static const uint64_t LB_DATA_CH8  = 0x0F0F0F0F0F0F0F0Full;
+static const uint64_t LB_DATA_CH9  = 0xA5A5A5A5A5A5A5A5ull;
+
+// Track how many loopback writes/reads we've issued
+int lbWriteCount = 0;
+int lbReadCount = 0;
 
 extern "C" long long UltraRamRead(int id, int raddr)
 {
@@ -108,16 +137,72 @@ static inline void set_random_data(VlWide<N>& data)
         set_random_data(P_DATA(ch, p));          \
     } while (0)
 
+// Set a write port with deterministic data at a specific address
+#define SET_WRITE_PORT_FIXED(ch, p, bytes, addr, pattern)  \
+    do {                                                    \
+        P_VALID(ch, p) = 1;                                 \
+        P_ADDR(ch, p)  = addr;                              \
+        P_BE(ch, p)    = full_byte_enable(bytes);           \
+        set_fixed_data(P_DATA(ch, p), pattern, bytes);      \
+    } while (0)
+
+// Set a read port at a specific address
+#define SET_READ_PORT_FIXED(ch, p, bytes, addr)  \
+    do {                                          \
+        P_VALID(ch, p) = 1;                      \
+        P_ADDR(ch, p)  = addr;                   \
+        P_BE(ch, p)    = full_byte_enable(bytes); \
+    } while (0)
+
+// Fill a port's data field with a repeating 64-bit pattern
+static inline void set_fixed_data_64(uint64_t& data, uint64_t pattern) {
+    data = pattern;
+}
+
+template <size_t N>
+static inline void set_fixed_data(VlWide<N>& data, uint64_t pattern, int portBytes) {
+    // portBytes / 4 = number of 32-bit words
+    int words = portBytes / 4;
+    for (int i = 0; i < words && i < (int)N; i++) {
+        data[i] = (uint32_t)(pattern >> ((i % 2) * 32));
+    }
+}
+
+static inline void set_fixed_data(uint64_t& data, uint64_t pattern, int portBytes) {
+    data = pattern;
+}
+
 
 static inline void mainLoop()
 {
     clear_all_valid(dut);
     drive_all_ready(dut);
 
-    // 前 200 cycle 注入随机请求，后面停止注入，留时间 drain response
-    if (sim_time >= 200) {
+    // Phase transitions
+    if (testPhase == PHASE_RANDOM && sim_time >= 200) {
+        testPhase = PHASE_WRITE;
+        lbWriteCount = 0;
+        printf("[LOOPBACK] Phase 1: directed writes starting at cycle %llu\n", sim_time);
+    }
+    if (testPhase == PHASE_WRITE && lbWriteCount >= 4) {
+        testPhase = PHASE_READ;
+        lbReadCount = 0;
+        printf("[LOOPBACK] Phase 2: directed reads starting at cycle %llu\n", sim_time);
+    }
+    if (testPhase == PHASE_READ && lbReadCount >= 4) {
+        testPhase = PHASE_DRAIN;
+        printf("[LOOPBACK] Phase 3: drain starting at cycle %llu\n", sim_time);
+    }
+
+    // Phase 3: drain, no new requests
+    if (testPhase == PHASE_DRAIN) {
         return;
     }
+
+    // --- Phase 0: Random traffic ---
+    if (testPhase == PHASE_RANDOM) {
+        // Stop injecting after 200 cycles
+        if (sim_time >= 200) return;
 
     // ch0: Mat A, 8 ports, 32B, read-only
     if ((rand() & 3) != 0) {
@@ -227,6 +312,75 @@ static inline void mainLoop()
 
         bool wen = rand() & 1;
         SET_RW_PORT(9,0,64, wen);
+    }
+    } // end PHASE_RANDOM
+
+    // --- Phase 1: Directed writes with known data ---
+    // Issue one write per WO/RW channel, each with a unique id.
+    // mainLoop sets valid; lbWriteCount advances in monitor_handshakes
+    // when FIRE_A is detected.
+    if (testPhase == PHASE_WRITE) {
+        // ch2: C Store, 32B WO — id=0
+        if (lbWriteCount == 0) {
+            A_VALID(2) = 1;
+            A_ID(2) = 0;
+            SET_WRITE_PORT_FIXED(2,0,32, LB_ADDR_CH2, LB_DATA_CH2);
+        }
+        // ch5: DMA Store, 8B WO — id=1
+        else if (lbWriteCount == 1) {
+            A_VALID(5) = 1;
+            A_ID(5) = 1;
+            P_VALID(5,0) = 1; P_ADDR(5,0) = LB_ADDR_CH5; P_BE(5,0) = full_byte_enable(8);
+            set_fixed_data(P_DATA(5,0), LB_DATA_CH5, 8);
+        }
+        // ch8: Vec Store CE, 32B WO — id=2
+        else if (lbWriteCount == 2) {
+            A_VALID(8) = 1;
+            A_ID(8) = 2;
+            SET_WRITE_PORT_FIXED(8,0,32, LB_ADDR_CH8, LB_DATA_CH8);
+            SET_WRITE_PORT_FIXED(8,1,32, LB_ADDR_CH8 + 32, LB_DATA_CH8);
+        }
+        // ch9: Direct, 64B RW (write) — id=3
+        else if (lbWriteCount == 3) {
+            A_VALID(9) = 1;
+            A_ID(9) = 3;
+            P_VALID(9,0) = 1;
+            P_ADDR(9,0) = LB_ADDR_CH9;
+            P_BE(9,0) = full_byte_enable(64);
+            P_WEN(9,0) = 1;
+            set_fixed_data(P_DATA(9,0), LB_DATA_CH9, 64);
+        }
+    }
+
+    // --- Phase 2: Directed reads at the same addresses ---
+    if (testPhase == PHASE_READ) {
+        // ch3: C Load, 32B RO — read back ch2's address, id=0
+        if (lbReadCount == 0) {
+            A_VALID(3) = 1;
+            A_ID(3) = 0;
+            SET_READ_PORT_FIXED(3,0,32, LB_ADDR_CH2);
+        }
+        // ch4: DMA Load, 8B RO — read back ch5's address, id=1
+        else if (lbReadCount == 1) {
+            A_VALID(4) = 1;
+            A_ID(4) = 1;
+            SET_READ_PORT_FIXED(4,0,8, LB_ADDR_CH5);
+        }
+        // ch6: Vec Load A, 32B RO — read back ch8's address, id=2
+        else if (lbReadCount == 2) {
+            A_VALID(6) = 1;
+            A_ID(6) = 2;
+            SET_READ_PORT_FIXED(6,0,32, LB_ADDR_CH8);
+        }
+        // ch9: Direct, 64B RW (read) — read back own address, id=3
+        else if (lbReadCount == 3) {
+            A_VALID(9) = 1;
+            A_ID(9) = 3;
+            P_VALID(9,0) = 1;
+            P_ADDR(9,0) = LB_ADDR_CH9;
+            P_BE(9,0) = full_byte_enable(64);
+            P_WEN(9,0) = 0;
+        }
     }
 }
 

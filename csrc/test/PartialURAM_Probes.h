@@ -246,9 +246,39 @@ static inline void monitor_resps(VPartialURAM* dut) {
     }
 }
 
+// Loopback test counters (defined in PartialURAMTest.cpp)
+extern int lbWriteCount;
+extern int lbReadCount;
+extern int testPhase;
+
 static inline void monitor_handshakes(VPartialURAM* dut) {
     monitor_reqs(dut);
     monitor_resps(dut);
+
+    // Advance loopback write/read counters when a.fire is detected
+    // for the corresponding channel in the correct phase
+    if (testPhase == 1) { // PHASE_WRITE
+        int next = lbWriteCount;
+        if (next == 0 && FIRE_A(2)) next = 1;
+        else if (next == 1 && FIRE_A(5)) next = 2;
+        else if (next == 2 && FIRE_A(8)) next = 3;
+        else if (next == 3 && FIRE_A(9)) next = 4;
+        if (next != lbWriteCount) {
+            printf("[LB-W] ch fired, lbWriteCount %d -> %d\n", lbWriteCount, next);
+            lbWriteCount = next;
+        }
+    }
+    if (testPhase == 2) { // PHASE_READ
+        int next = lbReadCount;
+        if (next == 0 && FIRE_A(3)) next = 1;
+        else if (next == 1 && FIRE_A(4)) next = 2;
+        else if (next == 2 && FIRE_A(6)) next = 3;
+        else if (next == 3 && FIRE_A(9)) next = 4;
+        if (next != lbReadCount) {
+            printf("[LB-R] ch fired, lbReadCount %d -> %d\n", lbReadCount, next);
+            lbReadCount = next;
+        }
+    }
 }
 
 static inline void clear_all_valid(VPartialURAM* dut)
