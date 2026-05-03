@@ -17,14 +17,16 @@ unsigned long long sim_time = 0;
 unsigned int stopFlag = 0;
 
 PartialURAM_Model g_model;
+unsigned int g_seed = 0;
 
 extern "C" long long UltraRamRead(int id, int raddr)
 {
-    return id | (raddr << 2);
+    return (long long)g_model.uram_read(id, raddr);
 }
 
 extern "C" long long UltraRamWrite(int id, int byte_enable, int waddr, long long wdata)
 {
+    g_model.uram_write(id, waddr, (uint64_t)wdata, (uint8_t)byte_enable);
     return 0;
 }
 
@@ -231,6 +233,18 @@ static inline void mainLoop()
 
 int main(int argc, char **argv)
 {
+    // Seed control: --seed <N> or SEED env var, default random
+    const char *envSeed = getenv("SEED");
+    if (envSeed) g_seed = (unsigned int)strtoul(envSeed, nullptr, 10);
+    for (int i = 1; i < argc - 1; i++) {
+        if (strcmp(argv[i], "--seed") == 0) {
+            g_seed = (unsigned int)strtoul(argv[i + 1], nullptr, 10);
+        }
+    }
+    if (g_seed == 0) g_seed = (unsigned int)time(nullptr);
+    srand(g_seed);
+    printf("PartialURAM Test seed=%u\n", g_seed);
+
     contextp = new VerilatedContext;
     contextp->commandArgs(argc, argv);
     dut = new VPartialURAM;

@@ -19,6 +19,26 @@ extern PartialURAM_Model g_model;
 
 #define P_WEN(ch, p)   dut->io_ifs_##ch##_a_bits_port_##p##_bits_writeEnable
 
+// Response data macros - only exist for readable channels
+#define D_DATA(ch, p)  dut->io_ifs_##ch##_d_bits_data_##p
+
+// Helper: extract bytes from VlWide<N> (little-endian, 32-bit words)
+template <size_t N>
+static inline void extract_vlwide_bytes(const VlWide<N>& w, int portBytes, uint8_t* out) {
+    for (int i = 0; i < portBytes; i++) {
+        int word = i / 4;
+        int byte = i % 4;
+        out[i] = (w[word] >> (byte * 8)) & 0xff;
+    }
+}
+
+// Helper: extract bytes from uint64_t
+static inline void extract_u64_bytes(uint64_t val, int portBytes, uint8_t* out) {
+    for (int i = 0; i < portBytes; i++) {
+        out[i] = (val >> (i * 8)) & 0xff;
+    }
+}
+
 #define FIRE_A(ch) (A_VALID(ch) && A_READY(ch))
 #define FIRE_D(ch) (D_VALID(ch) && D_READY(ch))
 
@@ -32,31 +52,40 @@ extern PartialURAM_Model g_model;
         }                                               \
     } while (0)
 
-#define CHECK_PORT_RO(ch, p, active)                    \
+#define CHECK_PORT_RO(ch, p, active, pInfo)                    \
     do {                                                \
         if (P_VALID(ch, p)) {                           \
             active |= (1u << p);                        \
+            pInfo.addr[p] = P_ADDR(ch, p);             \
+            pInfo.byteEnable[p] = P_BE(ch, p);         \
+            pInfo.isWrite[p] = false;                   \
             g_model.check_lane_req(                     \
                 ch, p, P_ADDR(ch, p), P_BE(ch, p), false); \
         }                                               \
     } while (0)
 
-#define CHECK_PORT_WO(ch, p, active, writeMask)          \
+#define CHECK_PORT_WO(ch, p, active, writeMask, pInfo)          \
     do {                                                 \
         if (P_VALID(ch, p)) {                            \
             active |= (1u << p);                         \
             writeMask |= (1u << p);                      \
+            pInfo.addr[p] = P_ADDR(ch, p);              \
+            pInfo.byteEnable[p] = P_BE(ch, p);          \
+            pInfo.isWrite[p] = true;                     \
             g_model.check_lane_req(                      \
                 ch, p, P_ADDR(ch, p), P_BE(ch, p), true); \
         }                                                \
     } while (0)
 
-#define CHECK_PORT_RW(ch, p, active, writeMask)          \
+#define CHECK_PORT_RW(ch, p, active, writeMask, pInfo)          \
     do {                                                 \
         if (P_VALID(ch, p)) {                            \
             bool isWrite = P_WEN(ch, p);                 \
             active |= (1u << p);                         \
             if (isWrite) writeMask |= (1u << p);         \
+            pInfo.addr[p] = P_ADDR(ch, p);              \
+            pInfo.byteEnable[p] = P_BE(ch, p);          \
+            pInfo.isWrite[p] = isWrite;                  \
             g_model.check_lane_req(                      \
                 ch, p, P_ADDR(ch, p), P_BE(ch, p), isWrite); \
         }                                                \
@@ -64,92 +93,157 @@ extern PartialURAM_Model g_model;
 
 static inline void monitor_reqs(VPartialURAM* dut) {
     uint32_t active, writeMask;
+    PortReqInfo pInfo;
 
     if (FIRE_A(0)) {
-        active = 0; writeMask = 0;
-        CHECK_PORT_RO(0,0,active); CHECK_PORT_RO(0,1,active);
-        CHECK_PORT_RO(0,2,active); CHECK_PORT_RO(0,3,active);
-        CHECK_PORT_RO(0,4,active); CHECK_PORT_RO(0,5,active);
-        CHECK_PORT_RO(0,6,active); CHECK_PORT_RO(0,7,active);
-        g_model.push_req(0, A_ID(0), active, writeMask);
+        active = 0; writeMask = 0; memset(&pInfo, 0, sizeof(pInfo));
+        CHECK_PORT_RO(0,0,active,pInfo); CHECK_PORT_RO(0,1,active,pInfo);
+        CHECK_PORT_RO(0,2,active,pInfo); CHECK_PORT_RO(0,3,active,pInfo);
+        CHECK_PORT_RO(0,4,active,pInfo); CHECK_PORT_RO(0,5,active,pInfo);
+        CHECK_PORT_RO(0,6,active,pInfo); CHECK_PORT_RO(0,7,active,pInfo);
+        g_model.push_req(0, A_ID(0), active, writeMask, pInfo);
     }
 
     if (FIRE_A(1)) {
-        active = 0; writeMask = 0;
-        CHECK_PORT_RO(1,0,active); CHECK_PORT_RO(1,1,active);
-        CHECK_PORT_RO(1,2,active); CHECK_PORT_RO(1,3,active);
-        CHECK_PORT_RO(1,4,active); CHECK_PORT_RO(1,5,active);
-        CHECK_PORT_RO(1,6,active); CHECK_PORT_RO(1,7,active);
-        g_model.push_req(1, A_ID(1), active, writeMask);
+        active = 0; writeMask = 0; memset(&pInfo, 0, sizeof(pInfo));
+        CHECK_PORT_RO(1,0,active,pInfo); CHECK_PORT_RO(1,1,active,pInfo);
+        CHECK_PORT_RO(1,2,active,pInfo); CHECK_PORT_RO(1,3,active,pInfo);
+        CHECK_PORT_RO(1,4,active,pInfo); CHECK_PORT_RO(1,5,active,pInfo);
+        CHECK_PORT_RO(1,6,active,pInfo); CHECK_PORT_RO(1,7,active,pInfo);
+        g_model.push_req(1, A_ID(1), active, writeMask, pInfo);
     }
 
     if (FIRE_A(2)) {
-        active = 0; writeMask = 0;
-        CHECK_PORT_WO(2,0,active,writeMask);
-        g_model.push_req(2, A_ID(2), active, writeMask);
+        active = 0; writeMask = 0; memset(&pInfo, 0, sizeof(pInfo));
+        CHECK_PORT_WO(2,0,active,writeMask,pInfo);
+        g_model.push_req(2, A_ID(2), active, writeMask, pInfo);
     }
 
     if (FIRE_A(3)) {
-        active = 0; writeMask = 0;
-        CHECK_PORT_RO(3,0,active);
-        g_model.push_req(3, A_ID(3), active, writeMask);
+        active = 0; writeMask = 0; memset(&pInfo, 0, sizeof(pInfo));
+        CHECK_PORT_RO(3,0,active,pInfo);
+        g_model.push_req(3, A_ID(3), active, writeMask, pInfo);
     }
 
     if (FIRE_A(4)) {
-        active = 0; writeMask = 0;
-        CHECK_PORT_RO(4,0,active); CHECK_PORT_RO(4,1,active);
-        CHECK_PORT_RO(4,2,active); CHECK_PORT_RO(4,3,active);
-        CHECK_PORT_RO(4,4,active); CHECK_PORT_RO(4,5,active);
-        CHECK_PORT_RO(4,6,active); CHECK_PORT_RO(4,7,active);
-        g_model.push_req(4, A_ID(4), active, writeMask);
+        active = 0; writeMask = 0; memset(&pInfo, 0, sizeof(pInfo));
+        CHECK_PORT_RO(4,0,active,pInfo); CHECK_PORT_RO(4,1,active,pInfo);
+        CHECK_PORT_RO(4,2,active,pInfo); CHECK_PORT_RO(4,3,active,pInfo);
+        CHECK_PORT_RO(4,4,active,pInfo); CHECK_PORT_RO(4,5,active,pInfo);
+        CHECK_PORT_RO(4,6,active,pInfo); CHECK_PORT_RO(4,7,active,pInfo);
+        g_model.push_req(4, A_ID(4), active, writeMask, pInfo);
     }
 
     if (FIRE_A(5)) {
-        active = 0; writeMask = 0;
-        CHECK_PORT_WO(5,0,active,writeMask); CHECK_PORT_WO(5,1,active,writeMask);
-        CHECK_PORT_WO(5,2,active,writeMask); CHECK_PORT_WO(5,3,active,writeMask);
-        CHECK_PORT_WO(5,4,active,writeMask); CHECK_PORT_WO(5,5,active,writeMask);
-        CHECK_PORT_WO(5,6,active,writeMask); CHECK_PORT_WO(5,7,active,writeMask);
-        g_model.push_req(5, A_ID(5), active, writeMask);
+        active = 0; writeMask = 0; memset(&pInfo, 0, sizeof(pInfo));
+        CHECK_PORT_WO(5,0,active,writeMask,pInfo); CHECK_PORT_WO(5,1,active,writeMask,pInfo);
+        CHECK_PORT_WO(5,2,active,writeMask,pInfo); CHECK_PORT_WO(5,3,active,writeMask,pInfo);
+        CHECK_PORT_WO(5,4,active,writeMask,pInfo); CHECK_PORT_WO(5,5,active,writeMask,pInfo);
+        CHECK_PORT_WO(5,6,active,writeMask,pInfo); CHECK_PORT_WO(5,7,active,writeMask,pInfo);
+        g_model.push_req(5, A_ID(5), active, writeMask, pInfo);
     }
 
     if (FIRE_A(6)) {
-        active = 0; writeMask = 0;
-        CHECK_PORT_RO(6,0,active);
-        g_model.push_req(6, A_ID(6), active, writeMask);
+        active = 0; writeMask = 0; memset(&pInfo, 0, sizeof(pInfo));
+        CHECK_PORT_RO(6,0,active,pInfo);
+        g_model.push_req(6, A_ID(6), active, writeMask, pInfo);
     }
 
     if (FIRE_A(7)) {
-        active = 0; writeMask = 0;
-        CHECK_PORT_RO(7,0,active);
-        g_model.push_req(7, A_ID(7), active, writeMask);
+        active = 0; writeMask = 0; memset(&pInfo, 0, sizeof(pInfo));
+        CHECK_PORT_RO(7,0,active,pInfo);
+        g_model.push_req(7, A_ID(7), active, writeMask, pInfo);
     }
 
     if (FIRE_A(8)) {
-        active = 0; writeMask = 0;
-        CHECK_PORT_WO(8,0,active,writeMask);
-        CHECK_PORT_WO(8,1,active,writeMask);
-        g_model.push_req(8, A_ID(8), active, writeMask);
+        active = 0; writeMask = 0; memset(&pInfo, 0, sizeof(pInfo));
+        CHECK_PORT_WO(8,0,active,writeMask,pInfo);
+        CHECK_PORT_WO(8,1,active,writeMask,pInfo);
+        g_model.push_req(8, A_ID(8), active, writeMask, pInfo);
     }
 
     if (FIRE_A(9)) {
-        active = 0; writeMask = 0;
-        CHECK_PORT_RW(9,0,active,writeMask);
-        g_model.push_req(9, A_ID(9), active, writeMask);
+        active = 0; writeMask = 0; memset(&pInfo, 0, sizeof(pInfo));
+        CHECK_PORT_RW(9,0,active,writeMask,pInfo);
+        g_model.push_req(9, A_ID(9), active, writeMask, pInfo);
     }
 }
 
 static inline void monitor_resps(VPartialURAM* dut) {
-    if (FIRE_D(0)) g_model.pop_resp(0, D_ID(0));
-    if (FIRE_D(1)) g_model.pop_resp(1, D_ID(1));
+    // Buffer for extracting port data (max 8 ports * 64 bytes)
+    static uint8_t respBuf[8 * 64];
+
+    // ch0: Mat A, 8 ports, 32B, VlWide<8> per port
+    if (FIRE_D(0)) {
+        extract_vlwide_bytes(D_DATA(0,0), 32, &respBuf[0*32]);
+        extract_vlwide_bytes(D_DATA(0,1), 32, &respBuf[1*32]);
+        extract_vlwide_bytes(D_DATA(0,2), 32, &respBuf[2*32]);
+        extract_vlwide_bytes(D_DATA(0,3), 32, &respBuf[3*32]);
+        extract_vlwide_bytes(D_DATA(0,4), 32, &respBuf[4*32]);
+        extract_vlwide_bytes(D_DATA(0,5), 32, &respBuf[5*32]);
+        extract_vlwide_bytes(D_DATA(0,6), 32, &respBuf[6*32]);
+        extract_vlwide_bytes(D_DATA(0,7), 32, &respBuf[7*32]);
+        g_model.pop_resp(0, D_ID(0), respBuf);
+    }
+
+    // ch1: Mat B, 8 ports, 32B, VlWide<8> per port
+    if (FIRE_D(1)) {
+        extract_vlwide_bytes(D_DATA(1,0), 32, &respBuf[0*32]);
+        extract_vlwide_bytes(D_DATA(1,1), 32, &respBuf[1*32]);
+        extract_vlwide_bytes(D_DATA(1,2), 32, &respBuf[2*32]);
+        extract_vlwide_bytes(D_DATA(1,3), 32, &respBuf[3*32]);
+        extract_vlwide_bytes(D_DATA(1,4), 32, &respBuf[4*32]);
+        extract_vlwide_bytes(D_DATA(1,5), 32, &respBuf[5*32]);
+        extract_vlwide_bytes(D_DATA(1,6), 32, &respBuf[6*32]);
+        extract_vlwide_bytes(D_DATA(1,7), 32, &respBuf[7*32]);
+        g_model.pop_resp(1, D_ID(1), respBuf);
+    }
+
+    // ch2: Mat C Store, write-only, no data
     if (FIRE_D(2)) g_model.pop_resp(2, D_ID(2));
-    if (FIRE_D(3)) g_model.pop_resp(3, D_ID(3));
-    if (FIRE_D(4)) g_model.pop_resp(4, D_ID(4));
+
+    // ch3: Mat C Load, 1 port, 32B, VlWide<8>
+    if (FIRE_D(3)) {
+        extract_vlwide_bytes(D_DATA(3, 0), 32, respBuf);
+        g_model.pop_resp(3, D_ID(3), respBuf);
+    }
+
+    // ch4: DMA Load, 8 ports, 8B, uint64_t per port
+    if (FIRE_D(4)) {
+        extract_u64_bytes(D_DATA(4,0), 8, &respBuf[0*8]);
+        extract_u64_bytes(D_DATA(4,1), 8, &respBuf[1*8]);
+        extract_u64_bytes(D_DATA(4,2), 8, &respBuf[2*8]);
+        extract_u64_bytes(D_DATA(4,3), 8, &respBuf[3*8]);
+        extract_u64_bytes(D_DATA(4,4), 8, &respBuf[4*8]);
+        extract_u64_bytes(D_DATA(4,5), 8, &respBuf[5*8]);
+        extract_u64_bytes(D_DATA(4,6), 8, &respBuf[6*8]);
+        extract_u64_bytes(D_DATA(4,7), 8, &respBuf[7*8]);
+        g_model.pop_resp(4, D_ID(4), respBuf);
+    }
+
+    // ch5: DMA Store, write-only, no data
     if (FIRE_D(5)) g_model.pop_resp(5, D_ID(5));
-    if (FIRE_D(6)) g_model.pop_resp(6, D_ID(6));
-    if (FIRE_D(7)) g_model.pop_resp(7, D_ID(7));
+
+    // ch6: Vec Load A, 1 port, 32B, VlWide<8>
+    if (FIRE_D(6)) {
+        extract_vlwide_bytes(D_DATA(6, 0), 32, respBuf);
+        g_model.pop_resp(6, D_ID(6), respBuf);
+    }
+
+    // ch7: Vec Load B, 1 port, 32B, VlWide<8>
+    if (FIRE_D(7)) {
+        extract_vlwide_bytes(D_DATA(7, 0), 32, respBuf);
+        g_model.pop_resp(7, D_ID(7), respBuf);
+    }
+
+    // ch8: Vec Store CE, write-only, no data
     if (FIRE_D(8)) g_model.pop_resp(8, D_ID(8));
-    if (FIRE_D(9)) g_model.pop_resp(9, D_ID(9));
+
+    // ch9: Direct Load/Store, 1 port, 64B, VlWide<16>
+    if (FIRE_D(9)) {
+        extract_vlwide_bytes(D_DATA(9, 0), 64, respBuf);
+        g_model.pop_resp(9, D_ID(9), respBuf);
+    }
 }
 
 static inline void monitor_handshakes(VPartialURAM* dut) {
