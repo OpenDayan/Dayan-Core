@@ -25,10 +25,11 @@ unsigned int g_seed = 0;
 // Phase 2: directed reads at same addresses (cycle 400-599)
 // Phase 3: drain
 int testPhase = 0;
-static const int PHASE_RANDOM  = 0;
-static const int PHASE_WRITE   = 1;
-static const int PHASE_READ    = 2;
-static const int PHASE_DRAIN   = 3;
+static const int PHASE_RANDOM       = 0;
+static const int PHASE_WRITE        = 1;
+static const int PHASE_READ         = 2;
+static const int PHASE_BACKPRESSURE = 3;
+static const int PHASE_DRAIN        = 4;
 
 // Fixed addresses for loopback test (aligned to 64B for ch9, also valid for 32B/8B ports)
 // ch9 portBytes=64, need 64B alignment; other WO channels need 32B/8B alignment
@@ -190,13 +191,24 @@ static inline void mainLoop()
         printf("[LOOPBACK] Phase 2: directed reads starting at cycle %llu\n", sim_time);
     }
     if (testPhase == PHASE_READ && lbReadCount >= 4) {
+        testPhase = PHASE_BACKPRESSURE;
+        printf("[BACKPRESSURE] Phase 3: random traffic with backpressure at cycle %llu\n", sim_time);
+    }
+    if (testPhase == PHASE_BACKPRESSURE && sim_time >= 600) {
         testPhase = PHASE_DRAIN;
-        printf("[LOOPBACK] Phase 3: drain starting at cycle %llu\n", sim_time);
+        printf("[DRAIN] Phase 4: drain starting at cycle %llu\n", sim_time);
     }
 
-    // Phase 3: drain, no new requests
+    // Phase 4: drain, no new requests
     if (testPhase == PHASE_DRAIN) {
         return;
+    }
+
+    // Apply backpressure during backpressure phase and partially during random phase
+    if (testPhase == PHASE_BACKPRESSURE) {
+        drive_random_backpressure(dut, 50);  // 50% chance per channel
+    } else if (testPhase == PHASE_RANDOM && sim_time > 100) {
+        drive_random_backpressure(dut, 15);  // light backpressure in random phase
     }
 
     // --- Phase 0: Random traffic ---
@@ -380,6 +392,74 @@ static inline void mainLoop()
             P_ADDR(9,0) = LB_ADDR_CH9;
             P_BE(9,0) = full_byte_enable(64);
             P_WEN(9,0) = 0;
+        }
+    }
+
+    // --- Phase 3: Random traffic with heavy backpressure ---
+    if (testPhase == PHASE_BACKPRESSURE) {
+        // Same traffic pattern as random phase but with aggressive backpressure
+        // ch0: Mat A, 8 ports, 32B, read-only
+        if ((rand() & 3) != 0) {
+            A_VALID(0) = 1; A_ID(0) = rand() & 0xf;
+            SET_READ_PORT(0,0,32); SET_READ_PORT(0,1,32);
+            SET_READ_PORT(0,2,32); SET_READ_PORT(0,3,32);
+            SET_READ_PORT(0,4,32); SET_READ_PORT(0,5,32);
+            SET_READ_PORT(0,6,32); SET_READ_PORT(0,7,32);
+        }
+        // ch1: Mat B
+        if ((rand() & 3) != 0) {
+            A_VALID(1) = 1; A_ID(1) = rand() & 0xf;
+            SET_READ_PORT(1,0,32); SET_READ_PORT(1,1,32);
+            SET_READ_PORT(1,2,32); SET_READ_PORT(1,3,32);
+            SET_READ_PORT(1,4,32); SET_READ_PORT(1,5,32);
+            SET_READ_PORT(1,6,32); SET_READ_PORT(1,7,32);
+        }
+        // ch2: C Store (write)
+        if ((rand() & 7) == 0) {
+            A_VALID(2) = 1; A_ID(2) = rand() & 0xf;
+            SET_WRITE_PORT(2,0,32);
+        }
+        // ch3: C Load
+        if ((rand() & 7) == 0) {
+            A_VALID(3) = 1; A_ID(3) = rand() & 0xf;
+            SET_READ_PORT(3,0,32);
+        }
+        // ch4: DMA Load
+        if ((rand() & 3) != 0) {
+            A_VALID(4) = 1; A_ID(4) = rand() & 0xf;
+            SET_READ_PORT(4,0,8); SET_READ_PORT(4,1,8);
+            SET_READ_PORT(4,2,8); SET_READ_PORT(4,3,8);
+            SET_READ_PORT(4,4,8); SET_READ_PORT(4,5,8);
+            SET_READ_PORT(4,6,8); SET_READ_PORT(4,7,8);
+        }
+        // ch5: DMA Store (write)
+        if ((rand() & 3) != 0) {
+            A_VALID(5) = 1; A_ID(5) = rand() & 0xf;
+            SET_WRITE_PORT(5,0,8); SET_WRITE_PORT(5,1,8);
+            SET_WRITE_PORT(5,2,8); SET_WRITE_PORT(5,3,8);
+            SET_WRITE_PORT(5,4,8); SET_WRITE_PORT(5,5,8);
+            SET_WRITE_PORT(5,6,8); SET_WRITE_PORT(5,7,8);
+        }
+        // ch6: Vec Load A
+        if ((rand() & 7) == 0) {
+            A_VALID(6) = 1; A_ID(6) = rand() & 0xf;
+            SET_READ_PORT(6,0,32);
+        }
+        // ch7: Vec Load B
+        if ((rand() & 7) == 0) {
+            A_VALID(7) = 1; A_ID(7) = rand() & 0xf;
+            SET_READ_PORT(7,0,32);
+        }
+        // ch8: Vec Store CE (write)
+        if ((rand() & 7) == 0) {
+            A_VALID(8) = 1; A_ID(8) = rand() & 0xf;
+            SET_WRITE_PORT(8,0,32); SET_WRITE_PORT(8,1,32);
+        }
+        // ch9: Direct RW
+        if ((rand() & 3) != 0) {
+            A_VALID(9) = 1; A_ID(9) = rand() & 0xf;
+            bool wen = rand() & 1;
+            SET_RW_PORT(9,0,64, wen);
         }
     }
 }

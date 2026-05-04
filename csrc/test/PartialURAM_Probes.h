@@ -279,6 +279,11 @@ static inline void monitor_handshakes(VPartialURAM* dut) {
             lbReadCount = next;
         }
     }
+    // Track backpressure phase request count for progress reporting
+    static int bpPhaseStartReq = 0;
+    if (testPhase == 3 && bpPhaseStartReq == 0) {
+        bpPhaseStartReq = 1; // mark entered
+    }
 }
 
 static inline void clear_all_valid(VPartialURAM* dut)
@@ -330,6 +335,30 @@ static inline void drive_all_ready(VPartialURAM* dut)
     D_READY(7) = 1;
     D_READY(8) = 1;
     D_READY(9) = 1;
+}
+
+// Randomly de-assert D_READY for some channels to create backpressure.
+// backpressure_prob: 0-100, probability per channel per cycle.
+// Called after drive_all_ready to override specific channels.
+static inline void drive_random_backpressure(VPartialURAM* dut, int backpressure_prob)
+{
+    if (backpressure_prob <= 0) return;
+    for (int ch = 0; ch < 10; ch++) {
+        if ((rand() % 100) < backpressure_prob) {
+            switch(ch) {
+                case 0: D_READY(0) = 0; break;
+                case 1: D_READY(1) = 0; break;
+                case 2: D_READY(2) = 0; break;
+                case 3: D_READY(3) = 0; break;
+                case 4: D_READY(4) = 0; break;
+                case 5: D_READY(5) = 0; break;
+                case 6: D_READY(6) = 0; break;
+                case 7: D_READY(7) = 0; break;
+                case 8: D_READY(8) = 0; break;
+                case 9: D_READY(9) = 0; break;
+            }
+        }
+    }
 }
 
 
