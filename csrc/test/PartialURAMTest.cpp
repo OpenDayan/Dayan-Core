@@ -9,7 +9,7 @@
 #include "PartialURAM_Model.h"
 #include "PartialURAM_Probes.h"
 
-#define MAX_SIM_TIME 2000
+#define MAX_SIM_TIME 5000
 
 VerilatedContext *contextp;
 VPartialURAM *dut;
@@ -25,25 +25,29 @@ unsigned int g_seed = 0;
 // Phase 2: directed reads at same addresses (cycle 400-599)
 // Phase 3: drain
 int testPhase = 0;
+unsigned long long phaseStartTime = 0;
 static const int PHASE_RANDOM       = 0;
 static const int PHASE_WRITE        = 1;
 static const int PHASE_READ         = 2;
 static const int PHASE_BACKPRESSURE = 3;
 static const int PHASE_DRAIN        = 4;
+// Track how many loopback write responses (d.fire) we've received
+int lbWriteRespCount = 0;
+static const int BP_DURATION = 400;      // backpressure phase duration in cycles
 
 // Fixed addresses for loopback test (aligned to 64B for ch9, also valid for 32B/8B ports)
 // ch9 portBytes=64, need 64B alignment; other WO channels need 32B/8B alignment
 // Use addresses that are 64B-aligned so they work for all port sizes
-static const uint64_t LB_ADDR_CH2  = 0x0000;  // ch2: C Store, 32B WO
-static const uint64_t LB_ADDR_CH5  = 0x0040;  // ch5: DMA Store, 8B WO
-static const uint64_t LB_ADDR_CH8  = 0x0080;  // ch8: Vec Store CE, 32B WO
-static const uint64_t LB_ADDR_CH9  = 0x00C0;  // ch9: Direct, 64B RW
+const uint64_t LB_ADDR_CH2  = 0x0000;  // ch2: C Store, 32B WO
+const uint64_t LB_ADDR_CH5  = 0x0040;  // ch5: DMA Store, 8B WO
+const uint64_t LB_ADDR_CH8  = 0x0080;  // ch8: Vec Store CE, 32B WO
+const uint64_t LB_ADDR_CH9  = 0x00C0;  // ch9: Direct, 64B RW
 
 // Deterministic data patterns for loopback writes
-static const uint64_t LB_DATA_CH2  = 0xDEADBEEFCAFEBABEull;
-static const uint64_t LB_DATA_CH5  = 0x123456789ABCDEF0ull;
-static const uint64_t LB_DATA_CH8  = 0x0F0F0F0F0F0F0F0Full;
-static const uint64_t LB_DATA_CH9  = 0xA5A5A5A5A5A5A5A5ull;
+const uint64_t LB_DATA_CH2  = 0xDEADBEEFCAFEBABEull;
+const uint64_t LB_DATA_CH5  = 0x123456789ABCDEF0ull;
+const uint64_t LB_DATA_CH8  = 0x0F0F0F0F0F0F0F0Full;
+const uint64_t LB_DATA_CH9  = 0xA5A5A5A5A5A5A5A5ull;
 
 // Track how many loopback writes/reads we've issued
 int lbWriteCount = 0;
@@ -70,10 +74,7 @@ static inline uint64_t aligned_addr(int portBytes)
 
 static inline uint64_t full_byte_enable(int portBytes)
 {
-    if (portBytes >= 8) {
-        return 0xffffffffffffffffull >> ((8 - portBytes > 0) ? ((8 - portBytes) * 8) : 0);
-    }
-    return (1ull << portBytes) - 1ull;
+    return (portBytes >= 64) ? ~0ULL : ((1ULL << portBytes) - 1ULL);
 }
 
 static inline uint32_t rand32()
@@ -138,6 +139,18 @@ static inline void set_random_data(VlWide<N>& data)
         set_random_data(P_DATA(ch, p));          \
     } while (0)
 
+// Set a write port with random partial byte enable (not all bits set)
+#define SET_WRITE_PORT_PARTIAL(ch, p, bytes)     \
+    do {                                         \
+        P_VALID(ch, p) = 1;                      \
+        P_ADDR(ch, p)  = aligned_addr(bytes);    \
+        uint64_t full  = full_byte_enable(bytes);\
+        uint64_t mask  = ((uint64_t)1 << bytes) - 1; \
+        P_BE(ch, p)    = rand64() & mask;        \
+        if (P_BE(ch, p) == 0) P_BE(ch, p) = 1;  \
+        set_random_data(P_DATA(ch, p));          \
+    } while (0)
+
 // Set a write port with deterministic data at a specific address
 #define SET_WRITE_PORT_FIXED(ch, p, bytes, addr, pattern)  \
     do {                                                    \
@@ -156,10 +169,6 @@ static inline void set_random_data(VlWide<N>& data)
     } while (0)
 
 // Fill a port's data field with a repeating 64-bit pattern
-static inline void set_fixed_data_64(uint64_t& data, uint64_t pattern) {
-    data = pattern;
-}
-
 template <size_t N>
 static inline void set_fixed_data(VlWide<N>& data, uint64_t pattern, int portBytes) {
     // portBytes / 4 = number of 32-bit words
@@ -182,21 +191,25 @@ static inline void mainLoop()
     // Phase transitions
     if (testPhase == PHASE_RANDOM && sim_time >= 200) {
         testPhase = PHASE_WRITE;
+        phaseStartTime = sim_time;
         lbWriteCount = 0;
         printf("[LOOPBACK] Phase 1: directed writes starting at cycle %llu\n", sim_time);
     }
-    if (testPhase == PHASE_WRITE && lbWriteCount >= 4) {
+    // Wait for all 4 write responses before starting reads
+    if (testPhase == PHASE_WRITE && lbWriteRespCount >= 4) {
         testPhase = PHASE_READ;
+        phaseStartTime = sim_time;
         lbReadCount = 0;
-        printf("[LOOPBACK] Phase 2: directed reads starting at cycle %llu\n", sim_time);
+        printf("[LOOPBACK] Phase 2: directed reads starting at cycle %llu (all write responses received)\n", sim_time);
     }
     if (testPhase == PHASE_READ && lbReadCount >= 4) {
         testPhase = PHASE_BACKPRESSURE;
+        phaseStartTime = sim_time;
         printf("[BACKPRESSURE] Phase 3: random traffic with backpressure at cycle %llu\n", sim_time);
     }
-    if (testPhase == PHASE_BACKPRESSURE && sim_time >= 600) {
+    if (testPhase == PHASE_BACKPRESSURE && (sim_time - phaseStartTime) >= BP_DURATION) {
         testPhase = PHASE_DRAIN;
-        printf("[DRAIN] Phase 4: drain starting at cycle %llu\n", sim_time);
+        printf("[DRAIN] Phase 4: drain starting at cycle %llu (ran %llu bp cycles)\n", sim_time, sim_time - phaseStartTime);
     }
 
     // Phase 4: drain, no new requests
@@ -213,8 +226,6 @@ static inline void mainLoop()
 
     // --- Phase 0: Random traffic ---
     if (testPhase == PHASE_RANDOM) {
-        // Stop injecting after 200 cycles
-        if (sim_time >= 200) return;
 
     // ch0: Mat A, 8 ports, 32B, read-only
     if ((rand() & 3) != 0) {
@@ -414,10 +425,11 @@ static inline void mainLoop()
             SET_READ_PORT(1,4,32); SET_READ_PORT(1,5,32);
             SET_READ_PORT(1,6,32); SET_READ_PORT(1,7,32);
         }
-        // ch2: C Store (write)
+        // ch2: C Store (write) — mix full and partial byte enables
         if ((rand() & 7) == 0) {
             A_VALID(2) = 1; A_ID(2) = rand() & 0xf;
-            SET_WRITE_PORT(2,0,32);
+            if (rand() & 1) SET_WRITE_PORT(2,0,32);
+            else            SET_WRITE_PORT_PARTIAL(2,0,32);
         }
         // ch3: C Load
         if ((rand() & 7) == 0) {
@@ -432,13 +444,20 @@ static inline void mainLoop()
             SET_READ_PORT(4,4,8); SET_READ_PORT(4,5,8);
             SET_READ_PORT(4,6,8); SET_READ_PORT(4,7,8);
         }
-        // ch5: DMA Store (write)
+        // ch5: DMA Store (write) — mix full and partial byte enables
         if ((rand() & 3) != 0) {
             A_VALID(5) = 1; A_ID(5) = rand() & 0xf;
-            SET_WRITE_PORT(5,0,8); SET_WRITE_PORT(5,1,8);
-            SET_WRITE_PORT(5,2,8); SET_WRITE_PORT(5,3,8);
-            SET_WRITE_PORT(5,4,8); SET_WRITE_PORT(5,5,8);
-            SET_WRITE_PORT(5,6,8); SET_WRITE_PORT(5,7,8);
+            if (rand() & 1) {
+                SET_WRITE_PORT(5,0,8); SET_WRITE_PORT(5,1,8);
+                SET_WRITE_PORT(5,2,8); SET_WRITE_PORT(5,3,8);
+                SET_WRITE_PORT(5,4,8); SET_WRITE_PORT(5,5,8);
+                SET_WRITE_PORT(5,6,8); SET_WRITE_PORT(5,7,8);
+            } else {
+                SET_WRITE_PORT_PARTIAL(5,0,8); SET_WRITE_PORT_PARTIAL(5,1,8);
+                SET_WRITE_PORT_PARTIAL(5,2,8); SET_WRITE_PORT_PARTIAL(5,3,8);
+                SET_WRITE_PORT_PARTIAL(5,4,8); SET_WRITE_PORT_PARTIAL(5,5,8);
+                SET_WRITE_PORT_PARTIAL(5,6,8); SET_WRITE_PORT_PARTIAL(5,7,8);
+            }
         }
         // ch6: Vec Load A
         if ((rand() & 7) == 0) {
@@ -450,10 +469,11 @@ static inline void mainLoop()
             A_VALID(7) = 1; A_ID(7) = rand() & 0xf;
             SET_READ_PORT(7,0,32);
         }
-        // ch8: Vec Store CE (write)
+        // ch8: Vec Store CE (write) — mix full and partial
         if ((rand() & 7) == 0) {
             A_VALID(8) = 1; A_ID(8) = rand() & 0xf;
-            SET_WRITE_PORT(8,0,32); SET_WRITE_PORT(8,1,32);
+            if (rand() & 1) { SET_WRITE_PORT(8,0,32); SET_WRITE_PORT(8,1,32); }
+            else            { SET_WRITE_PORT_PARTIAL(8,0,32); SET_WRITE_PORT_PARTIAL(8,1,32); }
         }
         // ch9: Direct RW
         if ((rand() & 3) != 0) {

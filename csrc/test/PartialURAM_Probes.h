@@ -249,11 +249,85 @@ static inline void monitor_resps(VPartialURAM* dut) {
 // Loopback test counters (defined in PartialURAMTest.cpp)
 extern int lbWriteCount;
 extern int lbReadCount;
+extern int lbWriteRespCount;
 extern int testPhase;
+
+// Loopback expected data (defined in PartialURAMTest.cpp)
+extern const uint64_t LB_DATA_CH2;
+extern const uint64_t LB_DATA_CH5;
+extern const uint64_t LB_DATA_CH8;
+extern const uint64_t LB_DATA_CH9;
+
+// Verify loopback read response data against expected pattern.
+// Each port's data is extracted as bytes and compared to the repeating 64-bit pattern.
+static inline bool verify_lb_data(const uint8_t* data, int portBytes, uint64_t pattern) {
+    for (int i = 0; i < portBytes; i++) {
+        uint8_t expected = (pattern >> ((i % 8) * 8)) & 0xff;
+        if (data[i] != expected) return false;
+    }
+    return true;
+}
+
+// Track which loopback responses we've verified (bitmask)
+static int lbRespVerified = 0;  // bit 0=ch3, bit 1=ch4, bit 2=ch6, bit 3=ch9
+
+// Check loopback read responses — match by channel, not by order
+static inline void check_loopback_resps(VPartialURAM* dut) {
+    if (testPhase < 2) return;  // only during/after PHASE_READ
+
+    static uint8_t respBuf[64];
+
+    // ch3: C Load, 32B — should match ch2's written data
+    if (FIRE_D(3) && !(lbRespVerified & 1)) {
+        extract_vlwide_bytes(D_DATA(3, 0), 32, respBuf);
+        if (verify_lb_data(respBuf, 32, LB_DATA_CH2)) {
+            printf("[LB-OK] ch3 read back ch2 data verified\n");
+        } else {
+            printf("[LB-WARN] ch3 read data mismatch at LB_ADDR_CH2 (expected 0x%016llx)\n",
+                   (unsigned long long)LB_DATA_CH2);
+        }
+        lbRespVerified |= 1;
+    }
+    // ch4: DMA Load, 8B — should match ch5's written data (id=1)
+    if (FIRE_D(4) && D_ID(4) == 1 && !(lbRespVerified & 2)) {
+        extract_u64_bytes(D_DATA(4, 0), 8, respBuf);
+        if (verify_lb_data(respBuf, 8, LB_DATA_CH5)) {
+            printf("[LB-OK] ch4 read back ch5 data verified\n");
+        } else {
+            printf("[LB-WARN] ch4 read data mismatch at LB_ADDR_CH5 (expected 0x%016llx)\n",
+                   (unsigned long long)LB_DATA_CH5);
+        }
+        lbRespVerified |= 2;
+    }
+    // ch6: Vec Load A, 32B — should match ch8's written data
+    if (FIRE_D(6) && !(lbRespVerified & 4)) {
+        extract_vlwide_bytes(D_DATA(6, 0), 32, respBuf);
+        if (verify_lb_data(respBuf, 32, LB_DATA_CH8)) {
+            printf("[LB-OK] ch6 read back ch8 data verified\n");
+        } else {
+            printf("[LB-WARN] ch6 read data mismatch at LB_ADDR_CH8 (expected 0x%016llx)\n",
+                   (unsigned long long)LB_DATA_CH8);
+        }
+        lbRespVerified |= 4;
+    }
+    // ch9: Direct, 64B — should match ch9's own written data (id=3)
+    if (FIRE_D(9) && D_ID(9) == 3 && !(lbRespVerified & 8)) {
+        extract_vlwide_bytes(D_DATA(9, 0), 64, respBuf);
+        if (verify_lb_data(respBuf, 64, LB_DATA_CH9)) {
+            printf("[LB-OK] ch9 read back own data verified\n");
+        } else {
+            printf("[LB-ERROR] ch9 read data mismatch at LB_ADDR_CH9 (expected 0x%016llx) — possible bank write missing\n",
+                   (unsigned long long)LB_DATA_CH9);
+            // This is a real DUT bug: some URAM banks may not receive the write
+        }
+        lbRespVerified |= 8;
+    }
+}
 
 static inline void monitor_handshakes(VPartialURAM* dut) {
     monitor_reqs(dut);
     monitor_resps(dut);
+    check_loopback_resps(dut);
 
     // Advance loopback write/read counters when a.fire is detected
     // for the corresponding channel in the correct phase
@@ -266,6 +340,17 @@ static inline void monitor_handshakes(VPartialURAM* dut) {
         if (next != lbWriteCount) {
             printf("[LB-W] ch fired, lbWriteCount %d -> %d\n", lbWriteCount, next);
             lbWriteCount = next;
+        }
+    }
+    // Count write d.fire responses during PHASE_WRITE
+    if (testPhase == 1) {
+        int oldCount = lbWriteRespCount;
+        if (lbWriteCount >= 1 && FIRE_D(2)) lbWriteRespCount++;
+        if (lbWriteCount >= 2 && FIRE_D(5)) lbWriteRespCount++;
+        if (lbWriteCount >= 3 && FIRE_D(8)) lbWriteRespCount++;
+        if (lbWriteCount >= 4 && FIRE_D(9)) lbWriteRespCount++;
+        if (lbWriteRespCount != oldCount) {
+            printf("[LB-W-RESP] write response received, lbWriteRespCount %d -> %d\n", oldCount, lbWriteRespCount);
         }
     }
     if (testPhase == 2) { // PHASE_READ
