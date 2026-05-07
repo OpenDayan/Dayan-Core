@@ -6,8 +6,6 @@ import _root_.circt.stage.ChiselStage
 
 class SignedFIXToFN(val wI: Int, val wF: Int, val expWidth: Int, val sigWidth: Int) extends Module {
   val data = IO(Input(SInt((wI + wF).W)))
-  // sigWidth follows HardFloat convention: includes implicit leading 1
-  // For FP32: sigWidth=24, output width = expWidth + sigWidth = 32
   val fp   = IO(Output(UInt((expWidth + sigWidth).W)))
 
   val fix = Wire(new SignedFIX(wI, wF))

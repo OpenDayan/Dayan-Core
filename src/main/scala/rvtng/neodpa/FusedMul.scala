@@ -4,15 +4,15 @@ import chisel3._
 import chisel3.util._
 import _root_.circt.stage.ChiselStage
 
-// 支持 FP16, BF16, 2xFP8(E4M3/E5M2), 4xFP4, 4xS4 的融合乘法器
-// 注意，S8/U8 不考虑支持，S8/U8 转为 BF16 计算；
+// 支持 TF32, FP16, BF16, 2xFP8(E4M3/E5M2), 2xINT8, 4xFP4, 4xS4 的融合乘法器
+// 注意，U8 不考虑支持，U8 转为 BF16 计算；
 // 注意，U4 不考虑支持，U4 转为 FP8 计算。
 class FusedMul extends Module {
     val io = IO(new Bundle {
         val validIn = Input(Bool())
         val mode = Input(UInt(3.W)) // 0: FP8(E4M3), 1: FP8(E5M2), 2: FP4, 3: S4, 4: FP16, 5: BF16
-        val a = Input(UInt(16.W))
-        val b = Input(UInt(16.W))
+        val a = Input(UInt(19.W))
+        val b = Input(UInt(19.W))
 
         // 输出结果
         val validOut = Output(Bool())

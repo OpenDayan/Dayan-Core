@@ -84,6 +84,9 @@
     "SignedFIXToFN": {
         "Package": "rvtng.neodpa"
     },
+    "SignedFIXFromFN": {
+        "Package": "rvtng.neodpa"
+    },
     "SignedFPToFN": {
         "Package": "rvtng.neodpa"
     },

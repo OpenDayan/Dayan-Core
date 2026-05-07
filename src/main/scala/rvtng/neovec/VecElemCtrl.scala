@@ -22,12 +22,19 @@ import chisel3.util._
 * 13. U4 -> FP8    (Loop: d * 0.5 / p * 1 = 0.5 dp) (U9F1) (G0) (1+0: A 用于读取输入，C、E 用于连续输出)
 * 
 *    关于 Elemwise：
-* 目前仅支持 FP32
 * 1. FP32 @ FP32 -> FP32 (Loop: d * 4 / p * 1 = 4 dp) G1 G2 G3 (2+1: A、B 用于读取连续输入，C 用于输出)
-* 
+* 2. FP32 @ FP32 -> Bits (Loop: d * 4 / p * 1 = 4 dp) G7       (2+1: A、B 用于读取连续输入，C 用于掩码输出)
+*
 *    关于 SFU:
 * 目前仅支持 FP32
-* 1. FP32 -> FP32 (Loop: d * 4 / p * 1 = 4 dp)
+* 1. FP32 -> FP32 (Loop: d * 4 / p * 1 = 4 dp) G4
+* 
+*    关于 Shuffle Benes:
+* 1. BLOCK32B @ BLOCK32B -> BLOCK32B (Loop: d * 32 / p * 1 = 32 dp) G5 (2+1: A、B 用于读取连续输入，C 用于连续输出)
+* 
+*    关于 Shuffle Compress:
+* 1. U32 @ U4 -> U32 (Loop: d * 4 / p * 1 = 4 dp) G6 (3+3: A 用于读取连续输入，B 用于读入掩码输入 C、E 用于输出带掩码及自定义偏移的压缩结果)
+* 
 * */
 
 class VecElemReq(params: VecParams) extends Bundle {

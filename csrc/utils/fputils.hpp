@@ -276,6 +276,12 @@ static inline float signedFIXToFP32(int64_t data, int wF) {
     return (float)((double)data * exp2((double)-wF));
 }
 
+// Convert FP32 bit pattern directly to SignedFIX data (software reference for fromFN)
+static inline int64_t fp32ToSignedFIX(uint32_t fpBits, int wI, int wF) {
+    float value = *(float*)&fpBits;
+    return floatToSignedFIX(value, wI, wF);
+}
+
 // Convert float to SignedFP(wE, wI, wF) representation
 static inline SignedFPRep floatToSignedFP(float value, int wE, int wI, int wF) {
     SignedFPRep rep = {0, 0};

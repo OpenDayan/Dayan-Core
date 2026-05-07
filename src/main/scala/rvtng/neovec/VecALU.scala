@@ -68,7 +68,7 @@ class VecCreditFIFO(params: VecParams) extends Module {
 }
 
 class VecALUCmd(params: VecParams) extends Bundle {
-    val group = UInt(3.W)   // 选择运算器集群
+    val group = UInt(4.W)   // 选择运算器集群
     val groupOp = UInt(7.W) // 运算器集群内运算器类型选择信号
 
     val rm = UInt(3.W) // Rounding Mode

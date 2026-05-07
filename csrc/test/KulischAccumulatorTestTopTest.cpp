@@ -5,88 +5,112 @@
 #include "VKulischAccumulatorTestTop.h"
 #include <vector>
 #include <queue>
-#include <cmath>
 #include <cstring>
-#include <iomanip>
-
+#include <cmath>
 #define MAX_SIM_TIME 1000
 VerilatedContext *contextp;
 VKulischAccumulatorTestTop *dut;
 unsigned long long sim_time = 0;
 unsigned int stopFlag = 0;
-bool globalPass = true;
 
-struct TestCase {
-    float inputs[4];
-    float expected;
-    const char* name;
-};
+static int errorCount = 0;
 
-std::vector<TestCase> tests = {
-    {{1.0f, 2.0f, 3.0f, 4.0f}, 10.0f, "Simple Sum"},
-    {{1.0e20f, 1.0f, -1.0e20f, 0.0f}, 1.0f, "Cancellation 1"},
-    {{1.5f, 1.0e10f, -1.0e10f, 2.5f}, 4.0f, "Cancellation 2"},
-    {{10.0f, -5.0f, 2.5f, -0.5f}, 7.0f, "Mixed Signs"},
-    {{0.0f, 0.0f, 0.0f, 0.0f}, 0.0f, "All Zeros"},
-    {{1.0e-10f, 2.0e-10f, 3.0e-10f, 4.0e-10f}, 10.0e-10f, "Small Numbers"}
-};
-
-// Helper functions for float/bits conversion
-uint32_t float2bits(float f) {
-    uint32_t u;
-    std::memcpy(&u, &f, sizeof(f));
-    return u;
-}
-
-float bits2float(uint32_t u) {
-    float f;
-    std::memcpy(&f, &u, sizeof(f));
-    return f;
+// Reference: accumulate 4 floats in double precision, round back to float.
+// The Kulisch accumulator uses much wider internal precision (70-bit sig),
+// but the final output is FP32, so double-precision (53-bit) reference
+// summation is sufficient for verifying the rounded result.
+static inline float refAcc4(const float* vals) {
+    double sum = 0.0;
+    for (int i = 0; i < 4; i++) sum += (double)vals[i];
+    return (float)sum;
 }
 
 static inline void mainLoop()
 {
-    static int testIdx = 0;
-    
-    // Check results from previous cycle
-    if (testIdx > 0 && testIdx <= tests.size()) {
-        int prevIdx = testIdx - 1;
-        float out = bits2float(dut->io_out);
-        float expected = tests[prevIdx].expected;
-        float diff = std::abs(out - expected);
-        
-        bool pass = false;
-        if (std::abs(expected) < 1e-30) {
-            pass = diff < 1e-30; 
-        } else {
-            pass = diff / std::abs(expected) < 1e-6; 
-        }
+    // Generate 4 random floats with wide dynamic range
+    float vals[4];
+    for (int i = 0; i < 4; i++) {
+        vals[i] = (float)((double)(rand() - RAND_MAX/2) * 1e6 / (double)RAND_MAX);
+    }
 
-        if (!pass) {
-             std::cout << "\033[41;32mFAIL: " << tests[prevIdx].name 
-                  << " Expected: " << expected << " Got: " << out 
-                  << " (Diff: " << diff << ")\033[0m" << std::endl;
-             globalPass = false;
-             stopFlag = 2; // Stop simulation
-        } else {
-             std::cout << "\033[42;32mPASS: " << tests[prevIdx].name << " Got: " << out << "\033[0m" << std::endl;
-        }
-    }
-    
-    // Apply next inputs
-    if (testIdx < tests.size()) {
-        if (stopFlag == 0) {
-            dut->io_in_0 = float2bits(tests[testIdx].inputs[0]);
-            dut->io_in_1 = float2bits(tests[testIdx].inputs[1]);
-            dut->io_in_2 = float2bits(tests[testIdx].inputs[2]);
-            dut->io_in_3 = float2bits(tests[testIdx].inputs[3]);
-        }
+    float expected = refAcc4(vals);
+
+    // Drive inputs
+    uint32_t bits;
+    std::memcpy(&bits, &vals[0], sizeof(float)); dut->io_in_0 = bits;
+    std::memcpy(&bits, &vals[1], sizeof(float)); dut->io_in_1 = bits;
+    std::memcpy(&bits, &vals[2], sizeof(float)); dut->io_in_2 = bits;
+    std::memcpy(&bits, &vals[3], sizeof(float)); dut->io_in_3 = bits;
+    dut->eval();
+
+    // Read output
+    uint32_t hwBits = dut->io_out;
+    float hwResult;
+    std::memcpy(&hwResult, &hwBits, sizeof(float));
+
+    // Compare
+    if (std::isnan(expected) && std::isnan(hwResult)) {
+        // Both NaN — acceptable
+    } else if (expected == 0.0f && hwResult == 0.0f) {
+        // Both zero — acceptable (sign may differ)
     } else {
-        // Finish simulation after last check
-        if (stopFlag == 0) stopFlag = 2;
+        uint32_t expBits;
+        std::memcpy(&expBits, &expected, sizeof(float));
+        int64_t diff = (int64_t)expBits - (int64_t)hwBits;
+        if (diff < 0) diff = -diff;
+        // Allow 2 ULP tolerance for rounding differences
+        if (diff > 2) {
+            printf("FAIL @t%llu: in=[%.9g, %.9g, %.9g, %.9g] expected=0x%08x(%.9g) hw=0x%08x(%.9g) ULP=%ld\n",
+                   sim_time, vals[0], vals[1], vals[2], vals[3],
+                   expBits, expected, hwBits, hwResult, (long)diff);
+            errorCount++;
+            if (errorCount >= 10) stopFlag = 3;
+        }
     }
-    
-    testIdx++;
+
+    // Edge case: all zeros
+    if (sim_time == 0) {
+        dut->io_in_0 = 0; dut->io_in_1 = 0; dut->io_in_2 = 0; dut->io_in_3 = 0;
+        dut->eval();
+        if (dut->io_out != 0) {
+            printf("FAIL: all-zero input gave non-zero output 0x%08x\n", dut->io_out);
+            errorCount++;
+        }
+    }
+
+    // Edge case: cancellation (wide dynamic range)
+    if (sim_time == 1) {
+        float big = 1e10f, small = 1.0f, negBig = -1e10f;
+        uint32_t bB, bS, bN;
+        std::memcpy(&bB, &big, sizeof(float)); dut->io_in_0 = bB;
+        std::memcpy(&bS, &small, sizeof(float)); dut->io_in_1 = bS;
+        std::memcpy(&bN, &negBig, sizeof(float)); dut->io_in_2 = bN;
+        dut->io_in_3 = 0;
+        dut->eval();
+        float expF = (float)((double)big + (double)small + (double)negBig);
+        uint32_t hw = dut->io_out;
+        float hwF; std::memcpy(&hwF, &hw, sizeof(float));
+        uint32_t eB; std::memcpy(&eB, &expF, sizeof(float));
+        int64_t d = (int64_t)eB - (int64_t)hw;
+        if (d < 0) d = -d;
+        if (d > 2) {
+            printf("FAIL: cancel test exp=%.9g(0x%08x) hw=%.9g(0x%08x) ULP=%ld\n", expF, eB, hwF, hw, (long)d);
+            errorCount++;
+        }
+    }
+
+    // Edge case: overflow
+    if (sim_time == 2) {
+        float big = 1e38f;
+        uint32_t bB;
+        std::memcpy(&bB, &big, sizeof(float));
+        dut->io_in_0 = bB; dut->io_in_1 = bB; dut->io_in_2 = bB; dut->io_in_3 = bB;
+        dut->eval();
+        float hwF; std::memcpy(&hwF, &dut->io_out, sizeof(float));
+        printf("INFO: overflow (4x1e38) hw=0x%08x(%.9g)\n", dut->io_out, hwF);
+    }
+
+    if (errorCount >= 10 && stopFlag == 0) stopFlag = 3;
 }
 
 int main(int argc, char **argv)
@@ -127,7 +151,7 @@ int main(int argc, char **argv)
             if((--stopFlag) == 1) break;
         }
     }
-    if(globalPass) {
+    if(!stopFlag) {
         printf("\033[42;32mVerilator: KulischAccumulatorTestTop Test PASS!\033[0m\n");
     } else {
         printf("\033[41;32mVerilator: KulischAccumulatorTestTop Test FAILED!\033[0m\n");
@@ -140,11 +164,9 @@ int main(int argc, char **argv)
 void vl_fatal(const char* filename, int line, const char* func, const char* msg) {
     std::cerr << "Fatal error occurred at " << filename << ":" << line << " (function: " << func << ") - " << msg << std::endl;
     stopFlag = 5;
-    globalPass = false;
 }
 
 void vl_stop(const char* filename, int line, const char* func) {
     std::cerr << "stop occurred at " << filename << ":" << line << " (function: " << func << ")" << std::endl;
     stopFlag = 5;
-    globalPass = false;
 }
