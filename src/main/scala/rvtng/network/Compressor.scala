@@ -3,8 +3,6 @@ package rvtng.network
 import chisel3._
 import chisel3.util._
 import _root_.circt.stage.ChiselStage
-import scala.tools.nsc.doc.html.HtmlTags.B
-import chisel3.experimental.prefix
 
 class Compressor(width: Int, Lane: Int) extends Module {
     val io = IO(new Bundle {
