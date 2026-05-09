@@ -5,8 +5,12 @@ import subprocess
 
 SUBMODULES_MAP = {
     "./": [None],
-    "dependencies/berkeley-hardfloat": [None],
-    "dependencies/xs-utils": [None],
+    "dependencies/rocket-chip": [
+        "dependencies/cde",
+        "dependencies/diplomacy",
+        "dependencies/hardfloat",
+    ],
+    "dependencies/xs-utils": [],
     "csrc/DRAMsim3": [None],
 }
 

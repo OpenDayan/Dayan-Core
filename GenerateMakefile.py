@@ -46,40 +46,40 @@ def generateOneModuleMakefile(moduleName: str, modulePackage: str, AdditionDeps:
     str_builder = ''
     # 只生成模块对依赖的引用，不生成依赖的完整定义
     for dep in AdditionDeps:
-        str_builder +='build/V{Name}/V{Name}: {depName}\n'.format(Name=moduleName, depName=dep)
+        str_builder +='build/V{Package}.{Name}/V{Package}.{Name}: {depName}\n'.format(Package = modulePackage, Name=moduleName, depName=dep)
 
     str_builder += '''
-build/V{Name}/V{Name}: generated/{Name}/filelist.f build/V{Name}
+build/V{Package}.{Name}/V{Package}.{Name}: generated/{Package}.{Name}/filelist.f build/V{Package}.{Name}
 	verilator --threads {Threads} --output-split 3000 --compiler clang --build-jobs 0 --assert --trace --trace-structs --trace-fst \
 -CFLAGS -Wno-unknown-warning-option -CFLAGS -DVL_USER_FATAL -CFLAGS -DVL_USER_STOP -CFLAGS -Wno-narrowing '''
-    str_builder += '''--top {Name} -Mdir build/V{Name} -y generated/{Name}/ --cc -f generated/{Name}/filelist.f \
+    str_builder += '''--top {Name} -Mdir build/V{Package}.{Name} -y generated/{Package}.{Name}/ --cc -f generated/{Package}.{Name}/filelist.f \
 -CFLAGS -I../../csrc/utils/ -CFLAGS -I../../csrc/gen/ -CFLAGS -I../../csrc/DRAMsim3/src \
 -CFLAGS -I../../csrc/DRAMsim3/ext/headers -CFLAGS -g \
---exe csrc/test/{Name}Test.cpp{ADDITION_DEPS}
-	$(MAKE) CXX=clang CC=clang -C build/V{Name} -f V{Name}.mk V{Name}
+--exe csrc/test/{Package}.{Name}Test.cpp{ADDITION_DEPS}
+	$(MAKE) CXX=clang CC=clang -C build/V{Package}.{Name} -f V{Package}.{Name}.mk V{Package}.{Name}
 
-.PHONY: generated/{Name}/filelist.f
-generated/{Name}/filelist.f:
-	./mill -i 'rvtng[6.6.0].runMain' {Package}.{Name}
+.PHONY: generated/{Package}.{Name}/filelist.f
+generated/{Package}.{Name}/filelist.f:
+	mill -D top={Package}.{Name} gen
 
-build/V{Name}:
-	mkdir -p build/V{Name}
+build/V{Package}.{Name}:
+	mkdir -p build/V{Package}.{Name}
 
-wave/{Name}.fst: build/V{Name}/V{Name} wave
+wave/{Package}.{Name}.fst: build/V{Package}.{Name}/V{Package}.{Name} wave
 	'''
-    str_builder += '''build/V{Name}/V{Name} --trace-fst --trace-structs
+    str_builder += '''build/V{Package}.{Name}/V{Package}.{Name} --trace-fst --trace-structs
 '''
     if not NeedEMU:
         str_builder += '''
-.PHONY: surver_{Name}
-surver_{Name}: wave/{Name}.fst
-	surver wave/{Name}.fst --port 4000 --token 00000000
+.PHONY: surver_{Package}.{Name}
+surver_{Package}.{Name}: wave/{Package}.{Name}.fst
+	surver wave/{Package}.{Name}.fst --port 4000 --token 00000000
 '''
     else:
         str_builder += '''
-.PHONY: run_{Name}
-run_{Name}:
-	build/V{Name}/V{Name} --trace-fst --trace-structs
+.PHONY: run_{Package}.{Name}
+run_{Package}.{Name}:
+	build/V{Package}.{Name}/V{Package}.{Name} --trace-fst --trace-structs
 '''
     return str_builder.format(Name=moduleName, Threads=threads, Package=modulePackage, ADDITION_DEPS = ''' csrc/utils/bar.cpp \
 csrc/utils/cliUtils.cpp csrc/utils/DPIAXI4.cpp -LDFLAGS ../../csrc/DRAMsim3/libdramsim3.a''' if(NeedEMU) else '')
@@ -102,7 +102,7 @@ for name in module_map:
 str_builder = 'all:'
 for name in module_map:
     if module_map[name].get('NeedEMU') != True:
-        str_builder += ' wave/{Name}.fst'.format(Name = name)
+        str_builder += ' wave/{Package}.{Name}.fst'.format(Package = module_map[name]['Package'], Name = name)
 
 str_builder += '\n\n' + generate_dependency_definitions() + '\n'
 
@@ -148,7 +148,7 @@ int main(int argc, char **argv)
     Verilated::traceEverOn(true);
     VerilatedFstC *m_trace = new VerilatedFstC;
     dut->trace(m_trace, 99);
-    m_trace->open(\"wave/{Name}.fst\");
+    m_trace->open(\"wave/{Package}.{Name}.fst\");
     dut->clock = 0;
     dut->reset = 1;
     dut->eval();
@@ -179,9 +179,9 @@ int main(int argc, char **argv)
         }}
     }}
     if(!stopFlag) {{
-        printf("\\033[42;32mVerilator: {Name} Test PASS!\\033[0m\\n");
+        printf("\\033[42;32mVerilator: {Package}.{Name} Test PASS!\\033[0m\\n");
     }} else {{
-        printf("\\033[41;32mVerilator: {Name} Test FAILED!\\033[0m\\n");
+        printf("\\033[41;32mVerilator: {Package}.{Name} Test FAILED!\\033[0m\\n");
     }}
     m_trace->close();
     delete dut;
@@ -197,8 +197,8 @@ void vl_stop(const char* filename, int line, const char* func) {{
     std::cerr << "stop occurred at " << filename << ":" << line << " (function: " << func << ")" << std::endl;
     stopFlag = 5;
 }}
-'''.format(Name=moduleName)
+'''.format(Package = module_map[moduleName]['Package'], Name=moduleName)
 
 for name in module_map:
-    with open('generated/testbenchTemplate/{Name}Test.cpp'.format(Name = name), 'w') as f:
+    with open('generated/testbenchTemplate/{Package}.{Name}Test.cpp'.format(Package = module_map[name]['Package'], Name = name), 'w') as f:
         f.write(generateOneTestbenchTemplate(name))

@@ -135,7 +135,7 @@ class MatTop(params: MatParams) extends Module {
   dpa.wresp  :<>= uramWResp
 }
 
-class MatTestTop(params: MatParams) extends Module {
+class MatTestTop(params: MatParams = MatParams()) extends Module {
   private val mat = Module(new MatTop(params))
   // URAM Instance
   private val uram = Module(new Adv2R1WURAM(

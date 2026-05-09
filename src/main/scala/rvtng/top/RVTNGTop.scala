@@ -101,6 +101,7 @@ class RVTNGTestTop() extends Module {
   core.tl <> tl
 }
 
+
 object RVTNGTestTop extends App {
   ChiselStage.emitSystemVerilog(
     new RVTNGTestTop(),

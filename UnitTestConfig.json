@@ -1,9 +1,9 @@
 {
     "DMAReorderTransposeBuffer": {
-        "Package": "rvtng.dma"
+        "Package": "dma"
     },
     "DMATestTop": {
-        "Package": "rvtng.dma",
+        "Package": "dma",
         "AdditionDeps": {
             "csrc/DRAMsim3/libdramsim3.a": {
                 "deps": "",
@@ -14,10 +14,10 @@
         "NeedEMU": true
     },
     "DPArrayCalcTaskSpilt": {
-        "Package": "rvtng.mat"
+        "Package": "mat"
     },
     "FP8BF16FusedDPArray": {
-        "Package": "rvtng.fpmath.DPArray",
+        "Package": "fpmath.DPArray",
         "AdditionDeps": {
             "csrc/gen/FP8BF16FusedDPArrayTestBF16Gen.hpp csrc/gen/FP8BF16FusedDPArrayTestCheckGen.hpp": {
                 "deps": "csrc/gen/FP8BF16FusedDPArrayTestMatrixGen.py",
@@ -26,110 +26,106 @@
         }
     },
     "FP8BF16FusedDPUnit": {
-        "Package": "rvtng.fpmath.DPArray"
+        "Package": "fpmath.DPArray"
     },
     "MatTestTop": {
-        "Package": "rvtng.neomat"
+        "Package": "neomat"
     },
     "RVTNGTestTop": {
-        "Package": "rvtng.top",
+        "Package": "top",
         "AdditionDeps": {
             "csrc/DRAMsim3/libdramsim3.a": {}
         },
         "NeedEMU": true,
         "Threads": 4
     },
-    "RVTNGTop": {
-        "Package": "rvtng.top",
-        "Threads": 4
-    },
     "TestFPUnpackPack": {
-        "Package": "rvtng.fpmath"
+        "Package": "fpmath"
     },
     "Transposer": {
-        "Package": "rvtng.utils"
+        "Package": "utils"
     },
     "U8m2n2k1U4m2n2k2Mul": {
-        "Package": "rvtng.fpmath.DPArray"
+        "Package": "fpmath.DPArray"
     },
     "U8m1n1k1U4m1n1k2Mul": {
-        "Package": "rvtng.fpmath.DPArray"
+        "Package": "fpmath.DPArray"
     },
     "U8k1U4k2MulAsic": {
-        "Package": "rvtng.fpmath.DPArray"
+        "Package": "fpmath.DPArray"
     },
     "VecTinyTestTop": {
-        "Package": "rvtng.vec",
+        "Package": "vec",
         "NeedEMU": true
     },
     "KulischAccumulatorTestTop": {
-        "Package": "rvtng.fpmath.signedFP"
+        "Package": "fpmath.signedFP"
     },
     "GetMaxDiffTop": {
-        "Package": "rvtng.fpmath"
+        "Package": "fpmath"
     },
     "MatProducerTaskGen": {
-        "Package": "rvtng.neomat"
+        "Package": "neomat"
     },
     "MatTaskGen": {
-        "Package": "rvtng.neomat"
+        "Package": "neomat"
     },
     "MatExec": {
-        "Package": "rvtng.neomat"
+        "Package": "neomat"
     },
     "VPUTestTop":{
-        "Package": "rvtng.vpu",
+        "Package": "vpu",
         "NeedEMU": true
     },
     "SignedFIXToFN": {
-        "Package": "rvtng.neodpa"
+        "Package": "neodpa"
     },
     "SignedFIXFromFN": {
-        "Package": "rvtng.neodpa"
+        "Package": "neodpa"
     },
     "SignedFPToFN": {
-        "Package": "rvtng.neodpa"
+        "Package": "neodpa"
     },
     "NeoSyncBarChannel": {
-        "Package": "rvtng.uram"
+        "Package": "uram"
     },
     "Neo2R1WURAM": {
-        "Package": "rvtng.uram"
+        "Package": "uram"
     },
     "Neo1R1RWURAM": {
-        "Package": "rvtng.uram"
+        "Package": "uram"
     },
     "Neo1RWURAM": {
-        "Package": "rvtng.uram"
+        "Package": "uram"
     },
     "NBBasicXBar": {
-        "Package": "rvtng.uram"
+        "Package": "uram"
     },
     "VecElemReduceFPAddSubArray": {
-        "Package": "rvtng.neovec"
+        "Package": "neovec"
     },
     "VecElemReduceMaxMinArray": {
-        "Package": "rvtng.neovec"
+        "Package": "neovec"
     },
     "VecElemMulArray": {
-        "Package": "rvtng.neovec"
+        "Package": "neovec"
     },
     "VecUnarySFUArray": {
-        "Package": "rvtng.neovec"
+        "Package": "neovec"
     },
     "LoopGeneratorHarness": {
-        "Package": "rvtng.neovec"
+        "Package": "neovec"
     },
     "VecReduceCtrl": {
-        "Package": "rvtng.neovec",
+        "Package": "neovec",
         "Threads": 1
     },
     "VecElemCtrl": {
-        "Package": "rvtng.neovec",
+        "Package": "neovec",
         "Threads": 1
     },
     "NeoVecHarness": {
-        "Package": "rvtng.neovec",
+        "Package": "neovec",
         "AdditionDeps": {
             "csrc/DRAMsim3/libdramsim3.a": {
                 "deps": "",
@@ -140,17 +136,17 @@
         "NeedEMU": true
     },
     "BenesNet": {
-        "Package": "rvtng.network"
+        "Package": "network"
     },
     "PrefixALU": {
-        "Package": "rvtng.network"
+        "Package": "network"
     },
     "Histogram": {
-        "Package": "rvtng.network",
+        "Package": "network",
         "Threads": 1
     },
     "Compressor": {
-        "Package": "rvtng.network",
+        "Package": "network",
         "Threads": 1
     }
 }
