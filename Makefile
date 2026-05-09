@@ -28,6 +28,9 @@ include UnitTest.mk
 Idea:
 	./mill mill.idea.GenIdea/idea
 
+deps:
+	scripts/update-submodules.py
+
 CodeStatistics:
 	git ls-files | xargs wc -l
 
