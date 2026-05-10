@@ -358,3 +358,6 @@ dramsim3epoch.json
 
 # Generated RTL Package
 RVTNG.tar
+
+# AI tool configuration
+.claude/
