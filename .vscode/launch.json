@@ -43,6 +43,16 @@
       "args": [],
       "jvmOptions": [],
       "env": {}
+    },
+    {
+      "type": "scala",
+      "request": "launch",
+      "name": "PartialURAM",
+      "mainClass": "rvtng.neouram.PartialURAM",
+      "buildTarget": "file:/home/changting/RVTNG/?id=root",
+      "args": [],
+      "jvmOptions": [],
+      "env": {}
     }
   ],
   "inputs": [
