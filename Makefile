@@ -21,12 +21,12 @@ endif
 
 all: UnitTest.mk
 
-.PHONY: UnitTest.mk CodeStatistics Idea verilog sram-wrappers
+.PHONY: UnitTest.mk CodeStatistics Idea verilog sram-wrappers deps bsp
 
 include UnitTest.mk
 
-Idea:
-	./mill mill.idea.GenIdea/idea
+bsp:
+	./mill mill.bsp.BSP/install
 
 deps:
 	scripts/update-submodules.py
