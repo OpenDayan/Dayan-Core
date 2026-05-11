@@ -46,17 +46,17 @@ def generateOneModuleMakefile(moduleName: str, modulePackage: str, AdditionDeps:
     str_builder = ''
     # 只生成模块对依赖的引用，不生成依赖的完整定义
     for dep in AdditionDeps:
-        str_builder +='build/V{Package}.{Name}/V{Package}.{Name}: {depName}\n'.format(Package = modulePackage, Name=moduleName, depName=dep)
+        str_builder +='build/V{Package}.{Name}/V{Name}: {depName}\n'.format(Package = modulePackage, Name=moduleName, depName=dep)
 
     str_builder += '''
-build/V{Package}.{Name}/V{Package}.{Name}: generated/{Package}.{Name}/filelist.f build/V{Package}.{Name}
+build/V{Package}.{Name}/V{Name}: generated/{Package}.{Name}/filelist.f build/V{Package}.{Name}
 	verilator --threads {Threads} --output-split 3000 --compiler clang --build-jobs 0 --assert --trace --trace-structs --trace-fst \
 -CFLAGS -Wno-unknown-warning-option -CFLAGS -DVL_USER_FATAL -CFLAGS -DVL_USER_STOP -CFLAGS -Wno-narrowing '''
     str_builder += '''--top {Name} -Mdir build/V{Package}.{Name} -y generated/{Package}.{Name}/ --cc -f generated/{Package}.{Name}/filelist.f \
 -CFLAGS -I../../csrc/utils/ -CFLAGS -I../../csrc/gen/ -CFLAGS -I../../csrc/DRAMsim3/src \
 -CFLAGS -I../../csrc/DRAMsim3/ext/headers -CFLAGS -g \
 --exe csrc/test/{Package}.{Name}Test.cpp{ADDITION_DEPS}
-	$(MAKE) CXX=clang CC=clang -C build/V{Package}.{Name} -f V{Package}.{Name}.mk V{Package}.{Name}
+	$(MAKE) CXX=clang CC=clang -C build/V{Package}.{Name} -f V{Name}.mk V{Name}
 
 .PHONY: generated/{Package}.{Name}/filelist.f
 generated/{Package}.{Name}/filelist.f:
@@ -65,9 +65,9 @@ generated/{Package}.{Name}/filelist.f:
 build/V{Package}.{Name}:
 	mkdir -p build/V{Package}.{Name}
 
-wave/{Package}.{Name}.fst: build/V{Package}.{Name}/V{Package}.{Name} wave
+wave/{Package}.{Name}.fst: build/V{Package}.{Name}/V{Name} wave
 	'''
-    str_builder += '''build/V{Package}.{Name}/V{Package}.{Name} --trace-fst --trace-structs
+    str_builder += '''build/V{Package}.{Name}/V{Name} --trace-fst --trace-structs
 '''
     if not NeedEMU:
         str_builder += '''
@@ -79,7 +79,7 @@ surver_{Package}.{Name}: wave/{Package}.{Name}.fst
         str_builder += '''
 .PHONY: run_{Package}.{Name}
 run_{Package}.{Name}:
-	build/V{Package}.{Name}/V{Package}.{Name} --trace-fst --trace-structs
+	build/V{Package}.{Name}/V{Name} --trace-fst --trace-structs
 '''
     return str_builder.format(Name=moduleName, Threads=threads, Package=modulePackage, ADDITION_DEPS = ''' csrc/utils/bar.cpp \
 csrc/utils/cliUtils.cpp csrc/utils/DPIAXI4.cpp -LDFLAGS ../../csrc/DRAMsim3/libdramsim3.a''' if(NeedEMU) else '')

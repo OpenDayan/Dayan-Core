@@ -5,10 +5,19 @@ import chisel3._
 import chisel3.util._
 import rvtng.uram.UltraRAM1RW
 
+import xs.utils.sram._
+import xs.utils.mbist.MbistPipeline
+
 class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms]) extends Module {
     val io = IO(new Bundle{
         val ifs = MixedVec(channels.map(iter => Flipped(new URAMIf(iter))))
     })
+
+    if(params.implTarget == "EMU") {
+        print("Generating URAM using DPI Backend...\n")
+    } else {
+        print("Generating URAM using XS-SRAM Backend...\n")
+    } 
 
     // 生成 SyncBar
     val maxSrcId = channels.map(_.portCount).reduce(_ + _)
@@ -60,22 +69,43 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms]) extends Mo
             syncReqReady(idx)(b) := arbi.ready && hit
         }}
 
-        // 连接有效输入
-        val uram = Module(new UltraRAM1RW(params.uramBankSize / 8, 64, b, true))
-        uram.en0      := arb.out.fire
-        uram.we0      := arb.out.bits.writeEnable
-        uram.be0      := arb.out.bits.byteEnable
-        uram.wdata0   := arb.out.bits.data
-        uram.addr0    := arb.out.bits.address(params.addrWidth - 1, params.log2Bank + 3)
+        // 连接有效输入（仅 EMU 模式下）
+        val rawResp = Wire(Valid(new URAMInternResp(params, srcIdWidth)))
+        if(params.implTarget == "EMU") {
+            val dpiram = Module(new UltraRAM1RW(params.uramBankSize / 8, 64, b, false))
+            dpiram.en0      := arb.out.fire
+            dpiram.we0      := arb.out.bits.writeEnable
+            dpiram.be0      := arb.out.bits.byteEnable
+            dpiram.wdata0   := arb.out.bits.data
+            dpiram.addr0    := arb.out.bits.address(params.addrWidth - 1, params.log2Bank + 3)
+            rawResp.bits.data := dpiram.rdata0
+        } else {
+            val sram = Module(new SRAMTemplate(
+                gen = UInt((params.uramWord * 8).W),
+                set = params.uramBankSize / params.uramWord,
+                way = 1,
+                singlePort = true,
+                holdRead = false,
+                hasMbist = true,
+                useBitmask = true
+            ))
+            sram.io.r.req.valid := arb.out.valid && !arb.out.bits.writeEnable
+            sram.io.w.req.valid := arb.out.valid && arb.out.bits.writeEnable
+            sram.io.w.req.bits(arb.out.bits.data, arb.out.bits.address(params.addrWidth - 1, params.log2Bank + 3), 1.B,
+                VecInit(arb.out.bits.byteEnable.asBools.map(be => VecInit.tabulate(8)(idx => be))).asUInt)
+            sram.io.r.req.bits(arb.out.bits.address(params.addrWidth - 1, params.log2Bank + 3))
+            rawResp.bits.data := RegEnable(sram.io.r.resp.data(0), sram.io.r.resp.valid)
+        }
 
         // Arbiter 之后为无阻塞逻辑
         arb.out.ready := 1.B
-        val rawResp = Wire(Valid(new URAMInternResp(params, srcIdWidth)))
         rawResp.valid := RegNext(RegNext(arb.out.fire))
         rawResp.bits.src := RegNext(RegNext(arb.out.bits.src))
-        rawResp.bits.data := uram.rdata0
         rawResp
     }}
+
+    // 创建 MBIST 层次
+    val mbistPl = MbistPipeline.PlaceMbistPipeline(1, "RVT_URAM", true)
     
     sramResp.zipWithIndex.foreach{ case(rawResp, b) => {
         val respSelRange = VecInit(syncRespSel.map(iter => {

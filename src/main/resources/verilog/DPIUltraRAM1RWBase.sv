@@ -21,7 +21,6 @@ module DPIUltraRAM1RWBase #(
     input wire[31:0] id
 );
 
-`ifndef SYNTHESIS
     import "DPI-C" function longint UltraRamRead(
         input  int id,
         input  int raddr
@@ -50,24 +49,5 @@ module DPIUltraRAM1RWBase #(
         if(read_enable0_q) dout0 <= readreg0;
     end
     /* verilator lint_on WIDTHEXPAND */
-`else
-    UltraRAM1RWBase #(
-        .AWIDTH(AWIDTH),
-        .DWIDTH(DWIDTH),
-        .ASIC(ASIC)
-    ) base (
-        .core_clk(core_clk),
-        .reset(reset),
-
-        .enable0(enable0),
-        .write_enable0(write_enable0),
-        .byte_enable0(byte_enable0),
-        .din0(din0),
-        .addr0(addr0),
-        .dout0(dout0),
-
-        .id(id)
-    );
-`endif
 
 endmodule

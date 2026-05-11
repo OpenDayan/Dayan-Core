@@ -7,7 +7,8 @@ import chisel3.util._
 case class URAMParms(
     val uramWord: Int = 8,            // Bytes
     val uramBank: Int = 64,
-    val uramBankSize: Int = 16 * 1024 // Bytes
+    val uramBankSize: Int = 16 * 1024, // Bytes
+    val implTarget: String = "ASIC"    // ASIC / FPGA / EMU
 ) {
     val uramSize = uramBank * uramBankSize
     val addrWidth = log2Ceil(uramSize) // 字节寻址
@@ -15,8 +16,8 @@ case class URAMParms(
 }
 
 case class URAMChannelParms(
-    val portCount: Int = 1, // 这个 Channel 有几个 Ports
-    val portBytes: Int = 8, // 每个 Ports 的访问粒度，所有请求要对齐到该粒度
+    val portCount: Int = 1,  // 这个 Channel 有几个 Ports
+    val portBytes: Int = 32, // 每个 Ports 的访问粒度，所有请求要对齐到该粒度
     val uramParams: URAMParms = URAMParms(),
     val readable: Boolean = true,
     val writeable: Boolean = true,

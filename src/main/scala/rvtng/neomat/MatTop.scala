@@ -24,7 +24,8 @@ case class MatParams(
   busWriteChannel: Int = 2,
   // TCSR Bank 个数
   tcsrBanks: Int = 8,
-  uramParms: URAMParms = URAMParms()
+  uramParms: URAMParms = URAMParms(),
+  implTarget: String = "ASIC" // ASIC / FPGA / EMU
 ) {
   // Tile 寄存器数量
   val log2SM = log2Ceil(sM)
@@ -153,7 +154,7 @@ class MatTop(params: MatParams) extends Module {
   ctgen.cmdIn.bits.hoStride := Mux(taskIsConv, csr.sel.ctrl.hoStride, 0.U)
   ctgen.cmdIn.bits.woStride := Mux(taskIsConv, csr.sel.ctrl.woStride, csr.sel.ctrl.CStride)
   ctgen.cmdIn.bits.taskHi := Mux(taskIsConv, csr.sel.ctrl.taskHi, 1.U)
-  ctgen.cmdIn.bits.taskWi := Mux(taskIsConv, csr.sel.ctrl.taskWi, matTaskM)
+  ctgen.cmdIn.bits.taskWi := Mux(taskIsConv, csr.sel.ctrl.taskWi, matTaskM + 1.U)
   ctgen.cmdIn.bits.taskCi := Mux(taskIsConv, Mux(curIsBF16, csr.sel.ctrl.taskCi << 1, csr.sel.ctrl.taskCi), matTaskKBytes)
   ctgen.cmdIn.bits.taskCo := Mux(taskIsConv, csr.sel.ctrl.taskCo, matTaskN)
   ctgen.cmdIn.bits.taskHk := Mux(taskIsConv, csr.sel.ctrl.taskHk, 1.U)

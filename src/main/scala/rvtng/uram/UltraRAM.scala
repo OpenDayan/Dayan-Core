@@ -144,7 +144,7 @@ class DPIUltraRAM1RWBase(DWIDTH: Int = 64, AWIDTH: Int = 12, ASIC: Boolean = fal
     val id = Input(UInt(32.W))
   })
   addResource("/verilog/DPIUltraRAM1RWBase.sv")
-  addResource("/verilog/UltraRAM1RWBase.sv")
+  // addResource("/verilog/UltraRAM1RWBase.sv")
   require(DWIDTH <= 72, "In URAM, data width should be equal or less than 72bits")
   require(AWIDTH <= 12, "In URAM, address width should be equal or less than 12bits")
 }
