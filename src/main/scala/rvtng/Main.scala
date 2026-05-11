@@ -9,6 +9,8 @@ import mainargs._
 
 import org.chipsalliance.cde.config.{Config, Parameters}
 import freechips.rocketchip.diplomacy.LazyModule
+import xs.utils._
+import java.io.File
 
 object Main {
   @main def _main(
@@ -53,6 +55,9 @@ object Main {
           contents()
         )
     }
+    
+    // Generated XS Files
+    FileRegisters.write(output_path.toString())
   }
 
   def main(args: Array[String]): Unit = ParserForMethods(this).runOrExit(args)

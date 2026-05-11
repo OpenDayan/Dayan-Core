@@ -13,7 +13,7 @@ import coursier.maven.MavenRepository
 object v {
   val chisel6 = "6.7.0"
   val chisel7 = "7.9.0"
-  val chiselDefault = chisel6
+  val chiselDefault = chisel7
   val scalaVersions = Map(
     chisel6 -> "2.13.16",
     chisel7 -> "2.13.18"

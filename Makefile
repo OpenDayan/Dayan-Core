@@ -21,6 +21,8 @@ endif
 
 all: UnitTest.mk
 
+VERILOG_TOP ?= top.RVTNGTestTop
+
 .PHONY: UnitTest.mk CodeStatistics Idea verilog sram-wrappers deps bsp
 
 include UnitTest.mk
@@ -33,6 +35,10 @@ deps:
 
 CodeStatistics:
 	git ls-files | xargs wc -l
+
+verilog:
+	./mill $(JAVA_OPTS) -D top=$(VERILOG_TOP) gen
+
 
 CodeStatisticsScala:
 	git ls-files | grep "scala" | xargs wc -l
