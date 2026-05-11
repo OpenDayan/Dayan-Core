@@ -62,7 +62,7 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms]) extends Mo
             val selIdx = b.U(log2PortBank - 1 , 0)
             val selReq = reqs(selIdx)
             val selReqDelay = reqDelays(selIdx)
-            val hit = selReq.bits.address(params.log2Bank + 3 - 1, log2PortBank + 3) === b.U(params.log2Bank - 1, log2PortBank)
+            val hit = selReq.bits.address(params.log2Bank + params.log2Word - 1, log2PortBank + params.log2Word) === b.U(params.log2Bank - 1, log2PortBank)
             arbi.bits := selReq.bits
             arbd := selReqDelay
             arbi.valid := selReq.valid && hit
@@ -72,12 +72,12 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms]) extends Mo
         // 连接有效输入（仅 EMU 模式下）
         val rawResp = Wire(Valid(new URAMInternResp(params, srcIdWidth)))
         if(params.implTarget == "EMU") {
-            val dpiram = Module(new UltraRAM1RW(params.uramBankSize / 8, 64, b, false))
+            val dpiram = Module(new UltraRAM1RW(params.uramBankSize / params.uramWord, params.uramWord * 8, b, false))
             dpiram.en0      := arb.out.fire
             dpiram.we0      := arb.out.bits.writeEnable
             dpiram.be0      := arb.out.bits.byteEnable
             dpiram.wdata0   := arb.out.bits.data
-            dpiram.addr0    := arb.out.bits.address(params.addrWidth - 1, params.log2Bank + 3)
+            dpiram.addr0    := arb.out.bits.address(params.addrWidth - 1, params.log2Bank + params.log2Word)
             rawResp.bits.data := dpiram.rdata0
         } else {
             val sram = Module(new SRAMTemplate(
@@ -91,9 +91,9 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms]) extends Mo
             ))
             sram.io.r.req.valid := arb.out.valid && !arb.out.bits.writeEnable
             sram.io.w.req.valid := arb.out.valid && arb.out.bits.writeEnable
-            sram.io.w.req.bits(arb.out.bits.data, arb.out.bits.address(params.addrWidth - 1, params.log2Bank + 3), 1.B,
+            sram.io.w.req.bits(arb.out.bits.data, arb.out.bits.address(params.addrWidth - 1, params.log2Bank + params.log2Word), 1.B,
                 VecInit(arb.out.bits.byteEnable.asBools.map(be => VecInit.tabulate(8)(idx => be))).asUInt)
-            sram.io.r.req.bits(arb.out.bits.address(params.addrWidth - 1, params.log2Bank + 3))
+            sram.io.r.req.bits(arb.out.bits.address(params.addrWidth - 1, params.log2Bank + params.log2Word))
             rawResp.bits.data := RegEnable(sram.io.r.resp.data(0), sram.io.r.resp.valid)
         }
 

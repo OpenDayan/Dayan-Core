@@ -56,7 +56,7 @@ class SyncBar(params: URAMChannelParms, srcId: Int, srcIdWidth: Int) extends Mod
         VecInit.tabulate(params.portBank)(y => 
             if(params.readable)
             Module(
-                new Queue(UInt(64.W), params.fifoSize, false, false)
+                new Queue(UInt((params.uramParams.uramWord * 8).W), params.fifoSize, false, false)
             ).io
             else
             Module(
@@ -82,14 +82,14 @@ class SyncBar(params: URAMChannelParms, srcId: Int, srcIdWidth: Int) extends Mod
         }
         chisel3.assert(!(reqInQ.valid && req.valid) || req.bits.address(clippedAddrBits - 1, 0) === 0.U)
         val byteEnables = req.bits.byteEnable.asTypeOf(Vec(params.portBank, UInt(params.uramParams.uramWord.W)))
-        val datas = req.bits.data.getOrElse(0.U).asTypeOf(Vec(params.portBank, UInt(64.W)))
+        val datas = req.bits.data.getOrElse(0.U).asTypeOf(Vec(params.portBank, UInt((params.uramParams.uramWord * 8).W)))
         ports.zip(routes).zip(nxtIssueds).zip(issueds).zip(byteEnables).zip(datas).zipWithIndex.foreach { case ((((((port, route), nxtIssued), issued), be), data), bankPartialId) => {
             // 当前请求有效，未被发射过，且 credit 非空才可发射
             port.valid := reqInQ.valid && req.valid && be.orR && !issued && !creditEmpty
             port.bits.address := Cat(
                 req.bits.address(params.uramParams.addrWidth - 1, clippedAddrBits), // 输入地址
                 bankPartialId.U(params.log2PortBank.W),                             // 拼接固定 Bank 地址
-                0.U(3.W)                                                            // 8Bytes 强制对齐
+                0.U(params.uramParams.log2Word.W)                                   // 8Bytes 强制对齐
             )
             port.bits.byteEnable := be
             port.bits.data := data
@@ -102,7 +102,7 @@ class SyncBar(params: URAMChannelParms, srcId: Int, srcIdWidth: Int) extends Mod
             // 注意，有可能当前请求的响应提前当前所有请求被发射到达，因此不能使用统一的发射信号即可
             route.enq.valid := port.fire
             // 注意： RouteQ 中，存储的实际上是每个 Ports 的根 Bank 号，其它 Bank 需要自行添加偏移
-            route.enq.bits := req.bits.address(params.uramParams.log2Bank + 3 - 1, params.log2PortBank + 3)
+            route.enq.bits := req.bits.address(params.uramParams.log2Bank + params.uramParams.log2Word - 1, params.log2PortBank + params.uramParams.log2Word)
             // 该队列不能溢出
             chisel3.assert(!(route.enq.valid && !route.enq.ready))
         }}
