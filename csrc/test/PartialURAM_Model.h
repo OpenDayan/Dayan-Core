@@ -31,9 +31,9 @@ struct PortReqInfo {
 struct ChannelReq {
     int ch;
     int id;
-    uint32_t activeMask;
+    uint32_t activeMask;           // channel的port活跃掩码
     uint32_t writeMask;
-    unsigned long long issueCycle;
+    unsigned long long issueCycle; // 请求时间戳
     PortReqInfo portInfo;
 };
 
@@ -54,6 +54,7 @@ public:
     // arrive out-of-order relative to the DPI read order.
     std::deque<uint64_t> dpiReadLog[URAM_BANKS][URAM_DEPTH];
 
+    // 定义出10个不同的通道参数参数，一一对应预编译的10组不同channel信息类型
     std::vector<ChannelCfg> cfgs = {
         {0, 8, 32, true,  false, 4},
         {1, 8, 32, true,  false, 4},
@@ -179,17 +180,17 @@ public:
     void push_req(
         int ch,
         int id,
-        uint32_t activeMask,
+        uint32_t activeMask, 
         uint32_t writeMask,
         const PortReqInfo& portInfo
     ) {
         const auto& c = cfg(ch);
-
+        // 检查id位宽越界
         if (id >= (1 << c.idWidth)) {
             fail("request id exceeds idWidth", ch, id);
             return;
         }
-
+        // 检查是否有有效端口
         if (activeMask == 0) {
             fail("a.fire with no active port lane", ch, id);
             return;
@@ -202,7 +203,7 @@ public:
         req.writeMask = writeMask;
         req.issueCycle = sim_time;
         req.portInfo = portInfo;
-
+        // pending 绑定channel以及id
         pending[ch][id].push_back(req);
         reqCount++;
     }
@@ -219,7 +220,7 @@ public:
             fail("response has no matching pending request", ch, id);
             return;
         }
-
+        // 前置身份核对
         const auto& req = pending[ch][id].front();
 
         // Verify read data for readable channels using data-based matching

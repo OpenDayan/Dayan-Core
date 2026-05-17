@@ -36,11 +36,13 @@ unsigned int g_seed = 0;
 // Phase 3: drain
 int testPhase = 0;
 unsigned long long phaseStartTime = 0;
+static bool injectIllegal = false;  // controlled by INJECT_ILLEGAL env var
 static const int PHASE_RANDOM       = 0;
 static const int PHASE_WRITE        = 1;
 static const int PHASE_READ         = 2;
 static const int PHASE_BACKPRESSURE = 3;
-static const int PHASE_DRAIN        = 4;
+static const int PHASE_INJECT       = 4;
+static const int PHASE_DRAIN        = 5;
 // Track how many loopback write responses (d.fire) we've received
 int lbWriteRespCount = 0;
 static const int BP_DURATION = 400;      // backpressure phase duration in cycles
@@ -218,11 +220,21 @@ static inline void mainLoop()
         printf("[BACKPRESSURE] Phase 3: random traffic with backpressure at cycle %llu\n", sim_time);
     }
     if (testPhase == PHASE_BACKPRESSURE && (sim_time - phaseStartTime) >= BP_DURATION) {
+        if (injectIllegal) {
+            testPhase = PHASE_INJECT;
+            phaseStartTime = sim_time;
+            printf("[INJECT] Phase 4: illegal request injection at cycle %llu\n", sim_time);
+        } else {
+            testPhase = PHASE_DRAIN;
+            printf("[DRAIN] Phase 4: drain starting at cycle %llu (ran %llu bp cycles)\n", sim_time, sim_time - phaseStartTime);
+        }
+    }
+    if (testPhase == PHASE_INJECT && (sim_time - phaseStartTime) >= 30) {
         testPhase = PHASE_DRAIN;
-        printf("[DRAIN] Phase 4: drain starting at cycle %llu (ran %llu bp cycles)\n", sim_time, sim_time - phaseStartTime);
+        printf("[DRAIN] Phase 5: drain starting at cycle %llu (ran %llu inject cycles)\n", sim_time, sim_time - phaseStartTime);
     }
 
-    // Phase 4: drain, no new requests
+    // Phase 5: drain, no new requests
     if (testPhase == PHASE_DRAIN) {
         return;
     }
@@ -492,6 +504,56 @@ static inline void mainLoop()
             SET_RW_PORT(9,0,64, wen);
         }
     }
+
+    // --- Phase 4: Inject illegal requests to verify Monitor ---
+    if (testPhase == PHASE_INJECT) {
+        // Only inject once at the start of the phase
+        static int injectDone = 0;
+        if (injectDone) return;
+        injectDone = 1;
+
+        printf("[INJECT] Sending 5 illegal requests...\n");
+
+        // Inject 1: ch0 (RO, 32B) — address out of range
+        A_VALID(0) = 1; A_ID(0) = 0;
+        P_VALID(0,0) = 1;
+        P_ADDR(0,0) = 0xFFFFF;   // >= 1MB, out of range
+        P_BE(0,0) = 0xFFFFFFFF;
+
+        // Inject 2: ch3 (RO, 32B) — address not aligned to 32B
+        A_VALID(3) = 1; A_ID(3) = 0;
+        P_VALID(3,0) = 1;
+        P_ADDR(3,0) = 0x0001;    // not 32B-aligned
+        P_BE(3,0) = 0xFFFFFFFF;
+
+        // Inject 3: ch9 (RW, 64B) — byteEnable exceeds 64-bit width
+        // ch9 has 64-bit BE field; for 64B port max BE = 0xFFFFFFFFFFFFFFFF
+        // We set a value > 64-bit can't hold, so instead test on ch0 (32B)
+        // where BE is 32-bit. For 32B port max=0xFFFFFFFF, can't exceed in C++.
+        // Use ch9 with a BE bit set beyond portBytes=64 — not possible since 64B fills 64-bit.
+        // Alternative: test on ch2 (WO, 32B) with addr misalignment instead.
+        // Let's inject ch9 read with addr=0x0003 (not 64B aligned)
+        A_VALID(9) = 1; A_ID(9) = 15;
+        P_VALID(9,0) = 1;
+        P_ADDR(9,0) = 0x0003;    // not 64B-aligned
+        P_BE(9,0) = 0xFFFFFFFFFFFFFFFFULL;
+        P_WEN(9,0) = 0;
+
+        // Inject 4: ch6 (RO, 32B) — byteEnable = 0 with port_valid = 1
+        A_VALID(6) = 1; A_ID(6) = 0;
+        P_VALID(6,0) = 1;
+        P_ADDR(6,0) = 0x0000;
+        P_BE(6,0) = 0;           // all-zero byteEnable
+
+        // Inject 5: ch5 (WO, 8B) — address not aligned to 8B
+        A_VALID(5) = 1; A_ID(5) = 0;
+        P_VALID(5,0) = 1;
+        P_ADDR(5,0) = 0x0003;    // not 8B-aligned
+        P_BE(5,0) = 0xFF;
+        set_random_data(P_DATA(5,0));
+
+        printf("[INJECT] 5 illegal requests sent\n");
+    }
 }
 
 
@@ -507,7 +569,8 @@ int main(int argc, char **argv)
     }
     if (g_seed == 0) g_seed = (unsigned int)time(nullptr);
     srand(g_seed);
-    printf("PartialURAM Test seed=%u\n", g_seed);
+    injectIllegal = (getenv("INJECT_ILLEGAL") != nullptr);
+    printf("PartialURAM Test seed=%u inject_illegal=%d\n", g_seed, injectIllegal);
 
     contextp = new VerilatedContext;
     contextp->commandArgs(argc, argv);

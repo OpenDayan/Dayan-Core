@@ -39,8 +39,7 @@ end
 local function check_port(cfg, port)
     local ch = cfg.ch
     local a_valid = sig(ch, "a_valid"):get()
-    local a_ready = sig(ch, "a_ready"):get()
-    if a_valid == 0 or a_ready == 0 then return end  -- 未握手
+    if a_valid == 0 then return end  -- 通道无请求
 
     local p_valid = sig(ch, "a_bits_port_" .. port .. "_valid"):get()
     if p_valid == 0 then return end
