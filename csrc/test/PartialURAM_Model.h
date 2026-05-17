@@ -223,7 +223,8 @@ public:
         // 前置身份核对
         const auto& req = pending[ch][id].front();
 
-        // Verify read data for readable channels using data-based matching
+        // 可读端口的读请求数据拆包与校验，使用数据比对方法
+        // 可读且硬件确实送回了数据 dut返回数据不为空?
         if (c.readable && dutData != nullptr) {
             int log2PortBank = 0;
             {
