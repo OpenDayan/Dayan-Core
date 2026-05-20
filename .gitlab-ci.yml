@@ -1,0 +1,54 @@
+include:
+  - component: $CI_SERVER_FQDN/rvt-infra/ci-components/git-proxy@main
+    inputs:
+      job_name: .npu-cluster:git-proxy
+  - component: $CI_SERVER_FQDN/rvt-infra/ci-components/java-proxy@main
+    inputs:
+      job_name: .npu-cluster:java-proxy
+
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: always
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "main"'
+      when: always
+    - when: never
+
+stages:
+  - test
+
+variables:
+  GIT_SUBMODULE_STRATEGY: none
+  XDG_CACHE_HOME: "$CI_PROJECT_DIR/.cache"
+  CI_IMAGE: "$CI_REGISTRY/rvt-infra/ci-images:npu-cluster-main"
+
+chisel_test:
+  stage: test
+  tags:
+    - k3s
+  image: "$CI_IMAGE"
+  before_script:
+    - !reference [.npu-cluster:git-proxy, before_script]
+    - !reference [.npu-cluster:java-proxy, before_script]
+    - git config --global --add safe.directory "$CI_PROJECT_DIR"
+    - git config --global url."https://chisel:${RVTNG_HW_READ_TOKEN}@git.rvnpu.cn/rvtng-hw/".insteadOf "https://git.rvnpu.cn/rvtng-hw/"
+    - git config --global url."https://chisel:${RVNPU_READ_TOKEN}@git.rvnpu.cn/rvnpu/".insteadOf "https://git.rvnpu.cn/rvnpu/"
+    - git config --global url."https://chisel:${NANHU_READ_TOKEN}@git.rvnpu.cn/OpenXiangShan-Nanhu/".insteadOf "https://git.rvnpu.cn/OpenXiangShan-Nanhu/"
+
+  script:
+    - bash "$CI_PROJECT_DIR/CI/ci.sh"
+
+  cache:
+    key:
+      files:
+        - build.sc
+      prefix: "mill-cache"
+    paths:
+      - .cache/
+
+  artifacts:
+    when: always
+    expire_in: 7 days
+    paths:
+      - CI/logs/
+      - test-results/
