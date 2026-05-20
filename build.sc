@@ -170,9 +170,6 @@ object `package` extends SbtModule with ScalafmtModule {
   }
 
   object test extends SbtTests with TestModule.ScalaTest {
-    override def sources = Task.Sources {
-      BuildCtx.workspaceRoot / "tests" / "src"
-    }
     override def mvnDeps = super.mvnDeps() ++ Seq(
       v.scalatest,
     )

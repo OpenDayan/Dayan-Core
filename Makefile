@@ -46,13 +46,11 @@ CodeStatisticsScala:
 generated/testbenchTemplate:
 	mkdir -p generated/testbenchTemplate
 
-run_mattest:
-	python3 GenerateMatTest.py > MatTest.mk
-	$(MAKE) -f MatTest.mk testall
-	python3 MergeReports.py
-
 wave:
 	mkdir -p wave
+
+test:
+	./mill test
 
 # Main verilog target: depends on UnitTest.mk and filelist.f, then generates wrappers
 .PHONY: verilog
