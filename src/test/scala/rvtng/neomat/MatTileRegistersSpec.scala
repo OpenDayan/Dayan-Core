@@ -21,8 +21,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with ChiselSim {
   behavior of "MatTileRegisters"
 
   it should "apply wiValidMask to the upper transaction lanes as well" in {
-    simulate(new MatTileRegisters(params, log2CountXTile = 1, dataWidth = 16))
-       { dut =>
+    simulate(new MatTileRegisters(params, log2CountXTile = 1, dataWidth = 16)) { dut =>
       dut.io.re.poke(false.B)
       dut.io.regId.poke(0.U)
       dut.io.cmdIn.valid.poke(false.B)

@@ -18,6 +18,7 @@ class DPACalcCmd(params: MatParams) extends Bundle {
   val regC = UInt(params.log2CountCTile.W)
   val releaseA = Bool() // 读出数据后立即释放一个 A Tile，可以提前释放以掩盖延迟
   val releaseB = Bool() // 读出数据后立即释放一个 B Tile，可以提前释放以掩盖延迟
+  val dataType = UInt(NeoMatDataType.width.W)
   val bf16 = Bool() // 使用 BF16
   val clear = Bool()     // 清空累加器
   val writeback = Bool() // 读出到 PE 等待后处理及写回
@@ -149,6 +150,7 @@ class MatConsumerTaskGen(params: MatParams) extends Module {
   io.cmdOut.bits.regC := (curSubM << params.log2SN).asUInt | curSubN
   io.cmdOut.bits.releaseA := aRelease
   io.cmdOut.bits.releaseB := bRelease
+  io.cmdOut.bits.dataType := Mux(cmd.bf16, NeoMatDataType.bf16, NeoMatDataType.fp32)
   io.cmdOut.bits.bf16 := cmd.bf16
   io.cmdOut.bits.clear := cClear
   io.cmdOut.bits.writeback := cWriteback

@@ -44,8 +44,15 @@ class MatExecReductionProbe(params: MatParams) extends Module {
   exe.io.busBResp := zeroBResp
   exe.io.busAReq.ready := true.B
   exe.io.busBReq.ready := true.B
+  exe.io.busAScaleReq.ready := true.B
+  exe.io.busBScaleReq.ready := true.B
   exe.io.busAAck := false.B
   exe.io.busBAck := false.B
+  exe.io.busAScaleAck := false.B
+  exe.io.busBScaleAck := false.B
+  exe.io.busAScaleResp := 0.U.asTypeOf(exe.io.busAScaleResp)
+  exe.io.busBScaleResp := 0.U.asTypeOf(exe.io.busBScaleResp)
+  exe.io.flushScale := false.B
 
   exe.io.ldA.valid := state === sLdA0 || state === sLdA1
   exe.io.ldA.bits.regId := Mux(state === sLdA0, 0.U, 1.U)
@@ -54,6 +61,11 @@ class MatExecReductionProbe(params: MatParams) extends Module {
   exe.io.ldA.bits.swizzle := 0.U
   exe.io.ldA.bits.zeroPad.hiValid := true.B
   exe.io.ldA.bits.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
+  exe.io.ldA.bits.scale.enable := false.B
+  exe.io.ldA.bits.scale.addr := 0.U
+  exe.io.ldA.bits.scale.stride := 0.U
+  exe.io.ldA.bits.scale.zeroPad.hiValid := true.B
+  exe.io.ldA.bits.scale.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
 
   exe.io.ldB.valid := state === sLdB0 || state === sLdB1
   exe.io.ldB.bits.regId := Mux(state === sLdB0, 0.U, 1.U)
@@ -62,6 +74,11 @@ class MatExecReductionProbe(params: MatParams) extends Module {
   exe.io.ldB.bits.swizzle := 0.U
   exe.io.ldB.bits.zeroPad.hiValid := true.B
   exe.io.ldB.bits.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
+  exe.io.ldB.bits.scale.enable := false.B
+  exe.io.ldB.bits.scale.addr := 0.U
+  exe.io.ldB.bits.scale.stride := 0.U
+  exe.io.ldB.bits.scale.zeroPad.hiValid := true.B
+  exe.io.ldB.bits.scale.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
 
   val issueCalc = WireDefault(false.B)
   val calcRegA = WireDefault(0.U(params.log2CountATile.W))
@@ -98,6 +115,7 @@ class MatExecReductionProbe(params: MatParams) extends Module {
   exe.io.calc.bits.regC := 0.U
   exe.io.calc.bits.releaseA := false.B
   exe.io.calc.bits.releaseB := false.B
+  exe.io.calc.bits.dataType := NeoMatDataType.bf16
   exe.io.calc.bits.bf16 := true.B
   exe.io.calc.bits.clear := calcClear
   exe.io.calc.bits.writeback := calcWriteback

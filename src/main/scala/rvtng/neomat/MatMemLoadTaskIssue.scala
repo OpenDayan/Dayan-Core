@@ -7,6 +7,8 @@ import rvtng.neouram.{URAMIf, URAMChannelParms, SwizzleAddr}
 
 class MatMemLoadTaskIssue(params: MatParams, srcCount: Int, regIdWidth: Int, posWidth: Int) extends Module {
   val log2SrcCount = log2Ceil(srcCount)
+  private val log2ChannelBytes = log2Ceil(params.channelWidth)
+  require((1 << log2ChannelBytes) == params.channelWidth, "MatMemLoadTaskIssue byteMode requires power-of-two channelWidth.")
 
   // Sideband Channel:
   class ExtInfo extends Bundle {
@@ -14,6 +16,9 @@ class MatMemLoadTaskIssue(params: MatParams, srcCount: Int, regIdWidth: Int, pos
     val regId = UInt(regIdWidth.W)
     val position = UInt(posWidth.W) // 一个 Tile Register Fetch 请求，可能会切分为多个 transaction 去执行，此时用 position 区别。
     val last = Bool() // 最后一个请求
+    val byteMode = Bool()
+    val portMask = UInt(params.busChannel.W)
+    val byteOffsets = Vec(params.busChannel, UInt(log2ChannelBytes.W))
     
     val zeroPad = new ConvAZeroPadMask(params)
   }
@@ -47,6 +52,8 @@ class MatMemLoadTaskIssue(params: MatParams, srcCount: Int, regIdWidth: Int, pos
   inInfo.regId := arb.out.bits.regId
   inInfo.position := arb.out.bits.position
   inInfo.last := arb.out.bits.last
+  inInfo.byteMode := arb.out.bits.byteMode
+  inInfo.portMask := arb.out.bits.portMask
 
   // 对齐接口
   inInfo.zeroPad.hiValid := true.B
@@ -55,9 +62,14 @@ class MatMemLoadTaskIssue(params: MatParams, srcCount: Int, regIdWidth: Int, pos
   // Req -> A
   io.uramIf.a.bits.id := inInfo.asUInt
   io.uramIf.a.bits.port.zipWithIndex.foreach{case(port, c) => {
-    port.valid := 1.B
-    port.bits.address := SwizzleAddr(arb.out.bits.addr + arb.out.bits.stride * c.U, arb.out.bits.swizzle)
-    port.bits.byteEnable := VecInit.tabulate(params.channelWidth)(i => 1.B).asUInt
+    val rawAddr = arb.out.bits.addr + arb.out.bits.stride * c.U
+    val byteOffset = rawAddr(log2ChannelBytes - 1, 0)
+    val alignedAddr = Cat(rawAddr(params.addrWidth - 1, log2ChannelBytes), 0.U(log2ChannelBytes.W))
+    val byteMask = (1.U(params.channelWidth.W) << byteOffset)(params.channelWidth - 1, 0)
+    inInfo.byteOffsets(c) := byteOffset
+    port.valid := arb.out.bits.portMask(c)
+    port.bits.address := Mux(arb.out.bits.byteMode, alignedAddr, SwizzleAddr(rawAddr, arb.out.bits.swizzle))
+    port.bits.byteEnable := Mux(arb.out.bits.byteMode, byteMask, VecInit.tabulate(params.channelWidth)(i => 1.B).asUInt)
   }}
 
   // D -> Resp
@@ -67,10 +79,14 @@ class MatMemLoadTaskIssue(params: MatParams, srcCount: Int, regIdWidth: Int, pos
   for(s <- 0 until srcCount) {
     io.busRAck(s) := io.uramIf.d.valid && outInfo.src === s.U && outInfo.last
     io.busRResp(s).zipWithIndex.foreach{case(resp, idx) => {
-      resp.valid := io.uramIf.d.valid && outInfo.src === s.U
+      resp.valid := io.uramIf.d.valid && outInfo.src === s.U && outInfo.portMask(idx)
       resp.regId := outInfo.regId
       resp.position := outInfo.position
-      resp.data := io.uramIf.d.bits.data.map(_(idx)).getOrElse(0.U).asTypeOf(resp.data)
+      val rawData = io.uramIf.d.bits.data.map(_(idx)).getOrElse(0.U).asTypeOf(Vec(params.channelWidth, UInt(8.W)))
+      val byteData = Wire(Vec(params.channelWidth, UInt(8.W)))
+      byteData := 0.U.asTypeOf(byteData)
+      byteData(0) := rawData(outInfo.byteOffsets(idx))
+      resp.data := Mux(outInfo.byteMode, byteData, rawData)
     }}
   }
 

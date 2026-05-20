@@ -80,7 +80,7 @@ class MatTopConvCommandSpec extends AnyFlatSpec with ChiselSim {
     writeConvCsr(dut, bank, 15, 0)     // ASwizzle
     writeConvCsr(dut, bank, 16, 0)     // BSwizzle
     writeConvCsr(dut, bank, 17, 0)     // CSwizzle
-    writeConvCsr(dut, bank, 18, 1)     // DataType != BF16
+    writeConvCsr(dut, bank, 18, 0)     // DataType = FP32 / non-BF16
     writeConvCsr(dut, bank, 24, 0)     // PadL
     writeConvCsr(dut, bank, 25, 0)     // PadU
     writeConvCsr(dut, bank, 26, 1)     // DilationW

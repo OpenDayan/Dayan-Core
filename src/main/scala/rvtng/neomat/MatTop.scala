@@ -55,13 +55,18 @@ class MatTop(params: MatParams) extends Module {
   private val log2BTransactionCount = log2Ceil(bTransactionCount)
   private val cTransactionCount = (cTileSize + (params.busChannel * params.channelWidth) - 1) / (params.busChannel * params.channelWidth)
   private val log2CTransactionCount = log2Ceil(cTransactionCount)
+  private val aScaleTransactionCount = (params.cM + params.busChannel - 1) / params.busChannel
+  private val log2AScaleTransactionCount = math.max(1, log2Ceil(aScaleTransactionCount))
+  private val bScaleTransactionCount = (params.cN + params.busChannel - 1) / params.busChannel
+  private val log2BScaleTransactionCount = math.max(1, log2Ceil(bScaleTransactionCount))
 
-  // URAM Switch-0 (A/C Read)
-  private val us0 = Module(new MatMemLoadTaskIssue(params, 2, params.log2CountATile,
-    math.max(log2ATransactionCount, log2CTransactionCount))).io
+  // URAM Switch-0 (A/C/A-scale Read)
+  private val us0 = Module(new MatMemLoadTaskIssue(params, 3, params.log2CountATile,
+    Seq(log2ATransactionCount, log2CTransactionCount, log2AScaleTransactionCount).max)).io
 
-  // URAM Switch-1 (B Read)
-  private val us1 = Module(new MatMemLoadTaskIssue(params, 1, params.log2CountBTile, log2BTransactionCount)).io
+  // URAM Switch-1 (B/B-scale Read)
+  private val us1 = Module(new MatMemLoadTaskIssue(params, 2, params.log2CountBTile,
+    math.max(log2BTransactionCount, log2BScaleTransactionCount))).io
 
   // URAM Switch-2 (C Write)
   private val us2 = Module(new MatMemStoreTaskIssue(params)).io
@@ -106,10 +111,21 @@ class MatTop(params: MatParams) extends Module {
   private val decodeTaskFunc3    = io.instReq.bits.instWord(14, 12)
   private val decodeMatTaskSplit = decodeMatTaskClass && (decodeTaskFunc3(2, 1) === 0b00.U)
   private val decodeConvTaskSplit = decodeMatTaskClass && (decodeTaskFunc3(2, 1) === 0b01.U)
+  private val decodeSetPtr       = decodeMatTaskClass && decodeTaskFunc3 === 0b100.U
   private val decodeTaskSplit    = decodeMatTaskSplit | decodeConvTaskSplit
   private val decodeCsrReq       = io.instReq.bits.instWord(31, 23) === 0b000000010.U
   private val decodeCompReq      = io.instReq.bits.instWord(31, 23) === 0b000000000.U
-  private val decodeIllegal      = !(decodeTaskSplit | decodeCsrReq | decodeCompReq)
+  private val decodeIllegal      = !(decodeTaskSplit | decodeSetPtr | decodeCsrReq | decodeCompReq)
+
+  val scaleABasePtrs = RegInit(VecInit(Seq.fill(params.tcsrBanks)(0.U(params.addrWidth.W))))
+  val scaleBBasePtrs = RegInit(VecInit(Seq.fill(params.tcsrBanks)(0.U(params.addrWidth.W))))
+  private val setptrGroup = io.instReq.bits.instWord(27, 25)
+  private val setptrFire = io.instReq.fire && decodeSetPtr
+  exe.flushScale := setptrFire
+  when(setptrFire) {
+    scaleABasePtrs(setptrGroup) := io.instReq.bits.rs1Data(params.addrWidth - 1, 0)
+    scaleBBasePtrs(setptrGroup) := io.instReq.bits.rs2Data(params.addrWidth - 1, 0)
+  }
 
   // SB
   sb.instReq.bits := io.instReq.bits
@@ -132,7 +148,9 @@ class MatTop(params: MatParams) extends Module {
   respArb.in(1) <> sb.instResp
 
   // unified task generator cmdIn generation
-  private val curIsBF16 = csr.sel.ctrl.DataType === 0.U
+  private val curDataType = csr.sel.ctrl.DataType
+  private val curIsBF16 = NeoMatDataType.isBF16(curDataType)
+  private val curUsesScale = NeoMatDataType.isMXFP8E4M3(curDataType)
   private val taskIsConv = decodeConvTaskSplit
   private val taskCmdReady = ctgen.cmdIn.ready
   private val matTaskM = csr.sel.ctrl.M + 1.U
@@ -141,11 +159,20 @@ class MatTop(params: MatParams) extends Module {
 
   csr.sel.addr := io.instReq.bits.instWord(27, 25)
   ctgen.cmdIn.valid := io.instReq.valid & decodeTaskSplit
+  ctgen.cmdIn.bits.dataType := curDataType
   ctgen.cmdIn.bits.bf16 := curIsBF16
   ctgen.cmdIn.bits.mma := io.instReq.bits.instWord(12)
   ctgen.cmdIn.bits.aBaseAddr := io.instReq.bits.rs1Data
   ctgen.cmdIn.bits.bBaseAddr := io.instReq.bits.rs2Data
   ctgen.cmdIn.bits.cBaseAddr := io.instReq.bits.rdData
+  ctgen.cmdIn.bits.scaleEnable := curUsesScale
+  ctgen.cmdIn.bits.aScaleBaseAddr := scaleABasePtrs(csr.sel.addr)
+  ctgen.cmdIn.bits.bScaleBaseAddr := scaleBBasePtrs(csr.sel.addr)
+  ctgen.cmdIn.bits.scaleWiStride := csr.sel.ctrl.AScaleStride
+  ctgen.cmdIn.bits.scaleHiStride := Mux(taskIsConv, csr.sel.ctrl.ScaleHiStride, 0.U)
+  ctgen.cmdIn.bits.scaleWkStride := Mux(taskIsConv, csr.sel.ctrl.ScaleWkStride, 0.U)
+  ctgen.cmdIn.bits.scaleHkStride := Mux(taskIsConv, csr.sel.ctrl.ScaleHkStride, 0.U)
+  ctgen.cmdIn.bits.scaleCoStride := csr.sel.ctrl.BScaleStride
   ctgen.cmdIn.bits.hiStride := Mux(taskIsConv, csr.sel.ctrl.hiStride, 0.U)
   ctgen.cmdIn.bits.wiStride := Mux(taskIsConv, csr.sel.ctrl.wiStride, csr.sel.ctrl.AStride)
   ctgen.cmdIn.bits.coStride := Mux(taskIsConv, csr.sel.ctrl.coStride, csr.sel.ctrl.BStride)
@@ -154,7 +181,7 @@ class MatTop(params: MatParams) extends Module {
   ctgen.cmdIn.bits.hoStride := Mux(taskIsConv, csr.sel.ctrl.hoStride, 0.U)
   ctgen.cmdIn.bits.woStride := Mux(taskIsConv, csr.sel.ctrl.woStride, csr.sel.ctrl.CStride)
   ctgen.cmdIn.bits.taskHi := Mux(taskIsConv, csr.sel.ctrl.taskHi, 1.U)
-  ctgen.cmdIn.bits.taskWi := Mux(taskIsConv, csr.sel.ctrl.taskWi, matTaskM + 1.U)
+  ctgen.cmdIn.bits.taskWi := Mux(taskIsConv, csr.sel.ctrl.taskWi, matTaskM)
   ctgen.cmdIn.bits.taskCi := Mux(taskIsConv, Mux(curIsBF16, csr.sel.ctrl.taskCi << 1, csr.sel.ctrl.taskCi), matTaskKBytes)
   ctgen.cmdIn.bits.taskCo := Mux(taskIsConv, csr.sel.ctrl.taskCo, matTaskN)
   ctgen.cmdIn.bits.taskHk := Mux(taskIsConv, csr.sel.ctrl.taskHk, 1.U)
@@ -195,6 +222,12 @@ class MatTop(params: MatParams) extends Module {
   exe.busBReq  <> us1.busRReq(0)
   exe.busBResp := us1.busRResp(0)
   exe.busBAck  := us1.busRAck(0)
+  exe.busAScaleReq  <> us0.busRReq(2)
+  exe.busAScaleResp := us0.busRResp(2)
+  exe.busAScaleAck  := us0.busRAck(2)
+  exe.busBScaleReq  <> us1.busRReq(1)
+  exe.busBScaleResp := us1.busRResp(1)
+  exe.busBScaleAck  := us1.busRAck(1)
   pp.busRReq   <> us0.busRReq(1)
   pp.busRResp  := us0.busRResp(1)
   pp.busWReq   <> us2.busWReq
@@ -206,6 +239,7 @@ class MatTop(params: MatParams) extends Module {
   us2.uramIfs <> io.uramIfs.slice(2, io.uramIfs.length)
 
   io.instReq.ready := (decodeTaskSplit & taskCmdReady) |
+    decodeSetPtr |
     (decodeCsrReq    & csr.instReq.ready) |
     (decodeCompReq   & sb.instReq.ready) | decodeIllegal
 }

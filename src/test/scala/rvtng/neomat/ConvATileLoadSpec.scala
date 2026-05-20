@@ -61,8 +61,13 @@ class ConvATileLoadSpec extends AnyFlatSpec with ChiselSim {
   }
 
   private def pokeFullTileCmd(dut: ConvATileLoadProbe): Unit = {
+    dut.io.cmdIn.bits.dataType.poke(2.U)
     dut.io.cmdIn.bits.bf16.poke(true.B)
     dut.io.cmdIn.bits.addr.poke(0.U)
+    dut.io.cmdIn.bits.scaleEnable.poke(false.B)
+    dut.io.cmdIn.bits.scaleBaseAddr.poke(0.U)
+    dut.io.cmdIn.bits.scaleWiStride.poke(0.U)
+    dut.io.cmdIn.bits.scaleHiStride.poke(0.U)
     dut.io.cmdIn.bits.hiStride.poke(1024.U)
     dut.io.cmdIn.bits.wiStride.poke(32.U)
     dut.io.cmdIn.bits.swizzle.poke(0.U)
@@ -97,8 +102,7 @@ class ConvATileLoadSpec extends AnyFlatSpec with ChiselSim {
   behavior of "ConvAProducerTaskGen + MatTileRegisters"
 
   it should "place a BF16 onehot activation on the expected local w/k slot of the first A tile" in {
-    simulate(new ConvATileLoadProbe(params))
-       { dut =>
+    simulate(new ConvATileLoadProbe(params)) { dut =>
       initIO(dut)
       pokeFullTileCmd(dut)
 
@@ -134,8 +138,7 @@ class ConvATileLoadSpec extends AnyFlatSpec with ChiselSim {
   }
 
   it should "place a BF16 onehot activation on the expected local w/k slot of the second A tile" in {
-    simulate(new ConvATileLoadProbe(params))
-       { dut =>
+    simulate(new ConvATileLoadProbe(params)) { dut =>
       initIO(dut)
       pokeFullTileCmd(dut)
 

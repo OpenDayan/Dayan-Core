@@ -61,6 +61,7 @@ class ConvBTileLoadSpec extends AnyFlatSpec with ChiselSim {
   }
 
   private def pokeFullTileCmd(dut: ConvBTileLoadProbe): Unit = {
+    dut.io.cmdIn.bits.dataType.poke(2.U)
     dut.io.cmdIn.bits.bf16.poke(true.B)
     dut.io.cmdIn.bits.addr.poke("h1000".U)
     dut.io.cmdIn.bits.coStride.poke(64.U)
@@ -91,8 +92,7 @@ class ConvBTileLoadSpec extends AnyFlatSpec with ChiselSim {
   behavior of "ConvBProducerTaskGen + MatTileRegisters"
 
   it should "place a BF16 onehot weight on the expected local co/k slot of the first B tile" in {
-    simulate(new ConvBTileLoadProbe(params))
-       { dut =>
+    simulate(new ConvBTileLoadProbe(params)) { dut =>
       initIO(dut)
       pokeFullTileCmd(dut)
 
@@ -128,8 +128,7 @@ class ConvBTileLoadSpec extends AnyFlatSpec with ChiselSim {
   }
 
   it should "place a BF16 onehot weight on the expected local co/k slot of the second B tile" in {
-    simulate(new ConvBTileLoadProbe(params))
-       { dut =>
+    simulate(new ConvBTileLoadProbe(params)) { dut =>
       initIO(dut)
       pokeFullTileCmd(dut)
 

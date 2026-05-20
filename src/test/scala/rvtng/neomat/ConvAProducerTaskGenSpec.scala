@@ -22,10 +22,19 @@ class ConvAProducerTaskGenSpec extends AnyFlatSpec with ChiselSim {
     hiStride: BigInt,
     wiStride: BigInt,
     taskWi: BigInt,
-    padL: BigInt
+    padL: BigInt,
+    scaleEnable: Boolean = false,
+    scaleBaseAddr: BigInt = 0,
+    scaleWiStride: BigInt = 0,
+    scaleHiStride: BigInt = 0
   ): Unit = {
+    dut.io.cmdIn.bits.dataType.poke(0.U)
     dut.io.cmdIn.bits.bf16.poke(false.B)
     dut.io.cmdIn.bits.addr.poke(addr.U)
+    dut.io.cmdIn.bits.scaleEnable.poke((if (scaleEnable) 1 else 0).B)
+    dut.io.cmdIn.bits.scaleBaseAddr.poke(scaleBaseAddr.U)
+    dut.io.cmdIn.bits.scaleWiStride.poke(scaleWiStride.U)
+    dut.io.cmdIn.bits.scaleHiStride.poke(scaleHiStride.U)
     dut.io.cmdIn.bits.hiStride.poke(hiStride.U)
     dut.io.cmdIn.bits.wiStride.poke(wiStride.U)
     dut.io.cmdIn.bits.swizzle.poke(0.U)
@@ -72,6 +81,21 @@ class ConvAProducerTaskGenSpec extends AnyFlatSpec with ChiselSim {
     dut.io.cmdOut.bits.zeroPad.wiValidMask.expect(expectedMask.U)
   }
 
+  private def expectScale(
+    dut: ConvAProducerTaskGen,
+    expectedEnable: Boolean,
+    expectedAddr: BigInt,
+    expectedStride: BigInt,
+    expectedHiValid: Boolean,
+    expectedMask: BigInt
+  ): Unit = {
+    dut.io.cmdOut.bits.scale.enable.expect((if (expectedEnable) 1 else 0).B)
+    dut.io.cmdOut.bits.scale.addr.expect(expectedAddr.U)
+    dut.io.cmdOut.bits.scale.stride.expect(expectedStride.U)
+    dut.io.cmdOut.bits.scale.zeroPad.hiValid.expect((if (expectedHiValid) 1 else 0).B)
+    dut.io.cmdOut.bits.scale.zeroPad.wiValidMask.expect(expectedMask.U)
+  }
+
   behavior of "ConvAProducerTaskGen"
 
   it should "emit the expected first load for a simple in-range configuration" in {
@@ -102,6 +126,91 @@ class ConvAProducerTaskGenSpec extends AnyFlatSpec with ChiselSim {
       expectCmd(dut, expectedAddr = 18, expectedStride = 10, expectedRegId = 2, expectedHiValid = true, expectedMask = 0x3)
       dut.clock.step()
       expectCmd(dut, expectedAddr = 38, expectedStride = 10, expectedRegId = 3, expectedHiValid = true, expectedMask = 0x3)
+    }
+  }
+
+  it should "disable A scale metadata when scaleEnable is false" in {
+    simulate(new ConvAProducerTaskGen(params)) { dut =>
+      pokeCmd(
+        dut,
+        addr = 16,
+        hiStride = 100,
+        wiStride = 10,
+        taskWi = 8,
+        padL = 0,
+        scaleEnable = false,
+        scaleBaseAddr = 1000,
+        scaleWiStride = 7,
+        scaleHiStride = 70
+      )
+      issueCmd(dut)
+
+      expectCmd(dut, expectedAddr = 16, expectedStride = 10, expectedRegId = 0, expectedHiValid = true, expectedMask = 0x3)
+      dut.io.cmdOut.bits.scale.enable.expect(false.B)
+    }
+  }
+
+  it should "emit A scale address stride and mask for the first in-range tile" in {
+    simulate(new ConvAProducerTaskGen(params)) { dut =>
+      pokeCmd(
+        dut,
+        addr = 16,
+        hiStride = 100,
+        wiStride = 10,
+        taskWi = 8,
+        padL = 0,
+        scaleEnable = true,
+        scaleBaseAddr = 1000,
+        scaleWiStride = 7,
+        scaleHiStride = 70
+      )
+      issueCmd(dut)
+
+      expectScale(dut, expectedEnable = true, expectedAddr = 1000, expectedStride = 7, expectedHiValid = true, expectedMask = 0x3)
+    }
+  }
+
+  it should "advance A scale address across subW and subCi iterations" in {
+    simulate(new ConvAProducerTaskGen(params)) { dut =>
+      pokeCmd(
+        dut,
+        addr = 16,
+        hiStride = 100,
+        wiStride = 10,
+        taskWi = 8,
+        padL = 0,
+        scaleEnable = true,
+        scaleBaseAddr = 1000,
+        scaleWiStride = 7,
+        scaleHiStride = 70
+      )
+      issueCmd(dut)
+
+      expectScale(dut, expectedEnable = true, expectedAddr = 1000, expectedStride = 7, expectedHiValid = true, expectedMask = 0x3)
+      dut.clock.step()
+      expectScale(dut, expectedEnable = true, expectedAddr = 1014, expectedStride = 7, expectedHiValid = true, expectedMask = 0x3)
+      dut.clock.step()
+      expectScale(dut, expectedEnable = true, expectedAddr = 1001, expectedStride = 7, expectedHiValid = true, expectedMask = 0x3)
+    }
+  }
+
+  it should "pass A padding mask into scale metadata" in {
+    simulate(new ConvAProducerTaskGen(params)) { dut =>
+      pokeCmd(
+        dut,
+        addr = 16,
+        hiStride = 100,
+        wiStride = 10,
+        taskWi = 8,
+        padL = 1,
+        scaleEnable = true,
+        scaleBaseAddr = 1000,
+        scaleWiStride = 7,
+        scaleHiStride = 70
+      )
+      issueCmd(dut)
+
+      expectScale(dut, expectedEnable = true, expectedAddr = 1000, expectedStride = 7, expectedHiValid = true, expectedMask = 0x2)
     }
   }
 }

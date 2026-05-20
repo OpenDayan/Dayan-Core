@@ -51,7 +51,7 @@ class MatTopConvProbe(params: MatParams) extends Module {
   private val decodeConvTaskSplit = decodeMatTaskClass && (decodeTaskFunc3(2, 1) === 0b01.U)
   private val decodeCsrReq = io.instReq.bits.instWord(31, 23) === 0b000000010.U
   private val accepted = io.instReq.valid && io.instReq.ready
-  private val curIsBF16 = csr.sel.ctrl.DataType === 0.U
+  private val curIsBF16 = NeoMatDataType.isBF16(csr.sel.ctrl.DataType)
 
   csr.instReq.valid := accepted && decodeCsrReq
   csr.instReq.bits := io.instReq.bits
@@ -59,11 +59,20 @@ class MatTopConvProbe(params: MatParams) extends Module {
   csr.sel.addr := io.instReq.bits.instWord(27, 25)
 
   ctgen.cmdIn.valid := accepted && decodeConvTaskSplit
+  ctgen.cmdIn.bits.dataType := csr.sel.ctrl.DataType
   ctgen.cmdIn.bits.bf16 := curIsBF16
   ctgen.cmdIn.bits.mma := io.instReq.bits.instWord(12)
   ctgen.cmdIn.bits.aBaseAddr := io.instReq.bits.rs1Data
   ctgen.cmdIn.bits.bBaseAddr := io.instReq.bits.rs2Data
   ctgen.cmdIn.bits.cBaseAddr := io.instReq.bits.rdData
+  ctgen.cmdIn.bits.scaleEnable := false.B
+  ctgen.cmdIn.bits.aScaleBaseAddr := 0.U
+  ctgen.cmdIn.bits.bScaleBaseAddr := 0.U
+  ctgen.cmdIn.bits.scaleWiStride := 0.U
+  ctgen.cmdIn.bits.scaleHiStride := 0.U
+  ctgen.cmdIn.bits.scaleWkStride := 0.U
+  ctgen.cmdIn.bits.scaleHkStride := 0.U
+  ctgen.cmdIn.bits.scaleCoStride := 0.U
   ctgen.cmdIn.bits.hiStride := csr.sel.ctrl.hiStride
   ctgen.cmdIn.bits.wiStride := csr.sel.ctrl.wiStride
   ctgen.cmdIn.bits.coStride := csr.sel.ctrl.coStride
@@ -210,7 +219,7 @@ class MatTopConvSpec extends AnyFlatSpec with ChiselSim {
     writeConvCsr(dut, bank, 15, 3)     // ASwizzle
     writeConvCsr(dut, bank, 16, 5)     // BSwizzle
     writeConvCsr(dut, bank, 17, 7)     // CSwizzle
-    writeConvCsr(dut, bank, 18, 1)     // DataType != BF16
+    writeConvCsr(dut, bank, 18, 0)     // DataType = FP32 / non-BF16
     writeConvCsr(dut, bank, 24, 0)     // PadL
     writeConvCsr(dut, bank, 25, 0)     // PadU
     writeConvCsr(dut, bank, 26, 1)     // DilationW
@@ -256,7 +265,7 @@ class MatTopConvSpec extends AnyFlatSpec with ChiselSim {
       initIO(dut)
       programConvBank(dut, bank = 0)
       writeConvCsr(dut, bank = 0, subAddr = 0, data = 16) // C / taskCi elements
-      writeConvCsr(dut, bank = 0, subAddr = 18, data = 0) // DataType = BF16
+      writeConvCsr(dut, bank = 0, subAddr = 18, data = 2) // DataType = BF16 (0x02)
 
       dut.io.instReq.valid.poke(true.B)
       dut.io.instReq.bits.instWord.poke(convTaskInstWord(bank = 0).U)

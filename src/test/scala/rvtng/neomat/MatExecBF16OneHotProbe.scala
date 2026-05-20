@@ -32,6 +32,11 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
   exe.io.ldA.bits.swizzle := 0.U
   exe.io.ldA.bits.zeroPad.hiValid := true.B
   exe.io.ldA.bits.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
+  exe.io.ldA.bits.scale.enable := false.B
+  exe.io.ldA.bits.scale.addr := 0.U
+  exe.io.ldA.bits.scale.stride := 0.U
+  exe.io.ldA.bits.scale.zeroPad.hiValid := true.B
+  exe.io.ldA.bits.scale.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
 
   exe.io.ldB.valid := state === sLoadB
   exe.io.ldB.bits.regId := 0.U
@@ -40,6 +45,11 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
   exe.io.ldB.bits.swizzle := 0.U
   exe.io.ldB.bits.zeroPad.hiValid := true.B
   exe.io.ldB.bits.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
+  exe.io.ldB.bits.scale.enable := false.B
+  exe.io.ldB.bits.scale.addr := 0.U
+  exe.io.ldB.bits.scale.stride := 0.U
+  exe.io.ldB.bits.scale.zeroPad.hiValid := true.B
+  exe.io.ldB.bits.scale.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
 
   exe.io.calc.valid := state === sCalc
   exe.io.calc.bits.regA := 0.U
@@ -47,6 +57,7 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
   exe.io.calc.bits.regC := io.regC
   exe.io.calc.bits.releaseA := false.B
   exe.io.calc.bits.releaseB := false.B
+  exe.io.calc.bits.dataType := NeoMatDataType.bf16
   exe.io.calc.bits.bf16 := true.B
   exe.io.calc.bits.clear := true.B
   exe.io.calc.bits.writeback := true.B
@@ -54,13 +65,20 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
   exe.io.result.ready := true.B
   exe.io.busAReq.ready := true.B
   exe.io.busBReq.ready := true.B
+  exe.io.busAScaleReq.ready := true.B
+  exe.io.busBScaleReq.ready := true.B
   exe.io.busAAck := false.B
   exe.io.busBAck := false.B
+  exe.io.busAScaleAck := false.B
+  exe.io.busBScaleAck := false.B
+  exe.io.flushScale := false.B
 
   val zeroAResp = 0.U.asTypeOf(Vec(params.busChannel, aRespT))
   val zeroBResp = 0.U.asTypeOf(Vec(params.busChannel, bRespT))
   exe.io.busAResp := zeroAResp
   exe.io.busBResp := zeroBResp
+  exe.io.busAScaleResp := 0.U.asTypeOf(exe.io.busAScaleResp)
+  exe.io.busBScaleResp := 0.U.asTypeOf(exe.io.busBScaleResp)
 
   when(state === sLoadA && exe.io.busAReq.fire) {
     holdAResp := true.B

@@ -143,6 +143,7 @@ class ConvConsumerTaskGen(params: MatParams) extends Module {
   io.cmdOut.bits.regC := (subWIdx << params.log2SN).asUInt | subCoIdx
   io.cmdOut.bits.releaseA := lastCoTile & lastSubCo
   io.cmdOut.bits.releaseB := lastSubW
+  io.cmdOut.bits.dataType := cmd.dataType
   io.cmdOut.bits.bf16 := cmd.bf16
   io.cmdOut.bits.clear := cClear
   io.cmdOut.bits.writeback := cWriteback

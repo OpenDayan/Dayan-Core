@@ -84,6 +84,7 @@ class ConvWritebackIntegrationSpec extends AnyFlatSpec with ChiselSim with Match
   }
 
   private def pokeSharedCmd(dut: ConvWritebackIntegrationProbe): Unit = {
+    dut.io.cmdIn.bits.dataType.poke(2.U)
     dut.io.cmdIn.bits.bf16.poke(true.B)
     dut.io.cmdIn.bits.taskCi.poke(32.U)
     dut.io.cmdIn.bits.taskCo.poke(16.U)

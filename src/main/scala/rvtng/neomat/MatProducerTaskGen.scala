@@ -14,6 +14,13 @@ class MatProducerTaskGenCmd(params: MatParams) extends Bundle {
   val minor  = UInt(params.MNKWidth.W) // Minor dec 1
 }
 
+class DPAScaleLoadInfo(params: MatParams) extends Bundle {
+  val enable = Bool()
+  val addr = UInt(params.addrWidth.W)
+  val stride = UInt(params.addrWidth.W)
+  val zeroPad = new ConvAZeroPadMask(params)
+}
+
 // 原始 DPArray 指令
 class DPALoadCmd(params: MatParams, log2CountXTile: Int) extends Bundle {
   val regId = UInt(log2CountXTile.W)
@@ -22,6 +29,7 @@ class DPALoadCmd(params: MatParams, log2CountXTile: Int) extends Bundle {
   val swizzle = UInt(24.W)
 
   val zeroPad = new ConvAZeroPadMask(params)
+  val scale = new DPAScaleLoadInfo(params)
 }
 
 // MatProducer Ack
@@ -180,6 +188,12 @@ class MatProducerTaskGen(params: MatParams, log2CountXTile: Int, sMajor: Int, sM
   // 全有效，不触发实际paddding只是对齐接口
   io.cmdOut.bits.zeroPad.hiValid := true.B
   io.cmdOut.bits.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
+
+  io.cmdOut.bits.scale.enable := false.B
+  io.cmdOut.bits.scale.addr := 0.U
+  io.cmdOut.bits.scale.stride := 0.U
+  io.cmdOut.bits.scale.zeroPad.hiValid := true.B
+  io.cmdOut.bits.scale.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
 }
 
 object MatProducerTaskGen extends App {

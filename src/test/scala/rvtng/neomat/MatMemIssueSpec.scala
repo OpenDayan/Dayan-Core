@@ -39,6 +39,8 @@ class MatMemIssueSpec extends AnyFlatSpec with ChiselSim with Matchers {
       dut.io.busRReq(0).bits.addr.poke("h100".U)
       dut.io.busRReq(0).bits.stride.poke("h20".U)
       dut.io.busRReq(0).bits.swizzle.poke(0.U)
+      dut.io.busRReq(0).bits.portMask.poke(((BigInt(1) << loadParams.busChannel) - 1).U)
+      dut.io.busRReq(0).bits.byteMode.poke(false.B)
       dut.io.busRReq(0).bits.last.poke(true.B)
       dut.io.busRReq(0).valid.poke(true.B)
 
@@ -79,6 +81,8 @@ class MatMemIssueSpec extends AnyFlatSpec with ChiselSim with Matchers {
         req.bits.addr.poke(0.U)
         req.bits.stride.poke(0.U)
         req.bits.swizzle.poke(0.U)
+        req.bits.portMask.poke(((BigInt(1) << loadParams.busChannel) - 1).U)
+        req.bits.byteMode.poke(false.B)
         req.bits.last.poke(false.B)
       }
       dut.io.uramIf.a.ready.poke(true.B)
@@ -93,6 +97,8 @@ class MatMemIssueSpec extends AnyFlatSpec with ChiselSim with Matchers {
         req.bits.addr.poke(addr.U)
         req.bits.stride.poke(stride.U)
         req.bits.swizzle.poke(0.U)
+        req.bits.portMask.poke(((BigInt(1) << loadParams.busChannel) - 1).U)
+        req.bits.byteMode.poke(false.B)
         req.bits.last.poke(true.B)
         req.valid.poke(true.B)
         while (!dut.io.uramIf.a.valid.peek().litToBoolean) {
@@ -138,6 +144,105 @@ class MatMemIssueSpec extends AnyFlatSpec with ChiselSim with Matchers {
         dut.io.busRResp(0)(chan).position.expect(1.U)
         dut.io.busRResp(1)(chan).valid.expect(false.B)
       }
+    }
+  }
+
+  it should "align byte-mode read ports and return selected bytes in data zero" in {
+    simulate(new MatMemLoadTaskIssue(loadParams, srcCount = 1, regIdWidth = 2, posWidth = 2)) { dut =>
+      dut.io.busRReq(0).valid.poke(false.B)
+      dut.io.uramIf.a.ready.poke(true.B)
+      dut.io.uramIf.d.valid.poke(false.B)
+      dut.io.uramIf.d.bits.id.poke(0.U)
+      dut.io.uramIf.d.bits.data.get.foreach(_.poke(0.U))
+
+      dut.io.busRReq(0).bits.regId.poke(3.U)
+      dut.io.busRReq(0).bits.position.poke(1.U)
+      dut.io.busRReq(0).bits.addr.poke("h105".U)
+      dut.io.busRReq(0).bits.stride.poke(3.U)
+      dut.io.busRReq(0).bits.swizzle.poke(0.U)
+      dut.io.busRReq(0).bits.portMask.poke(((BigInt(1) << loadParams.busChannel) - 1).U)
+      dut.io.busRReq(0).bits.byteMode.poke(true.B)
+      dut.io.busRReq(0).bits.last.poke(true.B)
+      dut.io.busRReq(0).valid.poke(true.B)
+
+      while (!dut.io.uramIf.a.valid.peek().litToBoolean) {
+        dut.clock.step()
+      }
+
+      val capturedId = dut.io.uramIf.a.bits.id.peek().litValue
+      val expectedRawAddrs = Seq(0x105, 0x108, 0x10b, 0x10e)
+      for (port <- 0 until loadParams.busChannel) {
+        dut.io.uramIf.a.bits.port(port).bits.address.expect((expectedRawAddrs(port) & ~(loadParams.channelWidth - 1)).U)
+        val byteOffset = expectedRawAddrs(port) & (loadParams.channelWidth - 1)
+        dut.io.uramIf.a.bits.port(port).bits.byteEnable.expect((BigInt(1) << byteOffset).U)
+      }
+      dut.clock.step()
+      dut.io.busRReq(0).valid.poke(false.B)
+
+      val portWords = Seq.tabulate(loadParams.busChannel) { port =>
+        BigInt((0 until loadParams.channelWidth).map(byteIdx => ((port + 1) * 16 + byteIdx) & 0xff).reverse
+          .map(v => f"$v%02x").mkString, 16)
+      }
+      dut.io.uramIf.d.bits.id.poke(capturedId.U)
+      dut.io.uramIf.d.bits.data.get.zip(portWords).foreach { case (sink, word) => sink.poke(word.U) }
+      dut.io.uramIf.d.valid.poke(true.B)
+
+      dut.io.busRAck(0).expect(true.B)
+      for (chan <- 0 until loadParams.busChannel) {
+        val byteOffset = expectedRawAddrs(chan) & (loadParams.channelWidth - 1)
+        dut.io.busRResp(0)(chan).valid.expect(true.B)
+        dut.io.busRResp(0)(chan).regId.expect(3.U)
+        dut.io.busRResp(0)(chan).position.expect(1.U)
+        dut.io.busRResp(0)(chan).data(0).expect((((chan + 1) * 16 + byteOffset) & 0xff).U)
+        for (byteIdx <- 1 until loadParams.channelWidth) {
+          dut.io.busRResp(0)(chan).data(byteIdx).expect(0.U)
+        }
+      }
+    }
+  }
+
+  it should "honor port masks and only mark active read response channels valid" in {
+    simulate(new MatMemLoadTaskIssue(loadParams, srcCount = 1, regIdWidth = 2, posWidth = 2)) { dut =>
+      dut.io.busRReq(0).valid.poke(false.B)
+      dut.io.uramIf.a.ready.poke(true.B)
+      dut.io.uramIf.d.valid.poke(false.B)
+      dut.io.uramIf.d.bits.id.poke(0.U)
+      dut.io.uramIf.d.bits.data.get.foreach(_.poke(0.U))
+
+      dut.io.busRReq(0).bits.regId.poke(1.U)
+      dut.io.busRReq(0).bits.position.poke(0.U)
+      dut.io.busRReq(0).bits.addr.poke("h100".U)
+      dut.io.busRReq(0).bits.stride.poke(loadParams.channelWidth.U)
+      dut.io.busRReq(0).bits.swizzle.poke(0.U)
+      dut.io.busRReq(0).bits.portMask.poke("b0011".U)
+      dut.io.busRReq(0).bits.byteMode.poke(false.B)
+      dut.io.busRReq(0).bits.last.poke(true.B)
+      dut.io.busRReq(0).valid.poke(true.B)
+
+      while (!dut.io.uramIf.a.valid.peek().litToBoolean) {
+        dut.clock.step()
+      }
+      dut.io.uramIf.a.bits.port(0).valid.expect(true.B)
+      dut.io.uramIf.a.bits.port(1).valid.expect(true.B)
+      dut.io.uramIf.a.bits.port(2).valid.expect(false.B)
+      dut.io.uramIf.a.bits.port(3).valid.expect(false.B)
+      val capturedId = dut.io.uramIf.a.bits.id.peek().litValue
+      dut.clock.step()
+      dut.io.busRReq(0).valid.poke(false.B)
+
+      val words = Seq.tabulate(loadParams.busChannel) { port =>
+        BigInt((0 until loadParams.channelWidth).map(byteIdx => (0x20 + port * 16 + byteIdx) & 0xff).reverse
+          .map(v => f"$v%02x").mkString, 16)
+      }
+      dut.io.uramIf.d.bits.id.poke(capturedId.U)
+      dut.io.uramIf.d.bits.data.get.zip(words).foreach { case (sink, word) => sink.poke(word.U) }
+      dut.io.uramIf.d.valid.poke(true.B)
+
+      dut.io.busRAck(0).expect(true.B)
+      dut.io.busRResp(0)(0).valid.expect(true.B)
+      dut.io.busRResp(0)(1).valid.expect(true.B)
+      dut.io.busRResp(0)(2).valid.expect(false.B)
+      dut.io.busRResp(0)(3).valid.expect(false.B)
     }
   }
 

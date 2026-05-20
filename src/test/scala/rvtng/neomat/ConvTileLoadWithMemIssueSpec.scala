@@ -38,6 +38,8 @@ class ConvATileWithMemIssueProbe(params: MatParams) extends Module {
   issue.io.busRReq(0).bits.addr := tile.io.busReq.bits.addr
   issue.io.busRReq(0).bits.stride := tile.io.busReq.bits.stride
   issue.io.busRReq(0).bits.swizzle := tile.io.busReq.bits.swizzle
+  issue.io.busRReq(0).bits.portMask := Fill(params.busChannel, 1.U(1.W))
+  issue.io.busRReq(0).bits.byteMode := false.B
   issue.io.busRReq(0).bits.last := tile.io.busReq.bits.last
   tile.io.busResp := issue.io.busRResp(0)
   tile.io.re := io.tileRe
@@ -87,6 +89,8 @@ class ConvBTileWithMemIssueProbe(params: MatParams) extends Module {
   issue.io.busRReq(0).bits.addr := tile.io.busReq.bits.addr
   issue.io.busRReq(0).bits.stride := tile.io.busReq.bits.stride
   issue.io.busRReq(0).bits.swizzle := tile.io.busReq.bits.swizzle
+  issue.io.busRReq(0).bits.portMask := Fill(params.busChannel, 1.U(1.W))
+  issue.io.busRReq(0).bits.byteMode := false.B
   issue.io.busRReq(0).bits.last := tile.io.busReq.bits.last
   tile.io.busResp := issue.io.busRResp(0)
   tile.io.re := io.tileRe
@@ -129,8 +133,7 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with ChiselSim {
   behavior of "Conv tile load with MatMemLoadTaskIssue"
 
   it should "keep the A onehot on the expected local slot through the real load-issue path" in {
-    simulate(new ConvATileWithMemIssueProbe(params))
-       { dut =>
+    simulate(new ConvATileWithMemIssueProbe(params)) { dut =>
       dut.io.cmdIn.valid.poke(false.B)
       dut.io.uramAReady.poke(true.B)
       dut.io.uramDValid.poke(false.B)
@@ -139,6 +142,7 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with ChiselSim {
       dut.io.tileRe.poke(false.B)
       dut.io.tileRegId.poke(0.U)
 
+      dut.io.cmdIn.bits.dataType.poke(2.U)
       dut.io.cmdIn.bits.bf16.poke(true.B)
       dut.io.cmdIn.bits.addr.poke(0.U)
       dut.io.cmdIn.bits.hiStride.poke(1024.U)
@@ -188,8 +192,7 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with ChiselSim {
   }
 
   it should "keep the B onehot on the expected local slot through the real load-issue path" in {
-    simulate(new ConvBTileWithMemIssueProbe(params))
-       { dut =>
+    simulate(new ConvBTileWithMemIssueProbe(params)) { dut =>
       dut.io.cmdIn.valid.poke(false.B)
       dut.io.uramAReady.poke(true.B)
       dut.io.uramDValid.poke(false.B)
@@ -198,6 +201,7 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with ChiselSim {
       dut.io.tileRe.poke(false.B)
       dut.io.tileRegId.poke(0.U)
 
+      dut.io.cmdIn.bits.dataType.poke(2.U)
       dut.io.cmdIn.bits.bf16.poke(true.B)
       dut.io.cmdIn.bits.addr.poke("h1000".U)
       dut.io.cmdIn.bits.coStride.poke(64.U)

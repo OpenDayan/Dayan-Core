@@ -40,6 +40,7 @@ class ConvAddressGenSpec extends AnyFlatSpec with ChiselSim {
     padU: BigInt = 0,
     padL: BigInt = 0
   ): Unit = {
+    dut.io.cmd.dataType.poke(0.U)
     dut.io.cmd.bf16.poke(false.B)
     dut.io.cmd.addr.poke(addr.U)
     dut.io.cmd.hiStride.poke(hiStride.U)

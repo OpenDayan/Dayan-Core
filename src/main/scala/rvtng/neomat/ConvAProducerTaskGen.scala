@@ -63,6 +63,7 @@ class ConvAProducerTaskGen(params: MatParams) extends Module {
   loopState.subWTile := curSubWTile
 
   val addrInfo = ConvAddressGen.aLoad(params, cmd, loopState)
+  val ciGroup = (curCiTile + curSubCiTile) >> params.log2CK
   dontTouch(addrInfo)
 
   val lastR = curR === (cmd.taskHk - 1.U)
@@ -143,4 +144,12 @@ class ConvAProducerTaskGen(params: MatParams) extends Module {
   io.cmdOut.bits.swizzle := cmd.swizzle
   io.cmdOut.bits.zeroPad.hiValid := addrInfo.hiValid
   io.cmdOut.bits.zeroPad.wiValidMask := addrInfo.wiValidMask
+  io.cmdOut.bits.scale.enable := cmd.scaleEnable && addrInfo.tileValid
+  io.cmdOut.bits.scale.addr := cmd.scaleBaseAddr +
+    addrInfo.hi * cmd.scaleHiStride +
+    addrInfo.wi * cmd.scaleWiStride +
+    ciGroup
+  io.cmdOut.bits.scale.stride := cmd.scaleWiStride
+  io.cmdOut.bits.scale.zeroPad.hiValid := addrInfo.hiValid
+  io.cmdOut.bits.scale.zeroPad.wiValidMask := addrInfo.wiValidMask
 }

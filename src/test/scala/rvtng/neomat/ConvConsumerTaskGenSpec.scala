@@ -27,6 +27,7 @@ class ConvConsumerTaskGenSpec extends AnyFlatSpec with ChiselSim {
   )
 
   private def pokeCmd(dut: ConvConsumerTaskGen): Unit = {
+    dut.io.cmdIn.bits.dataType.poke(0.U)
     dut.io.cmdIn.bits.bf16.poke(false.B)
     dut.io.cmdIn.bits.taskCi.poke(4.U)
     dut.io.cmdIn.bits.taskCo.poke(8.U)
@@ -110,6 +111,7 @@ class ConvConsumerTaskGenSpec extends AnyFlatSpec with ChiselSim {
 
   it should "emit the expected first resident-tile schedule under real conv params" in {
     simulate(new ConvConsumerTaskGen(realParams)) { dut =>
+      dut.io.cmdIn.bits.dataType.poke(2.U)
       dut.io.cmdIn.bits.bf16.poke(true.B)
       dut.io.cmdIn.bits.taskCi.poke(32.U)
       dut.io.cmdIn.bits.taskCo.poke(16.U)

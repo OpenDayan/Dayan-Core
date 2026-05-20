@@ -28,7 +28,7 @@ class MatTopConvPackProbe(params: MatParams) extends Module {
   private val decodeCsrReq = io.instReq.bits.instWord(31, 23) === 0b000000010.U
   private val decodeCompReq = io.instReq.bits.instWord(31, 23) === 0b000000000.U
   private val decodeTaskSplit = decodeMatTaskClass && ((decodeTaskFunc3(2, 1) === 0b00.U) || (decodeTaskFunc3(2, 1) === 0b01.U))
-  private val curIsBF16 = csr.sel.ctrl.DataType === 0.U
+  private val curIsBF16 = NeoMatDataType.isBF16(csr.sel.ctrl.DataType)
 
   csr.instReq.valid := io.instReq.valid && decodeCsrReq
   csr.instReq.bits := io.instReq.bits
@@ -111,7 +111,7 @@ class MatTopConvPackSpec extends AnyFlatSpec with ChiselSim {
     writeConvCsr(dut, bank, 12, 32)    // coStride
     writeConvCsr(dut, bank, 13, 64)    // woStride
     writeConvCsr(dut, bank, 14, 1024)  // hoStride
-    writeConvCsr(dut, bank, 18, 0)     // DataType = BF16
+    writeConvCsr(dut, bank, 18, 2)     // DataType = BF16 (0x02)
     writeConvCsr(dut, bank, 24, 0)     // PadL
     writeConvCsr(dut, bank, 25, 0)     // PadU
     writeConvCsr(dut, bank, 26, 1)     // DilationW

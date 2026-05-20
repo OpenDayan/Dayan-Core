@@ -26,7 +26,8 @@ class ConvBProducerTaskGen(params: MatParams) extends Module {
   val finish = Wire(Bool())
   io.cmdIn.ready := finish | !valid
   val cmd = RegEnable(io.cmdIn.bits, io.cmdIn.fire)
-  val ciAddrStep = Mux(cmd.bf16, 1.U, 4.U)
+  val ciByteAddressed = cmd.bf16 || NeoMatDataType.isFP8(cmd.dataType) || NeoMatDataType.isMXFP8E4M3(cmd.dataType)
+  val ciAddrStep = Mux(ciByteAddressed, 1.U, 4.U)
 
   val trFreeCount = RegInit((1 << params.log2CountBTile).U)
   val trRdyCount = RegInit(0.U((params.log2CountBTile + 1).W))
@@ -74,6 +75,7 @@ class ConvBProducerTaskGen(params: MatParams) extends Module {
 
   val curCiIndex = curCiTile + curSubCi
   val curCoIndex = curCoTile + curSubCo
+  val ciGroup = curCiIndex >> params.log2CK
   // B[coTile + subCo, r, s, ciTile + subCi]
   val loadAddr = cmd.addr +
     (curCoIndex * cmd.coStride) +
@@ -155,6 +157,15 @@ class ConvBProducerTaskGen(params: MatParams) extends Module {
   io.cmdOut.bits.swizzle := cmd.swizzle
   io.cmdOut.bits.zeroPad.hiValid := true.B
   io.cmdOut.bits.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
+  io.cmdOut.bits.scale.enable := cmd.scaleEnable
+  io.cmdOut.bits.scale.addr := cmd.scaleBaseAddr +
+    curCoIndex * cmd.scaleCoStride +
+    curR * cmd.scaleHkStride +
+    curS * cmd.scaleWkStride +
+    ciGroup
+  io.cmdOut.bits.scale.stride := cmd.scaleCoStride
+  io.cmdOut.bits.scale.zeroPad.hiValid := true.B
+  io.cmdOut.bits.scale.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
 }
 
 object ConvBProducerTaskGen extends App {

@@ -30,12 +30,21 @@ class ConvTaskGenSpec extends AnyFlatSpec with ChiselSim {
     dut.io.ppAlloc.bits.poke(false.B)
   }
 
-  private def pokeCmd(dut: ConvTaskGen, padL: Int = 0): Unit = {
+  private def pokeCmd(dut: ConvTaskGen, padL: Int = 0, dataType: Int = 0): Unit = {
+    dut.io.cmdIn.bits.dataType.poke(dataType.U)
     dut.io.cmdIn.bits.bf16.poke(false.B)
     dut.io.cmdIn.bits.mma.poke(false.B)
     dut.io.cmdIn.bits.aBaseAddr.poke(16.U)
     dut.io.cmdIn.bits.bBaseAddr.poke(32.U)
     dut.io.cmdIn.bits.cBaseAddr.poke(100.U)
+    dut.io.cmdIn.bits.scaleEnable.poke(false.B)
+    dut.io.cmdIn.bits.aScaleBaseAddr.poke(0.U)
+    dut.io.cmdIn.bits.bScaleBaseAddr.poke(0.U)
+    dut.io.cmdIn.bits.scaleWiStride.poke(0.U)
+    dut.io.cmdIn.bits.scaleHiStride.poke(0.U)
+    dut.io.cmdIn.bits.scaleWkStride.poke(0.U)
+    dut.io.cmdIn.bits.scaleHkStride.poke(0.U)
+    dut.io.cmdIn.bits.scaleCoStride.poke(0.U)
     dut.io.cmdIn.bits.hiStride.poke(100.U)
     dut.io.cmdIn.bits.wiStride.poke(10.U)
     dut.io.cmdIn.bits.coStride.poke(100.U)
@@ -86,7 +95,7 @@ class ConvTaskGenSpec extends AnyFlatSpec with ChiselSim {
   it should "fan out one conv task into A/B/calc/pp activity" in {
     simulate(new ConvTaskGen(params)) { dut =>
       initIO(dut)
-      pokeCmd(dut)
+      pokeCmd(dut, dataType = 4)
       issueCmd(dut)
 
       stepUntil(dut.io.ldA.valid.peek().litToBoolean, dut)
@@ -96,6 +105,7 @@ class ConvTaskGenSpec extends AnyFlatSpec with ChiselSim {
       dut.io.ldA.bits.swizzle.expect(3.U)
       dut.io.ldA.bits.zeroPad.hiValid.expect(true.B)
       dut.io.ldA.bits.zeroPad.wiValidMask.expect("b11".U)
+      dut.io.ldA.bits.scale.enable.expect(false.B)
 
       stepUntil(dut.io.ldB.valid.peek().litToBoolean, dut)
       dut.io.ldB.valid.expect(true.B)
@@ -104,6 +114,7 @@ class ConvTaskGenSpec extends AnyFlatSpec with ChiselSim {
       dut.io.ldB.bits.swizzle.expect(5.U)
       dut.io.ldB.bits.zeroPad.hiValid.expect(true.B)
       dut.io.ldB.bits.zeroPad.wiValidMask.expect("b11".U)
+      dut.io.ldB.bits.scale.enable.expect(false.B)
 
       stepUntil(dut.io.pp.valid.peek().litToBoolean, dut)
       dut.io.pp.valid.expect(true.B)
@@ -123,6 +134,7 @@ class ConvTaskGenSpec extends AnyFlatSpec with ChiselSim {
       dut.io.calc.bits.regA.expect(0.U)
       dut.io.calc.bits.regB.expect(0.U)
       dut.io.calc.bits.regC.expect(0.U)
+      dut.io.calc.bits.dataType.expect(4.U)
       dut.io.calc.bits.clear.expect(true.B)
     }
   }
@@ -193,10 +205,19 @@ class ConvTaskGenSpec extends AnyFlatSpec with ChiselSim {
       dut.io.ppAlloc.bits.poke(false.B)
 
       dut.io.cmdIn.bits.bf16.poke(true.B)
+      dut.io.cmdIn.bits.dataType.poke(2.U)
       dut.io.cmdIn.bits.mma.poke(false.B)
       dut.io.cmdIn.bits.aBaseAddr.poke(0.U)
       dut.io.cmdIn.bits.bBaseAddr.poke("h1000".U)
       dut.io.cmdIn.bits.cBaseAddr.poke("h2000".U)
+      dut.io.cmdIn.bits.scaleEnable.poke(false.B)
+      dut.io.cmdIn.bits.aScaleBaseAddr.poke(0.U)
+      dut.io.cmdIn.bits.bScaleBaseAddr.poke(0.U)
+      dut.io.cmdIn.bits.scaleWiStride.poke(0.U)
+      dut.io.cmdIn.bits.scaleHiStride.poke(0.U)
+      dut.io.cmdIn.bits.scaleWkStride.poke(0.U)
+      dut.io.cmdIn.bits.scaleHkStride.poke(0.U)
+      dut.io.cmdIn.bits.scaleCoStride.poke(0.U)
       dut.io.cmdIn.bits.hiStride.poke(512.U)
       dut.io.cmdIn.bits.wiStride.poke(32.U)
       dut.io.cmdIn.bits.coStride.poke(32.U)
