@@ -92,7 +92,7 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms]) extends Mo
             sram.io.r.req.valid := arb.out.valid && !arb.out.bits.writeEnable
             sram.io.w.req.valid := arb.out.valid && arb.out.bits.writeEnable
             sram.io.w.req.bits(arb.out.bits.data, arb.out.bits.address(params.addrWidth - 1, params.log2Bank + params.log2Word), 1.B,
-                VecInit(arb.out.bits.byteEnable.asBools.map(be => VecInit.tabulate(8)(idx => be))).asUInt)
+                VecInit(arb.out.bits.byteEnable.asBools.map(be => VecInit(Seq.fill(8)(be)))).asUInt)
             sram.io.r.req.bits(arb.out.bits.address(params.addrWidth - 1, params.log2Bank + params.log2Word))
             rawResp.bits.data := RegEnable(sram.io.r.resp.data(0), sram.io.r.resp.valid)
         }
