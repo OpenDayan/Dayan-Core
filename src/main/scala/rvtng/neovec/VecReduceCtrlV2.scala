@@ -17,7 +17,7 @@ class VecReduceBatchLoopV2(params: VecParams) extends Module {
     when(io.cmdFire || io.dummyReset) {
         disPtr := 0.U
     }.elsewhen(io.cmdIn.fire) {
-        when(disPtr === params.genCounts.U) {
+        when(disPtr === (params.genCounts-1).U) {
             disPtr := 0.U
         }.otherwise {
             disPtr := disPtr + 1.U
@@ -30,7 +30,7 @@ class VecReduceBatchLoopV2(params: VecParams) extends Module {
     when(io.cmdFire) {
         issPtr := 0.U
     }.elsewhen(io.cmdOut.fire) {
-        when(issPtr === params.genCounts.U) {
+        when(issPtr === (params.genCounts-1).U) {
             issPtr := 0.U
         }.otherwise {
             // 如果下一个项目无效则跳转回首项

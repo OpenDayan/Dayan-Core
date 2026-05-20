@@ -63,7 +63,7 @@ class VecMaxMinUnit extends Module with BinaryOpUnit {
     private val a_s32_is_bigger = (a_is_neg === b_is_neg) && a_bigger
     private val a_u32_is_smaller = a(31, 0) < b(31, 0)
     private val a_s32_is_smaller = (a_is_neg === b_is_neg) && !a_bigger
-    private val s0MinMaxSelA = MuxLookup(oCtrl.bits, 0.B)(Seq(
+    private val s0MinMaxSelA = MuxLookup(ctrl(0).bits, 0.B)(Seq(
         "b000".U -> a_is_bigger,
         "b001".U -> a_is_smaller,
         "b010".U -> a_s32_is_bigger,
