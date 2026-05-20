@@ -1,10 +1,10 @@
 package rvtng.neomat
 
 import chisel3._
-import chiseltest._
+import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class ConvPostProcessTaskGenSpec extends AnyFlatSpec with ChiselScalatestTester {
+class ConvPostProcessTaskGenSpec extends AnyFlatSpec with ChiselSim {
   private val params = MatParams(
     addrWidth = 32,
     MNKWidth = 8,
@@ -55,7 +55,7 @@ class ConvPostProcessTaskGenSpec extends AnyFlatSpec with ChiselScalatestTester 
   behavior of "ConvPostProcessTaskGen"
 
   it should "map output tiles onto Ho/Wo/Co addresses" in {
-    test(new ConvPostProcessTaskGen(params)) { dut =>
+    simulate(new ConvPostProcessTaskGen(params)) { dut =>
       pokeCmd(
         dut,
         addr = 100,
@@ -96,7 +96,7 @@ class ConvPostProcessTaskGenSpec extends AnyFlatSpec with ChiselScalatestTester 
   }
 
   it should "only clear on the first reduction pass for each output tile" in {
-    test(new ConvPostProcessTaskGen(params)) { dut =>
+    simulate(new ConvPostProcessTaskGen(params)) { dut =>
       pokeCmd(
         dut,
         addr = 256,
@@ -140,7 +140,7 @@ class ConvPostProcessTaskGenSpec extends AnyFlatSpec with ChiselScalatestTester 
   }
 
   it should "clear again on the first reduction pass of each output row" in {
-    test(new ConvPostProcessTaskGen(params)) { dut =>
+    simulate(new ConvPostProcessTaskGen(params)) { dut =>
       pokeCmd(
         dut,
         addr = 256,
@@ -179,7 +179,7 @@ class ConvPostProcessTaskGenSpec extends AnyFlatSpec with ChiselScalatestTester 
   }
 
   it should "stop after the active Wo and Co tail inside one resident tile" in {
-    test(new ConvPostProcessTaskGen(params)) { dut =>
+    simulate(new ConvPostProcessTaskGen(params)) { dut =>
       pokeCmd(
         dut,
         addr = 512,
@@ -213,7 +213,7 @@ class ConvPostProcessTaskGenSpec extends AnyFlatSpec with ChiselScalatestTester 
       cK = 32
     )
 
-    test(new ConvPostProcessTaskGen(realParams)) { dut =>
+    simulate(new ConvPostProcessTaskGen(realParams)) { dut =>
       dut.io.cmdOut.ready.poke(true.B)
       dut.io.cmdIn.valid.poke(true.B)
       dut.io.cmdIn.bits.addr.poke("h2000".U)

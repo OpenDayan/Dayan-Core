@@ -1,10 +1,10 @@
 package rvtng.neomat
 
 import chisel3._
-import chiseltest._
+import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class ConvBProducerTaskGenSpec extends AnyFlatSpec with ChiselScalatestTester {
+class ConvBProducerTaskGenSpec extends AnyFlatSpec with ChiselSim {
   private val params = MatParams(
     addrWidth = 20,
     MNKWidth = 16,
@@ -56,7 +56,7 @@ class ConvBProducerTaskGenSpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "ConvBProducerTaskGen"
 
   it should "emit the expected first B loads in fp32 mode" in {
-    test(new ConvBProducerTaskGen(params)) { dut =>
+    simulate(new ConvBProducerTaskGen(params)) { dut =>
       pokeCmd(dut, addr = 32, coStride = 100, hkStride = 1000, wkStride = 10000, bf16 = false)
       issueCmd(dut)
 
@@ -77,7 +77,7 @@ class ConvBProducerTaskGenSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "use 2-byte ci strides in bf16 mode" in {
-    test(new ConvBProducerTaskGen(params)) { dut =>
+    simulate(new ConvBProducerTaskGen(params)) { dut =>
       pokeCmd(dut, addr = 64, coStride = 80, hkStride = 800, wkStride = 8000, bf16 = true)
       issueCmd(dut)
 
@@ -93,7 +93,7 @@ class ConvBProducerTaskGenSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "stop subCi expansion at the active BF16 ci tail" in {
-    test(new ConvBProducerTaskGen(params)) { dut =>
+    simulate(new ConvBProducerTaskGen(params)) { dut =>
       pokeCmd(dut, addr = 64, coStride = 80, hkStride = 800, wkStride = 8000, bf16 = true, taskCi = 2, taskCo = 8, taskWo = 4)
       issueCmd(dut)
 

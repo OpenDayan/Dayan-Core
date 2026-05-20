@@ -1,10 +1,10 @@
 package rvtng.neomat
 
 import chisel3._
-import chiseltest._
+import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class MatControlStatusRegistersSpec extends AnyFlatSpec with ChiselScalatestTester {
+class MatControlStatusRegistersSpec extends AnyFlatSpec with ChiselSim {
   private val params = MatParams(
     addrWidth = 20,
     MNKWidth = 16,
@@ -43,7 +43,7 @@ class MatControlStatusRegistersSpec extends AnyFlatSpec with ChiselScalatestTest
   behavior of "MatControlStatusRegisters"
 
   it should "map shared GEMM and CONV fields onto the spec-defined offsets" in {
-    test(new MatControlStatusRegisters(params)) { dut =>
+    simulate(new MatControlStatusRegisters(params)) { dut =>
       dut.io.instReq.valid.poke(false.B)
       dut.io.sel.addr.poke(0.U)
       dut.clock.step()
@@ -81,7 +81,7 @@ class MatControlStatusRegistersSpec extends AnyFlatSpec with ChiselScalatestTest
   }
 
   it should "keep per-bank CSR contents isolated" in {
-    test(new MatControlStatusRegisters(params)) { dut =>
+    simulate(new MatControlStatusRegisters(params)) { dut =>
       dut.io.instReq.valid.poke(false.B)
 
       writeCsr(dut, bank = 1, subAddr = 0, data = 101)

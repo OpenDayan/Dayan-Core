@@ -2,7 +2,7 @@ package rvtng.neomat
 
 import chisel3._
 import chisel3.util._
-import chiseltest._
+import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import rvtng.fpmath.signedFP.SignedFPFrom
@@ -54,7 +54,7 @@ class ConvWritebackIntegrationProbe(params: MatParams) extends Module {
   consumer.io.cmdOut.ready := true.B
 }
 
-class ConvWritebackIntegrationSpec extends AnyFlatSpec with ChiselScalatestTester with Matchers {
+class ConvWritebackIntegrationSpec extends AnyFlatSpec with ChiselSim with Matchers {
   private val params = MatParams(
     addrWidth = 20,
     MNKWidth = 16,
@@ -167,7 +167,7 @@ class ConvWritebackIntegrationSpec extends AnyFlatSpec with ChiselScalatestTeste
   behavior of "Conv writeback integration"
 
   it should "keep consumer writeback order aligned with pp command order for the first real full tile" in {
-    test(new ConvWritebackIntegrationProbe(params)) { dut =>
+    simulate(new ConvWritebackIntegrationProbe(params)) { dut =>
       initIO(dut)
       pokeSharedCmd(dut)
 

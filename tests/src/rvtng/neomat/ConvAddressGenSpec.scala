@@ -1,7 +1,7 @@
 package rvtng.neomat
 
 import chisel3._
-import chiseltest._
+import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
 class ConvAddressGenProbe(params: MatParams) extends Module {
@@ -14,7 +14,7 @@ class ConvAddressGenProbe(params: MatParams) extends Module {
   io.out := ConvAddressGen.aLoad(params, io.cmd, io.state)
 }
 
-class ConvAddressGenSpec extends AnyFlatSpec with ChiselScalatestTester {
+class ConvAddressGenSpec extends AnyFlatSpec with ChiselSim {
   private val params = MatParams(
     addrWidth = 32,
     MNKWidth = 8,
@@ -82,7 +82,7 @@ class ConvAddressGenSpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "ConvAddressGen"
 
   it should "map an in-range tile with all lanes valid" in {
-    test(new ConvAddressGenProbe(params)) { dut =>
+    simulate(new ConvAddressGenProbe(params)) { dut =>
       pokeCmd(
         dut,
         addr = 1000,
@@ -117,7 +117,7 @@ class ConvAddressGenSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "clear left-padded lanes in the width-valid mask" in {
-    test(new ConvAddressGenProbe(params)) { dut =>
+    simulate(new ConvAddressGenProbe(params)) { dut =>
       pokeCmd(dut, addr = 0, hiStride = 64, wiStride = 8, taskHi = 8, taskWi = 8, padL = 2)
       pokeState(dut)
       dut.clock.step()
@@ -130,7 +130,7 @@ class ConvAddressGenSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "invalidate the tile when hi is out of range" in {
-    test(new ConvAddressGenProbe(params)) { dut =>
+    simulate(new ConvAddressGenProbe(params)) { dut =>
       pokeCmd(dut, addr = 0, hiStride = 64, wiStride = 8, taskHi = 2, taskWi = 8, padU = 5)
       pokeState(dut)
       dut.clock.step()
@@ -144,7 +144,7 @@ class ConvAddressGenSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "advance lane addresses linearly for valid lanes" in {
-    test(new ConvAddressGenProbe(params)) { dut =>
+    simulate(new ConvAddressGenProbe(params)) { dut =>
       pokeCmd(dut, addr = 4096, hiStride = 128, wiStride = 16, taskHi = 16, taskWi = 16, dilationH = 0, dilationW = 0)
       pokeState(dut)
       dut.clock.step()

@@ -2,8 +2,7 @@ package rvtng.neomat
 
 import chisel3._
 import chisel3.util._
-import chiseltest._
-import chiseltest.simulator.VerilatorBackendAnnotation
+import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
 class ConvATileWithMemIssueProbe(params: MatParams) extends Module {
@@ -104,7 +103,7 @@ class ConvBTileWithMemIssueProbe(params: MatParams) extends Module {
   io.tileBf16 := tile.io.data.asTypeOf(Vec(params.cN, Vec(params.cK / 2, UInt(16.W))))
 }
 
-class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with ChiselScalatestTester {
+class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with ChiselSim {
   private val params = MatParams(
     addrWidth = 20,
     MNKWidth = 16,
@@ -130,8 +129,8 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with ChiselScalatestTeste
   behavior of "Conv tile load with MatMemLoadTaskIssue"
 
   it should "keep the A onehot on the expected local slot through the real load-issue path" in {
-    test(new ConvATileWithMemIssueProbe(params))
-      .withAnnotations(Seq(VerilatorBackendAnnotation)) { dut =>
+    simulate(new ConvATileWithMemIssueProbe(params))
+       { dut =>
       dut.io.cmdIn.valid.poke(false.B)
       dut.io.uramAReady.poke(true.B)
       dut.io.uramDValid.poke(false.B)
@@ -189,8 +188,8 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with ChiselScalatestTeste
   }
 
   it should "keep the B onehot on the expected local slot through the real load-issue path" in {
-    test(new ConvBTileWithMemIssueProbe(params))
-      .withAnnotations(Seq(VerilatorBackendAnnotation)) { dut =>
+    simulate(new ConvBTileWithMemIssueProbe(params))
+       { dut =>
       dut.io.cmdIn.valid.poke(false.B)
       dut.io.uramAReady.poke(true.B)
       dut.io.uramDValid.poke(false.B)

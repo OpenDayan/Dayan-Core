@@ -1,7 +1,7 @@
 package rvtng.neomat
 
 import chisel3._
-import chiseltest._
+import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 import rvtng.top.TensorInst
 
@@ -36,7 +36,7 @@ class MatTopDecodeProbe extends Module {
   io.ctgenCmdFire := decodeConvTaskSplit
 }
 
-class MatTopDecodeSpec extends AnyFlatSpec with ChiselScalatestTester {
+class MatTopDecodeSpec extends AnyFlatSpec with ChiselSim {
   private def csrInstWord(bank: Int, subAddr: Int, isRead: Boolean = false, rd: Int = 0): BigInt = {
     (BigInt(0x2) << 23) | (BigInt(bank) << 18) | (BigInt(subAddr) << 13) |
       (BigInt(if (isRead) 1 else 0) << 12) | (BigInt(rd) << 7)
@@ -62,7 +62,7 @@ class MatTopDecodeSpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "MatTop task decode"
 
   it should "treat MAT CSR writes as CSR requests instead of task issues" in {
-    test(new MatTopDecodeProbe) { dut =>
+    simulate(new MatTopDecodeProbe) { dut =>
       // subAddr=13 used to alias inst[14:12]=010 and misfire conv decode
       pokeInst(dut, csrInstWord(bank = 0, subAddr = 13))
       dut.io.decodeCsrReq.expect(true.B)
@@ -74,7 +74,7 @@ class MatTopDecodeSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "decode host-encoded conv2d into the conv path" in {
-    test(new MatTopDecodeProbe) { dut =>
+    simulate(new MatTopDecodeProbe) { dut =>
       pokeInst(dut, convTaskInstWord(bank = 0))
       dut.io.decodeCsrReq.expect(false.B)
       dut.io.decodeConvTaskSplit.expect(true.B)
@@ -85,7 +85,7 @@ class MatTopDecodeSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "decode host-encoded mm and mma into the mat path" in {
-    test(new MatTopDecodeProbe) { dut =>
+    simulate(new MatTopDecodeProbe) { dut =>
       pokeInst(dut, matTaskInstWord(bank = 0, mma = false))
       dut.io.decodeMatTaskSplit.expect(true.B)
       dut.io.decodeConvTaskSplit.expect(false.B)

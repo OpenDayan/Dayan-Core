@@ -2,8 +2,7 @@ package rvtng.neomat
 
 import chisel3._
 import chisel3.util._
-import chiseltest._
-import chiseltest.simulator.VerilatorBackendAnnotation
+import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
 class ConvATileLoadProbe(params: MatParams) extends Module {
@@ -34,7 +33,7 @@ class ConvATileLoadProbe(params: MatParams) extends Module {
   io.tileBf16 := tile.io.data.asTypeOf(Vec(params.cM, Vec(params.cK / 2, UInt(16.W))))
 }
 
-class ConvATileLoadSpec extends AnyFlatSpec with ChiselScalatestTester {
+class ConvATileLoadSpec extends AnyFlatSpec with ChiselSim {
   private val params = MatParams(
     addrWidth = 20,
     MNKWidth = 16,
@@ -98,8 +97,8 @@ class ConvATileLoadSpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "ConvAProducerTaskGen + MatTileRegisters"
 
   it should "place a BF16 onehot activation on the expected local w/k slot of the first A tile" in {
-    test(new ConvATileLoadProbe(params))
-      .withAnnotations(Seq(VerilatorBackendAnnotation)) { dut =>
+    simulate(new ConvATileLoadProbe(params))
+       { dut =>
       initIO(dut)
       pokeFullTileCmd(dut)
 
@@ -135,8 +134,8 @@ class ConvATileLoadSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "place a BF16 onehot activation on the expected local w/k slot of the second A tile" in {
-    test(new ConvATileLoadProbe(params))
-      .withAnnotations(Seq(VerilatorBackendAnnotation)) { dut =>
+    simulate(new ConvATileLoadProbe(params))
+       { dut =>
       initIO(dut)
       pokeFullTileCmd(dut)
 

@@ -1,10 +1,10 @@
 package rvtng.neomat
 
 import chisel3._
-import chiseltest._
+import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class ConvConsumerTaskGenSpec extends AnyFlatSpec with ChiselScalatestTester {
+class ConvConsumerTaskGenSpec extends AnyFlatSpec with ChiselSim {
   private val params = MatParams(
     addrWidth = 20,
     MNKWidth = 16,
@@ -52,7 +52,7 @@ class ConvConsumerTaskGenSpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "ConvConsumerTaskGen"
 
   it should "fetch on first use, reuse scoreboards, and assert release/writeback on conv boundaries" in {
-    test(new ConvConsumerTaskGen(params)) { dut =>
+    simulate(new ConvConsumerTaskGen(params)) { dut =>
       pokeCmd(dut)
       issueCmd(dut)
 
@@ -109,7 +109,7 @@ class ConvConsumerTaskGenSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "emit the expected first resident-tile schedule under real conv params" in {
-    test(new ConvConsumerTaskGen(realParams)) { dut =>
+    simulate(new ConvConsumerTaskGen(realParams)) { dut =>
       dut.io.cmdIn.bits.bf16.poke(true.B)
       dut.io.cmdIn.bits.taskCi.poke(32.U)
       dut.io.cmdIn.bits.taskCo.poke(16.U)

@@ -1,10 +1,10 @@
 package rvtng.neomat
 
 import chisel3._
-import chiseltest._
+import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class ConvTaskGenSpec extends AnyFlatSpec with ChiselScalatestTester {
+class ConvTaskGenSpec extends AnyFlatSpec with ChiselSim {
   private val params = MatParams(
     addrWidth = 20,
     MNKWidth = 16,
@@ -84,7 +84,7 @@ class ConvTaskGenSpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "ConvTaskGen"
 
   it should "fan out one conv task into A/B/calc/pp activity" in {
-    test(new ConvTaskGen(params)) { dut =>
+    simulate(new ConvTaskGen(params)) { dut =>
       initIO(dut)
       pokeCmd(dut)
       issueCmd(dut)
@@ -128,7 +128,7 @@ class ConvTaskGenSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "propagate A-side zero padding from the top-level conv task" in {
-    test(new ConvTaskGen(params)) { dut =>
+    simulate(new ConvTaskGen(params)) { dut =>
       initIO(dut)
       pokeCmd(dut, padL = 1)
       issueCmd(dut)
@@ -145,7 +145,7 @@ class ConvTaskGenSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "backpressure cmdIn once the per-stage command queues are filled" in {
-    test(new ConvTaskGen(params)) { dut =>
+    simulate(new ConvTaskGen(params)) { dut =>
       initIO(dut)
       dut.io.ldA.ready.poke(false.B)
       dut.io.ldB.ready.poke(false.B)
@@ -179,7 +179,7 @@ class ConvTaskGenSpec extends AnyFlatSpec with ChiselScalatestTester {
       cK = 32
     )
 
-    test(new ConvTaskGen(realParams)) { dut =>
+    simulate(new ConvTaskGen(realParams)) { dut =>
       dut.io.cmdIn.valid.poke(false.B)
       dut.io.ldA.ready.poke(true.B)
       dut.io.ldB.ready.poke(true.B)

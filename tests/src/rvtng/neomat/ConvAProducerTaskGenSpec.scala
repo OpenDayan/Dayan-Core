@@ -1,10 +1,10 @@
 package rvtng.neomat
 
 import chisel3._
-import chiseltest._
+import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class ConvAProducerTaskGenSpec extends AnyFlatSpec with ChiselScalatestTester {
+class ConvAProducerTaskGenSpec extends AnyFlatSpec with ChiselSim {
   private val params = MatParams(
     addrWidth = 20,
     MNKWidth = 16,
@@ -75,7 +75,7 @@ class ConvAProducerTaskGenSpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "ConvAProducerTaskGen"
 
   it should "emit the expected first load for a simple in-range configuration" in {
-    test(new ConvAProducerTaskGen(params)) { dut =>
+    simulate(new ConvAProducerTaskGen(params)) { dut =>
       pokeCmd(dut, addr = 16, hiStride = 100, wiStride = 10, taskWi = 8, padL = 0)
       issueCmd(dut)
       expectCmd(dut, expectedAddr = 16, expectedStride = 10, expectedRegId = 0, expectedHiValid = true, expectedMask = 0x3)
@@ -83,7 +83,7 @@ class ConvAProducerTaskGenSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "mask off left-padded lanes on the first tile" in {
-    test(new ConvAProducerTaskGen(params)) { dut =>
+    simulate(new ConvAProducerTaskGen(params)) { dut =>
       pokeCmd(dut, addr = 16, hiStride = 100, wiStride = 10, taskWi = 8, padL = 1)
       issueCmd(dut)
       expectCmd(dut, expectedAddr = 16, expectedStride = 10, expectedRegId = 0, expectedHiValid = true, expectedMask = 0x2)
@@ -91,7 +91,7 @@ class ConvAProducerTaskGenSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "advance address and regId across subW and subCi iterations" in {
-    test(new ConvAProducerTaskGen(params)) { dut =>
+    simulate(new ConvAProducerTaskGen(params)) { dut =>
       pokeCmd(dut, addr = 16, hiStride = 100, wiStride = 10, taskWi = 8, padL = 0)
       issueCmd(dut)
 

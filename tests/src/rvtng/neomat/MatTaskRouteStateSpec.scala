@@ -1,10 +1,10 @@
 package rvtng.neomat
 
 import chisel3._
-import chiseltest._
+import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class MatTaskRouteStateSpec extends AnyFlatSpec with ChiselScalatestTester {
+class MatTaskRouteStateSpec extends AnyFlatSpec with ChiselSim {
   behavior of "MatTaskRouteState"
 
   private def clearInputs(dut: MatTaskRouteState): Unit = {
@@ -20,7 +20,7 @@ class MatTaskRouteStateSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "route idle requests from valid instruction type only" in {
-    test(new MatTaskRouteState) { dut =>
+    simulate(new MatTaskRouteState) { dut =>
       clearInputs(dut)
       dut.io.instIsConv.poke(true.B)
       dut.io.routeConv.expect(false.B)
@@ -31,7 +31,7 @@ class MatTaskRouteStateSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "keep ack and release ownership after finish until the next task issues" in {
-    test(new MatTaskRouteState) { dut =>
+    simulate(new MatTaskRouteState) { dut =>
       clearInputs(dut)
 
       dut.io.issueConv.poke(true.B)

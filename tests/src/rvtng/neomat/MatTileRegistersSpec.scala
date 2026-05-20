@@ -1,11 +1,10 @@
 package rvtng.neomat
 
 import chisel3._
-import chiseltest._
-import chiseltest.simulator.VerilatorBackendAnnotation
+import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class MatTileRegistersSpec extends AnyFlatSpec with ChiselScalatestTester {
+class MatTileRegistersSpec extends AnyFlatSpec with ChiselSim {
   private val params = MatParams(
     addrWidth = 8,
     MNKWidth = 8,
@@ -22,8 +21,8 @@ class MatTileRegistersSpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "MatTileRegisters"
 
   it should "apply wiValidMask to the upper transaction lanes as well" in {
-    test(new MatTileRegisters(params, log2CountXTile = 1, dataWidth = 16))
-      .withAnnotations(Seq(VerilatorBackendAnnotation)) { dut =>
+    simulate(new MatTileRegisters(params, log2CountXTile = 1, dataWidth = 16))
+       { dut =>
       dut.io.re.poke(false.B)
       dut.io.regId.poke(0.U)
       dut.io.cmdIn.valid.poke(false.B)

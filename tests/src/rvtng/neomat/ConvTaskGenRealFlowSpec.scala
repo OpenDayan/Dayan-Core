@@ -1,11 +1,11 @@
 package rvtng.neomat
 
 import chisel3._
-import chiseltest._
+import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-class ConvTaskGenRealFlowSpec extends AnyFlatSpec with ChiselScalatestTester with Matchers {
+class ConvTaskGenRealFlowSpec extends AnyFlatSpec with ChiselSim with Matchers {
   private val params = MatParams(
     addrWidth = 20,
     MNKWidth = 16,
@@ -67,7 +67,7 @@ class ConvTaskGenRealFlowSpec extends AnyFlatSpec with ChiselScalatestTester wit
   behavior of "ConvTaskGen real full-tile flow"
 
   it should "keep first writeback regC order aligned with first pp tile order under real params" in {
-    test(new ConvTaskGen(params)) { dut =>
+    simulate(new ConvTaskGen(params)) { dut =>
       initIO(dut)
       pokeCmd(dut)
 
@@ -107,7 +107,7 @@ class ConvTaskGenRealFlowSpec extends AnyFlatSpec with ChiselScalatestTester wit
   }
 
   it should "hold the fourth pp command under sink backpressure until it fires" in {
-    test(new ConvTaskGen(params)) { dut =>
+    simulate(new ConvTaskGen(params)) { dut =>
       initIO(dut)
       pokeCmd(dut)
 
@@ -158,7 +158,7 @@ class ConvTaskGenRealFlowSpec extends AnyFlatSpec with ChiselScalatestTester wit
   }
 
   it should "stop issuing pp and writeback calc after the first real full tile completes" in {
-    test(new ConvTaskGen(params)) { dut =>
+    simulate(new ConvTaskGen(params)) { dut =>
       initIO(dut)
       pokeCmd(dut)
 
@@ -204,7 +204,7 @@ class ConvTaskGenRealFlowSpec extends AnyFlatSpec with ChiselScalatestTester wit
   }
 
   it should "complete a real 3x3 tail shape without extra pp or writeback traffic" in {
-    test(new ConvTaskGen(params)) { dut =>
+    simulate(new ConvTaskGen(params)) { dut =>
       initIO(dut)
 
       dut.io.cmdIn.bits.bf16.poke(true.B)

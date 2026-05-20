@@ -1,16 +1,18 @@
 package rvtng.neomat
 
 import chisel3._
-import chiseltest._
+import chisel3.simulator.scalatest.ChiselSim
+import rvtng.neouram.URAMParms
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-class MatMemIssueSpec extends AnyFlatSpec with ChiselScalatestTester with Matchers {
+class MatMemIssueSpec extends AnyFlatSpec with ChiselSim with Matchers {
   private val loadParams = MatParams(
     addrWidth = 20,
     MNKWidth = 16,
     busChannel = 4,
-    channelWidth = 8
+    channelWidth = 8,
+    uramParms = URAMParms(uramWord = 8)
   )
 
   private val storeParams = MatParams(
@@ -18,13 +20,14 @@ class MatMemIssueSpec extends AnyFlatSpec with ChiselScalatestTester with Matche
     MNKWidth = 16,
     busChannel = 4,
     channelWidth = 8,
-    busWriteChannel = 2
+    busWriteChannel = 2,
+    uramParms = URAMParms(uramWord = 8)
   )
 
   behavior of "MatMemLoadTaskIssue"
 
   it should "preserve port-to-channel payload ordering on URAM read responses" in {
-    test(new MatMemLoadTaskIssue(loadParams, srcCount = 1, regIdWidth = 2, posWidth = 2)) { dut =>
+    simulate(new MatMemLoadTaskIssue(loadParams, srcCount = 1, regIdWidth = 2, posWidth = 2)) { dut =>
       dut.io.busRReq(0).valid.poke(false.B)
       dut.io.uramIf.a.ready.poke(true.B)
       dut.io.uramIf.d.valid.poke(false.B)
@@ -68,7 +71,7 @@ class MatMemIssueSpec extends AnyFlatSpec with ChiselScalatestTester with Matche
   }
 
   it should "route shared read responses back to the originating source" in {
-    test(new MatMemLoadTaskIssue(loadParams, srcCount = 2, regIdWidth = 3, posWidth = 2)) { dut =>
+    simulate(new MatMemLoadTaskIssue(loadParams, srcCount = 2, regIdWidth = 3, posWidth = 2)) { dut =>
       dut.io.busRReq.foreach { req =>
         req.valid.poke(false.B)
         req.bits.regId.poke(0.U)
@@ -141,7 +144,7 @@ class MatMemIssueSpec extends AnyFlatSpec with ChiselScalatestTester with Matche
   behavior of "MatMemStoreTaskIssue"
 
   it should "preserve channel payload ordering on URAM write requests" in {
-    test(new MatMemStoreTaskIssue(storeParams)) { dut =>
+    simulate(new MatMemStoreTaskIssue(storeParams)) { dut =>
       dut.io.busWReq.foreach(_.valid.poke(false.B))
       dut.io.uramIfs.foreach { ifc =>
         ifc.a.ready.poke(true.B)

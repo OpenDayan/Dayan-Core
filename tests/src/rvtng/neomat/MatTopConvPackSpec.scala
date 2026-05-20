@@ -2,7 +2,7 @@ package rvtng.neomat
 
 import chisel3._
 import chisel3.util._
-import chiseltest._
+import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 import rvtng.top.TensorInst
 
@@ -47,7 +47,7 @@ class MatTopConvPackProbe(params: MatParams) extends Module {
   io.ctgenHoStride := csr.sel.ctrl.hoStride
 }
 
-class MatTopConvPackSpec extends AnyFlatSpec with ChiselScalatestTester {
+class MatTopConvPackSpec extends AnyFlatSpec with ChiselSim {
   private val params = MatParams(
     addrWidth = 20,
     MNKWidth = 16,
@@ -123,7 +123,7 @@ class MatTopConvPackSpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "MatTop conv command packing"
 
   it should "not fire ctgen while programming MAT CSRs" in {
-    test(new MatTopConvPackProbe(params)) { dut =>
+    simulate(new MatTopConvPackProbe(params)) { dut =>
       initIO(dut)
       dut.io.instReq.valid.poke(true.B)
       dut.io.instReq.bits.instWord.poke(csrInstWord(bank = 0, subAddr = 13).U)
@@ -137,7 +137,7 @@ class MatTopConvPackSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "preserve host conv operands and BF16-scaled taskCi into ctgen packing" in {
-    test(new MatTopConvPackProbe(params)) { dut =>
+    simulate(new MatTopConvPackProbe(params)) { dut =>
       initIO(dut)
       programConvBank(dut, bank = 0)
 

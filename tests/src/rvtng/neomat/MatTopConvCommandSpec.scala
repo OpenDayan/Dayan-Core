@@ -1,11 +1,11 @@
 package rvtng.neomat
 
 import chisel3._
-import chiseltest._
+import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
 
-class MatTopConvCommandSpec extends AnyFlatSpec with ChiselScalatestTester {
+class MatTopConvCommandSpec extends AnyFlatSpec with ChiselSim {
   private val params = MatParams(
     addrWidth = 20,
     MNKWidth = 16,
@@ -92,7 +92,7 @@ class MatTopConvCommandSpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "MatTop conv command path"
 
   it should "not misfire ctgen on MAT CSR writes" in {
-    test(new MatTopConvProbe(params)) { dut =>
+    simulate(new MatTopConvProbe(params)) { dut =>
       initIO(dut)
 
       dut.io.instReq.valid.poke(true.B)
@@ -113,7 +113,7 @@ class MatTopConvCommandSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "preserve host-encoded conv operands into ctgen and the first pp command" in {
-    test(new MatTopConvProbe(params)) { dut =>
+    simulate(new MatTopConvProbe(params)) { dut =>
       initIO(dut)
       programConvBank(dut, bank = 0)
 

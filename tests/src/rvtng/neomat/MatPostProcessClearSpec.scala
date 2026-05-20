@@ -2,7 +2,7 @@ package rvtng.neomat
 
 import chisel3._
 import chisel3.util._
-import chiseltest._
+import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import rvtng.fpmath.signedFP.SignedFPFrom
@@ -30,7 +30,7 @@ class MatPostProcessClearProbe(params: MatParams) extends Module {
   io.finish := inner.io.finish
 }
 
-class MatPostProcessClearSpec extends AnyFlatSpec with ChiselScalatestTester with Matchers {
+class MatPostProcessClearSpec extends AnyFlatSpec with ChiselSim with Matchers {
   private val params = MatParams(
     addrWidth = 20,
     MNKWidth = 16,
@@ -154,7 +154,7 @@ class MatPostProcessClearSpec extends AnyFlatSpec with ChiselScalatestTester wit
   behavior of "MatPostProcess clear writeback"
 
   it should "write a single onehot result to the expected address for subCo0 tiles" in {
-    test(new MatPostProcessClearProbe(params)) { dut =>
+    simulate(new MatPostProcessClearProbe(params)) { dut =>
       initIO(dut)
       issueClearWrite(dut, baseAddr = 0, stride = 64)
       driveOneHotResult(dut, localW = 3, localCo = 7)
@@ -167,7 +167,7 @@ class MatPostProcessClearSpec extends AnyFlatSpec with ChiselScalatestTester wit
   }
 
   it should "write a single onehot result to the expected address for subCo1 tiles" in {
-    test(new MatPostProcessClearProbe(params)) { dut =>
+    simulate(new MatPostProcessClearProbe(params)) { dut =>
       initIO(dut)
       issueClearWrite(dut, baseAddr = 32, stride = 64)
       driveOneHotResult(dut, localW = 3, localCo = 7)
@@ -180,7 +180,7 @@ class MatPostProcessClearSpec extends AnyFlatSpec with ChiselScalatestTester wit
   }
 
   it should "stall read-modify-write commands only while the same C tile store is pending" in {
-    test(new MatPostProcessClearProbe(params)) { dut =>
+    simulate(new MatPostProcessClearProbe(params)) { dut =>
       initIO(dut)
 
       issueClearWrite(dut, baseAddr = 0, stride = 64)
