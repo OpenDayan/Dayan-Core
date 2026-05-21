@@ -4,6 +4,11 @@ VERILATOR_FLAGS = --top-module $(TOP) \
 	--output-split-cfuncs 500 \
 	-I$(abspath generated)
 
+ARG_FORWARD_GOALS := testonly testwave surver
+ifneq ($(filter $(firstword $(MAKECMDGOALS)),$(ARG_FORWARD_GOALS)),)
+$(foreach goal,$(wordlist 2,$(words $(MAKECMDGOALS)),$(MAKECMDGOALS)),$(eval .PHONY: $(goal))$(eval $(goal):;@:))
+endif
+
 ifeq ($(filter clean _%, $(MAKECMDGOALS)),)
 _UNIT_TEST_DEPS := GenerateMakefile.py UnitTestConfig.json
 ifeq ($(wildcard UnitTest.mk),)
@@ -23,7 +28,7 @@ all: UnitTest.mk
 
 VERILOG_TOP ?= top.RVTNGTestTop
 
-.PHONY: UnitTest.mk CodeStatistics Idea verilog sram-wrappers deps bsp
+.PHONY: UnitTest.mk CodeStatistics Idea verilog sram-wrappers deps bsp test testonly testwave surver
 
 include UnitTest.mk
 
@@ -51,6 +56,26 @@ wave:
 
 test:
 	./mill test
+
+testonly:
+	@specs="$(filter-out $@,$(MAKECMDGOALS))"; \
+	if [ -z "$$specs" ]; then \
+		echo "Usage: make testonly <mill-test-pattern> [more patterns...]"; \
+		exit 1; \
+	fi; \
+	./mill test.testOnly $$specs
+
+testwave:
+	@specs="$(filter-out $@,$(MAKECMDGOALS))"; \
+	if [ -z "$$specs" ]; then \
+		echo "Usage: make testwave <mill-test-pattern> [more patterns...]"; \
+		exit 1; \
+	fi; \
+	./mill test.testOnly $$specs -- -DemitVcd=1
+
+surver:
+	@args="$(filter-out $@,$(MAKECMDGOALS))"; \
+	python3 scripts/chiselsim_wave.py $$args
 
 # Main verilog target: depends on UnitTest.mk and filelist.f, then generates wrappers
 .PHONY: verilog

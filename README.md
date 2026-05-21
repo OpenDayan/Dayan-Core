@@ -58,57 +58,99 @@ npu-kernels 中的测试编译依赖 [npu-runtime](https://git.rvnpu.cn/rvnpu/np
 6. 等待 vscode 中跳出调试浮窗，选择继续执行（绿色播放键）
 7. 在 RVTNG 的联合仿真器 CLI 界面中，输入 `n` 或者其它命令控制仿真进度或者控制波形输出（可以使用 help 命令查看帮助信息）
 
-### 仿真用例编写说明
+### 历史仿真用例编写说明（过时）
 
-仿真用例编写在 npu-kernels 仓库中。仿真用例是一个类似 CUDA 的程序，不过更原始。用例分为 Host 部分和 Device 部分，Device 部分我们称之为 kernel，实现在 npu-kernels/kernel 目录下。
+> 注意：本节描述的 `csrc/test/*.cpp` / `npu-kernels` / QEMU 联合仿真测试链路属于历史模式，当前仅用于部分系统级联调与回归兼容，正在逐步淘汰。新增单元测试请优先使用下文的 `ScalaTest + ChiselSim` 模式。
+
+历史模式下，仿真用例编写在 `npu-kernels` 仓库中。仿真用例是一个类似 CUDA 的程序，不过更原始。用例分为 Host 部分和 Device 部分，Device 部分我们称之为 kernel，实现在 `npu-kernels/kernel` 目录下。
 
 如 `test_macro_elementwise_kernel.cpp` 文件，是对向量对位指令的测试 kernel。
 
-对于算子 Kernel，我们需要从主机侧编写主机程序，使用运行时对其进行调用。这部分程序实现在 npu-kernels/test_instructions 目录下，如 `test_instrs.cpp` 文件。
+对于算子 kernel，我们需要从主机侧编写主机程序，使用运行时对其进行调用。这部分程序实现在 `npu-kernels/test_instructions` 目录下，如 `test_instrs.cpp` 文件。
 
 为了方便使用 vscode 对算子进行调试，我们需要为每个算子测试创建 vscode 调试任务，这部分实现在 `.vscode/tasks.json` 文件中，`inputs` 中有多个 `options` 可选择，可以将待测试的主机程序执行命令添加在这里。
 
-在 vscode 中按下 F5 后，vscode 会由用户选择待测试程序，并在主机上启动待测试程序，之后启动 `gdb-multiarch` 连接到我们 RVTNG + QEMU 联合仿真平台上，对指令执行调试执行。
+在 vscode 中按下 F5 后，vscode 会由用户选择待测试程序，并在主机上启动待测试程序，之后启动 `gdb-multiarch` 连接到 RVTNG + QEMU 联合仿真平台上，对指令执行进行调试。
 
-由于在 RVTNG 中启动 qemu 时，设置了等待调试器选项，所以如果不启动 gdb 连接 qemu 而直接启动测试程序，测试程序指令不会被 qemu 执行，张量指令也不会被正确发射。
+由于在 RVTNG 中启动 qemu 时设置了等待调试器选项，如果不启动 gdb 连接 qemu 而直接启动测试程序，测试程序指令不会被 qemu 执行，张量指令也不会被正确发射。
 
-### 波形查看
+### 历史模式波形查看
 
-我们先前安装在服务器和本地的 surfer 工具，支持通过网络传输波形数据的 C/S 工作模式。我们使用这种机制来在本地查看服务器上的数据。RVTNG 启动后，可以使用命令 d 导出先前仿真部分的波形，并使用 surver 打开相应波形。
+对于上述历史联合仿真模式，RVTNG 启动后可以在 CLI 中输入 `d` 导出先前仿真部分的波形，并使用 `surver` 打开相应波形。
 
-surver 打开波形后，会在机器的 4000 端口上启动一个服务。我们可以通过将该 4000 端口映射到本地，并使用本地 surfer 打开该端口上的服务来查看波形。
+`surver` 打开波形后，会在机器的 `4000` 端口上启动一个服务。我们可以通过将该端口映射到本地，并使用本地 `surfer` 连接该服务来查看波形。
 
 ### surfer 插件
 
 我们额外提供一套 surfer 插件，支持对 RVTNG 指令进行反汇编等操作 [rvt-plugin](https://git.rvnpu.cn/rvnpu/surfer-rvt-plugins)。
 
-## 构建方式：
-使用 `make UnitTest.mk` 构建单元测试 Makefile 文件
+## 推荐测试方式
 
-使用 `make -j all` 在 Verilator 中执行所有测试
+新增硬件单元测试请优先使用 `src/test/scala` 下的 `ScalaTest + ChiselSim` 模式。这是 Chisel 官方当前主推的仿真测试方式，也会直接将测试输出组织到 `build/chiselsim/` 目录下，便于定位日志与波形。
+
+一个最小测试骨架如下：
+
+```scala
+import chisel3.simulator.scalatest.ChiselSim
+import org.scalatest.flatspec.AnyFlatSpec
+
+class PartialURAMSpec extends AnyFlatSpec with ChiselSim {
+  behavior of "PartialURAMHarness"
+
+  it should "..." in {
+    simulate(new PartialURAMHarness) { dut =>
+      // poke / expect / step
+    }
+  }
+}
+```
+
+更完整的 `ChiselSim` API、`simulate` / `simulateRaw`、目录结构、以及 `-DemitVcd=1` 等命令行参数说明，请参考 Chisel 官方文档：
+
+- [Testing | Chisel](https://www.chisel-lang.org/docs/explanations/testing)
+
+## 构建与测试
+
+- `make UnitTest.mk`
+  生成仓库内已有 Verilator 目标的 Makefile。
+- `make -j all`
+  执行 `UnitTest.mk` 中的默认目标。
+- `make testonly <ScalaTest pattern>`
+  运行指定的 `ScalaTest + ChiselSim` 测试。
+  例如：`make testonly rvtng.neouram.PartialURAMSpec`
+- `make testwave <ScalaTest pattern>`
+  运行指定测试，并透传 `-DemitVcd=1` 导出 VCD 波形。
+  例如：`make testwave rvtng.neouram.PartialURAMSpec`
+
+上述两个测试目标分别等价于：
+
+- `./mill test.testOnly <pattern>`
+- `./mill test.testOnly <pattern> -- -DemitVcd=1`
 
 ## 查看波形
 
-推荐使用 `surfer` 替代 `gtkwave` 作为波形查看器。
+推荐使用 `surfer` / `surver` 查看波形。
 
-Surfer 采用服务端-客户端架构，可在服务端打开波形文件，并通过远程客户端网络访问服务端。
+对于 `ScalaTest + ChiselSim` 测试，当启用 `-DemitVcd=1` 后，波形默认位于：
 
-使用 Surfer 查看波形，在服务器集群上使用非常方便。
+`build/chiselsim/<Spec>/<Scope>/<Case>/workdir-verilator/trace.vcd`
 
-用户不再需要将波形下载到本地，再使用 gtkwave 打开这样的繁琐流程。
+本仓库提供了辅助脚本 `scripts/chiselsim_wave.py`，并通过 Makefile 暴露为 `make surver`：
 
-从这里获取 Surfer：[Surfer 官网](https://gitlab.com/surfer-project/surfer)
+- `make surver`
+  扫描并列出当前 `build/chiselsim` 下可用的 `trace.vcd`。
+- `make surver <关键字>`
+  按 `Spec` / `Scope` / `Case` 关键字匹配并打开波形。
+  例如：`make surver PartialURAMSpec`
+- `make surver <编号>`
+  按列表编号打开波形。
 
-在服务器安装好 surver（Surfer 服务端） 并本地安装好 Surfer 后，建议配置 ssh 端口转发，以方便客户端访问服务器。
+脚本最终会执行：
 
-本项目 Makefile 中，已配置好查看波形的项目。这些项目以 surver_ 开头，如：
+`surver <trace.vcd> --port 4000 --token 00000000`
 
-`make -j surver_FP8BF16FusedUnit`
+在用户端（配置好端口转发后），可以使用：
 
-运行该命令后，会自动生成待测硬件，并使用 Verilator 进行仿真生成波形，并使用 surver 打开波形提供服务。
+`surfer http://127.0.0.1:4000/00000000`
 
-surver 服务默认配置在 4000 端口，并使用 00000000 作为密钥。
-
-在用户端（配置好端口转发后），可以使用 `surfer http://127.0.0.1:4000/00000000` 命令查看波形。
-
-在使用 surfer 过程中，若波形存在更新，可以直接在 surfer gui 中使用刷新按钮更新，无需重启 surfer。
+对于历史的模块级 `wave/*.fst` 目标，仓库中原有的 `surver_<Module>` Makefile 目标仍可继续使用。
