@@ -11,11 +11,11 @@
 #include "PartialURAM_Probes.h"
 
 // Verilua HSE DPI functions
-extern "C" {
-    void verilua_init();
-    void verilua_final();
-    void verilua_main_step_safe();
-}
+// extern "C" {
+//     void verilua_init();
+//     void verilua_final();
+//     void verilua_main_step_safe();
+// }
 
 static bool verilua_enabled = false;
 
@@ -577,18 +577,18 @@ int main(int argc, char **argv)
     dut->reset = 0;
 
     // Initialize Verilua HSE if VERILUA_CFG is set
-    if (getenv("VERILUA_CFG")) {
-        verilua_init();
-        verilua_enabled = true;
-        printf("[HSE] Verilua initialized, cfg=%s\n", getenv("VERILUA_CFG"));
-    }
+    // if (getenv("VERILUA_CFG")) {
+    //     verilua_init();
+    //     verilua_enabled = true;
+    //     printf("[HSE] Verilua initialized, cfg=%s\n", getenv("VERILUA_CFG"));
+    // }
 
     while (sim_time < MAX_SIM_TIME)
     {
         dut->clock ^= 1;
         dut->eval();
 
-        if (verilua_enabled) VerilatedVpi::callCbs(cbReadWriteSynch);
+        // if (verilua_enabled) VerilatedVpi::callCbs(cbReadWriteSynch);
 
         mainLoop();
 
@@ -598,10 +598,10 @@ int main(int argc, char **argv)
         dut->clock ^= 1;
         dut->eval();
 
-        if (verilua_enabled) {
-            VerilatedVpi::callCbs(cbReadOnlySynch);
-            verilua_main_step_safe();
-        }
+        // if (verilua_enabled) {
+        //     VerilatedVpi::callCbs(cbReadOnlySynch);
+        //     verilua_main_step_safe();
+        // }
 
         monitor_handshakes(dut);
 
@@ -615,10 +615,10 @@ int main(int argc, char **argv)
         }
     }
 
-    if (verilua_enabled) {
-        verilua_final();
-        printf("[HSE] Verilua finalized\n");
-    }
+    // if (verilua_enabled) {
+    //     verilua_final();
+    //     printf("[HSE] Verilua finalized\n");
+    // }
 
     if (!g_model.final_check()) {
         stopFlag = 5;

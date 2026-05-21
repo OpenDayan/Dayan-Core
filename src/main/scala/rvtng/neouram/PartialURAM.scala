@@ -151,7 +151,7 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms])
 
       // Arbiter 之后为无阻塞逻辑
       arb.out.ready := 1.B
-      rawResp.valid := RegNext(RegNext(arb.out.fire))
+      rawResp.valid := RegNext(RegNext(arb.out.fire, false.B), false.B)
       rawResp.bits.src := RegNext(RegNext(arb.out.bits.src))
       rawResp
     }
