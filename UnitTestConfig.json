@@ -7,7 +7,7 @@
         "NeedEMU": true,
         "Threads": 4
     },
-    "PartialURAM": {
-        "Package": "rvtng.neouram"
+    "PartialURAMHarness": {
+        "Package": "neouram"
     }
 }

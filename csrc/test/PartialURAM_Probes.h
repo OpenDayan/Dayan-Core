@@ -91,7 +91,7 @@ static inline void extract_u64_bytes(uint64_t val, int portBytes, uint8_t* out) 
         }                                                \
     } while (0)
 
-static inline void monitor_reqs(VPartialURAM* dut) {
+static inline void monitor_reqs(VPartialURAMHarness* dut) {
     uint32_t active, writeMask;
     PortReqInfo pInfo;
 
@@ -128,18 +128,12 @@ static inline void monitor_reqs(VPartialURAM* dut) {
     if (FIRE_A(4)) {
         active = 0; writeMask = 0; memset(&pInfo, 0, sizeof(pInfo));
         CHECK_PORT_RO(4,0,active,pInfo); CHECK_PORT_RO(4,1,active,pInfo);
-        CHECK_PORT_RO(4,2,active,pInfo); CHECK_PORT_RO(4,3,active,pInfo);
-        CHECK_PORT_RO(4,4,active,pInfo); CHECK_PORT_RO(4,5,active,pInfo);
-        CHECK_PORT_RO(4,6,active,pInfo); CHECK_PORT_RO(4,7,active,pInfo);
         g_model.push_req(4, A_ID(4), active, writeMask, pInfo);
     }
 
     if (FIRE_A(5)) {
         active = 0; writeMask = 0; memset(&pInfo, 0, sizeof(pInfo));
         CHECK_PORT_WO(5,0,active,writeMask,pInfo); CHECK_PORT_WO(5,1,active,writeMask,pInfo);
-        CHECK_PORT_WO(5,2,active,writeMask,pInfo); CHECK_PORT_WO(5,3,active,writeMask,pInfo);
-        CHECK_PORT_WO(5,4,active,writeMask,pInfo); CHECK_PORT_WO(5,5,active,writeMask,pInfo);
-        CHECK_PORT_WO(5,6,active,writeMask,pInfo); CHECK_PORT_WO(5,7,active,writeMask,pInfo);
         g_model.push_req(5, A_ID(5), active, writeMask, pInfo);
     }
 
@@ -169,7 +163,7 @@ static inline void monitor_reqs(VPartialURAM* dut) {
     }
 }
 
-static inline void monitor_resps(VPartialURAM* dut) {
+static inline void monitor_resps(VPartialURAMHarness* dut) {
     // Buffer for extracting port data (max 8 ports * 64 bytes)
     static uint8_t respBuf[8 * 64];
 
@@ -210,14 +204,8 @@ static inline void monitor_resps(VPartialURAM* dut) {
 
     // ch4: DMA Load, 8 ports, 8B, uint64_t per port
     if (FIRE_D(4)) {
-        extract_u64_bytes(D_DATA(4,0), 8, &respBuf[0*8]);
-        extract_u64_bytes(D_DATA(4,1), 8, &respBuf[1*8]);
-        extract_u64_bytes(D_DATA(4,2), 8, &respBuf[2*8]);
-        extract_u64_bytes(D_DATA(4,3), 8, &respBuf[3*8]);
-        extract_u64_bytes(D_DATA(4,4), 8, &respBuf[4*8]);
-        extract_u64_bytes(D_DATA(4,5), 8, &respBuf[5*8]);
-        extract_u64_bytes(D_DATA(4,6), 8, &respBuf[6*8]);
-        extract_u64_bytes(D_DATA(4,7), 8, &respBuf[7*8]);
+        extract_vlwide_bytes(D_DATA(4,0), 32, &respBuf[0*32]);
+        extract_vlwide_bytes(D_DATA(4,1), 32, &respBuf[1*32]);
         g_model.pop_resp(4, D_ID(4), respBuf);
     }
 
@@ -246,13 +234,13 @@ static inline void monitor_resps(VPartialURAM* dut) {
     }
 }
 
-// Loopback test counters (defined in PartialURAMTest.cpp)
+// Loopback test counters (defined in PartialURAMHarnessTest.cpp)
 extern int lbWriteCount;
 extern int lbReadCount;
 extern int lbWriteRespCount;
 extern int testPhase;
 
-// Loopback expected data (defined in PartialURAMTest.cpp)
+// Loopback expected data (defined in PartialURAMHarnessTest.cpp)
 extern const uint64_t LB_DATA_CH2;
 extern const uint64_t LB_DATA_CH5;
 extern const uint64_t LB_DATA_CH8;
@@ -272,7 +260,7 @@ static inline bool verify_lb_data(const uint8_t* data, int portBytes, uint64_t p
 static int lbRespVerified = 0;  // bit 0=ch3, bit 1=ch4, bit 2=ch6, bit 3=ch9
 
 // Check loopback read responses — match by channel, not by order
-static inline void check_loopback_resps(VPartialURAM* dut) {
+static inline void check_loopback_resps(VPartialURAMHarness* dut) {
     if (testPhase < 2) return;  // only during/after PHASE_READ
 
     static uint8_t respBuf[64];
@@ -290,8 +278,8 @@ static inline void check_loopback_resps(VPartialURAM* dut) {
     }
     // ch4: DMA Load, 8B — should match ch5's written data (id=1)
     if (FIRE_D(4) && D_ID(4) == 1 && !(lbRespVerified & 2)) {
-        extract_u64_bytes(D_DATA(4, 0), 8, respBuf);
-        if (verify_lb_data(respBuf, 8, LB_DATA_CH5)) {
+        extract_vlwide_bytes(D_DATA(4, 0), 32, respBuf);
+        if (verify_lb_data(respBuf, 32, LB_DATA_CH5)) {
             printf("[LB-OK] ch4 read back ch5 data verified\n");
         } else {
             printf("[LB-WARN] ch4 read data mismatch at LB_ADDR_CH5 (expected 0x%016llx)\n",
@@ -324,7 +312,7 @@ static inline void check_loopback_resps(VPartialURAM* dut) {
     }
 }
 
-static inline void monitor_handshakes(VPartialURAM* dut) {
+static inline void monitor_handshakes(VPartialURAMHarness* dut) {
     monitor_reqs(dut);
     monitor_resps(dut);
     check_loopback_resps(dut);
@@ -371,7 +359,7 @@ static inline void monitor_handshakes(VPartialURAM* dut) {
     }
 }
 
-static inline void clear_all_valid(VPartialURAM* dut)
+static inline void clear_all_valid(VPartialURAMHarness* dut)
 {
     A_VALID(0) = 0;
     A_VALID(1) = 0;
@@ -393,11 +381,9 @@ static inline void clear_all_valid(VPartialURAM* dut)
     P_VALID(2,0) = 0;
     P_VALID(3,0) = 0;
 
-    P_VALID(4,0) = 0; P_VALID(4,1) = 0; P_VALID(4,2) = 0; P_VALID(4,3) = 0;
-    P_VALID(4,4) = 0; P_VALID(4,5) = 0; P_VALID(4,6) = 0; P_VALID(4,7) = 0;
+    P_VALID(4,0) = 0; P_VALID(4,1) = 0;
 
-    P_VALID(5,0) = 0; P_VALID(5,1) = 0; P_VALID(5,2) = 0; P_VALID(5,3) = 0;
-    P_VALID(5,4) = 0; P_VALID(5,5) = 0; P_VALID(5,6) = 0; P_VALID(5,7) = 0;
+    P_VALID(5,0) = 0; P_VALID(5,1) = 0;
 
     P_VALID(6,0) = 0;
     P_VALID(7,0) = 0;
@@ -408,7 +394,7 @@ static inline void clear_all_valid(VPartialURAM* dut)
     P_VALID(9,0) = 0;
 }
 
-static inline void drive_all_ready(VPartialURAM* dut)
+static inline void drive_all_ready(VPartialURAMHarness* dut)
 {
     D_READY(0) = 1;
     D_READY(1) = 1;
@@ -425,7 +411,7 @@ static inline void drive_all_ready(VPartialURAM* dut)
 // Randomly de-assert D_READY for some channels to create backpressure.
 // backpressure_prob: 0-100, probability per channel per cycle.
 // Called after drive_all_ready to override specific channels.
-static inline void drive_random_backpressure(VPartialURAM* dut, int backpressure_prob)
+static inline void drive_random_backpressure(VPartialURAMHarness* dut, int backpressure_prob)
 {
     if (backpressure_prob <= 0) return;
     for (int ch = 0; ch < 10; ch++) {

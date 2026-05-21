@@ -3,7 +3,7 @@
 #include <verilated.h>
 #include "verilated_fst_c.h"
 #include "verilated_vpi.h"
-#include "VPartialURAM.h"
+#include "VPartialURAMHarness.h"
 #include <vector>
 #include <queue>
 
@@ -22,7 +22,7 @@ static bool verilua_enabled = false;
 #define MAX_SIM_TIME 5000
 
 VerilatedContext *contextp;
-VPartialURAM *dut;
+VPartialURAMHarness *dut;
 unsigned long long sim_time = 0;
 unsigned int stopFlag = 0;
 
@@ -300,14 +300,8 @@ static inline void mainLoop()
         A_VALID(4) = 1;
         A_ID(4) = rand() & 0xf;
 
-        SET_READ_PORT(4,0,8);
-        SET_READ_PORT(4,1,8);
-        SET_READ_PORT(4,2,8);
-        SET_READ_PORT(4,3,8);
-        SET_READ_PORT(4,4,8);
-        SET_READ_PORT(4,5,8);
-        SET_READ_PORT(4,6,8);
-        SET_READ_PORT(4,7,8);
+        SET_READ_PORT(4,0,32);
+        SET_READ_PORT(4,1,32);
     }
 
     // ch5: DMA Store, 8 ports, 8B, write-only
@@ -315,14 +309,8 @@ static inline void mainLoop()
         A_VALID(5) = 1;
         A_ID(5) = rand() & 0xf;
 
-        SET_WRITE_PORT(5,0,8);
-        SET_WRITE_PORT(5,1,8);
-        SET_WRITE_PORT(5,2,8);
-        SET_WRITE_PORT(5,3,8);
-        SET_WRITE_PORT(5,4,8);
-        SET_WRITE_PORT(5,5,8);
-        SET_WRITE_PORT(5,6,8);
-        SET_WRITE_PORT(5,7,8);
+        SET_WRITE_PORT(5,0,32);
+        SET_WRITE_PORT(5,1,32);
     }
 
     // ch6: Vec Load A, 1 port, 32B, read-only
@@ -461,24 +449,15 @@ static inline void mainLoop()
         // ch4: DMA Load
         if ((rand() & 3) != 0) {
             A_VALID(4) = 1; A_ID(4) = rand() & 0xf;
-            SET_READ_PORT(4,0,8); SET_READ_PORT(4,1,8);
-            SET_READ_PORT(4,2,8); SET_READ_PORT(4,3,8);
-            SET_READ_PORT(4,4,8); SET_READ_PORT(4,5,8);
-            SET_READ_PORT(4,6,8); SET_READ_PORT(4,7,8);
+            SET_READ_PORT(4,0,32); SET_READ_PORT(4,1,32);
         }
         // ch5: DMA Store (write) — mix full and partial byte enables
         if ((rand() & 3) != 0) {
             A_VALID(5) = 1; A_ID(5) = rand() & 0xf;
             if (rand() & 1) {
-                SET_WRITE_PORT(5,0,8); SET_WRITE_PORT(5,1,8);
-                SET_WRITE_PORT(5,2,8); SET_WRITE_PORT(5,3,8);
-                SET_WRITE_PORT(5,4,8); SET_WRITE_PORT(5,5,8);
-                SET_WRITE_PORT(5,6,8); SET_WRITE_PORT(5,7,8);
+                SET_WRITE_PORT(5,0,32); SET_WRITE_PORT(5,1,32);
             } else {
-                SET_WRITE_PORT_PARTIAL(5,0,8); SET_WRITE_PORT_PARTIAL(5,1,8);
-                SET_WRITE_PORT_PARTIAL(5,2,8); SET_WRITE_PORT_PARTIAL(5,3,8);
-                SET_WRITE_PORT_PARTIAL(5,4,8); SET_WRITE_PORT_PARTIAL(5,5,8);
-                SET_WRITE_PORT_PARTIAL(5,6,8); SET_WRITE_PORT_PARTIAL(5,7,8);
+                SET_WRITE_PORT_PARTIAL(5,0,32); SET_WRITE_PORT_PARTIAL(5,1,32);
             }
         }
         // ch6: Vec Load A
@@ -570,16 +549,16 @@ int main(int argc, char **argv)
     if (g_seed == 0) g_seed = (unsigned int)time(nullptr);
     srand(g_seed);
     injectIllegal = (getenv("INJECT_ILLEGAL") != nullptr);
-    printf("PartialURAM Test seed=%u inject_illegal=%d\n", g_seed, injectIllegal);
+    printf("PartialURAMHarness Test seed=%u inject_illegal=%d\n", g_seed, injectIllegal);
 
     contextp = new VerilatedContext;
     contextp->commandArgs(argc, argv);
-    dut = new VPartialURAM;
+    dut = new VPartialURAMHarness;
 
     Verilated::traceEverOn(true);
     VerilatedFstC *m_trace = new VerilatedFstC;
     dut->trace(m_trace, 99);
-    m_trace->open("wave/PartialURAM.fst");
+    m_trace->open("wave/PartialURAMHarness.fst");
 
     dut->clock = 0;
     dut->reset = 1;
@@ -646,9 +625,9 @@ int main(int argc, char **argv)
     }
 
     if(!stopFlag) {
-        printf("\033[42;32mVerilator: PartialURAM Test PASS!\033[0m\n");
+        printf("\033[42;32mVerilator: PartialURAMHarness Test PASS!\033[0m\n");
     } else {
-        printf("\033[41;32mVerilator: PartialURAM Test FAILED!\033[0m\n");
+        printf("\033[41;32mVerilator: PartialURAMHarness Test FAILED!\033[0m\n");
     }
 
     m_trace->close();

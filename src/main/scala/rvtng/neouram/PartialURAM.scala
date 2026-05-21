@@ -8,182 +8,244 @@ import rvtng.uram.UltraRAM1RW
 import xs.utils.sram._
 import xs.utils.mbist.MbistPipeline
 
-class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms]) extends Module {
-    val io = IO(new Bundle{
-        val ifs = MixedVec(channels.map(iter => Flipped(new URAMIf(iter))))
-    })
+class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms])
+    extends Module {
+  val io = IO(new Bundle {
+    val ifs = MixedVec(channels.map(iter => Flipped(new URAMIf(iter))))
+  })
 
-    if(params.implTarget == "EMU") {
-        print("Generating URAM using DPI Backend...\n")
-    } else {
-        print("Generating URAM using XS-SRAM Backend...\n")
-    } 
+  if (params.implTarget == "EMU") {
+    print("Generating URAM using DPI Backend...\n")
+  } else {
+    print("Generating URAM using XS-SRAM Backend...\n")
+  }
 
-    // 生成 SyncBar
-    val maxSrcId = channels.map(_.portCount).reduce(_ + _)
-    private val srcIdWidth = log2Ceil(maxSrcId)
-    var curSrcId: Int = 0
-    val syncBars = channels.zipWithIndex.map{ case (channel, idx) => {
-        val syncBar = Module(new SyncBar(channel, curSrcId, srcIdWidth)).io
-        curSrcId = curSrcId + channel.portCount
-        syncBar.reqIn <> io.ifs(idx).a
-        syncBar.respOut <> io.ifs(idx).d
-        syncBar
-    }}
+  // 生成 SyncBar
+  val maxSrcId = channels.map(_.portCount).reduce(_ + _)
+  private val srcIdWidth = log2Ceil(maxSrcId)
+  var curSrcId: Int = 0
+  val syncBars = channels.zipWithIndex.map {
+    case (channel, idx) => {
+      val syncBar = Module(new SyncBar(channel, curSrcId, srcIdWidth)).io
+      curSrcId = curSrcId + channel.portCount
+      syncBar.reqIn <> io.ifs(idx).a
+      syncBar.respOut <> io.ifs(idx).d
+      syncBar
+    }
+  }
 
-    // srcId 位宽
-    print("URAM Generated With " + curSrcId.toString() + " Ports \n")
-    val syncReq      = syncBars.map(_.reqOut).foldLeft(Seq.empty[Vec[DecoupledIO[URAMInternReq]]])((l, r) => l ++ r)
-    val syncReqDelay = syncReq.map(x => VecInit(x.map(y => RegEnable(y.bits, y.valid))))
-    val syncRespSel  = syncBars.map(_.respSel).foldLeft(Seq.empty[Vec[UInt]])((l, r) => l ++ r)
-    val syncRespIn   = syncBars.map(_.respIn).foldLeft(Seq.empty[Vec[DecoupledIO[URAMInternResp]]])((l, r) => l ++ r)
-    require(syncReq.length == curSrcId)
+  // srcId 位宽
+  print("URAM Generated With " + curSrcId.toString() + " Ports \n")
+  val syncReq = syncBars
+    .map(_.reqOut)
+    .foldLeft(Seq.empty[Vec[DecoupledIO[URAMInternReq]]])((l, r) => l ++ r)
+  val syncReqDelay =
+    syncReq.map(x => VecInit(x.map(y => RegEnable(y.bits, y.valid))))
+  val syncRespSel =
+    syncBars.map(_.respSel).foldLeft(Seq.empty[Vec[UInt]])((l, r) => l ++ r)
+  val syncRespIn = syncBars
+    .map(_.respIn)
+    .foldLeft(Seq.empty[Vec[DecoupledIO[URAMInternResp]]])((l, r) => l ++ r)
+  require(syncReq.length == curSrcId)
 
-    // Sync --REQ--> SRAM 的握手信号
-    val syncReqReady = Wire(Vec(curSrcId, Vec(params.uramBank, Bool())))
+  // Sync --REQ--> SRAM 的握手信号
+  val syncReqReady = Wire(Vec(curSrcId, Vec(params.uramBank, Bool())))
 
-    syncReq.zip(syncReqReady).foreach{ case(reqs, readyVec) => {
-        // reqs 共占据 reqs.length 个连续 Bank，且其中第 m 个端口，对应 reqs.length * k + m, 0 <= k < params.uramBank 号 Bank。
-        val readys = readyVec.asTypeOf(Vec(params.uramBank / reqs.length, UInt(reqs.length.W))).reduceTree(_ | _).asBools
-        reqs.zip(readys).foreach{ case(req, ready) => {
-            req.ready := ready
-        }}
-    }}
+  syncReq.zip(syncReqReady).foreach {
+    case (reqs, readyVec) => {
+      // reqs 共占据 reqs.length 个连续 Bank，且其中第 m 个端口，对应 reqs.length * k + m, 0 <= k < params.uramBank 号 Bank。
+      val readys = readyVec
+        .asTypeOf(Vec(params.uramBank / reqs.length, UInt(reqs.length.W)))
+        .reduceTree(_ | _)
+        .asBools
+      reqs.zip(readys).foreach {
+        case (req, ready) => {
+          req.ready := ready
+        }
+      }
+    }
+  }
 
-    // SRAM 实例化
-    // URAM (2-Cycle Latency) Generation
-    // for(b <- 0 until params.uramBank) {
-    val sramResp = VecInit.tabulate(params.uramBank){b => {
-        // MultiStageArbiter，对有效输入做仲裁
-        // val arb = Module(new MultiStageArbiter(new URAMInternReq(params, srcIdWidth), stages, curSrcId)).io
-        val arb = Module(new AtomicArbiter(new URAMInternReq(params, srcIdWidth), curSrcId)).io
-        arb.in.zip(syncReqDelay).zip(arb.inDelay).zip(syncReq).zipWithIndex.foreach{ case((((arbi, reqDelays), arbd), reqs), idx) => {
+  // SRAM 实例化
+  // URAM (2-Cycle Latency) Generation
+  // for(b <- 0 until params.uramBank) {
+  val sramResp = VecInit.tabulate(params.uramBank) { b =>
+    {
+      // MultiStageArbiter，对有效输入做仲裁
+      // val arb = Module(new MultiStageArbiter(new URAMInternReq(params, srcIdWidth), stages, curSrcId)).io
+      val arb = Module(
+        new AtomicArbiter(new URAMInternReq(params, srcIdWidth), curSrcId)
+      ).io
+      arb.in
+        .zip(syncReqDelay)
+        .zip(arb.inDelay)
+        .zip(syncReq)
+        .zipWithIndex
+        .foreach {
+          case ((((arbi, reqDelays), arbd), reqs), idx) => {
             val log2PortBank = log2Ceil(reqs.length)
-            val selIdx = b.U(log2PortBank - 1 , 0)
+            val selIdx = b.U(log2PortBank - 1, 0)
             val selReq = reqs(selIdx)
             val selReqDelay = reqDelays(selIdx)
-            val hit = selReq.bits.address(params.log2Bank + params.log2Word - 1, log2PortBank + params.log2Word) === b.U(params.log2Bank - 1, log2PortBank)
+            val hit = selReq.bits.address(
+              params.log2Bank + params.log2Word - 1,
+              log2PortBank + params.log2Word
+            ) === b.U(params.log2Bank - 1, log2PortBank)
             arbi.bits := selReq.bits
             arbd := selReqDelay
             arbi.valid := selReq.valid && hit
             syncReqReady(idx)(b) := arbi.ready && hit
-        }}
-
-        // 连接有效输入（仅 EMU 模式下）
-        val rawResp = Wire(Valid(new URAMInternResp(params, srcIdWidth)))
-        if(params.implTarget == "EMU") {
-            val dpiram = Module(new UltraRAM1RW(params.uramBankSize / params.uramWord, params.uramWord * 8, b, false))
-            dpiram.en0      := arb.out.fire
-            dpiram.we0      := arb.out.bits.writeEnable
-            dpiram.be0      := arb.out.bits.byteEnable
-            dpiram.wdata0   := arb.out.bits.data
-            dpiram.addr0    := arb.out.bits.address(params.addrWidth - 1, params.log2Bank + params.log2Word)
-            rawResp.bits.data := dpiram.rdata0
-        } else {
-            val sram = Module(new SRAMTemplate(
-                gen = UInt((params.uramWord * 8).W),
-                set = params.uramBankSize / params.uramWord,
-                way = 1,
-                singlePort = true,
-                holdRead = false,
-                hasMbist = true,
-                useBitmask = true
-            ))
-            sram.io.r.req.valid := arb.out.valid && !arb.out.bits.writeEnable
-            sram.io.w.req.valid := arb.out.valid && arb.out.bits.writeEnable
-            sram.io.w.req.bits(arb.out.bits.data, arb.out.bits.address(params.addrWidth - 1, params.log2Bank + params.log2Word), 1.B,
-                VecInit(arb.out.bits.byteEnable.asBools.map(be => VecInit(Seq.fill(8)(be)))).asUInt)
-            sram.io.r.req.bits(arb.out.bits.address(params.addrWidth - 1, params.log2Bank + params.log2Word))
-            rawResp.bits.data := RegEnable(sram.io.r.resp.data(0), sram.io.r.resp.valid)
+          }
         }
 
-        // Arbiter 之后为无阻塞逻辑
-        arb.out.ready := 1.B
-        rawResp.valid := RegNext(RegNext(arb.out.fire))
-        rawResp.bits.src := RegNext(RegNext(arb.out.bits.src))
-        rawResp
-    }}
+      // 连接有效输入（仅 EMU 模式下）
+      val rawResp = Wire(Valid(new URAMInternResp(params, srcIdWidth)))
+      if (params.implTarget == "EMU") {
+        val dpiram = Module(
+          new UltraRAM1RW(
+            params.uramBankSize / params.uramWord,
+            params.uramWord * 8,
+            b,
+            false
+          )
+        )
+        dpiram.en0 := arb.out.fire
+        dpiram.we0 := arb.out.bits.writeEnable
+        dpiram.be0 := arb.out.bits.byteEnable
+        dpiram.wdata0 := arb.out.bits.data
+        dpiram.addr0 := arb.out.bits
+          .address(params.addrWidth - 1, params.log2Bank + params.log2Word)
+        rawResp.bits.data := dpiram.rdata0
+      } else {
+        val sram = Module(
+          new SRAMTemplate(
+            gen = UInt((params.uramWord * 8).W),
+            set = params.uramBankSize / params.uramWord,
+            way = 1,
+            singlePort = true,
+            holdRead = false,
+            hasMbist = true,
+            useBitmask = true
+          )
+        )
+        sram.io.r.req.valid := arb.out.valid && !arb.out.bits.writeEnable
+        sram.io.w.req.valid := arb.out.valid && arb.out.bits.writeEnable
+        sram.io.w.req.bits(
+          arb.out.bits.data,
+          arb.out.bits
+            .address(params.addrWidth - 1, params.log2Bank + params.log2Word),
+          1.B,
+          VecInit(
+            arb.out.bits.byteEnable.asBools.map(be => VecInit(Seq.fill(8)(be)))
+          ).asUInt
+        )
+        sram.io.r.req.bits(
+          arb.out.bits
+            .address(params.addrWidth - 1, params.log2Bank + params.log2Word)
+        )
+        rawResp.bits.data := RegEnable(
+          sram.io.r.resp.data(0),
+          sram.io.r.resp.valid
+        )
+      }
 
-    // 创建 MBIST 层次
-    val mbistPl = MbistPipeline.PlaceMbistPipeline(1, "RVT_URAM", true)
-    
-    sramResp.zipWithIndex.foreach{ case(rawResp, b) => {
-        val respSelRange = VecInit(syncRespSel.map(iter => {
-            val log2PortBank = log2Ceil(iter.length)
-            val selIdx = b.U(log2PortBank - 1 , 0)
-            iter(selIdx)
-        }))
-        val sel = respSelRange(rawResp.bits.src)
-        // 检查丢拍的 assert
-        chisel3.assert(!rawResp.valid || sel === b.U)
-    }}
+      // Arbiter 之后为无阻塞逻辑
+      arb.out.ready := 1.B
+      rawResp.valid := RegNext(RegNext(arb.out.fire))
+      rawResp.bits.src := RegNext(RegNext(arb.out.bits.src))
+      rawResp
+    }
+  }
 
-    syncRespIn.zip(syncRespSel).foreach{ case(resps, sels) => {
-        val log2PortBank = log2Ceil(resps.length)
-        resps.zip(sels).zipWithIndex.foreach{ case ((resp, sel), index) => {
-            val realSel = sel(params.log2Bank - 1, log2PortBank)
-            chisel3.assert(index.U(log2PortBank.W) === sel(log2PortBank - 1, 0))
-            // 构建输入范围
-            val selRange = VecInit.tabulate(params.uramBank / (1 << log2PortBank))(i => {
-                val r = Wire(new Bundle {
-                    val valid = Bool()
-                    val bits = new URAMInternResp(params, srcIdWidth)
-                })
-                r.valid := sramResp(i * (1 << log2PortBank) + index).valid
-                r.bits := sramResp(i * (1 << log2PortBank) + index).bits
-                r
+  // 创建 MBIST 层次
+  val mbistPl = MbistPipeline.PlaceMbistPipeline(1, "RVT_URAM", true)
+
+  sramResp.zipWithIndex.foreach {
+    case (rawResp, b) => {
+      val respSelRange = VecInit(syncRespSel.map(iter => {
+        val log2PortBank = log2Ceil(iter.length)
+        val selIdx = b.U(log2PortBank - 1, 0)
+        iter(selIdx)
+      }))
+      val sel = respSelRange(rawResp.bits.src)
+      // 检查丢拍的 assert
+      chisel3.assert(!rawResp.valid || sel === b.U)
+    }
+  }
+
+  syncRespIn.zip(syncRespSel).foreach {
+    case (resps, sels) => {
+      val log2PortBank = log2Ceil(resps.length)
+      resps.zip(sels).zipWithIndex.foreach {
+        case ((resp, sel), index) => {
+          val realSel = sel(params.log2Bank - 1, log2PortBank)
+          chisel3.assert(index.U(log2PortBank.W) === sel(log2PortBank - 1, 0))
+          // 构建输入范围
+          val selRange =
+            VecInit.tabulate(params.uramBank / (1 << log2PortBank))(i => {
+              val r = Wire(new Bundle {
+                val valid = Bool()
+                val bits = new URAMInternResp(params, srcIdWidth)
+              })
+              r.valid := sramResp(i * (1 << log2PortBank) + index).valid
+              r.bits := sramResp(i * (1 << log2PortBank) + index).bits
+              r
             })
-            resp.valid := selRange(realSel).valid
-            resp.bits := selRange(realSel).bits
-        }}
-    }}
+          resp.valid := selRange(realSel).valid
+          resp.bits := selRange(realSel).bits
+        }
+      }
+    }
+  }
 
 }
 
+class PartialURAMHarness extends Module {
+  val m = Module(new PartialURAM(
+    URAMParms(),
+    Seq(
+      // Mat A
+      URAMChannelParms(portCount = 8, portBytes = 32, writeable = false),
+      // Mat B
+      URAMChannelParms(portCount = 8, portBytes = 32, writeable = false),
+      // Mat C Load + Store
+      URAMChannelParms(portCount = 1, portBytes = 32, readable = false),
+      URAMChannelParms(portCount = 1, portBytes = 32, writeable = false),
+
+      // DMA Load
+      URAMChannelParms(portCount = 2, portBytes = 32, writeable = false),
+      // DMA Store
+      URAMChannelParms(portCount = 2, portBytes = 32, readable = false),
+
+      // Vec Load A
+      URAMChannelParms(portCount = 1, portBytes = 32, writeable = false),
+
+      // Vec Load B
+      URAMChannelParms(portCount = 1, portBytes = 32, writeable = false),
+
+      // Vec Store CE
+      URAMChannelParms(portCount = 2, portBytes = 32, readable = false),
+
+      // Direct Load/Store
+      URAMChannelParms(portCount = 1, portBytes = 64)
+    )
+  ))
+  val io = IO(m.io.cloneType)
+  io <> m.io
+}
 
 object PartialURAM extends App {
-    def apply(uramIfs: Seq[URAMIf]): Module = {
-        uramIfs.foreach(iter => require(iter.params.uramParams == uramIfs(0).params.uramParams))
-        val m = Module(new PartialURAM(
-            uramIfs(0).params.uramParams,
-            uramIfs.map(_.params)
-        ))
-        m.io.ifs.zip(uramIfs).foreach{ case(s, m) => s <> m }
-        m
-    }
-  ChiselStage.emitSystemVerilog(
-    new PartialURAM(URAMParms(), Seq(
-        // Mat A
-        URAMChannelParms(portCount = 8, portBytes = 32, writeable = false),
-        // Mat B
-        URAMChannelParms(portCount = 8, portBytes = 32, writeable = false),
-        // Mat C Load + Store
-        URAMChannelParms(portCount = 1, portBytes = 32, readable  = false),
-        URAMChannelParms(portCount = 1, portBytes = 32, writeable = false),
-
-        // DMA Load
-        URAMChannelParms(portCount = 8, portBytes = 8, writeable = false),
-        // DMA Store
-        URAMChannelParms(portCount = 8, portBytes = 8, readable = false),
-
-        // Vec Load A
-        URAMChannelParms(portCount = 1, portBytes = 32, writeable = false),
-
-        // Vec Load B
-        URAMChannelParms(portCount = 1, portBytes = 32, writeable = false),
-
-        // Vec Store CE
-        URAMChannelParms(portCount = 2, portBytes = 32, readable = false),
-
-        // Direct Load/Store
-        URAMChannelParms(portCount = 1, portBytes = 64)
-    )),
-    firtoolOpts = Array(
-      "-disable-all-randomization",
-      "-strip-debug-info",
-      "-preserve-aggregate=vec",
-      "--split-verilog",
-      "-o=generated/PartialURAM")
-  )
+  def apply(uramIfs: Seq[URAMIf]): Module = {
+    uramIfs.foreach(iter =>
+      require(iter.params.uramParams == uramIfs(0).params.uramParams)
+    )
+    val m = Module(
+      new PartialURAM(
+        uramIfs(0).params.uramParams,
+        uramIfs.map(_.params)
+      )
+    )
+    m.io.ifs.zip(uramIfs).foreach { case (s, m) => s <> m }
+    m
+  }
 }
-
