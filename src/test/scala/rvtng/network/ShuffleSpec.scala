@@ -24,7 +24,7 @@ package rvtng.network
     }
 
     it should "match xor ror and broadcast semantics" in {
-      val n = 32
+      val n = 64
       val rng = new Random(0)
       val params = VecParams(laneWidth = n)
       val pending = mutable.Queue.empty[Vector[BigInt]]
