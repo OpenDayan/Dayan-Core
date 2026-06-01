@@ -7,9 +7,9 @@ import rvtng.top._
 import rvtng.uram._
 
 case class VecParams(
-                    maxInstCount: Int = 256,
+                    maxInstCount: Int = 256,//VecInstQueue 最多能缓存多少条向量指令。
                     maxThreadCount: Int = 8, // 最多同时 8 个并行线程
-                    maxLatency: Int = 8,
+                    maxLatency: Int = 8,//调度器考虑的最大固定延迟范围
                     tcsrBanks: Int = 8,
                     laneWidth: Int = 128,
                     uramAddrBits: Int = 22,

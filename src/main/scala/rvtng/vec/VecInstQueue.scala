@@ -135,6 +135,11 @@ class VecInstQueue(params: VecParams) extends Module {
   }
 
   // 可变 Latency 指令的 Scoreboard Entry 状态
+  // 一个load 指令过来 需要确定起 tsCurrentIssued(应该是和tsCurrent一样 此外 这个不能用 tsCurrentCommit 来进行依赖
+  // 分析)所以 需要 使varLatValid varLatEntry 这两个被置位 然后 
+  // 后面有几种情况：
+  // 1 如果 后面有一条指令 需要读到这个load 的寄存器 则 给这个指令设置 等待信号 同时 可以将varLatValid 归零 因为我们是顺序执行 这个指令一定是第一个需要load 位置寄存器的 而且设置了waitVarLat 一定会等待这个load 将数据成功写回寄存器才会继续执行
+  // 2 如果 出现了 varLatOverflow 说明 当前跟踪的那条可变延迟 load，距离现在的 depHead 已经绕回了，不能再可靠跟踪了 所以 也需要 设置 waitVarLat 直到成功写回
   private val varLatValid = RegInit(0.B)
   private val varLatEntry = RegInit(0.U(5.W))
   private val varLatMatch = (instDecodedQ.bits.vsrc1 === varLatEntry & instDecodedQ.bits.vsrc1v) |
@@ -147,7 +152,7 @@ class VecInstQueue(params: VecParams) extends Module {
       varLatValid := 1.B
       varLatEntry := Cat(instDecodedQ.bits.vdst, 1.U(4.W))
     }.otherwise {
-      when(varLatValid & instDecodedQ.bits.vdst === varLatEntry(4)) {
+      when(varLatValid & instDecodedQ.bits.vdst === varLatEntry(4)) {//只有“当前指令写的目的组”和“被跟踪 load 的组”相同，才会进入清除/加一逻辑。
         when(varLatOverflow | varLatMatch) {
           varLatValid := 0.B
           varLatEntry := Cat(varLatEntry(4), 0.U(4.W))
@@ -159,6 +164,8 @@ class VecInstQueue(params: VecParams) extends Module {
   }
 
   // 生成输出指令
+  // 如 一个load 指令 导致stall了很久 下一条指令的源寄存器来自于一个定长指令的目的寄存器  由于load 导致的等待 其实
+  // 定长指令的目的寄存器已经写入了 但是由于 我们在inst queue中已经设置好了  哪怕 源寄存器的 数据已经就绪了 仍然需要stall tswait
   private val instWSchedule = Wire(new VecInstWSchedule(params))
   PartialAssign(instWSchedule, instDecodedQ.bits)
   instWSchedule.waitCycle := tsWait

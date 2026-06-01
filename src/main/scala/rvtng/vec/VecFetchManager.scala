@@ -26,15 +26,15 @@ class VecBlockEndPtrMark(params: VecParams) extends Bundle {
 *    endMark: 缓冲块结束地址，减少取指请求数。
 * */
 class VecFetchManager(params: VecParams) extends Module {
-  val fetchIn = IO(Vec(params.maxThreadCount, Flipped(Decoupled(UInt(params.log2MaxInstCount.W)))))
-  val instPtr = IO(Output(UInt(params.log2MaxInstCount.W)))
-  val instDeq = IO(Output(UInt(params.log2MaxInstCount.W)))
-  val instWindows = IO(Input(new VecInstFetchResp(params)))
-  val csrInst = IO(Decoupled(new VecInstWSchedule(params)))
-  val sbInst  = IO(Decoupled(new VecInstWSchedule(params)))
-  val blockStart = IO(Output(Bool()))
+  val fetchIn = IO(Vec(params.maxThreadCount, Flipped(Decoupled(UInt(params.log2MaxInstCount.W)))))//来自所有 ThreadCtrl 的取指请求
+  val instPtr = IO(Output(UInt(params.log2MaxInstCount.W)))//输出给 VecInstQueue 的读指针
+  val instDeq = IO(Output(UInt(params.log2MaxInstCount.W)))//输出给 VecInstQueue 的出队数量
+  val instWindows = IO(Input(new VecInstFetchResp(params)))//从 VecInstQueue 返回的取指结果
+  val csrInst = IO(Decoupled(new VecInstWSchedule(params)))//输出给 CSR 模块的指令流
+  val sbInst  = IO(Decoupled(new VecInstWSchedule(params)))//输出给 VecScoreboard 模块的指令流
+  val blockStart = IO(Output(Bool()))//输出给 VecTaskGen 的 block 开始脉冲
   val blockEnd = IO(Input(Bool()))
-  val endMark = IO(Output(new VecBlockEndPtrMark(params)))
+  val endMark = IO(Output(new VecBlockEndPtrMark(params)))//输出一个记录的 block 结束位置（pc）
 
   // 这里不用聚合请求
   private val arb = Module(new RRArbiter(fetchIn(0).bits.cloneType, params.maxThreadCount)).io
@@ -47,7 +47,7 @@ class VecFetchManager(params: VecParams) extends Module {
 
   // 记录首个非块内指令指针
   private val blockEndPtr = Reg(new VecBlockEndPtrMark(params))
-  when(curIsInBlock & instWindows.valid & instWindows.inst.finishHint) {
+  when(curIsInBlock & instWindows.valid & instWindows.inst.finishHint) {//当处于 block 内，并且 InstQueue 当前返回了一条有效指令，而且这条指令带 finishHint，就记录它的 pc。
     blockEndPtr.ptr := instWindows.pc
     blockEndPtr.valid := 1.B
   }
@@ -58,12 +58,13 @@ class VecFetchManager(params: VecParams) extends Module {
 
   // 管理 instPtr 和 instDeq 及 csrInst
   private val headInstVal = instWindows.valid & !RegNext(curIsInBlock)
-  private val headIsBlockInst = headInstVal & !instWindows.inst.finishHint
-  private val headIsImmediate = headInstVal & instWindows.inst.finishHint
+  private val headIsBlockInst = headInstVal & !instWindows.inst.finishHint//当前块外队头指令是一个 vec block 的开始
+  private val headIsImmediate = headInstVal & instWindows.inst.finishHint//当前块外队头指令是立即型指令
   private val headIsCsr       = headInstVal & instWindows.inst.fu === VecFuEnum.Csr
   private val headIsSb        = headInstVal & instWindows.inst.fu === VecFuEnum.Scoreboard
   when(!curIsInBlock) {
     // 当前处于块外
+    // 这条立即指令本拍准备被对应模块接收并弹出，所以可以预先让 InstQueue 去读下一条队头后面的指令。
     instPtr := Mux(headIsImmediate,
       Mux(instWindows.inst.fu === VecFuEnum.Csr, csrInst.ready, sbInst.ready).asUInt, 0.U)
     instDeq := Mux(headIsImmediate,

@@ -31,12 +31,12 @@ class VecGlobalScheduler(params: VecParams) extends Module{
   // 仅需记录上一条发射指令的 vsrc2 读情况即可。
   private val rBookTable = Reg(Vec(2, Bool()))
   rBookTable(0) := issue.fire & issue.bits.inst.vsrc2v & !issue.bits.inst.realVSrc2(0)
-  rBookTable(1) := issue.fire & issue.bits.inst.vsrc2v & !issue.bits.inst.realVSrc2(1)
+  rBookTable(1) := issue.fire & issue.bits.inst.vsrc2v & !issue.bits.inst.realVSrc2(0)//是不是不太对
 
   // Write RegisterFile Booking System
   // RegisterFile Only has 1 Write Port, Using Booking System to avoid any bank conflict before issue.
   private val wBookTable = Reg(Vec(2, Vec(params.maxLatency, Bool())))
-  for(bank <- 0 until 2) {
+  for(bank <- 0 until 2) {//保守处理
     wBookTable(bank)(0) := 0.B
     for(lat <- 1 until params.maxLatency) {
       if(lat != params.maxLatency - 1) {
@@ -112,7 +112,7 @@ class VecGlobalScheduler(params: VecParams) extends Module{
     n
   })
 
-  private val s2 = RegNext(s1Final)
+  private val s2 = RegNext(s1Final)//这里的作用是 均摊时序延迟吗
 
   // preIssue Response
   preIssueResp.valid := s2.valid
