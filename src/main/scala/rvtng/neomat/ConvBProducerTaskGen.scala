@@ -27,7 +27,6 @@ class ConvBProducerTaskGen(params: MatParams) extends Module {
   io.cmdIn.ready := finish | !valid
   val cmd = RegEnable(io.cmdIn.bits, io.cmdIn.fire)
   val ciByteAddressed = cmd.bf16 || NeoMatDataType.isFP8(cmd.dataType) || NeoMatDataType.isMXFP8E4M3(cmd.dataType)
-  val ciAddrStep = Mux(ciByteAddressed, 1.U, 4.U)
 
   val trFreeCount = RegInit((1 << params.log2CountBTile).U)
   val trRdyCount = RegInit(0.U((params.log2CountBTile + 1).W))
@@ -76,12 +75,29 @@ class ConvBProducerTaskGen(params: MatParams) extends Module {
   val curCiIndex = curCiTile + curSubCi
   val curCoIndex = curCoTile + curSubCo
   val ciGroup = curCiIndex >> params.log2CK
+  val ciTileAddrStep = Mux(ciByteAddressed, ciTileStep.U(params.addrWidth.W), (ciTileStep * 4).U(params.addrWidth.W))
+  val subCiAddrStep = Mux(ciByteAddressed, subCiStep.U(params.addrWidth.W), (subCiStep * 4).U(params.addrWidth.W))
+  val coTileAddrStep = cmd.coStride * coTileStep.U
+  val subCoAddrStep = cmd.coStride * subCoStep.U
+  val scaleCoTileAddrStep = cmd.scaleCoStride * coTileStep.U
+  val scaleSubCoAddrStep = cmd.scaleCoStride * subCoStep.U
+
+  val rAddrOffset = Reg(UInt(params.addrWidth.W))
+  val sAddrOffset = Reg(UInt(params.addrWidth.W))
+  val ciTileAddrOffset = Reg(UInt(params.addrWidth.W))
+  val subCiAddrOffset = Reg(UInt(params.addrWidth.W))
+  val coTileAddrOffset = Reg(UInt(params.addrWidth.W))
+  val subCoAddrOffset = Reg(UInt(params.addrWidth.W))
+  val scaleRAddrOffset = Reg(UInt(params.addrWidth.W))
+  val scaleSAddrOffset = Reg(UInt(params.addrWidth.W))
+  val scaleCoTileAddrOffset = Reg(UInt(params.addrWidth.W))
+  val scaleSubCoAddrOffset = Reg(UInt(params.addrWidth.W))
+
   // B[coTile + subCo, r, s, ciTile + subCi]
-  val loadAddr = cmd.addr +
-    (curCoIndex * cmd.coStride) +
-    (curR * cmd.hkStride) +
-    (curS * cmd.wkStride) +
-    (curCiIndex * ciAddrStep)
+  val loadAddr = cmd.addr + coTileAddrOffset + subCoAddrOffset +
+    rAddrOffset + sAddrOffset + ciTileAddrOffset + subCiAddrOffset
+  val scaleAddr = cmd.scaleBaseAddr + scaleCoTileAddrOffset +
+    scaleSubCoAddrOffset + scaleRAddrOffset + scaleSAddrOffset + ciGroup
 
   dontTouch(curR)
   dontTouch(curS)
@@ -107,48 +123,78 @@ class ConvBProducerTaskGen(params: MatParams) extends Module {
     curCoTile := 0.U
     curSubCi := 0.U
     curSubCo := 0.U
+    rAddrOffset := 0.U
+    sAddrOffset := 0.U
+    ciTileAddrOffset := 0.U
+    subCiAddrOffset := 0.U
+    coTileAddrOffset := 0.U
+    subCoAddrOffset := 0.U
+    scaleRAddrOffset := 0.U
+    scaleSAddrOffset := 0.U
+    scaleCoTileAddrOffset := 0.U
+    scaleSubCoAddrOffset := 0.U
   }.elsewhen(finish) {
     valid := 0.B
   }.elsewhen(io.cmdOut.fire) {
     when(lastSubCo) {
       curSubCo := 0.U
+      subCoAddrOffset := 0.U
+      scaleSubCoAddrOffset := 0.U
       when(lastSubCi) {
         curSubCi := 0.U
+        subCiAddrOffset := 0.U
         when(lastCoTile) {
           curCoTile := 0.U
+          coTileAddrOffset := 0.U
+          scaleCoTileAddrOffset := 0.U
           when(lastWTile) {
             curWTile := 0.U
             when(lastCiTile) {
               curCiTile := 0.U
+              ciTileAddrOffset := 0.U
               when(lastH) {
                 curH := 0.U
                 when(lastS) {
                   curS := 0.U
+                  sAddrOffset := 0.U
+                  scaleSAddrOffset := 0.U
                   when(lastR) {
                     curR := 0.U
+                    rAddrOffset := 0.U
+                    scaleRAddrOffset := 0.U
                   }.otherwise {
                     curR := curR + 1.U
+                    rAddrOffset := rAddrOffset + cmd.hkStride
+                    scaleRAddrOffset := scaleRAddrOffset + cmd.scaleHkStride
                   }
                 }.otherwise {
                   curS := curS + 1.U
+                  sAddrOffset := sAddrOffset + cmd.wkStride
+                  scaleSAddrOffset := scaleSAddrOffset + cmd.scaleWkStride
                 }
               }.otherwise {
                 curH := curH + 1.U
               }
             }.otherwise {
               curCiTile := curCiTile + ciTileStep.U
+              ciTileAddrOffset := ciTileAddrOffset + ciTileAddrStep
             }
           }.otherwise {
             curWTile := curWTile + wTileStep.U
           }
         }.otherwise {
           curCoTile := curCoTile + coTileStep.U
+          coTileAddrOffset := coTileAddrOffset + coTileAddrStep
+          scaleCoTileAddrOffset := scaleCoTileAddrOffset + scaleCoTileAddrStep
         }
       }.otherwise {
         curSubCi := curSubCi + subCiStep.U
+        subCiAddrOffset := subCiAddrOffset + subCiAddrStep
       }
     }.otherwise {
       curSubCo := curSubCo + subCoStep.U
+      subCoAddrOffset := subCoAddrOffset + subCoAddrStep
+      scaleSubCoAddrOffset := scaleSubCoAddrOffset + scaleSubCoAddrStep
     }
   }
 
@@ -158,11 +204,7 @@ class ConvBProducerTaskGen(params: MatParams) extends Module {
   io.cmdOut.bits.zeroPad.hiValid := true.B
   io.cmdOut.bits.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
   io.cmdOut.bits.scale.enable := cmd.scaleEnable
-  io.cmdOut.bits.scale.addr := cmd.scaleBaseAddr +
-    curCoIndex * cmd.scaleCoStride +
-    curR * cmd.scaleHkStride +
-    curS * cmd.scaleWkStride +
-    ciGroup
+  io.cmdOut.bits.scale.addr := scaleAddr
   io.cmdOut.bits.scale.stride := cmd.scaleCoStride
   io.cmdOut.bits.scale.zeroPad.hiValid := true.B
   io.cmdOut.bits.scale.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))

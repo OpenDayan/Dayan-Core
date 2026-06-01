@@ -12,7 +12,6 @@ class ConvPostProcessTaskGen(params: MatParams) extends Module {
   private val coTileStep = params.sN * params.cN
   private val subWStep = params.cM
   private val subCoStep = params.cN
-  private val coElemBytes = 4.U(params.addrWidth.W)
 
   val io = IO(new Bundle {
     val cmdIn = Flipped(Decoupled(new ConvPostProcessTaskGenCmd(params)))
@@ -48,8 +47,17 @@ class ConvPostProcessTaskGen(params: MatParams) extends Module {
   val lastSubW = curSubW + subWStep.U >= activeWBlock
   val lastSubCo = curSubCo + subCoStep.U >= activeCoBlock
 
-  val curW = curWTile + curSubW
-  val curCo = curCoTile + curSubCo
+  val hAddrOffset = Reg(UInt(params.addrWidth.W))
+  val wTileAddrOffset = Reg(UInt(params.addrWidth.W))
+  val subWAddrOffset = Reg(UInt(params.addrWidth.W))
+  val coTileAddrOffset = Reg(UInt(params.addrWidth.W))
+  val subCoAddrOffset = Reg(UInt(params.addrWidth.W))
+  val wTileAddrStep = cmd.woStride * wTileStep.U
+  val subWAddrStep = cmd.woStride * subWStep.U
+  private val coTileAddrStep = (coTileStep * 4).U(params.addrWidth.W)
+  private val subCoAddrStep = (subCoStep * 4).U(params.addrWidth.W)
+  val curAddr = cmd.addr + hAddrOffset + wTileAddrOffset +
+    subWAddrOffset + coTileAddrOffset + subCoAddrOffset
   // clear is row-local: when H advances, curCiTile resets back to 0 for the
   // first reduction pass of the next output-row.
   val firstReduction = curR === 0.U && curS === 0.U && curCiTile === 0.U
@@ -68,21 +76,31 @@ class ConvPostProcessTaskGen(params: MatParams) extends Module {
     curCoTile := 0.U
     curSubW := 0.U
     curSubCo := 0.U
+    hAddrOffset := 0.U
+    wTileAddrOffset := 0.U
+    subWAddrOffset := 0.U
+    coTileAddrOffset := 0.U
+    subCoAddrOffset := 0.U
   }.elsewhen(finish) {
     valid := false.B
   }.elsewhen(io.cmdOut.fire) {
     when(lastSubCo) {
       curSubCo := 0.U
+      subCoAddrOffset := 0.U
       when(lastSubW) {
         curSubW := 0.U
+        subWAddrOffset := 0.U
         when(lastCoTile) {
           curCoTile := 0.U
+          coTileAddrOffset := 0.U
           when(lastWTile) {
             curWTile := 0.U
+            wTileAddrOffset := 0.U
             when(lastCiTile) {
               curCiTile := 0.U
               when(lastH) {
                 curH := 0.U
+                hAddrOffset := 0.U
                 when(lastS) {
                   curS := 0.U
                   when(lastR) {
@@ -95,29 +113,31 @@ class ConvPostProcessTaskGen(params: MatParams) extends Module {
                 }
               }.otherwise {
                 curH := curH + 1.U
+                hAddrOffset := hAddrOffset + cmd.hoStride
               }
             }.otherwise {
               curCiTile := curCiTile + ciTileStep.U
             }
           }.otherwise {
             curWTile := curWTile + wTileStep.U
+            wTileAddrOffset := wTileAddrOffset + wTileAddrStep
           }
         }.otherwise {
           curCoTile := curCoTile + coTileStep.U
+          coTileAddrOffset := coTileAddrOffset + coTileAddrStep
         }
       }.otherwise {
         curSubW := curSubW + subWStep.U
+        subWAddrOffset := subWAddrOffset + subWAddrStep
       }
     }.otherwise {
       curSubCo := curSubCo + subCoStep.U
+      subCoAddrOffset := subCoAddrOffset + subCoAddrStep
     }
   }
 
   io.cmdOut.valid := valid
-  io.cmdOut.bits.addr := cmd.addr +
-    curH * cmd.hoStride +
-    curW * cmd.woStride +
-    curCo * coElemBytes
+  io.cmdOut.bits.addr := curAddr
   io.cmdOut.bits.stride := cmd.woStride
   io.cmdOut.bits.swizzle := cmd.swizzle
   io.cmdOut.bits.clear := !cmd.accumulate && firstReduction
