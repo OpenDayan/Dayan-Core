@@ -5,7 +5,7 @@ import chisel3._
 import chisel3.util._
 
 case class URAMParms(
-    val uramWord: Int = 16,            // Bytes
+    val uramWord: Int = 32,            // Bytes
     val uramBank: Int = 32,
     val uramBankSize: Int = 32 * 1024, // Bytes
     val implTarget: String = "ASIC"    // ASIC / FPGA / EMU

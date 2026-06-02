@@ -130,7 +130,7 @@ int main(int argc, char **argv)
 {
     // 创建 URAM
     uram = (long *)backend_get_shm_ptr("/uram_shm_0", 1024 * 1024);
-    dram = (uint8_t*)backend_get_shm_ptr("/dram_shm_0", 4ul * 1024ul * 1024ul * 1024ul);
+    dram = (uint8_t*)backend_get_shm_ptr("/dram_shm_0", 16ul * 1024ul * 1024ul * 1024ul);
     printf("Note: 如果模拟器启动失败并返回信号：SIGBUS，则说明 Shared Memory 没有正确创建。\n请执行命令： sudo mount -o remount,size=32G /dev/shm\n");
     dram[0x100000000ul - 1] = 0x0; // Check Shared DRAM Status
     // 创建 QEMU 子进程
@@ -141,7 +141,7 @@ int main(int argc, char **argv)
     else if (qemuPid == 0) {
         execlp("/workspace/npu-qemu/build/dl-riscv64", "QEMU_THREAD", "-monitor", "null",
         "-bios", "/workspace/npu-firmware/bl0/bootrom.elf",
-        "-machine", "rvtng-v0", "-nographic", "-m", "4096", "-S", "-s", NULL);
+        "-machine", "rvtng-v0", "-nographic", "-m", "16384", "-S", "-s", NULL);
         exit(EXIT_FAILURE);
     }
     // 父进程创建 server socket
