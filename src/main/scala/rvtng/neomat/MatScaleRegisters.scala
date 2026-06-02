@@ -21,7 +21,7 @@ class MatScaleRegisters(
   private val cacheEntryCount = 1 << log2Ceil(lanes * math.max(params.sM, params.sN))
   private val log2CacheEntryCount = math.max(1, log2Ceil(cacheEntryCount))
   private val modeByte = 0.U(2.W)
-  private val modeContiguous = 1.U(2.W)
+  private val modeSpan = 1.U(2.W)
   private val modeBeatCache = 2.U(2.W)
 
   private def byteOffset(addr: UInt): UInt = {
@@ -114,21 +114,24 @@ class MatScaleRegisters(
 
   val fullPortMask = Fill(params.busChannel, 1.U(1.W))
   val inScale = io.cmdIn.bits.scale
-  val inContiguousMode = inScale.stride === 1.U
-  val inBeatCacheMode = if (params.channelWidth > 1) {
-    !inContiguousMode && inScale.stride =/= 0.U && strideBeatAligned(inScale.stride)
+  val inBaseOffset = byteOffset(inScale.addr)
+  val inSpanLastPosWide = Wire(UInt(params.addrWidth.W))
+  val inSpanEnd = inBaseOffset +& (inScale.stride * (lanes - 1).U) +& 1.U
+  inSpanLastPosWide := (inSpanEnd - 1.U) / vectorSpanBytes.U
+  val canUseBeatCache = if (params.channelWidth > 1) {
+    inScale.stride =/= 0.U && strideBeatAligned(inScale.stride)
   } else {
     false.B
   }
-  val inMode = Mux(inContiguousMode, modeContiguous,
+  val inSpanMode = !canUseBeatCache && inSpanLastPosWide < transactionCount.U
+  val inBeatCacheMode = canUseBeatCache
+  val inMode = Mux(inSpanMode, modeSpan,
     Mux(inBeatCacheMode, modeBeatCache, modeByte))
-  val inBaseOffset = byteOffset(inScale.addr)
-  val inContiguousLastPos = Wire(UInt(log2ScaleTransactionCount.W))
-  inContiguousLastPos := (inBaseOffset +& (lanes - 1).U) / vectorSpanBytes.U
 
   val zeroPads = RegInit(VecInit(Seq.fill(regCount)(0.U.asTypeOf(new ConvAZeroPadMask(params)))))
   val regModes = RegInit(VecInit(Seq.fill(regCount)(modeByte)))
   val regBaseOffsets = RegInit(VecInit(Seq.fill(regCount)(0.U(offsetWidth.W))))
+  val regStrides = RegInit(VecInit(Seq.fill(regCount)(0.U(params.addrWidth.W))))
   val regLaneTags = RegInit(VecInit(Seq.fill(regCount)(
     VecInit(Seq.fill(lanes)(0.U(params.addrWidth.W))))))
 
@@ -139,13 +142,12 @@ class MatScaleRegisters(
 
   val nextPortMasks = Wire(Vec(transactionCount, UInt(params.busChannel.W)))
   for (pos <- 0 until transactionCount) {
-    val contiguousMask = Wire(Vec(params.busChannel, Bool()))
+    val spanMask = Wire(Vec(params.busChannel, Bool()))
     val cacheMissMask = Wire(Vec(params.busChannel, Bool()))
     for (c <- 0 until params.busChannel) {
       val portStart = pos * vectorSpanBytes + c * params.channelWidth
       val portEnd = portStart + params.channelWidth
-      val contiguousEnd = inBaseOffset +& lanes.U
-      contiguousMask(c) := portStart.U < contiguousEnd && portEnd.U > inBaseOffset
+      spanMask(c) := portStart.U < inSpanEnd && portEnd.U > inBaseOffset
 
       val lane = pos * params.busChannel + c
       if (lane < lanes) {
@@ -159,7 +161,7 @@ class MatScaleRegisters(
         cacheMissMask(c) := false.B
       }
     }
-    nextPortMasks(pos) := Mux(inContiguousMode, contiguousMask.asUInt,
+    nextPortMasks(pos) := Mux(inSpanMode, spanMask.asUInt,
       Mux(inBeatCacheMode, cacheMissMask.asUInt, fullPortMask))
   }
   val inAllPortMasksEmpty = !VecInit(nextPortMasks.map(mask => mask.orR)).asUInt.orR
@@ -174,18 +176,18 @@ class MatScaleRegisters(
 
   when(io.cmdIn.fire) {
     cmdMode := inMode
-    activeLastPos := Mux(inContiguousMode, inContiguousLastPos, lastPos)
+    activeLastPos := Mux(inSpanMode, inSpanLastPosWide(log2ScaleTransactionCount - 1, 0), lastPos)
     pendingPortMasks := nextPortMasks
   }
 
   io.busReq.bits.regId := cmd.regId
   io.busReq.bits.position := curPos
   val byteModeAddr = cmd.scale.addr + curPos * cmd.scale.stride * params.busChannel.U
-  val contiguousAddr = alignDown(cmd.scale.addr) + curPos * vectorSpanBytes.U
+  val spanAddr = alignDown(cmd.scale.addr) + curPos * vectorSpanBytes.U
   val cacheAddr = alignDown(cmd.scale.addr) + curPos * cmd.scale.stride * params.busChannel.U
-  io.busReq.bits.addr := Mux(cmdMode === modeContiguous, contiguousAddr,
+  io.busReq.bits.addr := Mux(cmdMode === modeSpan, spanAddr,
     Mux(cmdMode === modeBeatCache, cacheAddr, byteModeAddr))
-  io.busReq.bits.stride := Mux(cmdMode === modeContiguous, params.channelWidth.U, cmd.scale.stride)
+  io.busReq.bits.stride := Mux(cmdMode === modeSpan, params.channelWidth.U, cmd.scale.stride)
   io.busReq.bits.swizzle := 0.U
   io.busReq.bits.portMask := {
     if (transactionCount == 1) {
@@ -201,6 +203,7 @@ class MatScaleRegisters(
     zeroPads(io.cmdIn.bits.regId) := io.cmdIn.bits.scale.zeroPad
     regModes(io.cmdIn.bits.regId) := inMode
     regBaseOffsets(io.cmdIn.bits.regId) := inBaseOffset
+    regStrides(io.cmdIn.bits.regId) := inScale.stride
     for (lane <- 0 until lanes) {
       val laneAddr = inScale.addr + inScale.stride * lane.U
       regLaneTags(io.cmdIn.bits.regId)(lane) := alignDown(laneAddr)
@@ -266,12 +269,12 @@ class MatScaleRegisters(
       val mode = regModes(resp.regId)
       val pad = zeroPads(resp.regId)
       val laneValid = lanePadValid(pad, lane)
-      val byteIndex = regBaseOffsets(resp.regId) +& lane.U
+      val byteIndex = regBaseOffsets(resp.regId) +& (regStrides(resp.regId) * lane.U)
       val vectorPos = Wire(UInt(log2ScaleTransactionCount.W))
       vectorPos := byteIndex / vectorSpanBytes.U
       val vectorChannel = (byteIndex / params.channelWidth.U) % params.busChannel.U
       val vectorOffset = byteOffset(byteIndex)
-      when(resp.valid && mode === modeContiguous &&
+      when(resp.valid && mode === modeSpan &&
         resp.position === vectorPos && vectorChannel === c.U) {
         regs(resp.regId)(lane) := Mux(pad.hiValid && laneValid,
           scaleFromByte(selectByte(resp.data, vectorOffset)), 0.S(9.W))

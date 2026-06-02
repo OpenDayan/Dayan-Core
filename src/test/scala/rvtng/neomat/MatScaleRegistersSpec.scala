@@ -323,4 +323,81 @@ class MatScaleRegistersSpec extends AnyFlatSpec with ChiselSim {
       dut.io.busReq.bits.portMask.expect("b11".U)
     }
   }
+
+  it should "merge strided scale lanes that fit in aligned beat reads" in {
+    val stridedParams = MatParams(
+      addrWidth = 12,
+      MNKWidth = 8,
+      sM = 2,
+      sN = 1,
+      sK = 1,
+      cM = 16,
+      cN = 8,
+      cK = 1,
+      busChannel = 8,
+      channelWidth = 32
+    )
+    val stridedLanes = 16
+    val stridedFullMask = (BigInt(1) << stridedLanes) - 1
+
+    simulate(new MatScaleRegisters(stridedParams, log2CountXTile = 2, lanes = stridedLanes)) { dut =>
+      dut.io.cmdIn.valid.poke(false.B)
+      dut.io.cmdIn.bits.regId.poke(1.U)
+      dut.io.cmdIn.bits.addr.poke(0.U)
+      dut.io.cmdIn.bits.stride.poke(0.U)
+      dut.io.cmdIn.bits.swizzle.poke(0.U)
+      dut.io.cmdIn.bits.zeroPad.hiValid.poke(true.B)
+      dut.io.cmdIn.bits.zeroPad.wiValidMask.poke(stridedFullMask.U)
+      dut.io.cmdIn.bits.scale.enable.poke(true.B)
+      dut.io.cmdIn.bits.scale.addr.poke(0x101.U)
+      dut.io.cmdIn.bits.scale.stride.poke(2.U)
+      dut.io.cmdIn.bits.scale.zeroPad.hiValid.poke(true.B)
+      dut.io.cmdIn.bits.scale.zeroPad.wiValidMask.poke(stridedFullMask.U)
+      dut.io.busReq.ready.poke(true.B)
+      dut.io.busResp.foreach { resp =>
+        resp.valid.poke(false.B)
+        resp.regId.poke(0.U)
+        resp.position.poke(0.U)
+        resp.data.foreach(_.poke(0.U))
+      }
+      dut.io.re.poke(false.B)
+      dut.io.regId.poke(0.U)
+      dut.io.flush.poke(false.B)
+
+      dut.io.cmdIn.valid.poke(true.B)
+      while (!dut.io.cmdIn.ready.peek().litToBoolean) {
+        dut.clock.step()
+      }
+      dut.clock.step()
+      dut.io.cmdIn.valid.poke(false.B)
+
+      while (!dut.io.busReq.valid.peek().litToBoolean) {
+        dut.clock.step()
+      }
+      dut.io.busReq.bits.addr.expect(0x100.U)
+      dut.io.busReq.bits.stride.expect(32.U)
+      dut.io.busReq.bits.byteMode.expect(false.B)
+      dut.io.busReq.bits.portMask.expect("b00000001".U)
+      dut.io.busReq.bits.last.expect(true.B)
+      dut.clock.step()
+      dut.io.busReq.valid.expect(false.B)
+
+      dut.io.busResp(0).valid.poke(true.B)
+      dut.io.busResp(0).regId.poke(1.U)
+      dut.io.busResp(0).position.poke(0.U)
+      for (i <- 0 until stridedParams.channelWidth) {
+        dut.io.busResp(0).data(i).poke(i.U)
+      }
+      dut.clock.step()
+      dut.io.busResp(0).valid.poke(false.B)
+
+      dut.io.regId.poke(1.U)
+      dut.io.re.poke(true.B)
+      dut.clock.step()
+      dut.io.re.poke(false.B)
+      for (lane <- 0 until stridedLanes) {
+        dut.io.data(lane).expect((1 + 2 * lane).S(9.W))
+      }
+    }
+  }
 }
