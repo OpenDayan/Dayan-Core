@@ -54,3 +54,15 @@ class AXI4Bundle(val params: AXI4BundleParameters) extends Bundle {
   val r  = Flipped(Decoupled(new AXI4RBundle(params)))
   val b  = Flipped(Decoupled(new AXI4BBundle(params)))
 }
+
+class AXI4ARWBundle(private val params: AXI4BundleParameters) extends Bundle {
+  val write = Bool()
+  val addr  = UInt(params.addressBits.W)
+  val id    = UInt(params.idBits.W)
+  val size  = UInt(3.W)
+  val len   = UInt(8.W)
+  val burst = UInt(2.W)
+  val strb = UInt((params.dataBits / 8).W)
+  val data = UInt(params.dataBits.W)
+  val last = Bool()
+}
