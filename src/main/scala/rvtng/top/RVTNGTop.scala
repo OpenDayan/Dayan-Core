@@ -57,8 +57,8 @@ object RVTNGTop extends App {
   private val dmaParams = DMAParams()
   private val vecParams = VecParams()
   private val tlParms = TLBundleParameters(
-    addressBits = dmaParams.addressBits, dataBits = 256, sourceBits = dmaParams.sourceBits, sinkBits = 1,
-    sizeBits = log2Ceil(256 / 8) , hasBCE = false
+    addressBits = dmaParams.addressBits, dataBits = dmaParams.dataBits, sourceBits = dmaParams.sourceBits, sinkBits = 1,
+    sizeBits = log2Ceil(dmaParams.dataBits / 8) , hasBCE = false
   )
   private val uramParams = URAMParms()
   ChiselStage.emitSystemVerilog(
@@ -80,8 +80,8 @@ class RVTNGTestTop() extends Module {
   private val dmaParams = DMAParams()
   private val vecParams = VecParams()
   private val tlParms = TLBundleParameters(
-    addressBits = dmaParams.addressBits, dataBits = 256, sourceBits = dmaParams.sourceBits, sinkBits = 1,
-    sizeBits = log2Ceil(256 / 8) , hasBCE = false
+    addressBits = dmaParams.addressBits, dataBits = dmaParams.dataBits, sourceBits = dmaParams.sourceBits, sinkBits = 1,
+    sizeBits = log2Ceil(dmaParams.dataBits / 8) , hasBCE = false
   )
   private val uramParams = URAMParms()
   private val core = Module(new RVTNGTop(matParams, dmaParams, vecParams, tlParms, uramParams))
