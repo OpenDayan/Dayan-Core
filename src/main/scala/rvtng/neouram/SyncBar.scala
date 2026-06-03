@@ -122,7 +122,7 @@ class SyncBar(params: URAMChannelParms, srcId: Int, srcIdWidth: Int) extends Mod
     // 从原始请求重新生成有效 Vec
     respInfoQ.enq.bits.validVec := VecInit(reqInQ.bits.port.map(x =>
         VecInit(
-            x.bits.byteEnable.asTypeOf(Vec(params.portBank, UInt(8.W))).map( y =>
+            x.bits.byteEnable.asTypeOf(Vec(params.portBank, UInt(params.uramParams.uramWord.W))).map( y =>
                 y.orR && x.valid
                 )
             )
