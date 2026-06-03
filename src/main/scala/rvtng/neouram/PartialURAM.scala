@@ -33,6 +33,20 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms])
     syncBar
   }}
 
+  // 计算每个 Channel 对应的 Ports 数量，轮转按 [Ports] 为粒度跳转执行
+  val rrArgs = channels.map(iter => iter.portCount)
+
+  // 生成轮转中，最不优先的 Port ID
+  val leastPriorityPortId = RegInit(0.U(srcIdWidth.W))
+  val rrCounter = RegInit(0.U(log2Ceil(rrArgs.length).W))
+  when(rrCounter =/= (rrArgs.length - 1).U) {
+    rrCounter := rrCounter + 1.U
+    leastPriorityPortId := leastPriorityPortId + VecInit(rrArgs.map(_.U))(rrCounter)
+  } .otherwise {
+    rrCounter := 0.U
+    leastPriorityPortId := 0.U
+  }
+
   // srcId 位宽
   print("URAM Generated With " + curSrcId.toString() + " Ports \n")
   val syncReq = syncBars
@@ -75,6 +89,7 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms])
       val arb = Module(
         new AtomicArbiter(new URAMInternReq(params, srcIdWidth), curSrcId)
       ).io
+      arb.inGrantSel := leastPriorityPortId
       arb.in
         .zip(syncReqDelay)
         .zip(arb.inDelay)
