@@ -33,7 +33,7 @@ class MatMemLoadTaskIssue(params: MatParams, srcCount: Int, regIdWidth: Int, pos
     val uramIf = new URAMIf(URAMChannelParms(
       params.busChannel, params.channelWidth, params.uramParms,
       true, false,
-      (new ExtInfo).getWidth, 16
+      (new ExtInfo).getWidth, 8
     ))
 
     // 响应接口，完成一次请求

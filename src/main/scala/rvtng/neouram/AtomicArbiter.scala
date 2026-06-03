@@ -2,6 +2,7 @@ package rvtng.neouram
 
 import chisel3._
 import chisel3.util._
+import freechips.rocketchip.util.SeqToAugmentedSeq
 
 private object ArbiterCtrl {
   def apply(request: Seq[Bool]): Seq[Bool] = request.length match {
@@ -37,14 +38,28 @@ class UniCtrlRRArbiter[T <: Data](
 class AtomicArbiter[T <: Data](gen: T, N: Int) extends Module {
     val io = IO(new Bundle {
         val in = Vec(N, Flipped(Decoupled(gen)))
+        val inQosOH = Input(Vec(N, UInt(4.W)))
         val inDelay = Input(Vec(N, gen))
         val out = Decoupled(gen)
         val inGrantSel = Input(UInt(log2Ceil(N).W))
     })
 
-    val arb = Module(new UniCtrlRRArbiter(gen, N))
-    arb.lastGrant := io.inGrantSel
-    arb.io.in <> io.in
+    // argent mask
+    val rawQosArgentMask = VecInit(io.inQosOH.map(_(2).asBool))
+    val rawArgentReqMask = VecInit(io.in.map(_.valid).zip(rawQosArgentMask).map{ case(v, qos) => {
+      v && qos
+    }})
+    val hasArgent = rawArgentReqMask.asUInt.orR
+    val validMask = Mux(hasArgent, rawArgentReqMask, VecInit(io.in.map(_.valid)))
+
+    // val arb = Module(new UniCtrlRRArbiter(gen, N))
+    // arb.lastGrant := io.inGrantSel
+    val arb = Module(new RRArbiter(Bool(), N))
+    for (i <- 0 until N) {
+      arb.io.in(i).valid := validMask(i)
+      arb.io.in(i).bits := 0.U
+      io.in(i).ready := (!hasArgent || rawQosArgentMask(i)) && arb.io.in(i).ready
+    }
     arb.io.out.ready := true.B
 
     val s1 = Wire(Valid(UInt(log2Ceil(N).W)))

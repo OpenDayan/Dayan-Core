@@ -10,6 +10,7 @@ class SyncBarV2(params: URAMChannelParms, srcId: Int, srcIdWidth: Int) extends M
     val io = IO(new Bundle {
         val reqIn = Flipped(Decoupled(new URAMReq(params)))
         val reqOut = Vec(params.portCount, Vec(params.portBank, Decoupled(new URAMInternReq(params.uramParams, srcIdWidth))))
+        val reqOutQos = Output(Vec(params.portCount, Vec(params.portBank, UInt(3.W))))
 
         // 响应
         val respSel = Output(Vec(params.portCount, Vec(params.portBank, UInt(params.uramParams.log2Bank.W))))
@@ -159,10 +160,12 @@ class SyncBarV2(params: URAMChannelParms, srcId: Int, srcIdWidth: Int) extends M
         for (bankIdx <- 0 until params.portBank) {
             val q = fragQ(portIdx)(bankIdx)
             val out = io.reqOut(portIdx)(bankIdx)
+            val outQos = io.reqOutQos(portIdx)(bankIdx)
             val route = routeQ(portIdx)(bankIdx)
 
             out.valid := q.deq.valid && route.enq.ready
             out.bits := q.deq.bits.req
+            outQos := q.count
 
             q.deq.ready := out.ready && route.enq.ready
 
