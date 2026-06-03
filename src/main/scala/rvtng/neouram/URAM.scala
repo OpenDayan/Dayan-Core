@@ -23,7 +23,7 @@ case class URAMChannelParms(
     val readable: Boolean = true,
     val writeable: Boolean = true,
     val idWidth: Int = 4,
-    val fifoSize: Int = 16, // 返回 Queue 的尺寸，对于基本不暂停的模块可以改小，频繁暂停的模块可以改大
+    val fifoSize: Int = 8, // 返回 Queue 的尺寸，对于基本不暂停的模块可以改小，频繁暂停的模块可以改大
     val earlyDeallocate: Boolean = false // 在响应到达 SyncBar 模块的同时就释放对应 Queue 中的表项以提高 FIFO 利用率，适用非阻塞模块。
 ) {
     // 接口对齐到 Port 尺寸
@@ -36,16 +36,17 @@ case class URAMChannelParms(
     val log2PortBank = log2Ceil(portBank)
 }
 
+class URAMPortReq(val params: URAMChannelParms) extends Bundle {
+    val address = UInt(params.uramParams.addrWidth.W)
+    val byteEnable = UInt(params.portBytes.W)
+    val writeEnable = if (params.writeable && params.readable) Some(Bool()) else None
+    val data = if (params.writeable) Some(UInt((params.portBytes * 8).W)) else None
+}
+
 // URAM Read or Write Response
 class URAMReq(val params: URAMChannelParms) extends Bundle {
     val id = UInt(params.idWidth.W)
-    val port = Vec(params.portCount, Valid(new Bundle {
-        val address     = UInt(params.uramParams.addrWidth.W)
-        val byteEnable  = UInt(params.portBytes.W)
-        // 仅当接口同时支持读写时需要 writeEnable
-        val writeEnable = if (params.writeable && params.readable) Some(Bool()) else None
-        val data        = if (params.writeable) Some(UInt((params.portBytes * 8).W)) else None
-    }))
+    val port = Vec(params.portCount, Valid(new URAMPortReq(params)))
 }
 
 class URAMResp(val params: URAMChannelParms) extends Bundle {
