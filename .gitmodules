@@ -7,3 +7,11 @@
 [submodule "dependencies/rocket-chip"]
 	path = dependencies/rocket-chip
 	url = https://github.com/OpenXiangShan-Nanhu/rocket-chip.git
+[submodule "dependencies/npu-qemu"]
+	path = dependencies/npu-qemu
+	url = https://git.rvnpu.cn/rvnpu/npu-qemu.git
+	branch = rvtv2/stable
+[submodule "dependencies/npu-firmware"]
+	path = dependencies/npu-firmware
+	url = https://git.rvnpu.cn/rvnpu/npu-firmware.git
+	branch = rvtv2/stable

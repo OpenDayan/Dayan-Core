@@ -4,7 +4,7 @@ import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
 
-import rvtng.uram.UltraRAM1RW
+import rvtng.utils.RVTPerfPlacer
 
 import xs.utils.sram._
 import xs.utils.mbist.MbistPipeline
@@ -120,22 +120,23 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms])
 
       // 连接有效输入（仅 EMU 模式下）
       val rawResp = Wire(Valid(new URAMInternResp(params, srcIdWidth)))
+      RVTPerfPlacer(s"uramBankRd${b}", arb.out.fire && !arb.out.bits.writeEnable)
+      RVTPerfPlacer(s"uramBankWr${b}", arb.out.fire && arb.out.bits.writeEnable)
       if (params.implTarget == "EMU") {
         val dpiram = Module(
-          new UltraRAM1RW(
+          new DPIRAM(
             params.uramBankSize / params.uramWord,
             params.uramWord * 8,
-            b,
-            false
+            b
           )
         )
-        dpiram.en0 := arb.out.fire
-        dpiram.we0 := arb.out.bits.writeEnable
-        dpiram.be0 := arb.out.bits.byteEnable
-        dpiram.wdata0 := arb.out.bits.data
-        dpiram.addr0 := arb.out.bits
+        dpiram.en := arb.out.fire
+        dpiram.we := arb.out.bits.writeEnable
+        dpiram.be := arb.out.bits.byteEnable
+        dpiram.wdata := arb.out.bits.data
+        dpiram.addr := arb.out.bits
           .address(params.addrWidth - 1, params.log2Bank + params.log2Word)
-        rawResp.bits.data := dpiram.rdata0
+        rawResp.bits.data := dpiram.rdata
       } else {
         val sram = Module(
           new SRAMTemplate(
@@ -178,7 +179,9 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms])
   }
 
   // 创建 MBIST 层次
-  val mbistPl = MbistPipeline.PlaceMbistPipeline(1, "RVT_URAM", true)
+  if (params.implTarget != "EMU") {
+    MbistPipeline.PlaceMbistPipeline(1, "RVT_URAM", true)
+  }
 
   sramResp.zipWithIndex.foreach {
     case (rawResp, b) => {

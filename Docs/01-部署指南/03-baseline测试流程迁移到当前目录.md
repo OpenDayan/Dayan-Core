@@ -21,43 +21,40 @@ baseline 流程里的主要路径迁移到当前目录时，只需要替换 `RVT
 |------|---------------|--------------|
 | RVTNG 仓库 | `/home/kruzz/workspace/RVTNG-baseline/RVTNG` | `/home/kruzz/workspace/RVTNG` |
 | npu-kernels | `/home/kruzz/workspace/npu-kernels` | 不变 |
-| npu-qemu | `/workspace/npu-qemu` | 不变 |
-| npu-firmware | `/workspace/npu-firmware` | 不变 |
+| npu-qemu | `/workspace/npu-qemu` | `dependencies/npu-qemu` |
+| npu-firmware | `/workspace/npu-firmware` | `dependencies/npu-firmware` |
 
 ## 迁移后的三终端流程
 
 ### 终端 A：启动 RVTNG 联合仿真器
 
-如果是第一次运行，或者 `build/VRVTNGTestTop/VRVTNGTestTop` 还不存在，先构建：
+如果是第一次运行，先拉取依赖：
 
 ```bash
 cd /home/kruzz/workspace/RVTNG
-make -j32 build/VRVTNGTestTop/VRVTNGTestTop
+make deps
 ```
 
-然后再启动：
+然后构建并启动：
 
 ```bash
 cd /home/kruzz/workspace/RVTNG
-make run_RVTNGTestTop
+make sim-run
 ```
 
-也可以不经过 `make run_RVTNGTestTop`，直接运行二进制：
+也可以不经过 `make sim-run`，先构建再直接运行二进制：
 
 ```bash
 cd /home/kruzz/workspace/RVTNG
-build/VRVTNGTestTop/VRVTNGTestTop --trace-fst --trace-structs
+make sim-build
+sim/build/RVTNGTestTop
 ```
 
 注意：
 
-- `make run_RVTNGTestTop` 只是执行 `build/VRVTNGTestTop/VRVTNGTestTop --trace-fst --trace-structs`
-- 它本身不带构建依赖
-- 所以如果二进制还没生成，会报：
-
-```text
-make: build/VRVTNGTestTop/VRVTNGTestTop: No such file or directory
-```
+- `make sim-build` / `make sim-run` 会在缺少产物时自动构建 QEMU 和 firmware。
+- QEMU 默认产物为 `dependencies/npu-qemu/build/dl-riscv64`。
+- firmware 默认产物为 `dependencies/npu-firmware/bl0/bootrom.elf`。
 
 看到下面这些输出后，说明仿真器已就绪：
 
@@ -139,7 +136,7 @@ cd /home/kruzz/workspace/RVTNG-baseline/RVTNG
 cd /home/kruzz/workspace/RVTNG
 ```
 
-其余 `npu-kernels`、`npu-qemu`、`npu-firmware` 路径通常不需要改。
+`npu-kernels` 路径通常不需要改。`npu-qemu` 和 `npu-firmware` 已迁移为当前仓库的 `dependencies/` 子模块路径。
 
 ### 2. 当前仓库 latest 不能直接复用 baseline 时代的 host CSR 定义
 
@@ -204,8 +201,8 @@ fusermount3 -uz /tmp/virtual_npu
 
 ```bash
 cd /home/kruzz/workspace/RVTNG
-make -j8 build/VRVTNGTestTop/VRVTNGTestTop
-make run_RVTNGTestTop
+make deps
+make sim-run
 ```
 
 终端 B：

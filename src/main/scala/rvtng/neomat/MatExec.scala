@@ -6,6 +6,7 @@ import _root_.circt.stage.ChiselStage
 import rvtng.fpmath.DPArray.{FP8BF16FusedDPArray, U8m2n2k1U4m2n2k2Mul, U8k1U4k2MulAsic}
 import rvtng.fpmath.signedFP.SignedFP
 import rvtng.utils.genPipe
+import rvtng.utils.RVTPerfPlacer
 
 // 内部浮点数
 object MatInnerSingedFP {
@@ -259,6 +260,7 @@ class MatExec(params: MatParams) extends Module {
   io.ldBRelease := io.calc.fire & io.calc.bits.releaseB
 
   dpa.valid := calcFireD1
+  RVTPerfPlacer("matExecEvent", dpa.valid)
   dpa.bf16 := calcCmdD1.bf16
   aTile.io.re := io.calc.fire
   bTile.io.re := io.calc.fire

@@ -1,488 +1,1273 @@
+#include "cliUtils.h"
+
+#include <ctype.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <spdlog/details/log_msg.h>
+#include <spdlog/sinks/callback_sink.h>
+#include <spdlog/spdlog.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <ctype.h>
-#include <fcntl.h>
-#include <unistd.h>
-#include <signal.h>
-#include <sys/wait.h>
-#include <sys/types.h>
 #include <sys/prctl.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
-#include "cliUtils.h"
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdio>
+#include <climits>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <queue>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
 
-// 新增头文件
-#include <termios.h>
-#include <errno.h>
+#include "ftxui/component/app.hpp"
+#include "ftxui/component/component.hpp"
+#include "ftxui/component/component_options.hpp"
+#include "ftxui/component/event.hpp"
+#include "ftxui/dom/elements.hpp"
+#include "ftxui/screen/color.hpp"
+#include "ftxui/screen/terminal.hpp"
+#include "bar.h"
+
+extern void run_until_success();
 
 // 供 DRAMsim3 使用，动态 CPU 频率调整
-double npu_cycle = 1000.f / 250.f, dram_cycle = 1000.f / 1200.f, npu_freq = 250.f, dram_freq = 1200.f;
+double npu_cycle = 1000.f / 1000.f, dram_cycle = 1000.f / 1200.f,
+       npu_freq = 1000.f, dram_freq = 1200.f;
 
-// 历史记录相关定义
 #define MAX_HISTORY_SIZE 100
 #define MAX_LINE_LENGTH 256
+#define MAX_DEBUG_LINES 400
+#define PERF_CORE_COUNT 4
+#define PERF_URAM_BANK_COUNT 32
+#define DEFAULT_PERF_REFRESH_CYCLES 1000
+#define DEFAULT_PERF_REFRESH_MS 1000
+#define PERF_EVENTS_PER_CORE 1024
+#define PERF_EVENT_MATMUL_EXEC 0
+#define PERF_EVENT_MEM_READ 1
+#define PERF_EVENT_MEM_WRITE 2
+#define PERF_EVENT_URAM_BANK_RD_BASE 3
+#define PERF_EVENT_URAM_BANK_WR_BASE \
+  (PERF_EVENT_URAM_BANK_RD_BASE + PERF_URAM_BANK_COUNT)
 
-// 历史记录结构
 typedef struct {
-    char commands[MAX_HISTORY_SIZE][MAX_LINE_LENGTH];
-    int count;
-    int current;
+  char commands[MAX_HISTORY_SIZE][MAX_LINE_LENGTH];
+  int count;
+  int current;
 } History;
 
-// 全局历史记录变量
-static History history = { .count = 0, .current = 0 };
+static History history = {.count = 0, .current = 0};
 
-// 全局波形记录状态
+#ifdef VM_TRACE
 int enable_waveform = 1;
+#else
+int enable_waveform = 0;
+#endif
 
-// 函数声明
-static inline void process_command(const char *command);
-static inline int parse_number(const char *str, int *result);
+namespace {
 
-// 新增函数声明
-void init_terminal(void);
-void restore_terminal(void);
-int read_line_with_history(char *buffer, int size);
-void add_to_history(const char *command);
-void show_previous_history(char *buffer);
-void show_next_history(char *buffer);
-void clear_line(int length);
-void print_prompt(void);
+using ftxui::Element;
 
-/**
- * 启动子进程
- * 如果之前有存活的子进程则先杀死
- * @return 成功返回子进程PID，失败返回-1
- */
-pid_t start_surfer_process(char* filename) {
-    static pid_t child_pid = 0;
+std::mutex debug_mutex;
+std::deque<std::string> debug_lines;
+std::string uart_line;
+std::mutex command_mutex;
+std::condition_variable command_cv;
+std::queue<std::string> command_queue;
+std::atomic<bool> command_worker_done{false};
+std::atomic<bool> command_running{false};
+ftxui::App* active_screen = nullptr;
+std::shared_ptr<spdlog::sinks::callback_sink_mt> tui_log_sink;
+struct LogSinkBackup {
+  std::weak_ptr<spdlog::logger> logger;
+  std::vector<spdlog::sink_ptr> sinks;
+};
+std::vector<LogSinkBackup> log_sink_backups;
 
-    // 检查并杀死已存在的子进程
-    if (child_pid > 0) {
-        // 检查进程是否存活
-        if (kill(child_pid, 0) == 0) {
-            // 先尝试优雅终止
-            if (kill(child_pid, SIGTERM) == 0) {
-                // 等待进程终止
-                for (int i = 0; i < 50; ++i) {
-                    if (kill(child_pid, 0) == -1) {
-                        break; // 进程已终止
-                    }
-                    usleep(100000);
-                }
+struct PerfCoreCounters {
+  uint64_t committed_instr = 0;
+  uint64_t dma_read_complete = 0;
+  uint64_t dma_write_complete = 0;
+  std::array<uint64_t, PERF_URAM_BANK_COUNT> uram_bank_read = {};
+  std::array<uint64_t, PERF_URAM_BANK_COUNT> uram_bank_write = {};
+  uint64_t matmul_exec = 0;
+};
 
-                // 优雅终止失败，强制终止
-                if (kill(child_pid, 0) == 0) {
-                    kill(child_pid, SIGKILL);
-                }
-            }
+struct PerfSnapshot {
+  std::array<PerfCoreCounters, PERF_CORE_COUNT> cores = {};
+  std::array<PerfCoreCounters, PERF_CORE_COUNT> delta = {};
+  uint64_t cycle = 0;
+  uint64_t delta_cycles = 0;
+  uint64_t refresh_cycles = DEFAULT_PERF_REFRESH_CYCLES;
+  uint64_t refresh_ms = DEFAULT_PERF_REFRESH_MS;
+  double elapsed_seconds = 0.0;
+  bool valid = false;
+};
+
+std::mutex perf_mutex;
+std::array<PerfCoreCounters, PERF_CORE_COUNT> perf_counters = {};
+PerfSnapshot perf_visible_snapshot;
+std::atomic<uint64_t> perf_cycle{0};
+uint64_t perf_last_publish_cycle = 0;
+uint64_t perf_refresh_cycles = DEFAULT_PERF_REFRESH_CYCLES;
+uint64_t perf_refresh_ms = DEFAULT_PERF_REFRESH_MS;
+auto perf_last_publish_time = std::chrono::steady_clock::now();
+
+void append_debug_line(const std::string& line);
+
+uint64_t perf_uram_total(const PerfCoreCounters& counters) {
+  uint64_t total = 0;
+  for (size_t bank = 0; bank < PERF_URAM_BANK_COUNT; ++bank) {
+    total += counters.uram_bank_read[bank];
+    total += counters.uram_bank_write[bank];
+  }
+  return total;
+}
+
+uint64_t perf_dma_total(const PerfCoreCounters& counters) {
+  return counters.dma_read_complete + counters.dma_write_complete;
+}
+
+uint64_t perf_uram_read_total(const PerfCoreCounters& counters) {
+  uint64_t total = 0;
+  for (uint64_t value : counters.uram_bank_read) {
+    total += value;
+  }
+  return total;
+}
+
+uint64_t perf_uram_write_total(const PerfCoreCounters& counters) {
+  uint64_t total = 0;
+  for (uint64_t value : counters.uram_bank_write) {
+    total += value;
+  }
+  return total;
+}
+
+void record_perf_increment(uint32_t core_id, uint32_t event_id,
+                           uint8_t increment) {
+  if (core_id >= PERF_CORE_COUNT || increment == 0) {
+    return;
+  }
+
+  auto& counters = perf_counters[core_id];
+  switch (event_id) {
+    case PERF_EVENT_MATMUL_EXEC:
+      counters.matmul_exec += increment;
+      break;
+    case PERF_EVENT_MEM_READ:
+      counters.dma_read_complete += increment;
+      break;
+    case PERF_EVENT_MEM_WRITE:
+      counters.dma_write_complete += increment;
+      break;
+    default:
+      if (event_id >= PERF_EVENT_URAM_BANK_RD_BASE &&
+          event_id < PERF_EVENT_URAM_BANK_RD_BASE + PERF_URAM_BANK_COUNT) {
+        counters.uram_bank_read[event_id - PERF_EVENT_URAM_BANK_RD_BASE] +=
+            increment;
+      } else if (event_id >= PERF_EVENT_URAM_BANK_WR_BASE &&
+                 event_id <
+                     PERF_EVENT_URAM_BANK_WR_BASE + PERF_URAM_BANK_COUNT) {
+        counters.uram_bank_write[event_id - PERF_EVENT_URAM_BANK_WR_BASE] +=
+            increment;
+      }
+      break;
+  }
+}
+
+void sample_perf_counters_from_dpi() {
+  // PMU counters are maintained by npu_pmu_event DPI callbacks.
+}
+
+double hardware_seconds(uint64_t cycles) {
+  if (cycles == 0 || npu_freq <= 0.0) {
+    return 0.0;
+  }
+  return static_cast<double>(cycles) / (npu_freq * 1000000.0);
+}
+
+double requests_to_gb_per_second(uint64_t requests, uint64_t bytes_per_request,
+                                 uint64_t cycles) {
+  const double seconds = hardware_seconds(cycles);
+  if (seconds <= 0.0) {
+    return 0.0;
+  }
+  return static_cast<double>(requests) * bytes_per_request / seconds / 1.0e9;
+}
+
+double matmul_to_flops(uint64_t matmul_exec, uint64_t cycles) {
+  constexpr double kFlopsPerMatmul = 4096.0;
+  const double seconds = hardware_seconds(cycles);
+  if (seconds <= 0.0) {
+    return 0.0;
+  }
+  return static_cast<double>(matmul_exec) * kFlopsPerMatmul / seconds;
+}
+
+std::string format_count(uint64_t value) {
+  char buffer[32];
+  if (value >= 1000000000ULL) {
+    snprintf(buffer, sizeof(buffer), "%.2fG", value / 1000000000.0);
+  } else if (value >= 1000000ULL) {
+    snprintf(buffer, sizeof(buffer), "%.2fM", value / 1000000.0);
+  } else if (value >= 1000ULL) {
+    snprintf(buffer, sizeof(buffer), "%.2fk", value / 1000.0);
+  } else {
+    snprintf(buffer, sizeof(buffer), "%llu",
+             static_cast<unsigned long long>(value));
+  }
+  return buffer;
+}
+
+std::string format_gb_per_second(double value) {
+  char buffer[32];
+  snprintf(buffer, sizeof(buffer), "%.2f GB/s", value);
+  return buffer;
+}
+
+std::string format_percent(double value) {
+  char buffer[32];
+  snprintf(buffer, sizeof(buffer), "%.1f%%", value * 100.0);
+  return buffer;
+}
+
+std::string format_flops(double flops) {
+  char buffer[32];
+  if (flops >= 1.0e12) {
+    snprintf(buffer, sizeof(buffer), "%.3f TFLOPS", flops / 1.0e12);
+  } else if (flops >= 1.0e9) {
+    snprintf(buffer, sizeof(buffer), "%.3f GFLOPS", flops / 1.0e9);
+  } else if (flops >= 1.0e6) {
+    snprintf(buffer, sizeof(buffer), "%.3f MFLOPS", flops / 1.0e6);
+  } else {
+    snprintf(buffer, sizeof(buffer), "%.0f FLOPS", flops);
+  }
+  return buffer;
+}
+
+std::string format_hardware_time(uint64_t cycles) {
+  const double seconds = hardware_seconds(cycles);
+  char buffer[32];
+  if (seconds >= 1.0e-3) {
+    snprintf(buffer, sizeof(buffer), "%.3fms", seconds * 1.0e3);
+  } else if (seconds >= 1.0e-6) {
+    snprintf(buffer, sizeof(buffer), "%.3fus", seconds * 1.0e6);
+  } else {
+    snprintf(buffer, sizeof(buffer), "%.3fns", seconds * 1.0e9);
+  }
+  return buffer;
+}
+
+PerfSnapshot get_perf_snapshot_for_render() {
+  std::lock_guard<std::mutex> lock(perf_mutex);
+
+  const auto now = std::chrono::steady_clock::now();
+  const auto elapsed_ms =
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          now - perf_last_publish_time)
+          .count();
+  const uint64_t current_cycle = perf_cycle.load();
+  const uint64_t elapsed_cycles = current_cycle - perf_last_publish_cycle;
+
+  if (!perf_visible_snapshot.valid ||
+      (elapsed_cycles >= perf_refresh_cycles &&
+       static_cast<uint64_t>(elapsed_ms) >= perf_refresh_ms)) {
+    PerfSnapshot next;
+    next.cores = perf_counters;
+    next.cycle = current_cycle;
+    next.delta_cycles = elapsed_cycles;
+    next.refresh_cycles = perf_refresh_cycles;
+    next.refresh_ms = perf_refresh_ms;
+    next.elapsed_seconds = elapsed_ms / 1000.0;
+    next.valid = true;
+
+    for (size_t core = 0; core < PERF_CORE_COUNT; ++core) {
+      const auto& current = perf_counters[core];
+      const auto& previous = perf_visible_snapshot.cores[core];
+      auto& delta = next.delta[core];
+      delta.committed_instr =
+          current.committed_instr - previous.committed_instr;
+      delta.dma_read_complete =
+          current.dma_read_complete - previous.dma_read_complete;
+      delta.dma_write_complete =
+          current.dma_write_complete - previous.dma_write_complete;
+      delta.matmul_exec = current.matmul_exec - previous.matmul_exec;
+      for (size_t bank = 0; bank < PERF_URAM_BANK_COUNT; ++bank) {
+        delta.uram_bank_read[bank] =
+            current.uram_bank_read[bank] - previous.uram_bank_read[bank];
+        delta.uram_bank_write[bank] =
+            current.uram_bank_write[bank] - previous.uram_bank_write[bank];
+      }
+    }
+
+    perf_visible_snapshot = next;
+    perf_last_publish_cycle = current_cycle;
+    perf_last_publish_time = now;
+  }
+
+  return perf_visible_snapshot;
+}
+
+std::string trim_copy(const std::string& value) {
+  const auto begin =
+      std::find_if_not(value.begin(), value.end(), [](unsigned char ch) {
+        return std::isspace(ch);
+      });
+  const auto end =
+      std::find_if_not(value.rbegin(), value.rend(), [](unsigned char ch) {
+        return std::isspace(ch);
+      }).base();
+  return begin < end ? std::string(begin, end) : std::string();
+}
+
+void request_redraw() {
+  if (active_screen) {
+    active_screen->PostEvent(ftxui::Event::Custom);
+  }
+}
+
+std::string add_cycle_prefix(const std::string& line) {
+  char buffer[32];
+  snprintf(buffer, sizeof(buffer), "[%8llu] ",
+           static_cast<unsigned long long>(perf_cycle.load()));
+  return std::string(buffer) + line;
+}
+
+void append_debug_line(const std::string& line) {
+  {
+    std::lock_guard<std::mutex> lock(debug_mutex);
+    debug_lines.push_back(add_cycle_prefix(line));
+    while (debug_lines.size() > MAX_DEBUG_LINES) {
+      debug_lines.pop_front();
+    }
+  }
+  request_redraw();
+}
+
+void append_multiline_debug(const std::string& text) {
+  std::stringstream stream(text);
+  std::string line;
+  while (std::getline(stream, line)) {
+    append_debug_line(line);
+  }
+}
+
+void append_prefixed_pipe_output(int fd, const std::string& prefix) {
+  char buffer[512];
+  std::string pending;
+  while (true) {
+    const ssize_t n = read(fd, buffer, sizeof(buffer));
+    if (n == 0) {
+      break;
+    }
+    if (n < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      break;
+    }
+
+    for (ssize_t i = 0; i < n; ++i) {
+      const char ch = buffer[i];
+      if (ch == '\0' || ch == '\r') {
+        continue;
+      }
+      if (ch == '\n') {
+        if (!pending.empty()) {
+          append_debug_line(prefix + pending);
+          pending.clear();
         }
+        continue;
+      }
+      pending.push_back(ch);
+      if (pending.size() >= MAX_LINE_LENGTH) {
+        append_debug_line(prefix + pending);
+        pending.clear();
+      }
     }
+  }
 
-    // 创建新的子进程
-    pid_t pid = fork();
-
-    if (pid == -1) {
-        return -1;
-    }
-    else if (pid == 0) {
-        int devnull = open("/dev/null", O_RDONLY);
-        if (devnull < 0) {
-            perror("open /dev/null");
-            exit(1);
-        }
-        dup2(devnull, STDIN_FILENO);
-        close(devnull);
-        // 子进程随父进程退出而结束
-        prctl(PR_SET_PDEATHSIG, SIGHUP);
-        // 子进程执行命令
-        execlp("surver", "surver", filename,
-               "--port", "4000", "--token", "00000000", NULL);
-        exit(EXIT_FAILURE);
-    }
-    else {
-        // 父进程记录信息
-        child_pid = pid;
-
-        // 设置信号处理避免僵尸进程
-        signal(SIGCHLD, SIG_IGN);
-
-        return pid;
-    }
+  if (!pending.empty()) {
+    append_debug_line(prefix + pending);
+  }
 }
 
-// 模拟的函数实现
-static inline void run_next_cycle_abstract(uint64_t n) {
-    if(n < 2) {
-        n = 2;
-    }
-    printf("执行 run_next_cycle(%ld)\n", n);
-    run_next_cycle(n);
+std::string format_time_mmss(double seconds) {
+  if (seconds < 0.0) {
+    seconds = 0.0;
+  }
+  const int total = static_cast<int>(seconds);
+  char buffer[16];
+  snprintf(buffer, sizeof(buffer), "%02d:%02d", total / 60, total % 60);
+  return buffer;
 }
 
-static inline void run_until_empty_abstract(void) {
-    printf("执行 run_until_empty()\n");
-    run_until_empty();
+std::string format_speed_string(double speed) {
+  char buffer[32];
+  return format_progress_speed(speed, buffer, sizeof(buffer));
 }
 
-static inline void dump_waveform_abstract(void) {
-    printf("执行 dump_waveform()\n");
-    dump_waveform();
+Element render_debug_panel() {
+  using namespace ftxui;
+
+  std::vector<std::string> lines;
+  {
+    std::lock_guard<std::mutex> lock(debug_mutex);
+    lines.assign(debug_lines.begin(), debug_lines.end());
+    if (!uart_line.empty()) {
+      lines.push_back("UART: " + uart_line);
+    }
+  }
+
+  Elements items;
+  const size_t max_visible = 200;
+  const size_t first = lines.size() > max_visible ? lines.size() - max_visible : 0;
+  for (size_t i = first; i < lines.size(); ++i) {
+    items.push_back(paragraph(lines[i]));
+  }
+  if (items.empty()) {
+    items.push_back(text("等待命令或仿真调试输出...") | dim);
+  }
+
+  return window(text(" Debug Output ") | bold | color(Color::CyanLight),
+                vbox(std::move(items)) | focusPosition(0, INT_MAX) |
+                    vscroll_indicator | frame | flex) |
+         flex;
 }
 
-static inline int parse_number(const char *str, uint64_t *result) {
-    char *endptr;
-    uint64_t num = strtol(str, &endptr, 10);
+Element render_progress_panel() {
+  using namespace ftxui;
 
-    if (endptr == str) {
-        return 0;
-    }
+  const progress_snapshot_t snapshot = get_progress_snapshot();
+  const std::string status =
+      snapshot.completed ? (snapshot.success ? "Success" : "Failed")
+                         : (snapshot.active ? "Running" : "Idle");
+  const Color status_color =
+      snapshot.completed ? (snapshot.success ? Color::GreenLight : Color::RedLight)
+                         : (snapshot.active ? Color::YellowLight
+                                            : Color::GrayLight);
 
-    if(endptr[0] == 'k' || endptr[0] == 'K') {
-        num *= 1000;
-    }
+  Element bar = gauge(static_cast<float>(snapshot.progress)) | flex;
+  if (snapshot.progress < 0.3) {
+    bar = bar | color(Color::RedLight);
+  } else if (snapshot.progress < 0.7) {
+    bar = bar | color(Color::YellowLight);
+  } else {
+    bar = bar | color(Color::GreenLight);
+  }
 
-    *result = num;
-    return 1;
+  Elements info = {
+      text("Status: ") | bold,
+      text(status) | color(status_color) | bold,
+      text("  Progress: ") | bold,
+      text(std::to_string(static_cast<int>(snapshot.progress * 100.0)) + "%"),
+      text("  Cycles: ") | bold,
+      text(std::to_string(snapshot.current) + "/" +
+           std::to_string(snapshot.total)),
+      text("  Speed: ") | bold,
+      text(format_speed_string(snapshot.speed)),
+      text("  Avg: ") | bold,
+      text(format_speed_string(snapshot.avg_speed)),
+      text("  Time: ") | bold,
+      text(format_time_mmss(snapshot.elapsed_seconds) + "<" +
+           format_time_mmss(snapshot.remaining_seconds)),
+  };
+
+  return window(text(" Simulation Progress ") | bold | color(Color::GreenLight),
+                vbox({
+                    hbox(std::move(info)),
+                    separator(),
+                    bar,
+                })) |
+         size(ftxui::HEIGHT, ftxui::EQUAL, 6);
 }
 
-static inline void process_command(const char *command) {
-    while (isspace((unsigned char)*command)) {
-        command++;
-    }
-
-    if (*command == '\0' || *command == '#') {
-        return;
-    }
-
-    switch (command[0]) {
-        case 'n': {
-            const char *arg;
-            // n 命令：n [十进制数字]
-            if(command[1] == 'd') arg = command + 2;
-            else arg = command + 1;
-
-            // 跳过空格
-            while (isspace((unsigned char)*arg)) {
-                arg++;
-            }
-
-            if (*arg == '\0') {
-                printf("错误：n 命令需要参数\n");
-                return;
-            }
-
-            uint64_t n;
-            if (parse_number(arg, &n)) {
-                run_next_cycle_abstract(n);
-            } else {
-                printf("错误：无效的数字参数 '%s'\n", arg);
-            }
-            if(command[1] == 'd') {
-                dump_waveform_abstract();
-            }
-            break;
-        }
-
-        case 'f': {
-            const char *arg;
-            // f 命令：fn [十进制数字] or fd
-            arg = command + 2;
-
-            // 跳过空格
-            while (isspace((unsigned char)*arg)) {
-                arg++;
-            }
-
-            if (*arg == '\0') {
-                printf("错误：f 命令需要参数\n");
-                return;
-            }
-
-            uint64_t n;
-            if (parse_number(arg, &n)) {
-                if(command[1] == 'n') {
-                    npu_freq = (double) n;
-                    npu_cycle = 1000.f / npu_freq;
-                    printf("调整 NPU 频率为 %lfMHz (周期长 %0.4lf ns)\n", npu_freq, npu_cycle);
-                } else if(command[1] == 'd') {
-                    dram_freq = (double) n;
-                    dram_cycle = 1000.f / dram_freq;
-                    printf("调整 DRAM 频率为 %lfMHz (周期长 %0.4lf ns)\n", dram_freq, dram_cycle);
-                } else {
-                    printf("错误：f[d/n] 命令需要制定目标 [d/n]\n");
-                }
-            } else {
-                printf("错误：无效的数字参数 '%s'\n", arg);
-            }
-            break;
-        }
-
-        case 'c':
-            run_until_empty();
-            break;
-
-        case 'd':
-            dump_waveform_abstract();
-            break;
-
-        case 't':
-            enable_waveform = !enable_waveform;
-            printf("目前波形记录状态：%s\n", enable_waveform ? "记录" : "不记录");
-            break;
-
-        default:
-            printf("错误：未知命令 '%c'\n", command[0]);
-            printf("可用命令：\n");
-            printf("  n [数字] - 执行指定的周期数\n");
-            printf("  c        - 运行直到仿真终止标志指令\n");
-            printf("  d        - 导出波形数据，并启用 surfer 查看\n");
-            printf("  f [数字] - 指定 NPU 或 DRAM 的频率\n");
-            printf("  t        - 切换波形记录状态\n");
-            printf("  q        - 退出\n");
-            break;
-    }
+Element metric_line(const std::string& label, const std::string& value,
+                    const std::string& rate = "") {
+  using namespace ftxui;
+  return hbox({
+      text(label) | dim | size(WIDTH, EQUAL, 11),
+      text(value) | bold | flex,
+      rate.empty() ? text("") : text(rate) | color(Color::CyanLight),
+  });
 }
 
-// 新增函数实现
-
-// 初始化终端设置（原始模式）
-void init_terminal(void) {
-    struct termios term;
-    tcgetattr(STDIN_FILENO, &term);
-
-    // 保存原始设置以便恢复
-    static struct termios original_term;
-    original_term = term;
-
-    // 设置为非规范模式，禁用回显
-    term.c_lflag &= ~(ICANON | ECHO);
-    term.c_cc[VMIN] = 1;
-    term.c_cc[VTIME] = 0;
-
-    tcsetattr(STDIN_FILENO, TCSANOW, &term);
-
-    // 注册退出时恢复终端的函数
-    atexit(restore_terminal);
+Element utilization_bar(const std::string& label, double utilization,
+                        ftxui::Color color_value) {
+  using namespace ftxui;
+  const double clamped = std::clamp(utilization, 0.0, 1.0);
+  return dbox({
+             gauge(static_cast<float>(clamped)) | color(color_value) | flex,
+             hbox({
+                 text(" " + label) | bold,
+                 filler(),
+                 text(format_percent(clamped) + " ") | bold,
+             }) |
+                 flex,
+         }) |
+         size(HEIGHT, EQUAL, 1);
 }
 
-// 恢复终端设置
-void restore_terminal(void) {
-    struct termios term;
-    tcgetattr(STDIN_FILENO, &term);
-    term.c_lflag |= (ICANON | ECHO);
-    tcsetattr(STDIN_FILENO, TCSANOW, &term);
+std::string format_compact_percent(double value) {
+  char buffer[16];
+  snprintf(buffer, sizeof(buffer), "%.0f%%", value * 100.0);
+  return buffer;
 }
 
-// 添加命令到历史记录
-void add_to_history(const char *command) {
-    if (command[0] == '\0' || command[0] == '\n') {
-        return; // 忽略空命令
-    }
+Element compact_utilization_bar(const std::string& label, double utilization,
+                                ftxui::Color color_value) {
+  using namespace ftxui;
+  const double clamped = std::clamp(utilization, 0.0, 1.0);
+  return dbox({
+      gauge(static_cast<float>(clamped)) | color(color_value) | flex,
+      text(label + format_compact_percent(clamped)) | bold | center,
+  });
+}
 
-    // 如果与上一条命令相同，则不重复添加
-    if (history.count > 0 && strcmp(history.commands[history.count - 1], command) == 0) {
-        history.current = history.count;
-        return;
-    }
+Element render_uram_bank_chart(const PerfCoreCounters& delta,
+                               uint64_t delta_cycles, int panel_width) {
+  using namespace ftxui;
 
-    // 如果历史记录已满，移除最旧的一条
-    if (history.count >= MAX_HISTORY_SIZE) {
-        for (int i = 1; i < MAX_HISTORY_SIZE; i++) {
-            strcpy(history.commands[i - 1], history.commands[i]);
-        }
-        history.count--;
-    }
+  constexpr size_t kBanksPerRow = 4;
+  const int chart_width = std::max(48, panel_width - 4);
+  const int bank_width =
+      std::max(12, (chart_width - static_cast<int>(kBanksPerRow - 1)) /
+                       static_cast<int>(kBanksPerRow));
+  const uint64_t uram_read_total = perf_uram_read_total(delta);
+  const uint64_t uram_write_total = perf_uram_write_total(delta);
+  const double read_utilization =
+      delta_cycles > 0
+          ? static_cast<double>(uram_read_total) /
+                (static_cast<double>(delta_cycles) * PERF_URAM_BANK_COUNT)
+          : 0.0;
+  const double write_utilization =
+      delta_cycles > 0
+          ? static_cast<double>(uram_write_total) /
+                (static_cast<double>(delta_cycles) * PERF_URAM_BANK_COUNT)
+          : 0.0;
 
-    // 添加新命令
-    strncpy(history.commands[history.count], command, MAX_LINE_LENGTH - 1);
-    history.commands[history.count][MAX_LINE_LENGTH - 1] = '\0';
-    history.count++;
+  Elements rows;
+  for (size_t base = 0; base < PERF_URAM_BANK_COUNT; base += kBanksPerRow) {
+    Elements columns;
+    for (size_t i = 0; i < kBanksPerRow; ++i) {
+      const size_t bank = base + i;
+      const double read_occupancy =
+          delta_cycles > 0
+              ? std::min(1.0, static_cast<double>(delta.uram_bank_read[bank]) /
+                                    static_cast<double>(delta_cycles))
+              : 0.0;
+      const double write_occupancy =
+          delta_cycles > 0
+              ? std::min(1.0, static_cast<double>(delta.uram_bank_write[bank]) /
+                                    static_cast<double>(delta_cycles))
+              : 0.0;
+      char label[8];
+      snprintf(label, sizeof(label), "B%02zu", bank);
+      columns.push_back(
+          hbox({text(label) | dim | size(WIDTH, EQUAL, 4),
+                compact_utilization_bar("R", read_occupancy,
+                                        Color::CyanLight) |
+                    flex,
+                compact_utilization_bar("W", write_occupancy,
+                                        Color::MagentaLight) |
+                    flex}) |
+          size(WIDTH, EQUAL, bank_width));
+    }
+    rows.push_back(hbox(std::move(columns)));
+  }
+
+  return vbox({
+      hbox({
+          text("URAM Bank Occupancy") | bold | color(Color::YellowLight),
+          filler(),
+          text("R") | color(Color::CyanLight) | bold,
+          text("/"),
+          text("W") | color(Color::MagentaLight) | bold,
+      }),
+      utilization_bar("URAM R Util", read_utilization, Color::CyanLight),
+      utilization_bar("URAM W Util", write_utilization, Color::MagentaLight),
+      vbox(std::move(rows)),
+  });
+}
+
+Element render_perf_core_panel(size_t core_id, const PerfSnapshot& snapshot,
+                               int panel_width) {
+  using namespace ftxui;
+
+  const auto& total = snapshot.cores[core_id];
+  const auto& delta = snapshot.delta[core_id];
+  const uint64_t uram_total = perf_uram_total(total);
+  const double ipc = snapshot.delta_cycles > 0
+                         ? static_cast<double>(delta.committed_instr) /
+                               static_cast<double>(snapshot.delta_cycles)
+                         : 0.0;
+  const double dma_read_bandwidth = requests_to_gb_per_second(
+      delta.dma_read_complete, 64, snapshot.delta_cycles);
+  const double dma_write_bandwidth = requests_to_gb_per_second(
+      delta.dma_write_complete, 64, snapshot.delta_cycles);
+  const double matmul_utilization =
+      snapshot.delta_cycles > 0
+          ? static_cast<double>(delta.matmul_exec) /
+                static_cast<double>(snapshot.delta_cycles)
+          : 0.0;
+  const double matmul_flops =
+      matmul_to_flops(delta.matmul_exec, snapshot.delta_cycles);
+
+  char ipc_buffer[32];
+  snprintf(ipc_buffer, sizeof(ipc_buffer), "%.3f", ipc);
+
+  const std::string title =
+      " Core " + std::to_string(core_id) + " Performance ";
+  return window(
+             text(title) | bold | color(Color::GreenLight),
+             vbox({
+	                 hbox({
+	                     text("Window: ") | dim,
+	                     text(std::to_string(snapshot.delta_cycles) + " cyc"),
+	                     text(" / ") | dim,
+	                     text(format_hardware_time(snapshot.delta_cycles)),
+	                     filler(),
+	                     text(std::to_string(static_cast<int>(npu_freq)) + "MHz") |
+	                         color(Color::YellowLight),
+	                 }),
+	                 separator(),
+	                 metric_line("IPC", ipc_buffer,
+	                             "scalar off"),
+	                 metric_line("DMA R BW", format_gb_per_second(dma_read_bandwidth),
+	                             "req " + format_count(delta.dma_read_complete)),
+	                 metric_line("DMA W BW", format_gb_per_second(dma_write_bandwidth),
+	                             "req " + format_count(delta.dma_write_complete)),
+	                 metric_line("Mat util", format_percent(matmul_utilization),
+	                             "exec " + format_count(delta.matmul_exec)),
+	                 metric_line("Mat perf", format_flops(matmul_flops),
+	                             "4096F/op"),
+	                 separator(),
+	                 metric_line("Scalar insn", format_count(total.committed_instr)),
+	                 metric_line("DMA total", format_count(perf_dma_total(total)),
+	                             "R " + format_count(total.dma_read_complete) +
+	                                 " W " +
+	                                 format_count(total.dma_write_complete)),
+	                 metric_line("URAM total", format_count(uram_total)),
+	                 metric_line("Mat total", format_count(total.matmul_exec)),
+	                 separator(),
+	                 render_uram_bank_chart(delta, snapshot.delta_cycles,
+	                                        panel_width) |
+	                     flex,
+	             }) |
+                 flex) |
+         flex;
+}
+
+Element render_perf_panel(int width) {
+  using namespace ftxui;
+
+  const PerfSnapshot snapshot = get_perf_snapshot_for_render();
+  const int core_panel_width = std::max(24, (width - 2) / 2);
+  return window(
+             text(" Performance Counters ") | bold | color(Color::MagentaLight),
+             vbox({
+                 hbox({
+                     text("Profile interval: ") | dim,
+                     text(std::to_string(snapshot.refresh_cycles) + " cyc"),
+                     text(" / ") | dim,
+                     text(std::to_string(snapshot.refresh_ms) + " ms"),
+                     filler(),
+                     text("refresh on both limits") | dim,
+                 }),
+                 separator(),
+                 hbox({
+                     render_perf_core_panel(0, snapshot, core_panel_width),
+                     render_perf_core_panel(1, snapshot, core_panel_width),
+                 }) | flex,
+                 hbox({
+                     render_perf_core_panel(2, snapshot, core_panel_width),
+                     render_perf_core_panel(3, snapshot, core_panel_width),
+                 }) | flex,
+             }) |
+                 flex) |
+         flex;
+}
+
+void add_to_history(const char* command) {
+  if (command[0] == '\0' || command[0] == '\n') {
+    return;
+  }
+
+  if (history.count > 0 &&
+      strcmp(history.commands[history.count - 1], command) == 0) {
     history.current = history.count;
+    return;
+  }
+
+  if (history.count >= MAX_HISTORY_SIZE) {
+    for (int i = 1; i < MAX_HISTORY_SIZE; i++) {
+      strcpy(history.commands[i - 1], history.commands[i]);
+    }
+    history.count--;
+  }
+
+  strncpy(history.commands[history.count], command, MAX_LINE_LENGTH - 1);
+  history.commands[history.count][MAX_LINE_LENGTH - 1] = '\0';
+  history.count++;
+  history.current = history.count;
 }
 
-// 显示上一条历史记录
-void show_previous_history(char *buffer) {
-    if (history.count == 0) {
+bool parse_number(const char* str, uint64_t* result) {
+  char* endptr = nullptr;
+  uint64_t num = strtoull(str, &endptr, 10);
+
+  if (endptr == str) {
+    return false;
+  }
+
+  if (endptr[0] == 'k' || endptr[0] == 'K') {
+    num *= 1000;
+  }
+
+  *result = num;
+  return true;
+}
+
+void run_next_cycle_abstract(uint64_t n) {
+  if (n < 2) {
+    n = 2;
+  }
+  append_debug_line("执行 run_next_cycle(" + std::to_string(n) + ")");
+  run_next_cycle(n, true);
+}
+
+void dump_waveform_abstract() {
+  append_debug_line("执行 dump_waveform()");
+  dump_waveform();
+}
+
+void set_profile_interval(uint64_t cycles, uint64_t milliseconds) {
+  if (cycles == 0 || milliseconds == 0) {
+    append_debug_line("错误：profile 间隔必须大于 0");
+    return;
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(perf_mutex);
+    perf_refresh_cycles = cycles;
+    perf_refresh_ms = milliseconds;
+    perf_visible_snapshot.cores = perf_counters;
+    perf_visible_snapshot.delta = {};
+    perf_visible_snapshot.cycle = perf_cycle.load();
+    perf_visible_snapshot.delta_cycles = 0;
+    perf_visible_snapshot.refresh_cycles = cycles;
+    perf_visible_snapshot.refresh_ms = milliseconds;
+    perf_visible_snapshot.elapsed_seconds = 0.0;
+    perf_visible_snapshot.valid = true;
+    perf_last_publish_cycle = perf_visible_snapshot.cycle;
+    perf_last_publish_time = std::chrono::steady_clock::now();
+  }
+
+  append_debug_line("Profile 间隔设置为 " + std::to_string(cycles) +
+                    " cycles / " + std::to_string(milliseconds) + " ms");
+}
+
+void process_command(const char* command) {
+  while (isspace((unsigned char)*command)) {
+    command++;
+  }
+
+  if (*command == '\0' || *command == '#') {
+    return;
+  }
+
+  switch (command[0]) {
+    case 'n': {
+      const char* arg = command[1] == 'd' ? command + 2 : command + 1;
+
+      while (isspace((unsigned char)*arg)) {
+        arg++;
+      }
+
+      if (*arg == '\0') {
+        append_debug_line("错误：n 命令需要参数");
         return;
+      }
+
+      uint64_t n = 0;
+      if (parse_number(arg, &n)) {
+        run_next_cycle_abstract(n);
+      } else {
+        append_debug_line(std::string("错误：无效的数字参数 '") + arg + "'");
+      }
+      if (command[1] == 'd') {
+        dump_waveform_abstract();
+      }
+      break;
     }
 
-    if (history.current > 0) {
-        history.current--;
-    }
+    case 'f': {
+      const char* arg = command + 2;
 
-    clear_line(strlen(buffer));
-    strcpy(buffer, history.commands[history.current]);
-    printf("%s", buffer);
-    fflush(stdout);
-}
+      while (isspace((unsigned char)*arg)) {
+        arg++;
+      }
 
-// 显示下一条历史记录
-void show_next_history(char *buffer) {
-    if (history.count == 0) {
+      if (*arg == '\0') {
+        append_debug_line("错误：f 命令需要参数");
         return;
+      }
+
+      uint64_t n = 0;
+      if (parse_number(arg, &n)) {
+        if (command[1] == 'n') {
+          npu_freq = (double)n;
+          npu_cycle = 1000.f / npu_freq;
+          char buffer[128];
+          snprintf(buffer, sizeof(buffer),
+                   "调整 NPU 频率为 %lfMHz (周期长 %0.4lf ns)", npu_freq,
+                   npu_cycle);
+          append_debug_line(buffer);
+        } else if (command[1] == 'd') {
+          dram_freq = (double)n;
+          dram_cycle = 1000.f / dram_freq;
+          char buffer[128];
+          snprintf(buffer, sizeof(buffer),
+                   "调整 DRAM 频率为 %lfMHz (周期长 %0.4lf ns)", dram_freq,
+                   dram_cycle);
+          append_debug_line(buffer);
+        } else {
+          append_debug_line("错误：f[d/n] 命令需要制定目标 [d/n]");
+        }
+      } else {
+        append_debug_line(std::string("错误：无效的数字参数 '") + arg + "'");
+      }
+      break;
     }
 
-    if (history.current < history.count - 1) {
-        history.current++;
-        clear_line(strlen(buffer));
-        strcpy(buffer, history.commands[history.current]);
-        printf("%s", buffer);
-    } else {
-        history.current = history.count;
-        clear_line(strlen(buffer));
-        buffer[0] = '\0';
+    case 'p': {
+      const char* arg = command + 1;
+      if (strncmp(command, "profile", 7) == 0) {
+        arg = command + 7;
+      }
+
+      while (isspace((unsigned char)*arg)) {
+        arg++;
+      }
+
+      uint64_t cycles = 0;
+      if (!parse_number(arg, &cycles)) {
+        append_debug_line("错误：profile 命令需要周期数参数");
+        return;
+      }
+
+      while (*arg && !isspace((unsigned char)*arg)) {
+        arg++;
+      }
+      while (isspace((unsigned char)*arg)) {
+        arg++;
+      }
+
+      uint64_t milliseconds = 0;
+      if (!parse_number(arg, &milliseconds)) {
+        append_debug_line("错误：profile 命令需要毫秒数参数");
+        return;
+      }
+
+      set_profile_interval(cycles, milliseconds);
+      break;
     }
+
+    case 'c': {
+      append_debug_line("执行 run_until_success()");
+      run_until_success();
+      break;
+    }
+
+    case 'd':
+      dump_waveform_abstract();
+      break;
+
+    case 't':
+#if VM_TRACE
+      enable_waveform = !enable_waveform;
+      append_debug_line(std::string("目前波形记录状态：") +
+                        (enable_waveform ? "记录" : "不记录"));
+#else
+      append_debug_line("波形记录功能未启用（请重新编译以支持波形记录）");
+#endif
+      break;
+
+    default:
+      append_debug_line(std::string("错误：未知命令 '") + command[0] + "'");
+      append_multiline_debug(
+          "可用命令：\n"
+          "  n [数字] - 执行指定的周期数\n"
+          "  nd [数字] - 执行指定的周期数并导出波形\n"
+          "  c        - 运行直到仿真终止标志指令\n"
+          "  d        - 导出波形数据，并启用 surfer 查看\n"
+          "  fn [数字] - 指定 NPU 的频率\n"
+          "  fd [数字] - 指定 DRAM 的频率\n"
+          "  p [周期] [毫秒] - 设置 Profile 刷新间隔\n"
+          "  profile [周期] [毫秒] - 设置 Profile 刷新间隔\n"
+          "  t        - 切换波形记录状态\n"
+          "  q        - 退出");
+      break;
+  }
+}
+
+void enqueue_command(const std::string& command) {
+  {
+    std::lock_guard<std::mutex> lock(command_mutex);
+    command_queue.push(command);
+  }
+  command_cv.notify_one();
+}
+
+void command_worker_entry() {
+  while (!command_worker_done.load()) {
+    std::string command;
+    {
+      std::unique_lock<std::mutex> lock(command_mutex);
+      command_cv.wait(lock, [] {
+        return command_worker_done.load() || !command_queue.empty();
+      });
+      if (command_worker_done.load() && command_queue.empty()) {
+        break;
+      }
+      command = command_queue.front();
+      command_queue.pop();
+    }
+
+    command_running = true;
+    process_command(command.c_str());
+    command_running = false;
+    request_redraw();
+  }
+}
+
+void install_tui_log_sink() {
+  if (tui_log_sink) {
+    return;
+  }
+
+  tui_log_sink = std::make_shared<spdlog::sinks::callback_sink_mt>(
+      [](const spdlog::details::log_msg& msg) {
+        std::string payload(msg.payload.data(), msg.payload.size());
+        if (msg.logger_name.size()) {
+          payload = "[" +
+                    std::string(msg.logger_name.data(), msg.logger_name.size()) +
+                    "] " + payload;
+        }
+        append_debug_line(payload);
+      });
+
+  log_sink_backups.clear();
+  spdlog::apply_all([](std::shared_ptr<spdlog::logger> logger) {
+    auto& sinks = logger->sinks();
+    log_sink_backups.push_back({logger, sinks});
+    sinks.clear();
+    sinks.push_back(tui_log_sink);
+  });
+}
+
+void restore_log_sinks() {
+  for (auto& backup : log_sink_backups) {
+    if (auto logger = backup.logger.lock()) {
+      logger->sinks() = std::move(backup.sinks);
+    }
+  }
+  log_sink_backups.clear();
+  tui_log_sink.reset();
+}
+
+}  // namespace
+
+extern "C" void npu_pmu_event(int core_id, int event_id, char increment) {
+  if (core_id < 0 || event_id < 0) {
+    return;
+  }
+
+  std::lock_guard<std::mutex> lock(perf_mutex);
+  record_perf_increment(static_cast<uint32_t>(core_id),
+                        static_cast<uint32_t>(event_id),
+                        static_cast<uint8_t>(increment));
+}
+
+extern "C" void npu_pmu_reset() {
+  std::lock_guard<std::mutex> lock(perf_mutex);
+  perf_counters = {};
+  perf_visible_snapshot = {};
+  perf_last_publish_cycle = perf_cycle.load();
+  perf_last_publish_time = std::chrono::steady_clock::now();
+}
+
+pid_t start_surfer_process(char* filename) {
+  static pid_t child_pid = 0;
+
+  if (child_pid > 0) {
+    if (kill(child_pid, 0) == 0) {
+      if (kill(child_pid, SIGTERM) == 0) {
+        for (int i = 0; i < 50; ++i) {
+          if (kill(child_pid, 0) == -1) {
+            break;
+          }
+          usleep(100000);
+        }
+
+        if (kill(child_pid, 0) == 0) {
+          kill(child_pid, SIGKILL);
+        }
+      }
+    }
+  }
+
+  int output_pipe[2];
+  if (pipe(output_pipe) != 0) {
+    append_debug_line("surver: failed to create output pipe");
+    return -1;
+  }
+  fcntl(output_pipe[0], F_SETFD, FD_CLOEXEC);
+  fcntl(output_pipe[1], F_SETFD, FD_CLOEXEC);
+
+  pid_t pid = fork();
+
+  if (pid == -1) {
+    close(output_pipe[0]);
+    close(output_pipe[1]);
+    return -1;
+  } else if (pid == 0) {
+    close(output_pipe[0]);
+    int devnull = open("/dev/null", O_RDONLY);
+    if (devnull < 0) {
+      perror("open /dev/null");
+      exit(1);
+    }
+    dup2(devnull, STDIN_FILENO);
+    close(devnull);
+    dup2(output_pipe[1], STDOUT_FILENO);
+    dup2(output_pipe[1], STDERR_FILENO);
+    close(output_pipe[1]);
+    prctl(PR_SET_PDEATHSIG, SIGHUP);
+    execlp("surver", "surver", filename, "--port", "4000", "--token",
+           "00000000", NULL);
+    perror("execlp surver");
+    exit(EXIT_FAILURE);
+  } else {
+    close(output_pipe[1]);
+    child_pid = pid;
+    std::thread([fd = output_pipe[0]] {
+      append_prefixed_pipe_output(fd, "[surver] ");
+      close(fd);
+    }).detach();
+    signal(SIGCHLD, SIG_IGN);
+    return pid;
+  }
+}
+
+void cli_debug_message(const char* message) {
+  if (message) {
+    append_multiline_debug(message);
+  }
+}
+
+void cli_debug_uart_char(char ch) {
+  if (!active_screen) {
+    putchar(ch);
     fflush(stdout);
-}
+    return;
+  }
 
-// 清除当前行
-void clear_line(int length) {
-    printf("\r\033[K"); // 回车 + 清除从光标到行尾
-    print_prompt();
-}
-
-// 打印提示符
-void print_prompt(void) {
-    printf("\033[32m➜\033[0m ");
-    fflush(stdout);
-}
-
-// 带历史记录功能的读取行函数
-int read_line_with_history(char *buffer, int size) {
-    int pos = 0;
-    buffer[0] = '\0';
-
-    while (1) {
-        char c;
-        int n = read(STDIN_FILENO, &c, 1);
-
-        if (n <= 0) {
-            return -1;
-        }
-
-        // 处理特殊按键
-        if (c == '\x1b') { // ESC 序列
-            char seq[2];
-            if (read(STDIN_FILENO, &seq[0], 1) <= 0) continue;
-            if (read(STDIN_FILENO, &seq[1], 1) <= 0) continue;
-
-            if (seq[0] == '[') {
-                switch (seq[1]) {
-                    case 'A': // 上箭头
-                        show_previous_history(buffer);
-                        pos = strlen(buffer);
-                        break;
-                    case 'B': // 下箭头
-                        show_next_history(buffer);
-                        pos = strlen(buffer);
-                        break;
-                    case 'C': // 右箭头
-                        // 可以在这里实现光标右移
-                        break;
-                    case 'D': // 左箭头
-                        // 可以在这里实现光标左移
-                        break;
-                }
-            }
-        }
-        // 处理退格键
-        else if (c == 127 || c == '\b') { // 退格键
-            if (pos > 0) {
-                pos--;
-                buffer[pos] = '\0';
-                printf("\b \b"); // 退格、空格、再退格
-                fflush(stdout);
-            }
-        }
-        // 处理回车键
-        else if (c == '\n' || c == '\r') {
-            printf("\n");
-            buffer[pos] = '\0';
-
-            // 添加到历史记录（非空命令）
-            if (pos > 0) {
-                add_to_history(buffer);
-            }
-
-            return pos;
-        }
-        // 处理普通字符
-        else if (c >= 32 && c <= 126 && pos < size - 1) {
-            buffer[pos++] = c;
-            buffer[pos] = '\0';
-            printf("%c", c);
-            fflush(stdout);
-        }
+  std::lock_guard<std::mutex> lock(debug_mutex);
+  if (ch == '\n' || ch == '\r') {
+    if (!uart_line.empty()) {
+      debug_lines.push_back(add_cycle_prefix("UART: " + uart_line));
+      uart_line.clear();
     }
-}
-
-void debug_stdin_status() {
-    printf("stdin status:\n");
-    printf("  feof: %d\n", feof(stdin));
-    printf("  ferror: %d\n", ferror(stdin));
-    printf("  errno: %d\n", errno);
-    fflush(stdout);
-}
-
-void reset_stdin() {
-    clearerr(stdin);
-    int flags = fcntl(STDIN_FILENO, F_GETFL, 0);
-    if (flags & O_NONBLOCK) {
-        fcntl(STDIN_FILENO, F_SETFL, flags & ~O_NONBLOCK);
+  } else {
+    uart_line.push_back(ch);
+    if (uart_line.size() >= 160) {
+      debug_lines.push_back(add_cycle_prefix("UART: " + uart_line));
+      uart_line.clear();
     }
+  }
+  while (debug_lines.size() > MAX_DEBUG_LINES) {
+    debug_lines.pop_front();
+  }
+  request_redraw();
 }
 
-// RVT CLI
+void cli_perf_note_cycles(uint64_t cycles) {
+  perf_cycle.fetch_add(cycles);
+  sample_perf_counters_from_dpi();
+}
+
 int cli_main() {
-    char input[MAX_LINE_LENGTH];
+  using namespace ftxui;
 
-    printf("=================== RVTNG CLI Shell ===================\n");
-    printf("输入 'quit' 或 'exit' 退出 Shell\n");
-    printf("输入 'help' 显示帮助信息\n");
-    printf("使用 ↑/↓ 键浏览历史命令\n\n");
+  install_tui_log_sink();
+  append_multiline_debug(
+      "=================== RVTNG CLI Shell ===================\n"
+      "输入 'quit' 或 'exit' 退出 Shell\n"
+      "输入 'help' 显示帮助信息\n"
+      "使用 ↑/↓ 键浏览历史命令");
 
-    // 初始化终端设置
-    init_terminal();
+  std::string input;
+  InputOption input_option;
+  input_option.content = &input;
+  input_option.placeholder = "输入命令，例如 n 1000 / nd 10k / help";
+  input_option.multiline = false;
+  input_option.transform = [](InputState state) {
+    Element element = state.element | flex;
+    if (state.is_placeholder) {
+      element |= dim;
+    }
+    if (state.focused) {
+      element |= color(Color::White);
+    } else {
+      element |= color(Color::GrayLight);
+    }
+    return element | size(HEIGHT, EQUAL, 1);
+  };
+  input_option.on_enter = [&] {
+    const std::string command = trim_copy(input);
+    input.clear();
+    history.current = history.count;
 
-    while (1) {
-        print_prompt();
-
-        // 使用新的读取行函数（带历史记录）
-        int result = read_line_with_history(input, sizeof(input));
-
-        if (result < 0) {
-            printf("\nRVT CLI退出\n");
-            break;
-        }
-
-        // 检查退出命令
-        if (strcmp(input, "quit") == 0 || strcmp(input, "exit") == 0 || strcmp(input, "q") == 0) {
-            printf("RVT CLI退出\n");
-            break;
-        }
-
-        // 检查帮助命令
-        if (strcmp(input, "help") == 0) {
-            printf("可用命令：\n");
-            printf("  n [十进制数字] - 调用函数 run_next_cycle(n)\n");
-            printf("  nd [十进制数字] - 调用函数 run_next_cycle(n);dump_waveform();\n");
-            printf("  fd [数字]      - 指定 DRAM 的频率\n");
-            printf("  fn [数字]      - 指定 NPU 的频率\n");
-            printf("  c              - 调用函数 run_until_empty()\n");
-            printf("  d              - 调用函数 dump_waveform()\n");
-            printf("  t              - 切换波形记录状态\n");
-            printf("  help           - 显示此帮助信息\n");
-            printf("  q, quit, exit  - 退出RVT CLI\n");
-            printf("\n使用 ↑/↓ 键浏览历史命令\n");
-            continue;
-        }
-
-        // 处理命令
-        if (input[0] != '\0') {
-            process_command(input);
-        }
+    if (command.empty()) {
+      return;
     }
 
-    return 0;
+    append_debug_line("➜ " + command);
+    add_to_history(command.c_str());
+
+    if (command == "quit" || command == "exit" || command == "q") {
+      append_debug_line("RVT CLI退出");
+      if (active_screen) {
+        active_screen->Exit();
+      }
+      return;
+    }
+
+    if (command == "help") {
+      append_multiline_debug(
+          "可用命令：\n"
+          "  n [十进制数字]  - 调用函数 run_next_cycle(n)\n"
+          "  nd [十进制数字] - 调用函数 run_next_cycle(n);dump_waveform();\n"
+          "  fd [数字]       - 指定 DRAM 的频率\n"
+          "  fn [数字]       - 指定 NPU 的频率\n"
+          "  p [周期] [毫秒] - 设置 Profile 刷新间隔\n"
+          "  profile [周期] [毫秒] - 设置 Profile 刷新间隔\n"
+          "  c               - 运行直到仿真终止标志指令\n"
+          "  d               - 调用函数 dump_waveform()\n"
+          "  t               - 切换波形记录状态\n"
+          "  help            - 显示此帮助信息\n"
+          "  q, quit, exit   - 退出RVT CLI\n"
+          "\n使用 ↑/↓ 键浏览历史命令");
+      return;
+    }
+
+    enqueue_command(command);
+  };
+
+  auto input_component = Input(input_option);
+  input_component |= CatchEvent([&](Event event) {
+    if (event == Event::ArrowUp) {
+      if (history.count > 0) {
+        if (history.current > 0) {
+          history.current--;
+        }
+        input = history.commands[history.current];
+      }
+      return true;
+    }
+
+    if (event == Event::ArrowDown) {
+      if (history.count > 0) {
+        if (history.current < history.count - 1) {
+          history.current++;
+          input = history.commands[history.current];
+        } else {
+          history.current = history.count;
+          input.clear();
+        }
+      }
+      return true;
+    }
+
+    if (event == Event::CtrlC) {
+      append_debug_line("SIGINT: 请求停止当前仿真");
+      extern std::atomic<uint32_t> stopFlag;
+      stopFlag += 2;
+      return true;
+    }
+
+    return false;
+  });
+
+  auto renderer = Renderer(input_component, [&] {
+    const std::string run_state =
+        command_running.load() ? "命令执行中" : "等待命令";
+    const int content_width = std::max(88, Terminal::Size().dimx - 2);
+    const int left_width = std::max(29, content_width / 3);
+    const int right_width = content_width - left_width;
+    Element left_panel =
+        vbox({
+            render_debug_panel(),
+            render_progress_panel(),
+            window(text(" Command ") | bold | color(Color::YellowLight),
+                   hbox({
+                       text("➜ ") | color(Color::GreenLight) | bold,
+                       input_component->Render() | flex,
+                       text("  " + run_state) | dim,
+                   }) | size(HEIGHT, EQUAL, 1)),
+        }) |
+        size(WIDTH, EQUAL, left_width) | flex;
+    Element right_panel =
+        render_perf_panel(right_width) | size(WIDTH, EQUAL, right_width) |
+        flex;
+    return hbox({
+               left_panel,
+               right_panel,
+           }) |
+           borderHeavy;
+  });
+
+  auto screen = App::Fullscreen();
+  screen.ForceHandleCtrlC(false);
+  active_screen = &screen;
+
+  command_worker_done = false;
+  std::thread worker(command_worker_entry);
+  std::atomic<bool> refresher_done{false};
+  std::thread refresher([&] {
+    while (!refresher_done.load()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      request_redraw();
+    }
+  });
+
+  screen.Loop(renderer);
+
+  command_worker_done = true;
+  command_cv.notify_all();
+  if (worker.joinable()) {
+    worker.join();
+  }
+  refresher_done = true;
+  if (refresher.joinable()) {
+    refresher.join();
+  }
+  active_screen = nullptr;
+  restore_log_sinks();
+
+  return 0;
 }

@@ -361,5 +361,25 @@ project/project/
 # Generated RTL Package
 RVTNG.tar
 
+# Local build/runtime artifacts
+/sim/build*/
+/config-temp/
+/dependencies/npu-qemu/
+/dependencies/npu-firmware/
+compile_commands.json
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+Makefile.user
+*.fst
+*.vcd
+*.vpd
+*.fsdb
+*.log
+*.d
+*.d.*
+__pycache__/
+*.py[cod]
+
 # AI tool configuration
 .claude/

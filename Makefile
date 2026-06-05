@@ -9,28 +9,20 @@ ifneq ($(filter $(firstword $(MAKECMDGOALS)),$(ARG_FORWARD_GOALS)),)
 $(foreach goal,$(wordlist 2,$(words $(MAKECMDGOALS)),$(MAKECMDGOALS)),$(eval .PHONY: $(goal))$(eval $(goal):;@:))
 endif
 
-ifeq ($(filter clean _%, $(MAKECMDGOALS)),)
-_UNIT_TEST_DEPS := GenerateMakefile.py UnitTestConfig.json
-ifeq ($(wildcard UnitTest.mk),)
-_UNIT_TEST_NEED_GEN := 1
-else
-_UNIT_TEST_NEED_GEN := $(shell \
-	for dep in $(_UNIT_TEST_DEPS); do \
-		if [ "$$dep" -nt UnitTest.mk ]; then echo 1 && exit 0; fi; \
-	done; echo 0)
-endif
-ifeq ($(_UNIT_TEST_NEED_GEN),1)
-$(shell mkdir -p generated/testbenchTemplate && python3 GenerateMakefile.py)
-endif
-endif
-
-all: UnitTest.mk
+all: sim-build
 
 VERILOG_TOP ?= top.RVTNGTestTop
+SIM_TOP ?= RVTNGTestTop
+SIM_TOP_PACKAGE ?= top
+SIM_BUILD_DIR ?= sim/build
+SIM_CMAKE_ARGS ?=
+NPU_QEMU_DIR ?= dependencies/npu-qemu
+NPU_QEMU_BIN ?= $(NPU_QEMU_DIR)/build/dl-riscv64
+NPU_QEMU_JOBS ?= 16
+NPU_FIRMWARE_DIR ?= dependencies/npu-firmware/bl0
+NPU_FIRMWARE_ELF ?= $(NPU_FIRMWARE_DIR)/bootrom.elf
 
-.PHONY: UnitTest.mk CodeStatistics Idea verilog sram-wrappers deps bsp test testonly testwave surver
-
-include UnitTest.mk
+.PHONY: all CodeStatistics Idea verilog sram-wrappers deps bsp test testonly testwave surver qemu firmware sim-verilog sim-configure sim-build sim-run sim-clean
 
 bsp:
 	./mill mill.bsp.BSP/install
@@ -38,18 +30,53 @@ bsp:
 deps:
 	scripts/update-submodules.py
 
+qemu: $(NPU_QEMU_BIN)
+
+$(NPU_QEMU_BIN):
+	@if [ ! -d "$(NPU_QEMU_DIR)" ]; then \
+		echo "Missing $(NPU_QEMU_DIR). Run 'make deps' first."; \
+		exit 1; \
+	fi
+	mkdir -p $(NPU_QEMU_DIR)/build
+	cd $(NPU_QEMU_DIR)/build && ../configure --target-list=riscv64-softmmu
+	$(MAKE) -C $(NPU_QEMU_DIR)/build -j$(NPU_QEMU_JOBS)
+
+firmware: $(NPU_FIRMWARE_ELF)
+
+$(NPU_FIRMWARE_ELF):
+	@if [ ! -d "$(NPU_FIRMWARE_DIR)" ]; then \
+		echo "Missing $(NPU_FIRMWARE_DIR). Run 'make deps' first."; \
+		exit 1; \
+	fi
+	$(MAKE) -C $(NPU_FIRMWARE_DIR)
+
 CodeStatistics:
 	git ls-files | xargs wc -l
 
 verilog:
 	./mill $(JAVA_OPTS) -D top=$(VERILOG_TOP) gen
 
+sim-verilog:
+	./mill $(JAVA_OPTS) -D top=$(SIM_TOP_PACKAGE).$(SIM_TOP) gen
+
+sim-configure: qemu firmware sim-verilog
+	@if [ ! -f generated/$(SIM_TOP_PACKAGE).$(SIM_TOP)/filelist.f ]; then \
+		./mill $(JAVA_OPTS) -D top=$(SIM_TOP_PACKAGE).$(SIM_TOP) gen; \
+	fi
+	cmake -S sim -B $(SIM_BUILD_DIR) -DTOP_NAME=$(SIM_TOP) -DTOP_PACKAGE=$(SIM_TOP_PACKAGE) -DNPU_QEMU_BIN=$(abspath $(NPU_QEMU_BIN)) -DNPU_FIRMWARE_ELF=$(abspath $(NPU_FIRMWARE_ELF)) $(SIM_CMAKE_ARGS)
+
+sim-build: sim-configure
+	cmake --build $(SIM_BUILD_DIR) --target $(SIM_TOP) -j
+
+sim-run: sim-build wave
+	$(SIM_BUILD_DIR)/$(SIM_TOP)
+
+sim-clean:
+	rm -rf $(SIM_BUILD_DIR)
+
 
 CodeStatisticsScala:
 	git ls-files | grep "scala" | xargs wc -l
-
-generated/testbenchTemplate:
-	mkdir -p generated/testbenchTemplate
 
 wave:
 	mkdir -p wave
@@ -77,9 +104,9 @@ surver:
 	@args="$(filter-out $@,$(MAKECMDGOALS))"; \
 	python3 scripts/chiselsim_wave.py $$args
 
-# Main verilog target: depends on UnitTest.mk and filelist.f, then generates wrappers
+# Main verilog target: depends on filelist.f, then generates wrappers
 .PHONY: verilog
-RVTNG.tar: UnitTest.mk generated/RVTNGTop/filelist.f
+RVTNG.tar: generated/RVTNGTop/filelist.f
 	$(MAKE) -C sram-ip-wrapper-generator update-filelist
 	tar -cvf RVTNG.tar generated/RVTNGTop/
 
@@ -87,4 +114,3 @@ clean:
 	rm -rf build
 	rm -rf generated
 	rm -rf wave
-	rm -rf UnitTest.mk

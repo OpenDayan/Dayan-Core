@@ -13,11 +13,11 @@ case class MatParams(
   val MNKWidth: Int = 16,
   // 描述 DPArray 形状
   // 存驻比
-  sM: Int = 2, sN: Int = 2, sK: Int = 16,
+  sM: Int =  2, sN: Int = 2, sK: Int = 16,
   // 运算器尺寸
-  cM: Int = 8, cN: Int = 8, cK: Int = 32,
+  cM: Int = 16, cN: Int = 8, cK: Int = 32,
   // 内部精度：累加器
-  wE: Int = 9, wF: Int = 25,
+  wE: Int =  9, wF: Int = 25,
   // 总线参数
   busChannel: Int = 8, channelWidth: Int = 32, idWidth: Int = 9,
   // 写总线异构参数

@@ -498,8 +498,8 @@ src/main/scala/rvtng/im2col/
 ├── Im2ColTop.scala             # 顶层模块
 └── Im2ColTestTop.scala         # 测试顶层
 
-csrc/test/
-└── Im2ColTopTest.cpp           # C++ 测试平台
+src/test/scala/rvtng/neomat/
+└── Im2ColTopSpec.scala         # ScalaTest + ChiselSim 测试
 ```
 
 ### 8.3 测试策略
