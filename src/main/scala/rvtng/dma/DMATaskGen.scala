@@ -10,6 +10,7 @@ class DMAWriteTaskInfo(params: DMAParams) extends Bundle{
   val addr = UInt(params.addressBits.W) // Block Base Address
   val block = UInt(8.W)
   val stride = UInt(24.W) // Request Stride
+  val burstBeats = UInt(params.burstLenBits.W)
   val isDRAM = Bool()
   val isLastInst = Bool()    // Last Block Request for a inst
   // For URAMReader Swizzle algorithm
@@ -22,6 +23,7 @@ class DMAReadReq(params: DMAParams) extends Bundle {
   private val log2MaxOutStanding: Int = params.sourceBits - 1
   val addr = UInt(params.addressBits.W) // Address Should be Aligned to 64B in DRAM Access, Aligned to 32B in URAM Access
   val id   = UInt(log2MaxOutStanding.W) // Outstanding Transaction ID
+  val burstBeats = UInt(params.burstLenBits.W)
   val isDRAM = Bool()
   // For URAMReader Swizzle algorithm
   val UramSwizzleS = UInt(8.W)
@@ -191,7 +193,19 @@ class DMATaskGen(params: DMAParams) extends Module {
   mergeInstQ.deq.ready := !curValid | (curDim2Cr & noIdReadReqQ.enq.fire)
 
   // Read Request Generator
+  private def burstBeatsFor(blockStride: UInt, dim0Stride: UInt, isDRAM: Bool): UInt = {
+    val blockRemaining = (curInfo.csr.Block - curBlock) +& 1.U
+    val dim0Remaining = (curInfo.csr.Dim0 - curDim0) +& 1.U
+    val useDim0Burst = curInfo.csr.Block === 0.U && dim0Stride === params.beatBytes.U
+    val remaining = Mux(useDim0Burst, dim0Remaining, blockRemaining)
+    val maxBurst = params.maxBurstLen.U(remaining.getWidth.W)
+    val capped = Mux(remaining < maxBurst, remaining, maxBurst)
+    val canBurst = isDRAM && (blockStride === params.beatBytes.U || useDim0Burst)
+    Mux(canBurst, capped(params.burstLenBits - 1, 0), 1.U)
+  }
+
   noIdReadReqQ.enq.bits.addr := curInBlockBase
+  noIdReadReqQ.enq.bits.burstBeats := burstBeatsFor(curInfo.csr.InBlockStride, curInfo.csr.InDim0Stride, curInfo.srcDRAM)
   noIdReadReqQ.enq.bits.isDRAM := curInfo.srcDRAM
   noIdReadReqQ.enq.bits.UramSwizzleS := curInfo.csr.UramReadSwizzleMBS( 7,  0)
   noIdReadReqQ.enq.bits.UramSwizzleB := curInfo.csr.UramReadSwizzleMBS(15,  8)
@@ -209,9 +223,12 @@ class DMATaskGen(params: DMAParams) extends Module {
   groupReq.bits.keepInfo.addr := curOutDim0Base
   groupReq.bits.keepInfo.block  := curInfo.csr.Block
   groupReq.bits.keepInfo.stride := curInfo.csr.OutBlockStride
+  private val writeBurstBeats = burstBeatsFor(curInfo.csr.OutBlockStride, curInfo.csr.OutDim0Stride, curInfo.dstDRAM)
+  groupReq.bits.keepInfo.burstBeats := writeBurstBeats
   groupReq.bits.keepInfo.isDRAM := curInfo.dstDRAM
-  groupReq.bits.keepInfo.isLastInst :=
-    (curDim2 === curInfo.csr.Dim2) & (curDim1 === curInfo.csr.Dim1) & (curDim0 === curInfo.csr.Dim0)
+  private val writeDim0BurstEnd = curDim0 + writeBurstBeats - 1.U
+  private val writeDim0Last = Mux(curInfo.csr.Block === 0.U, writeDim0BurstEnd === curInfo.csr.Dim0, curDim0 === curInfo.csr.Dim0)
+  groupReq.bits.keepInfo.isLastInst := (curDim2 === curInfo.csr.Dim2) & (curDim1 === curInfo.csr.Dim1) & writeDim0Last
   groupReq.bits.keepInfo.UramSwizzleS := curInfo.csr.UramWriteSwizzleMBS( 7,  0)
   groupReq.bits.keepInfo.UramSwizzleB := curInfo.csr.UramWriteSwizzleMBS(15,  8)
   groupReq.bits.keepInfo.UramSwizzleM := curInfo.csr.UramWriteSwizzleMBS(23, 16)

@@ -22,6 +22,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <cstdarg>
 #include <climits>
 #include <deque>
 #include <memory>
@@ -1073,10 +1074,18 @@ pid_t start_surfer_process(char* filename) {
   }
 }
 
-void cli_debug_message(const char* message) {
-  if (message) {
-    append_multiline_debug(message);
-  }
+
+void cli_debug_message(const char* fmt, ...) {
+  if (!fmt) return;
+
+  char buf[4096];
+
+  va_list args;
+  va_start(args, fmt);
+  std::vsnprintf(buf, sizeof(buf), fmt, args);
+  va_end(args);
+
+  append_multiline_debug(buf);
 }
 
 void cli_debug_uart_char(char ch) {

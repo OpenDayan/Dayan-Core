@@ -1,8 +1,6 @@
 package rvtng.dma
 
 import _root_.circt.stage.ChiselStage
-import rvtng.utils.ReorderScoreboard
-import rvtng.bus.{TLMessages, TLUH}
 import chisel3._
 import chisel3.util._
 
@@ -10,6 +8,7 @@ class DMAWriteReq(params: DMAParams) extends Bundle {
   val addr = UInt(params.addressBits.W) // Address Should be Aligned to 64B in DRAM Access, Aligned to 8B in URAM Access
   val data = Vec(params.N, params.genD)
   val id   = UInt(params.log2MaxOutStanding.W) // Outstanding Transaction ID
+  val burstBeats = UInt(params.burstLenBits.W)
   val isDRAM = Bool()
   // For URAMWriter Swizzle algorithm
   val UramSwizzleS = UInt(8.W)
@@ -31,7 +30,7 @@ class DMAWriteReq(params: DMAParams) extends Bundle {
 *
 * */
 
-class DMAPublicWriter(params: DMAParams) extends Module{
+class DMAPublicWriter(params: DMAParams, enableAxiBurst: Boolean = true) extends Module{
   private val log2MaxOutStanding: Int = params.log2MaxOutStanding
   private val log2N: Int = params.log2N
   private val log2CN: Int = params.transposeLog2CNSize // Fixed for now?
@@ -57,23 +56,56 @@ class DMAPublicWriter(params: DMAParams) extends Module{
   private val latchAddr  = Reg(UInt(params.addressBits.W))
   private val firstBlock = curBlock === 0.U
   private val lastBlock  = curBlock === inReqStream.bits.info.block
+  private val curAddr = Mux(firstBlock, inReqStream.bits.info.addr, latchAddr)
+  private val nxtAddr = curAddr + inReqStream.bits.info.stride
 
   // ID Allocation Logic
   private val curIdAllocateHead = RegInit(0.U(log2MaxOutStanding.W))
   private val curIdReleaseHead = RegInit(0.U(log2MaxOutStanding.W))
   private val curIdFree = RegInit(maxOutStanding.U((1 + log2MaxOutStanding).W))
-  private val curIdEmpty = curIdFree === 0.U
+  private val burstTailLeft = RegInit(0.U(params.burstLenBits.W))
+  private val isBurstHead = burstTailLeft === 0.U
+
+  private val blockIsDim0Burst = inReqStream.bits.info.block === 0.U && inReqStream.bits.info.burstBeats > 1.U
+  private val writeRemaining = (inReqStream.bits.info.block - curBlock) +& 1.U
+  private val requestedRemaining = Mux(blockIsDim0Burst, inReqStream.bits.info.burstBeats, writeRemaining)
+  private val writeMaxBurst = params.maxBurstLen.U(requestedRemaining.getWidth.W)
+  private val writeBurstCapped = Mux(requestedRemaining < writeMaxBurst, requestedRemaining, writeMaxBurst)
+  private val beatOffsetBits = log2Ceil(params.beatBytes)
+  private val pageOffsetBits = 12
+  private val maxPageBeats = 4096 / params.beatBytes
+  private val writePageCapped = if (beatOffsetBits >= pageOffsetBits) {
+    1.U(writeRemaining.getWidth.W)
+  } else {
+    val beatInPage = curAddr(pageOffsetBits - 1, beatOffsetBits)
+    val beatsToPage = maxPageBeats.U((pageOffsetBits - beatOffsetBits + 1).W) - beatInPage
+    Mux(beatsToPage < writeBurstCapped, beatsToPage, writeBurstCapped)(writeRemaining.getWidth - 1, 0)
+  }
+  private val canUseAxiBurst =
+    enableAxiBurst.B & inReqStream.bits.info.isDRAM &
+      (inReqStream.bits.info.stride === params.beatBytes.U || blockIsDim0Burst)
+  private val headBurstBeats = Mux(
+    canUseAxiBurst,
+    writePageCapped(params.burstLenBits - 1, 0),
+    1.U
+  )
+  private val curReqBurstBeats = Mux(isBurstHead, headBurstBeats, 1.U)
+  private val hasEnoughId = Mux(isBurstHead, curIdFree >= headBurstBeats, curIdFree =/= 0.U)
 
   outReqStream.bits.id := curIdAllocateHead
-  outReqStream.valid := inReqStream.valid & !curIdEmpty
-  inReqStream.ready := outReqStream.ready & !curIdEmpty
+  outReqStream.bits.burstBeats := curReqBurstBeats
+  outReqStream.valid := inReqStream.valid & hasEnoughId
+  inReqStream.ready := outReqStream.ready & hasEnoughId
   when(outReqStream.fire) {
     curIdAllocateHead := curIdAllocateHead + 1.U
+    when(isBurstHead) {
+      burstTailLeft := headBurstBeats - 1.U
+    }.otherwise {
+      burstTailLeft := burstTailLeft - 1.U
+    }
   }
 
   // Generator Address
-  private val curAddr = Mux(firstBlock, inReqStream.bits.info.addr, latchAddr)
-  private val nxtAddr = curAddr + inReqStream.bits.info.stride
   when(inReqStream.fire) {
     latchAddr := nxtAddr
     when(lastBlock) {
@@ -89,25 +121,30 @@ class DMAPublicWriter(params: DMAParams) extends Module{
   outReqStream.bits.UramSwizzleM := inReqStream.bits.info.UramSwizzleM
 
   // Completion Logic
-  // Last request FIFO
-  // TODO: Use flow control, and limit size. (32 is fairly enough?)
-  private val lrQ = Module(new Queue(Bool(), maxOutStanding, false, false)).io
-  lrQ.enq.bits := lastBlock & inReqStream.bits.info.isLastInst
-  lrQ.enq.valid := outReqStream.fire
+  private val compValid = RegInit(VecInit.fill(maxOutStanding)(false.B))
+  private val groupSize = RegInit(VecInit.fill(maxOutStanding)(1.U(params.burstLenBits.W)))
+  private val groupLast = RegInit(VecInit.fill(maxOutStanding)(false.B))
 
-  // Reorder Scoreboard
-  // TODO: Use flow control, and limit size. (32 is fairly enough?)
-  private val scoreboard = Module(new ReorderScoreboard(maxOutStanding, 1))
-  scoreboard.comp.valid := outCompStream.valid
-  scoreboard.comp.reqGroupID := outCompStream.bits
-  scoreboard.comp.reqGroupSize := DontCare
-  scoreboard.check.reqGroupID := curIdReleaseHead
-  lrQ.deq.ready := scoreboard.check.reqGroupValid
-  instFinish := lrQ.deq.bits & scoreboard.check.reqGroupValid
-  scoreboard.check.fire := scoreboard.check.reqGroupValid
-  when(scoreboard.check.reqGroupValid) {
-    curIdReleaseHead := curIdReleaseHead + 1.U
+  private val headEndBlock = curBlock + headBurstBeats - 1.U
+  when(outReqStream.fire && isBurstHead) {
+    groupSize(curIdAllocateHead) := headBurstBeats
+    groupLast(curIdAllocateHead) := inReqStream.bits.info.isLastInst &
+      Mux(inReqStream.bits.info.block === 0.U, true.B, headEndBlock === inReqStream.bits.info.block)
   }
-  curIdFree := curIdFree + scoreboard.check.reqGroupValid.asUInt - outReqStream.fire
+
+  private val releaseSize = groupSize(curIdReleaseHead)
+  private val compIsReleaseHead = outCompStream.valid && outCompStream.bits === curIdReleaseHead
+  private val releaseValid = compValid(curIdReleaseHead) || compIsReleaseHead
+
+  when(outCompStream.valid) {
+    compValid(outCompStream.bits) := true.B
+  }
+  when(releaseValid) {
+    compValid(curIdReleaseHead) := false.B
+    curIdReleaseHead := curIdReleaseHead + releaseSize
+  }
+
+  instFinish := groupLast(curIdReleaseHead) & releaseValid
+  curIdFree := curIdFree + Mux(releaseValid, releaseSize, 0.U) - outReqStream.fire.asUInt
 
 }

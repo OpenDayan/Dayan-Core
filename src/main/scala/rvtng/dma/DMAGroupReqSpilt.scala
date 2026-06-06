@@ -25,7 +25,7 @@ class DMAGroupReqSpilt[D <: Data, T <: Data](params: DMAParams) extends Module {
     val transpose = UInt(log2Ceil(log2N).W) // 64 -> 0, 1, 2, 3, 4, 5, 6
   }))
   val inQ = Queue(groupReq, 2, false, false)
-  val curBlockStart = Reg(UInt((1 + log2MaxOutStanding).W))
+  val curBlockStart = RegInit(0.U((1 + log2MaxOutStanding).W))
   val curMaxSz = ((N - 1).U >> inQ.bits.transpose).asUInt
   blockReq.valid := inQ.valid
   blockReq.bits  := inQ.bits

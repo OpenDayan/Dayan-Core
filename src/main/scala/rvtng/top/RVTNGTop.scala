@@ -54,7 +54,7 @@ class RVTNGTop(
   dma.axi4.foreach{i => axi4.foreach{j => i <> j}}
   axi4.foreach { bus =>
     RVTPerfPlacer("memoryReadEvent", bus.r.valid && bus.r.ready)
-    RVTPerfPlacer("memoryWriteEvent", bus.b.valid && bus.b.ready)
+    RVTPerfPlacer("memoryWriteEvent", bus.w.valid && bus.w.ready)
   }
   // Scoreboard Connection
   sb.instReq <> disp.sbReq
@@ -114,7 +114,7 @@ class RVTNGTestTop() extends Module {
 
   core.instReq <> instReq
   core.instResp <> instResp
-  core.axi4.foreach(_ <> axi4)
+  core.axi4.foreach { dmaAxi => axi4 <> dmaAxi }
   core.axi4s <> axi4s
   pcu.io.events(0) := core.perf
   pcu.io.apb.psel := false.B

@@ -18,6 +18,7 @@ import "DPI-C" function void DPIAXI4Tick
   input int      ar_id,
   input int      ar_size,
   input int      ar_len,
+  input int      ar_burst,
 
   input bit      aw_valid,
   output bit     aw_ready,
@@ -25,6 +26,7 @@ import "DPI-C" function void DPIAXI4Tick
   input int      aw_id,
   input int      aw_size,
   input int      aw_len,
+  input int      aw_burst,
 
   input bit      w_valid,
   output bit     w_ready,
@@ -89,12 +91,14 @@ module DPIAXI4Base #(
   wire [31:0] __ar_id;
   wire [31:0] __ar_size;
   wire [31:0] __ar_len;
+  wire [31:0] __ar_burst;
 
   wire __aw_valid;
   wire [63:0] __aw_addr;
   wire [31:0] __aw_id;
   wire [31:0] __aw_size;
   wire [31:0] __aw_len;
+  wire [31:0] __aw_burst;
 
   wire __w_valid;
   wire [63:0] __w_strb;
@@ -160,6 +164,7 @@ module DPIAXI4Base #(
         __ar_id,
         __ar_size,
         __ar_len,
+        __ar_burst,
 
         __aw_valid,
         __aw_ready,
@@ -167,6 +172,7 @@ module DPIAXI4Base #(
         __aw_id,
         __aw_size,
         __aw_len,
+        __aw_burst,
 
         __w_valid,
         __w_ready,
@@ -217,12 +223,14 @@ module DPIAXI4Base #(
   assign __ar_id    = axi_ar_bits_id;
   assign __ar_size  = axi_ar_bits_size;
   assign __ar_len   = axi_ar_bits_len;
+  assign __ar_burst = axi_ar_bits_burst;
 
   assign __aw_valid = axi_aw_valid;
   assign __aw_addr  = axi_aw_bits_addr;
   assign __aw_id    = axi_aw_bits_id;
   assign __aw_size  = axi_aw_bits_size;
   assign __aw_len   = axi_aw_bits_len;
+  assign __aw_burst = axi_aw_bits_burst;
 
   assign __w_valid = axi_w_valid;
   assign __w_strb  = axi_w_bits_strb;
@@ -250,4 +258,3 @@ module DPIAXI4Base #(
   assign axi_b_bits_resp = __b_resp_reg;
 
 endmodule
-

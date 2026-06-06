@@ -16,12 +16,16 @@ case class DMAParams(
                       transposeLog2CNSize: Int = 3,
                       byteType: UInt = UInt(8.W),
                       dmaIQSize: Int = 32,
+                      maxBurstLen: Int = 8,
                       uramParams: URAMParms = URAMParms()) {
+  require(maxBurstLen >= 1 && maxBurstLen <= 256, "AXI4 burst length must be in [1, 256]")
   val log2MaxOutStanding: Int = sourceBits - 1
   val log2N: Int = log2Ceil(dataBits / byteType.getWidth)
   val genD: UInt = byteType
   val N  = 1 << log2N
   val sizeBits = log2Ceil(log2Ceil(dataBits / 8))
+  val beatBytes: Int = dataBits / 8
+  val burstLenBits: Int = log2Ceil(maxBurstLen + 1).max(1)
 }
 
 
@@ -44,7 +48,7 @@ class DMATop(params: DMAParams, useAxi: Boolean) extends Module {
   // tlWr can be mapped to AXI4 - AW+W+B, with no Burst Transaction, no ID reuse.
   // tlRd can be mapped to AXI4 - AR+R, with no Burst Transaction, no ID reuse.
   private val axi4Parms = AXI4BundleParameters(
-    addressBits = params.addressBits, dataBits = params.dataBits, idBits = params.sourceBits
+    addressBits = params.addressBits, dataBits = params.dataBits, idBits = params.sourceBits - 1
   )
   private val tlParms = TLBundleParameters(addressBits = params.addressBits, dataBits = params.dataBits,
     sourceBits = params.sourceBits, sinkBits = params.sinkBits, sizeBits = log2Ceil(params.dataBits / 8), hasBCE = false)
@@ -54,11 +58,9 @@ class DMATop(params: DMAParams, useAxi: Boolean) extends Module {
   private val issueQueue = Module(new DMAIssueQueue(params))
   private val csr = Module(new DMAControlStatusRegisters(params))
   private val taskGen = Module(new DMATaskGen(params))
-  private val tlReader = Module(new DMATLReader(params))
   private val uramReader = Module(new DMAURAMReader(params)).io
   private val rotb = Module(new DMAReorderTransposeBuffer(params))
-  private val pubWriter = Module(new DMAPublicWriter(params))
-  private val tlWriter = Module(new DMATLWriter(params))
+  private val pubWriter = Module(new DMAPublicWriter(params, useAxi))
   private val uramWriter = Module(new DMAURAMWriter(params)).io
 
   val io = IO(new Bundle {
@@ -93,16 +95,22 @@ class DMATop(params: DMAParams, useAxi: Boolean) extends Module {
   taskGen.groupCtrlIf <> csr.io.sel
   taskGen.groupReq <> rotb.groupReq
   taskGen.transactionAlloc <> rotb.transactionAlloc
-  tlReader.readReq.bits := taskGen.readReq.bits
-  tlReader.readReq.valid := taskGen.readReq.valid & taskGen.readReq.bits.isDRAM
+
+  private val dramReadReq = Wire(Decoupled(new DMAReadReq(params)))
+  private val dramReadResp = Wire(Decoupled(new DMAReadComp(params)))
+  private val dramWriteReq = Wire(Decoupled(new DMAWriteReq(params)))
+  private val dramWriteResp = Wire(Decoupled(UInt(params.log2MaxOutStanding.W)))
+
+  dramReadReq.bits := taskGen.readReq.bits
+  dramReadReq.valid := taskGen.readReq.valid & taskGen.readReq.bits.isDRAM
   uramReader.readReq.bits := taskGen.readReq.bits
   uramReader.readReq.valid := taskGen.readReq.valid & !taskGen.readReq.bits.isDRAM
   taskGen.readReq.ready := (uramReader.readReq.ready & !taskGen.readReq.bits.isDRAM) |
-                           (tlReader.readReq.ready   &  taskGen.readReq.bits.isDRAM)
+                           (dramReadReq.ready        &  taskGen.readReq.bits.isDRAM)
 
   // Reader Arbiter
   private val reader = Module(new RRArbiter(uramReader.readResp.bits.cloneType, 2)).io
-  reader.in(0) <> tlReader.readResp
+  reader.in(0) <> dramReadResp
   reader.in(1) <> uramReader.readResp
 
   // ROTB 连线
@@ -111,26 +119,48 @@ class DMATop(params: DMAParams, useAxi: Boolean) extends Module {
 
   // Writer Arbiter
   private val writer = Module(new RRArbiter(uramWriter.writeResp.bits.cloneType, 2)).io
-  writer.in(0) <> tlWriter.writeResp
+  writer.in(0) <> dramWriteResp
   writer.in(1) <> uramWriter.writeResp
 
   // pubWriter 连线
   pubWriter.outCompStream <> writer.out
-  tlWriter.writeReq.bits := pubWriter.outReqStream.bits
-  tlWriter.writeReq.valid := pubWriter.outReqStream.valid & pubWriter.outReqStream.bits.isDRAM
+  dramWriteReq.bits := pubWriter.outReqStream.bits
+  dramWriteReq.valid := pubWriter.outReqStream.valid & pubWriter.outReqStream.bits.isDRAM
   uramWriter.writeReq.bits := pubWriter.outReqStream.bits
   uramWriter.writeReq.valid := pubWriter.outReqStream.valid & !pubWriter.outReqStream.bits.isDRAM
-  pubWriter.outReqStream.ready := (tlWriter.writeReq.ready & pubWriter.outReqStream.bits.isDRAM) |
+  pubWriter.outReqStream.ready := (dramWriteReq.ready & pubWriter.outReqStream.bits.isDRAM) |
                                   (uramWriter.writeReq.ready & !pubWriter.outReqStream.bits.isDRAM)
 
   io.uramIfs(0) <> uramReader.uramIf
   io.uramIfs(1) <> uramWriter.uramIf
   if(useAxi) {
-    val tlToAxi4 = Module(new TilelinkUHToAXI(tlParms))
-    io.axi4.foreach(_ <> tlToAxi4.axi4)
-    tlReader.tl <> tlToAxi4.tlRd
-    tlWriter.tl <> tlToAxi4.tlWr
+    val axiReader = Module(new DMAAXIReader(params))
+    val axiWriter = Module(new DMAAXIWriter(params))
+    axiReader.readReq <> dramReadReq
+    dramReadResp <> axiReader.readResp
+    axiWriter.writeReq <> dramWriteReq
+    dramWriteResp <> axiWriter.writeResp
+    axiReader.axi.aw.ready := true.B
+    axiReader.axi.w.ready := true.B
+    axiReader.axi.b.valid := false.B
+    axiReader.axi.b.bits := DontCare
+    axiWriter.axi.ar.ready := true.B
+    axiWriter.axi.r.valid := false.B
+    axiWriter.axi.r.bits := DontCare
+    io.axi4.foreach { axi =>
+      axi.ar <> axiReader.axi.ar
+      axi.r  <> axiReader.axi.r
+      axi.aw <> axiWriter.axi.aw
+      axi.w  <> axiWriter.axi.w
+      axi.b  <> axiWriter.axi.b
+    }
   } else {
+    val tlReader = Module(new DMATLReader(params))
+    val tlWriter = Module(new DMATLWriter(params))
+    tlReader.readReq <> dramReadReq
+    dramReadResp <> tlReader.readResp
+    tlWriter.writeReq <> dramWriteReq
+    dramWriteResp <> tlWriter.writeResp
     // Reader 连线
     io.tlRd.foreach(_ <> tlReader.tl)
     // Writer 连线
@@ -140,7 +170,7 @@ class DMATop(params: DMAParams, useAxi: Boolean) extends Module {
 
 class DMATestTop(params: DMAParams) extends Module {
   private val axi4Parms = AXI4BundleParameters(
-    addressBits = params.addressBits, dataBits = params.dataBits, idBits = params.sourceBits
+    addressBits = params.addressBits, dataBits = params.dataBits, idBits = params.sourceBits - 1
   )
 
   // AXI4 Interface

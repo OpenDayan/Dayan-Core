@@ -34,6 +34,7 @@ class DMAReorderTransposeBufferSpec extends AnyFlatSpec with ChiselSim {
         dut.groupReq.bits.keepInfo.addr.poke(0.U)
         dut.groupReq.bits.keepInfo.block.poke(127.U)
         dut.groupReq.bits.keepInfo.stride.poke(0.U)
+        dut.groupReq.bits.keepInfo.burstBeats.poke(1.U)
         dut.groupReq.bits.keepInfo.isDRAM.poke(true.B)
         dut.groupReq.bits.keepInfo.isLastInst.poke(false.B)
         dut.groupReq.bits.keepInfo.UramSwizzleS.poke(0.U)

@@ -22,7 +22,7 @@ NPU_QEMU_JOBS ?= 16
 NPU_FIRMWARE_DIR ?= dependencies/npu-firmware/bl0
 NPU_FIRMWARE_ELF ?= $(NPU_FIRMWARE_DIR)/bootrom.elf
 
-.PHONY: all CodeStatistics Idea verilog sram-wrappers deps bsp test testonly testwave surver qemu firmware sim-verilog sim-configure sim-build sim-run sim-clean
+.PHONY: all CodeStatistics Idea verilog sram-wrappers deps bsp test testonly testwave surver qemu firmware sim-verilog sim-config sim-build sim sim-clean
 
 bsp:
 	./mill mill.bsp.BSP/install
@@ -59,21 +59,21 @@ verilog:
 sim-verilog:
 	./mill $(JAVA_OPTS) -D top=$(SIM_TOP_PACKAGE).$(SIM_TOP) gen
 
-sim-configure: qemu firmware sim-verilog
+sim-config: sim-verilog
 	@if [ ! -f generated/$(SIM_TOP_PACKAGE).$(SIM_TOP)/filelist.f ]; then \
 		./mill $(JAVA_OPTS) -D top=$(SIM_TOP_PACKAGE).$(SIM_TOP) gen; \
 	fi
+	@$(MAKE) -s sim-clean
 	cmake -S sim -B $(SIM_BUILD_DIR) -DTOP_NAME=$(SIM_TOP) -DTOP_PACKAGE=$(SIM_TOP_PACKAGE) -DNPU_QEMU_BIN=$(abspath $(NPU_QEMU_BIN)) -DNPU_FIRMWARE_ELF=$(abspath $(NPU_FIRMWARE_ELF)) $(SIM_CMAKE_ARGS)
 
-sim-build: sim-configure
+sim-build: qemu firmware
 	cmake --build $(SIM_BUILD_DIR) --target $(SIM_TOP) -j
 
-sim-run: sim-build wave
+sim: sim-build wave
 	$(SIM_BUILD_DIR)/$(SIM_TOP)
 
 sim-clean:
-	rm -rf $(SIM_BUILD_DIR)
-
+	rm -rf $(SIM_BUILD_DIR)/
 
 CodeStatisticsScala:
 	git ls-files | grep "scala" | xargs wc -l
@@ -114,3 +114,4 @@ clean:
 	rm -rf build
 	rm -rf generated
 	rm -rf wave
+	rm -rf $(SIM_BUILD_DIR)/

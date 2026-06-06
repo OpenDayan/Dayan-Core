@@ -9,7 +9,7 @@ extern int enable_waveform;
 extern double npu_cycle, dram_cycle, npu_freq, dram_freq;
 pid_t start_surfer_process(char* filename);
 int cli_main();
-void cli_debug_message(const char* message);
+void cli_debug_message(const char* fmt, ...);
 void cli_debug_uart_char(char ch);
 void cli_perf_note_cycles(uint64_t cycles);
 

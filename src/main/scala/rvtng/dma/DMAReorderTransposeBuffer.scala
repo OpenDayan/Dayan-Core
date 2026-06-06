@@ -92,10 +92,10 @@ class DMAReorderTransposeBuffer(params: DMAParams) extends Module {
   outFreeEntryCount := 0.U // Default: No Release
 
   // Padding FIFO
-  private val padFIFO = Module(new Queue(UInt(log2MaxOutStanding.W), maxOutStanding / 2, false, false, useSyncReadMem = true)).io
+  private val padFIFO = Module(new SramQueueV3(UInt(log2MaxOutStanding.W), maxOutStanding / 2, true)).io
 
   // transaction Info Ram
-  private val transactionInfoRam = Module(new RF1R1WRamGenEN(log2MaxOutStanding, new Bundle {
+  private val transactionInfoRam = Module(new DMA1R1WSRAM(log2MaxOutStanding, new Bundle {
     val reqPad    = UInt(log2N.W)
     val padValue  = Vec(CN, genD)
     val transpose = UInt(log2Ceil(log2N).W) // 64 -> 0, 1, 2, 3, 4, 5
@@ -110,24 +110,24 @@ class DMAReorderTransposeBuffer(params: DMAParams) extends Module {
   transactionInfoRam.wdata.firstId   := inCurGroupHead
 
   // Block Info Queue
-  private val blockInfoQ = Module(new Queue(new Bundle {
+  private val blockInfoQ = Module(new SramQueueV3(new Bundle {
     val keepInfo  = new DMAWriteTaskInfo(params)
     val transpose = UInt(log2Ceil(log2N).W) // 64 -> 0, 1, 2, 3, 4, 5
-  }, maxOutStanding, false, false, useSyncReadMem = true)).io
+  }, maxOutStanding, true)).io
   blockInfoQ.enq.bits.keepInfo := blockReqQ.bits.keepInfo
   blockInfoQ.enq.bits.transpose := blockReqQ.bits.transpose
   blockInfoQ.enq.valid := transactionIssued & inCurIsFirst
 
   // DMA Buffer
   private val dmaBuffer = (0 until BANK).map(i => {
-    Module(new RF1R1WRamGenEN(log2MaxOutStanding, Vec(CN, genD)))
+    Module(new DMA1R1WSRAM(log2MaxOutStanding, Vec(CN, genD)))
   })
 
   // Reorder Counter
   private val scoreboard = Module(new ReorderScoreboard(maxOutStanding, N))
 
   // Input Allocate Stream Controlling Logic
-  private val inCurIdx = Reg(UInt(log2N.W))
+  private val inCurIdx = RegInit(0.U(log2N.W))
   private val inCurIsPad = inCurIdx > blockReqQ.bits.groupPad
   transactionAlloc.bits := inCurAllocateHead
   transactionAlloc.valid := inCurUseableEntry =/= 0.U & blockReqQ.valid & !inCurIsPad

@@ -1,54 +1,63 @@
 #include <stdint.h>
 #include <string>
 #include <queue>
+#include <memory>
+#include <cstring>
+#include <cstdio>
+
 #include <svdpi.h>
+
 #include "configuration.h"
 #include "dram_system.h"
 #include "rvtng-intf.h"
+#include "cliUtils.h"
 
 extern double npu_cycle, dram_cycle, npu_freq, dram_freq;
 extern uint8_t *dram;
 
-#define DRAM_CYCLE (dram_cycle) // 1200MHz -> 0.833ns
-#define NPU_CYCLE  (npu_cycle) // 1000MHz -> 1ns
-
-std::string ini_file = "csrc/DRAMsim3/configs/DDR4_8Gb_x16_2400.ini";
-
-std::queue<std::pair<uint64_t, uint64_t>> read_resp;
-static void call_back_read(uint64_t addr, uint64_t id) {
-    read_resp.push(std::make_pair(addr, id));
-}
-
-std::queue<std::pair<uint64_t, uint64_t>> write_resp;
-static void call_back_write(uint64_t addr, uint64_t id) {
-    write_resp.push(std::make_pair(addr, id));
-
-}
-
-static int data_bytes_ = 0;
-
-extern "C" void *DPIAXI4Init(
-                             int id,
-                             int addr_bits,
-                             int data_bits
-			     ) {
-    printf("Memory Simulator: Get Init signal id:%d, addr_bits:%d, data_bits:%d.\n", id, addr_bits, data_bits);
-    // 创建 DRAMSim3 handler
-    
-    auto *config = new dramsim3::Config("csrc/DRAMsim3/configs/DDR4_8Gb_x8_2400.ini", ".");
-
-    auto *sys = new dramsim3::JedecDRAMSystem(*config, ".", call_back_read, call_back_write);
-
-    data_bytes_ = data_bits / 8;
-
-    return (void*)sys;
-}
-
 // 交互 fd
 extern long fdInst, fdMsg;
-extern "C" void DPIAXI4Tick(
-        void *channel,
 
+#define DRAM_CYCLE (dram_cycle)
+#define NPU_CYCLE  (npu_cycle)
+
+class MyAXIImpl {
+public:
+    MyAXIImpl(
+        int id,
+        int addr_bits,
+        int data_bits,
+        const std::string &ini_file =
+            "csrc/DRAMsim3/configs/DDR4_8Gb_x8_2400.ini"
+    ) : id_(id),
+        addr_bits_(addr_bits),
+        data_bits_(data_bits),
+        data_bytes_(data_bits / 8)
+    {
+        cli_debug_message(
+            "Memory Simulator: Get Init signal id:%d, addr_bits:%d, data_bits:%d.\n",
+            id_, addr_bits_, data_bits_
+        );
+
+        config_ = std::make_unique<dramsim3::Config>(ini_file, ".");
+        sys_ = std::make_unique<dramsim3::JedecDRAMSystem>(
+            *config_,
+            ".",
+            [this](uint64_t addr, uint64_t id) {
+                this->callBackRead(addr, id);
+            },
+            [this](uint64_t addr, uint64_t id) {
+                this->callBackWrite(addr, id);
+            }
+        );
+        r_addr_.reserve(max_id);
+        r_beat_.reserve(max_id);
+        w_beat_.reserve(max_id);
+    }
+
+    ~MyAXIImpl() = default;
+
+    void tick(
         unsigned char reset,
 
         unsigned char ar_valid,
@@ -57,6 +66,7 @@ extern "C" void DPIAXI4Tick(
         int ar_id,
         int ar_size,
         int ar_len,
+        int ar_burst,
 
         unsigned char aw_valid,
         unsigned char *aw_ready,
@@ -64,10 +74,11 @@ extern "C" void DPIAXI4Tick(
         int aw_id,
         int aw_size,
         int aw_len,
+        int aw_burst,
 
         unsigned char w_valid,
         unsigned char *w_ready,
-        long long int  w_strb,
+        long long int w_strb,
         const svOpenArrayHandle w_data,
         unsigned char w_last,
 
@@ -81,103 +92,443 @@ extern "C" void DPIAXI4Tick(
         unsigned char *b_valid,
         unsigned char b_ready,
         int *b_id,
-        int *b_resp)
-{
-    dramsim3::JedecDRAMSystem *sys = (dramsim3::JedecDRAMSystem *)channel;
-    static bool local_aw_ready = 1;
-    static bool local_w_ready  = 1;
-    static bool local_ar_ready = 1;
-    static bool local_r_valid  = 0;
-    static bool local_b_valid  = 0;
-    static uint64_t local_ar_addr, local_ar_id, local_aw_addr, local_aw_id;
-    static char local_w_data[64];
-    bool ar_fire = local_ar_ready & ar_valid;
-    bool aw_fire = local_aw_ready & aw_valid;
-    bool w_fire  = local_w_ready  & w_valid;
-    bool r_deny = local_r_valid & (!r_ready);
-    bool b_deny = local_b_valid & (!b_ready);
-    bool aw_back_fire = false;
-    if(ar_fire) {
-        local_ar_ready = 0;
-        local_ar_addr = ar_addr;
-        local_ar_id   = ar_id;
+        int *b_resp
+    ) {
+        if (reset) {
+            resetState();
+
+            *ar_ready = 1;
+            *aw_ready = 1;
+            *w_ready  = 1;
+            *r_valid  = 0;
+            *b_valid  = 0;
+            return;
+        }
+
+        bool ar_fire = local_ar_left_ == 0 && ar_valid;
+        bool aw_fire = local_aw_left_ == 0 && aw_valid;
+        bool w_fire  = local_w_ready_ && w_valid;
+
+        bool r_deny = local_r_valid_ && !r_ready;
+        bool b_deny = local_b_valid_ && !b_ready;
+
+        bool aw_back_fire = false;
+
+        handleAR(
+            ar_fire,
+            ar_addr,
+            ar_id,
+            ar_size,
+            ar_len,
+            ar_burst
+        );
+
+        handleAW(
+            aw_fire,
+            aw_addr,
+            aw_id,
+            aw_size,
+            aw_len,
+            aw_burst
+        );
+
+        handleW(
+            w_fire,
+            w_valid,
+            w_data,
+            aw_back_fire
+        );
+
+        advanceDRAMClock();
+
+        handleR(
+            r_deny,
+            r_valid,
+            r_ready,
+            r_id,
+            r_resp,
+            r_data,
+            r_last
+        );
+
+        handleB(
+            b_deny,
+            b_valid,
+            b_ready,
+            b_id,
+            b_resp
+        );
+
+        *ar_ready = local_ar_left_ == 0;
+        *aw_ready = local_aw_left_ == 0;
+        *w_ready  = local_w_ready_;
+        *r_valid  = local_r_valid_;
+        *b_valid  = local_b_valid_;
     }
-    if(!local_ar_ready){
-        if(sys->WillAcceptTransaction(local_ar_addr, false)) {
-            // 添加请求进入队列
-            sys->AddTransaction(local_ar_addr, false, local_ar_id);
-            local_ar_ready = 1;
+
+private:
+    int id_ = 0;
+    int addr_bits_ = 0;
+    int data_bits_ = 0;
+    int data_bytes_ = 0;
+
+    // Beat Board
+    uint64_t max_id = 256;
+    std::vector<uint8_t> r_beat_;
+    std::vector<uint64_t> r_addr_;
+    std::vector<uint8_t> w_beat_;
+
+    static constexpr uint64_t dram_base_ = 0x80000000ull;
+
+    std::unique_ptr<dramsim3::Config> config_;
+    std::unique_ptr<dramsim3::JedecDRAMSystem> sys_;
+
+    std::queue<std::pair<uint64_t, uint64_t>> read_resp_;
+    std::queue<std::pair<uint64_t, uint64_t>> write_resp_;
+
+    uint16_t local_ar_left_ = 0;
+    uint16_t local_aw_left_ = 0;
+
+    bool local_w_ready_ = true;
+    bool local_r_valid_ = false;
+    bool local_b_valid_ = false;
+
+    uint64_t local_ar_addr_ = 0;
+    uint64_t local_ar_id_   = 0;
+    uint64_t local_aw_addr_ = 0;
+    uint64_t local_aw_id_   = 0;
+
+    char local_w_data_[64] = {};
+
+    double npu_time_  = 0;
+    double dram_time_ = 0;
+    void callBackRead(uint64_t addr, uint64_t id) {
+        read_resp_.push(std::make_pair(addr, id));
+    }
+
+    void callBackWrite(uint64_t addr, uint64_t id) {
+        write_resp_.push(std::make_pair(addr, id));
+    }
+
+    void resetState() {
+        local_ar_left_ = 0;
+        local_aw_left_ = 0;
+
+        local_w_ready_ = true;
+        local_r_valid_ = false;
+        local_b_valid_ = false;
+
+        local_ar_addr_ = 0;
+        local_ar_id_   = 0;
+        local_aw_addr_ = 0;
+        local_aw_id_   = 0;
+
+        npu_time_ = 0;
+        dram_time_ = 0;
+
+        while (!read_resp_.empty()) {
+            read_resp_.pop();
+        }
+
+        while (!write_resp_.empty()) {
+            write_resp_.pop();
         }
     }
 
-    if(aw_fire) {
-        local_aw_ready = 0;
-        local_aw_addr = aw_addr;
-        local_aw_id = aw_id;
-    }
-    if(!local_aw_ready) {
-        if(w_valid | (!local_w_ready)) {
-            if(sys->WillAcceptTransaction(local_aw_addr, true)) {
-                sys->AddTransaction(local_aw_addr, true, local_aw_id);
-                // 立即完成写请求
-                // backend_dram_write(fdMsg, local_w_ready ? ((char*)svGetArrayPtr(w_data)) : local_w_data,
-                //     data_bytes_, local_aw_addr);
-                memcpy(dram + local_aw_addr - 0x80000000,
-                    local_w_ready ? ((char*)svGetArrayPtr(w_data)) : local_w_data,
-                    data_bytes_);
-                local_aw_ready = 1;
-                local_w_ready = 1;
-                aw_back_fire = 1;
+    void handleAR(
+        bool ar_fire,
+        uint64_t ar_addr,
+        int ar_id,
+        int ar_size,
+        int ar_len,
+        int ar_burst
+    ) {
+        if (ar_fire) {
+            // cli_debug_message("AR: ar_addr=0x%lx, ar_id=%d, ar_size=%d, ar_len=%d, ar_burst=%d\n",
+            //     ar_addr, ar_id, ar_size, ar_len, ar_burst
+            // );
+            if (ar_burst != 1 && ar_len != 0) {
+                cli_debug_message("Warning: ar_burst is not INCR, which may cause issues since we only support INCR burst.\n");
+            }
+
+            if (ar_size != 6 && ar_len != 0) {
+                cli_debug_message("Warning: Narrow burst may cause issues.\n");
+            }
+
+            local_ar_left_ = ar_len + 1;
+            local_ar_addr_ = ar_addr;
+            local_ar_id_   = ar_id;
+            if(ar_id > max_id) {
+                cli_debug_message("Warning: ar_id %d exceed current max_id %ld.\n", ar_id, max_id);
+                max_id = ar_id + 1;
+                r_addr_.reserve(max_id);
+                r_beat_.reserve(max_id);
+                w_beat_.reserve(max_id);
+            }
+            r_beat_[ar_id] = ar_len;
+            r_addr_[ar_id] = ar_addr;
+
+            uint64_t begin_4k = ar_addr & ~uint64_t(4095);
+            uint64_t end_4k   = (ar_addr + data_bytes_ * local_ar_left_ - 1) & ~uint64_t(4095);
+
+            if (end_4k != begin_4k) {
+                cli_debug_message("Warning: ar burst cross 4K boundary, which may cause issues.\n");
+            }
+        }
+
+        if (local_ar_left_) {
+            if (sys_->WillAcceptTransaction(local_ar_addr_, false)) {
+                sys_->AddTransaction(local_ar_addr_, false, local_ar_id_ | ((uint64_t)local_ar_left_ << 32));
+                local_ar_left_ -= 1;
+                local_ar_addr_ += data_bytes_;
             }
         }
     }
 
-    if(w_fire & !aw_back_fire) {
-        local_w_ready = 0;
-        memcpy((void*)local_w_data, (void*)svGetArrayPtr(w_data), data_bytes_);
-    }
-    
-    static double npu_time = 0;
-    static double dram_time = 0;
-    static bool dram_ticked = false;
+    void handleAW(
+        bool aw_fire,
+        uint64_t aw_addr,
+        int aw_id,
+        int aw_size,
+        int aw_len,
+        int aw_burst
+    ) {
+        if (aw_fire) {
+            if (aw_burst != 1 && aw_len != 0) {
+                cli_debug_message("Warning: aw_burst is not INCR, which may cause issues since we only support INCR burst.\n");
+            }
 
-    npu_time += NPU_CYCLE;
-    while(npu_time > dram_time) {
-        sys->ClockTick();
-        dram_time += DRAM_CYCLE;
+            if ((1 << aw_size) != data_bytes_ && aw_len != 0) {
+                cli_debug_message("Warning: Narrow burst may cause issues.\n");
+            }
+
+            local_aw_left_ = aw_len + 1;
+            local_aw_addr_ = aw_addr;
+            local_aw_id_   = aw_id;
+            if(aw_id > max_id) {
+                cli_debug_message("Warning: aw_id %d exceed current max_id %ld.\n", aw_id, max_id);
+                max_id = aw_id + 1;
+                r_addr_.reserve(max_id);
+                r_beat_.reserve(max_id);
+                w_beat_.reserve(max_id);
+            }
+            w_beat_[aw_id] = aw_len;
+        }
     }
 
-    if(!r_deny) {
-        if(!read_resp.empty()) {
-            // TODO: Note, this is not actually correct with axi standard.
-            auto resp = read_resp.front();
-            local_r_valid = 1;
-            *r_id = resp.second;
-            *r_last = 1;
+    void handleW(
+        bool w_fire,
+        unsigned char w_valid,
+        const svOpenArrayHandle w_data,
+        bool &aw_back_fire
+    ) {
+        if (local_aw_left_) {
+            if (w_valid || !local_w_ready_) {
+                if (sys_->WillAcceptTransaction(local_aw_addr_, true)) {
+                    sys_->AddTransaction(local_aw_addr_, true, local_aw_id_ | (local_aw_left_ << 32));
+
+                    const char *src =
+                        local_w_ready_
+                            ? reinterpret_cast<const char *>(svGetArrayPtr(w_data))
+                            : local_w_data_;
+
+                    memcpy(
+                        dram + local_aw_addr_ - dram_base_,
+                        src,
+                        data_bytes_
+                    );
+
+                    local_aw_left_ -= 1;
+                    local_aw_addr_ += data_bytes_;
+
+                    local_w_ready_ = true;
+                    aw_back_fire = true;
+                }
+            }
+        }
+
+        if (w_fire && !aw_back_fire) {
+            local_w_ready_ = false;
+
+            memcpy(
+                local_w_data_,
+                reinterpret_cast<const char *>(svGetArrayPtr(w_data)),
+                data_bytes_
+            );
+        }
+    }
+
+    void advanceDRAMClock() {
+        npu_time_ += NPU_CYCLE;
+
+        while (npu_time_ > dram_time_) {
+            sys_->ClockTick();
+            dram_time_ += DRAM_CYCLE;
+        }
+    }
+
+    void handleR(
+        bool r_deny,
+        unsigned char *r_valid,
+        unsigned char r_ready,
+        int *r_id,
+        int *r_resp,
+        const svOpenArrayHandle r_data,
+        unsigned char *r_last
+    ) {
+        if (r_deny) {
+            return;
+        }
+
+        if (!read_resp_.empty()) {
+            auto resp = read_resp_.front();
+            read_resp_.pop();
+
+            local_r_valid_ = true;
+
+            uint32_t rid = resp.second & 0xffffffff;
+            *r_id   = static_cast<int>(rid);
+            auto &beat = r_beat_[rid];
+            auto &addr = r_addr_[rid];
             *r_resp = 0;
-            // backend_dram_read(fdMsg, (char*)svGetArrayPtr(r_data), data_bytes_, resp.first);
-            memcpy((char*)svGetArrayPtr(r_data),
-                dram + resp.first - 0x80000000,
-                data_bytes_);
-            read_resp.pop();
+
+            // cli_debug_message("R: r_id=%d, r_resp=%d, beat=%d, addr=0x%lx hi=0x%x\n", *r_id, *r_resp, beat, addr, resp.second >> 32);
+
+            if(beat) {
+                *r_last = 0;
+                beat--;
+            } else {
+                *r_last = 1;
+            }
+
+            memcpy(
+                reinterpret_cast<char *>(svGetArrayPtr(r_data)),
+                dram + addr - dram_base_,
+                data_bytes_
+            );
+            addr += data_bytes_;
         } else {
-            local_r_valid = 0;
+            local_r_valid_ = false;
         }
     }
 
-    if(!b_deny) {
-        if(!write_resp.empty()) {
-            local_b_valid = 1;
+    void handleB(
+        bool b_deny,
+        unsigned char *b_valid,
+        unsigned char b_ready,
+        int *b_id,
+        int *b_resp
+    ) {
+        if (b_deny) {
+            return;
+        }
+
+        if (!write_resp_.empty()) {
+            auto resp = write_resp_.front();
+            write_resp_.pop();
+
+            
+            uint32_t wid = resp.second & 0xffffffff;
+            
+            auto &beat = w_beat_[wid];
+
+            local_b_valid_ = beat == 0;
+
+            beat--;
+
+            *b_id   = static_cast<int>(wid);
             *b_resp = 0;
-            *b_id = write_resp.front().second;
-            write_resp.pop();
         } else {
-            local_b_valid = 0;
+            local_b_valid_ = false;
         }
     }
-    *ar_ready = local_ar_ready;
-    *aw_ready = local_aw_ready;
-    *w_ready  = local_w_ready ;
-    *r_valid = local_r_valid;
-    *b_valid = local_b_valid;
+};
+
+extern "C" void *DPIAXI4Init(
+    int id,
+    int addr_bits,
+    int data_bits
+) {
+    auto *impl = new MyAXIImpl(id, addr_bits, data_bits);
+    return reinterpret_cast<void *>(impl);
+}
+
+extern "C" void DPIAXI4Tick(
+    void *channel,
+
+    unsigned char reset,
+
+    unsigned char ar_valid,
+    unsigned char *ar_ready,
+    long long int ar_addr,
+    int ar_id,
+    int ar_size,
+    int ar_len,
+    int ar_burst,
+
+    unsigned char aw_valid,
+    unsigned char *aw_ready,
+    long long int aw_addr,
+    int aw_id,
+    int aw_size,
+    int aw_len,
+    int aw_burst,
+
+    unsigned char w_valid,
+    unsigned char *w_ready,
+    long long int w_strb,
+    const svOpenArrayHandle w_data,
+    unsigned char w_last,
+
+    unsigned char *r_valid,
+    unsigned char r_ready,
+    int *r_id,
+    int *r_resp,
+    const svOpenArrayHandle r_data,
+    unsigned char *r_last,
+
+    unsigned char *b_valid,
+    unsigned char b_ready,
+    int *b_id,
+    int *b_resp
+) {
+    auto *impl = reinterpret_cast<MyAXIImpl *>(channel);
+
+    impl->tick(
+        reset,
+
+        ar_valid,
+        ar_ready,
+        ar_addr,
+        ar_id,
+        ar_size,
+        ar_len,
+        ar_burst,
+
+        aw_valid,
+        aw_ready,
+        aw_addr,
+        aw_id,
+        aw_size,
+        aw_len,
+        aw_burst,
+
+        w_valid,
+        w_ready,
+        w_strb,
+        w_data,
+        w_last,
+
+        r_valid,
+        r_ready,
+        r_id,
+        r_resp,
+        r_data,
+        r_last,
+
+        b_valid,
+        b_ready,
+        b_id,
+        b_resp
+    );
 }
