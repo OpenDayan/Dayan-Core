@@ -20,7 +20,7 @@ class DMA1R1WSRAM[D <: Data](addressWidth: Int, gen: D) extends Module {
     way = 1,
     singlePort = false,
     holdRead = false,
-    hasMbist = false
+    hasMbist = true
   ))
 
   sram.io.r.req.valid := re
