@@ -5,6 +5,7 @@ import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
 import chisel3.stage._
+import xs.utils.mbist.MbistPipeline
 
 // ReOrder and Transpose Buffer
 // Reorder TL/AXI Response Message to FIFO Order, and do optional Transpose.
@@ -118,10 +119,16 @@ class DMAReorderTransposeBuffer(params: DMAParams) extends Module {
   blockInfoQ.enq.bits.transpose := blockReqQ.bits.transpose
   blockInfoQ.enq.valid := transactionIssued & inCurIsFirst
 
+  MbistPipeline.PlaceMbistPipeline(1, "ControlBlock", true)
+
   // DMA Buffer
   private val dmaBuffer = (0 until BANK).map(i => {
     Module(new DMA1R1WSRAM(log2MaxOutStanding, Vec(CN, genD)))
   })
+
+  MbistPipeline.PlaceMbistPipeline(1, "RTBuffer", true)
+
+  MbistPipeline.PlaceMbistPipeline(2, "RVT_DMA", true)
 
   // Reorder Counter
   private val scoreboard = Module(new ReorderScoreboard(maxOutStanding, N))
