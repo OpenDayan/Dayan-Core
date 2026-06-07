@@ -19,6 +19,7 @@
 #include "VRVTNGTestTop.h"
 #include "bar.h"
 #include "cliUtils.h"
+#include "utils/fst_snapshot.h"
 #include "rvtng-intf.h"
 
 #ifndef RVTNG_QEMU_BIN
@@ -49,10 +50,9 @@ constexpr int kUramWordsPerBank = kUramBytes / kUramBanks / kUramWordBytes;
 std::unique_ptr<VerilatedContext> contextp;
 std::unique_ptr<VRVTNGTestTop> dut;
 #if VM_TRACE
-std::unique_ptr<VerilatedFstC> m_trace;
+std::unique_ptr<FstHistoryWriter> fst_writer;
 #endif
 uint64_t sim_time = 0;
-uint64_t dump_offset = 0;
 pid_t qemu_pid = -1;
 
 void cleanup_qemu() {
@@ -73,8 +73,8 @@ void cleanup_qemu() {
 
 void trace_dump() {
 #if VM_TRACE
-  if (enable_waveform && m_trace) {
-    m_trace->dump(contextp->time() - dump_offset);
+  if (enable_waveform && fst_writer) {
+    fst_writer->dump(contextp->time());
   }
 #endif
 }
@@ -286,21 +286,12 @@ void run_until_success() {
 
 void dump_waveform() {
 #if VM_TRACE
-  if (!m_trace) {
+  if (!fst_writer) {
     cli_debug_message("Waveform trace is not initialized.");
     return;
   }
-  if (contextp->time() == dump_offset) {
-    return;
-  }
-
-  m_trace->close();
+  fst_writer->snapshot(RVTNG_WAVE_FILE);
   start_surfer_process((char*)RVTNG_WAVE_FILE);
-  m_trace = std::make_unique<VerilatedFstC>();
-  dut->trace(m_trace.get(), 99);
-  sleep(2);
-  dump_offset = contextp->time();
-  m_trace->open(RVTNG_WAVE_FILE);
 #else
   cli_debug_message("Waveform dump is disabled. Rebuild with TRACE_FST=ON.");
 #endif
@@ -349,17 +340,17 @@ int main(int argc, char** argv) {
 
 #if VM_TRACE
   Verilated::traceEverOn(true);
-  m_trace = std::make_unique<VerilatedFstC>();
-  dut->trace(m_trace.get(), 99);
-  m_trace->open(RVTNG_WAVE_FILE);
+  fst_writer = std::make_unique<FstHistoryWriter>(dut.get(), 99);
+  fst_writer->open(RVTNG_WAVE_FILE ".tmp");
 #endif
 
   reset_dut();
   const int rc = cli_main();
 
 #if VM_TRACE
-  if (m_trace) {
-    m_trace->close();
+  if (fst_writer) {
+    fst_writer->snapshot(RVTNG_WAVE_FILE);
+    fst_writer->close();
   }
 #endif
   dut.reset();

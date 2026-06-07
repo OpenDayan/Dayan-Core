@@ -84,6 +84,7 @@ set(SIM_SOURCES
 add_executable(${TOP_NAME} ${SIM_SOURCES})
 
 target_include_directories(${TOP_NAME} PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
   ${RTL_DIR}
   ${RVTNG_ROOT}/csrc
   ${RVTNG_ROOT}/csrc/utils
