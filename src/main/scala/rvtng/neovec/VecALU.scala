@@ -244,7 +244,7 @@ class SFUGroup(params: VecParams) extends Module {
     )).io
     core.stall := 0.B
     core.inValid := io.aluReq.valid || io.aluBusy
-    core.inOp := io.aluReq.bits.groupOp
+    core.inOp := Mux(io.aluReq.valid, io.aluReq.bits.groupOp, RegEnable(io.aluReq.bits.groupOp, io.aluReq.valid))
     when(!io.aluBusy) {
         core.a := io.a.slice(0, sfuLaneWidth)
     }.otherwise {
@@ -308,12 +308,12 @@ class VecALU(params: VecParams) extends Module {
     mul.a := repipe.a
     mul.b := repipe.b
 
-    // val sfu = Module(new SFUGroup(params)).io
-    // sfu.aluReq := repipe.aluReq
-    // sfu.aluReq.valid := repipe.aluReq.valid && repipe.aluReq.bits.group === VecGroupCode.SFU
-    // sfu.a := repipe.a
+    val sfu = Module(new SFUGroup(params)).io
+    sfu.aluReq := repipe.aluReq
+    sfu.aluReq.valid := repipe.aluReq.valid && repipe.aluReq.bits.group === VecGroupCode.SFU
+    sfu.a := repipe.a
 
-    val unitSeq = Seq(cvt, minmax, addsub, mul/*, sfu*/)
+    val unitSeq = Seq(cvt, minmax, addsub, mul, sfu)
     val eSeq = Seq(cvt, minmax)
     
     repipe.c := Mux1H(unitSeq.map(_.aluResp.valid), unitSeq.map(_.c))
