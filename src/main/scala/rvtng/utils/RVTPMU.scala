@@ -114,7 +114,7 @@ object RVTPerfPlacer {
 
     eventList.foreach { event =>
       val sink = out.elements(event.name)
-      sink := BoringUtils.tapAndRead(event.signal).asTypeOf(sink)
+      sink := BoringUtils.bore(event.signal)
     }
 
     out
