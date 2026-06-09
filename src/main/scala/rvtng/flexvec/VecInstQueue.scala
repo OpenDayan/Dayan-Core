@@ -85,21 +85,18 @@ class VecInstQueue(params: VecParams) extends Module {
         if (bankBits == 0) ptr(rowBits - 1, 0) else ptr(params.log2MaxInstCount - 1, bankBits)
 
     private val writePtr = RegInit(0.U(params.log2MaxInstCount.W))
-    private val writeCount = RegInit(0.U((params.log2MaxInstCount + 1).W))
-    private val isFull = writeCount === params.maxInstCount.U
     private val writeBank = bankOf(writePtr)
     private val writeRow = rowOf(writePtr)
 
     for (b <- 0 until bankCount) {
-        banks(b).io.instReq.valid := io.instReq.valid && !isFull && writeBank === b.U
+        banks(b).io.instReq.valid := io.instReq.valid && writeBank === b.U
         banks(b).io.instReq.bits.row := writeRow
         banks(b).io.instReq.bits.inst := io.instReq.bits
     }
-    io.instReq.ready := VecInit((0 until bankCount).map(b => banks(b).io.instReq.ready))(writeBank) && !isFull
+    io.instReq.ready := VecInit((0 until bankCount).map(b => banks(b).io.instReq.ready))(writeBank)
 
     when(io.instReq.fire) {
         writePtr := writePtr + 1.U
-        writeCount := writeCount + 1.U
     }
 
     for (i <- 0 until params.totalThreadCount) {
