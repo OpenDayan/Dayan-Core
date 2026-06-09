@@ -13,6 +13,12 @@ case class VecParams(
                     laneWidth: Int = 64,
                     uramAddrBits: Int = 22,
                     instQueueBank: Int = 2,
+
+                    subRegLaneWidth: Int = 16,
+                    vecRegCount: Int = 32,
+                    subRegBankCount: Int = 4,
+                    nbWritePortCount:Int = 2,
+
                     sparsememAddrBits: Int = 32,
                     sparseBankCount: Int = 32,
                     sparseEntriesPerBank: Int = 64,
@@ -21,4 +27,8 @@ case class VecParams(
   def log2MaxInstCount = log2Ceil(maxInstCount)
   def log2MaxThreadCount = log2Ceil(maxThreadCount)
   def totalThreadCount = maxVecSubCore * maxThreadCount
+
+  def log2VecRegCount = log2Ceil(vecRegCount)
+  def subRegEntriesPerThreadPerBank = vecRegCount / subRegBankCount
+  def subRegBankDepth = maxThreadCount * subRegEntriesPerThreadPerBank
 }
