@@ -105,7 +105,13 @@ class MatExec(params: MatParams) extends Module {
   // TODO: Use Systolic Array like structure here.
   val dpa = Module(new FP8BF16FusedDPArray(
     // (tM, tN, tK) => new U8m2n2k1U4m2n2k2Mul(tM, tN, tK),
-    (tM, tN, tK) => new U8k1U4k2MulAsic(tM, tN, tK),
+    (tM, tN, tK) => {
+      if(params.implTarget == "FPGA" || params.implTarget == "EMU") {
+        new U8m2n2k1U4m2n2k2Mul(tM, tN, tK)
+      } else {
+        new U8k1U4k2MulAsic(tM, tN, tK)
+      }
+    },
     tM = 2, tN = 2, tK = 2,
     M = params.cM, N = params.cN, K = params.cK, sK = params.cK, // Note: sK is deperated for now.
     wE = params.wE, wF = params.wF,
