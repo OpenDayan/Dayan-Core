@@ -10,13 +10,12 @@ import xs.utils.DFTResetSignals
 
 class SRAMArray extends Module {
   val sram = Module(new SRAMTemplate(
-    gen = UInt(128.W),
+    gen = UInt(8.W),
     set = 2048,
-    way = 2,
+    way = 32,
     singlePort = true,
     holdRead = false,
-    hasMbist = true,
-    useBitmask = true
+    hasMbist = true
   ))
 
   val io = IO(sram.io.cloneType)

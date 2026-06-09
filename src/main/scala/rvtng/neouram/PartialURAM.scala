@@ -140,32 +140,28 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms])
       } else {
         val sram = Module(
           new SRAMTemplate(
-            gen = UInt((params.uramWord * 8).W),
+            gen = UInt(8.W),
             set = params.uramBankSize / params.uramWord,
-            way = 1,
+            way = params.uramWord,
             singlePort = true,
             holdRead = false,
             hasMbist = true,
-            useBitmask = true
+            useBitmask = false
           )
         )
         sram.io.r.req.valid := arb.out.valid && !arb.out.bits.writeEnable
         sram.io.w.req.valid := arb.out.valid && arb.out.bits.writeEnable
         sram.io.w.req.bits(
-          arb.out.bits.data,
-          arb.out.bits
-            .address(params.addrWidth - 1, params.log2Bank + params.log2Word),
-          1.B,
-          VecInit(
-            arb.out.bits.byteEnable.asBools.map(be => VecInit(Seq.fill(8)(be)))
-          ).asUInt
+          arb.out.bits.data.asTypeOf(Vec(params.uramWord, UInt(8.W))),
+          arb.out.bits.address(params.addrWidth - 1, params.log2Bank + params.log2Word),
+          arb.out.bits.byteEnable
         )
         sram.io.r.req.bits(
           arb.out.bits
             .address(params.addrWidth - 1, params.log2Bank + params.log2Word)
         )
         rawResp.bits.data := RegEnable(
-          sram.io.r.resp.data(0),
+          sram.io.r.resp.data.asUInt,
           sram.io.r.resp.valid
         )
       }
