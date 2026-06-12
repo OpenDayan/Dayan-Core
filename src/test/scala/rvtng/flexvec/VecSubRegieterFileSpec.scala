@@ -14,7 +14,7 @@ class VecSubRegieterFileSpec extends AnyFlatSpec with ChiselSim {
     subRegLaneWidth = 16,
     vecRegCount = 32,
     subRegBankCount = 4,
-    nbWritePortCount = 2
+    aluGroupCount = 2
   )
 
   private val laneCount = params.subRegLaneWidth
@@ -57,7 +57,7 @@ class VecSubRegieterFileSpec extends AnyFlatSpec with ChiselSim {
   }
 
   private def clearNbWrites(dut: SubRegisterFile): Unit = {
-    for (port <- 0 until params.nbWritePortCount) {
+    for (port <- 0 until params.aluGroupCount) {
       dut.nbWriteReq(port).valid.poke(false.B)
       dut.nbWriteReq(port).bits.addr.poke(0.U)
       pokeData(dut.nbWriteReq(port).bits.data, zeroData)

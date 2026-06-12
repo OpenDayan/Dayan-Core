@@ -7,6 +7,8 @@ import rvtng.top._
 import rvtng.uram._
 
 case class VecParams(
+                    aluGroupCount: Int = 6,
+
                     maxInstCount: Int = 512,//VecInstQueue 最多能缓存多少条向量指令。
                     maxInflightBlock: Int = 4, // vFork 最多同时跟踪的在途 block 数量。
                     maxThreadCount: Int = 8, // 每个 Subcore 最多同时 8 个并行线程
@@ -18,7 +20,7 @@ case class VecParams(
                     subRegLaneWidth: Int = 16,
                     vecRegCount: Int = 32,
                     subRegBankCount: Int = 4,
-                    nbWritePortCount:Int = 2,
+                    // nbWritePortCount: Int = 2,
 
                     sparsememAddrBits: Int = 32,
                     sparseBankCount: Int = 32,

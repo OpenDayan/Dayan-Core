@@ -30,12 +30,12 @@ class SubRegisterFile(params:VecParams) extends Module{
     val readReq = IO(Flipped(Valid(new SubRegfileReadReq(params))))
     // val writeReq = IO(Flipped(Valid(new SubRegfileWriteReq(params))))
     //可配 数量无冲突 写口
-    val nbWriteReq = IO(Input(Vec( params.nbWritePortCount,Valid(new SubRegfileWriteReq(params)))))
+    val nbWriteReq = IO(Input(Vec( params.aluGroupCount,Valid(new SubRegfileWriteReq(params)))))
     // 一个 背压写口
     val blockWriteReq = IO(Flipped(Decoupled(new SubRegfileWriteReq(params))))
     //读数据
     val readResp = IO(Valid(new SubRegfileReadResp(params)))
-    require(params.nbWritePortCount > 0)
+    require(params.aluGroupCount > 0)
     require(params.subRegBankCount == 4)
     //构造 sram
     private val bankCount =  params.subRegBankCount
@@ -80,10 +80,10 @@ class SubRegisterFile(params:VecParams) extends Module{
     val s2Vrs2Bank = s2Req.vrs2Addr(bankBits - 1, 0)
     val s2Vrs2Entry = s2Req.vrs2Addr(addrWidth - 1, bankBits)
 
-    val nbWriteBank = VecInit.tabulate(params.nbWritePortCount) { i =>
+    val nbWriteBank = VecInit.tabulate(params.aluGroupCount) { i =>
         nbWriteReq(i).bits.addr(bankBits - 1, 0)
     }
-    val nbWriteEntry = VecInit.tabulate(params.nbWritePortCount) { i =>
+    val nbWriteEntry = VecInit.tabulate(params.aluGroupCount) { i =>
         nbWriteReq(i).bits.addr(addrWidth - 1, bankBits)
     }
     val blockWriteBank = blockWriteReq.bits.addr(bankBits - 1, 0)
@@ -95,7 +95,7 @@ class SubRegisterFile(params:VecParams) extends Module{
         val fixedAccesses = Seq(
             s1Vrs1Valid && s1Vrs1Bank === b.U,
             s2Vrs2Valid && s2Vrs2Bank === b.U
-        ) ++ Seq.tabulate(params.nbWritePortCount) { i =>
+        ) ++ Seq.tabulate(params.aluGroupCount) { i =>
             nbWriteReq(i).valid && nbWriteBank(i) === b.U
         }
         bankOccupied(b) := VecInit(fixedAccesses).asUInt.orR
@@ -117,7 +117,7 @@ class SubRegisterFile(params:VecParams) extends Module{
         val readVrs1 = s1Vrs1Valid && s1Vrs1Bank === b.U
         val readVrs2 = s2Vrs2Valid && s2Vrs2Bank === b.U
         val doRead = readVrs1 || readVrs2
-        val nbWriteOH = VecInit.tabulate(params.nbWritePortCount) { i =>
+        val nbWriteOH = VecInit.tabulate(params.aluGroupCount) { i =>
             nbWriteReq(i).valid && nbWriteBank(i) === b.U
         }
         val doNbWrite = nbWriteOH.asUInt.orR
