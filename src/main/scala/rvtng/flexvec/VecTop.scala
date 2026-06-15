@@ -8,6 +8,12 @@ import rvtng.uram._
 
 case class VecParams(
                     aluGroupCount: Int = 6,
+                    muxMinMaxRatio: Int = 1,
+                    fpAddSubRatio: Int = 2,
+                    multiplyRatio: Int = 2,
+                    integerRatio: Int = 2,
+                    sfuRatio: Int = 8,
+                    convertRatio: Int = 1,
 
                     maxInstCount: Int = 512,//VecInstQueue 最多能缓存多少条向量指令。
                     maxInflightBlock: Int = 4, // vFork 最多同时跟踪的在途 block 数量。
@@ -41,4 +47,17 @@ case class VecParams(
   def log2VecRegCount = log2Ceil(vecRegCount)
   def subRegEntriesPerThreadPerBank = vecRegCount / subRegBankCount
   def subRegBankDepth = maxThreadCount * subRegEntriesPerThreadPerBank
+  require(muxMinMaxRatio > 0)
+  require(fpAddSubRatio > 0)
+  require(multiplyRatio > 0)
+  require(integerRatio > 0)
+  require(sfuRatio > 0)
+  require(convertRatio > 0)
+
+  require(subRegLaneWidth % muxMinMaxRatio == 0)
+  require(subRegLaneWidth % fpAddSubRatio == 0)
+  require(subRegLaneWidth % multiplyRatio == 0)
+  require(subRegLaneWidth % integerRatio == 0)
+  require(subRegLaneWidth % sfuRatio == 0)
+  require(subRegLaneWidth % convertRatio == 0)
 }
