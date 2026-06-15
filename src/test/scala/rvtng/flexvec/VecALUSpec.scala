@@ -22,11 +22,11 @@ class VecALUSpec extends AnyFlatSpec with ChiselSim {
   private val addrMask = (1 << (params.log2MaxThreadCount + params.log2VecRegCount)) - 1
 
   private val groupLatency = Map(
-    FlexVecALUGroup.MuxMinMaxCompareId -> 1,
+    FlexVecALUGroup.MuxMinMaxCompareId -> 2,
     FlexVecALUGroup.FPAddSubId         -> 4,
     FlexVecALUGroup.MultiplyId         -> 4,
-    FlexVecALUGroup.IntegerId          -> 1,
-    FlexVecALUGroup.SFUId              -> 10,
+    FlexVecALUGroup.IntegerId          -> 2,
+    FlexVecALUGroup.SFUId              -> 11,
     FlexVecALUGroup.ConvertId          -> 2
   )
 

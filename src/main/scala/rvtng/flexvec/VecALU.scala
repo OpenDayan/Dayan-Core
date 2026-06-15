@@ -97,6 +97,7 @@ class MuxMinMaxCompareGroup(params: VecParams) extends Module {
   }
   val selectMask = Wire(Vec(params.subRegLaneWidth, Bool()))
   val result = Wire(Vec(params.subRegLaneWidth, UInt(32.W)))
+  
 
   // val less = (regReq.bits.cmd.groupOp == MuxMinMaxCompareOp.IntMaxMin &&  !regReq.bits.cmd.imm(0))
   //             || (((regReq.bits.cmd.groupOp == MuxMinMaxCompareOp.IntCmp) || (regReq.bits.cmd.groupOp == MuxMinMaxCompareOp.FloatCmp)) && regReq.bits.cmd.imm(2))
@@ -124,6 +125,15 @@ class MuxMinMaxCompareGroup(params: VecParams) extends Module {
   val greater =
     (isMaxMin && regReq.bits.cmd.imm(0)) ||
     (isCmp && regReq.bits.cmd.imm(0))
+  val resultValid = regReq.valid && (isMux || isMaxMin)
+  val scalarResultValid = regReq.valid && isCmp
+
+  val regResultValid =  RegNext(resultValid, false.B)
+  val regResultAddr =  RegEnable(regReq.bits.cmd.dstAddr,resultValid)
+  val regResultData =  RegEnable(result,resultValid)
+
+  val regScalarResultValid = RegNext(scalarResultValid, false.B)
+  val regScalarResultData = RegEnable( selectMask.asUInt,scalarResultValid)
   for (lane <- 0 until params.subRegLaneWidth){
     val a = regReq.bits.vrs1Data(lane)
     val b = regReq.bits.vrs2Data(lane)
@@ -157,11 +167,11 @@ class MuxMinMaxCompareGroup(params: VecParams) extends Module {
       )
     )
   }
-  io.resp.bits.data := result
-  io.resp.bits.addr := regReq.bits.cmd.dstAddr
-  io.resp.valid := regReq.valid && (isMux || isMaxMin)
-  io.scalarResult.valid := regReq.valid && isCmp
-  io.scalarResult.bits := selectMask.asUInt
+  io.resp.bits.data :=  regResultData
+  io.resp.bits.addr := regResultAddr
+  io.resp.valid := regResultValid 
+  io.scalarResult.valid := regScalarResultValid
+  io.scalarResult.bits := regScalarResultData
 }
 
 class FPAddSubGroup(params: VecParams) extends Module {
@@ -377,9 +387,15 @@ class IntegerGroup(params: VecParams) extends Module {
       }
     }
   }
-  io.resp.bits.addr := regReq.bits.cmd.dstAddr
-  io.resp.bits.data := result
-  io.resp.valid := regReq.valid && opValid
+  val resultValid = regReq.valid && opValid
+
+  val regResultValid = RegNext(resultValid, false.B)
+  val regResultAddr = RegEnable(regReq.bits.cmd.dstAddr,resultValid)
+  val regResultData = RegEnable(result,resultValid)
+
+  io.resp.valid := regResultValid
+  io.resp.bits.addr := regResultAddr
+  io.resp.bits.data := regResultData
 }
 class SFUGroup(params: VecParams) extends Module {
     val io = IO(new Bundle {
@@ -426,15 +442,32 @@ class SFUGroup(params: VecParams) extends Module {
       validPipe(stage) := validPipe(stage - 1)
     }
 
-    io.resp.valid := validPipe(sfuLatency - 1)
-    io.resp.bits.addr := addrPipe(sfuLatency - 1)
-    io.resp.bits.data := result
+    // io.resp.valid := validPipe(sfuLatency - 1)
+    // io.resp.bits.addr := addrPipe(sfuLatency - 1)
+    // io.resp.bits.data := result
 
-    when(io.resp.valid) {
-      for (lane <- 0 until params.subRegLaneWidth) {
-        assert(cores(lane).io.valid_out, "SFU result valid latency mismatch")
-      }
+    // when(io.resp.valid) {
+    //   for (lane <- 0 until params.subRegLaneWidth) {
+    //     assert(cores(lane).io.valid_out, "SFU result valid latency mismatch")
+    //   }
+    // }
+    val coreResultValid = validPipe(sfuLatency - 1)
+    val coreResultAddr = addrPipe(sfuLatency - 1)
+    when(coreResultValid) {
+    for (lane <- 0 until params.subRegLaneWidth) {
+      assert(
+        cores(lane).io.valid_out,
+        "SFU result valid latency mismatch"
+      )
     }
+  }
+  // 最终输出寄存器
+  val regResultValid = RegNext(coreResultValid, false.B)
+  val regResultAddr = RegEnable(coreResultAddr,coreResultValid)
+  val regResultData = RegEnable(result,coreResultValid)
+  io.resp.valid := regResultValid
+  io.resp.bits.addr := regResultAddr
+  io.resp.bits.data := regResultData
 }
 class ConvertGroup(params: VecParams) extends Module {
     val io = IO(new Bundle {
@@ -538,7 +571,7 @@ class VecALU(params: VecParams) extends Module {
       io.req.valid && io.req.bits.cmd.group === group.U
     }    
 
-    //group0:1拍 MuxMinMaxCompare —— 选择器 最大最小 对比  需要确认 输出是否需要额外打一拍
+    //group0:2拍 MuxMinMaxCompare —— 选择器 最大最小 对比  需要确认 输出是否需要额外打一拍
     val muxminmaxcompare = Module(new MuxMinMaxCompareGroup(params)).io
     muxminmaxcompare.req.bits := io.req.bits
     muxminmaxcompare.req.valid := groupValid(FlexVecALUGroup.MuxMinMaxCompareId)
@@ -563,7 +596,7 @@ class VecALU(params: VecParams) extends Module {
     integer.req.valid := groupValid(FlexVecALUGroup.IntegerId)
     io.writeData(FlexVecALUGroup.IntegerId) := integer.resp
 
-    //group4：10拍 sfu  需要确认 输出是否需要额外打一拍
+    //group4：11拍 sfu  需要确认 输出是否需要额外打一拍
     val sfu = Module(new SFUGroup(params)).io
     sfu.req.bits := io.req.bits
     sfu.req.valid := groupValid(FlexVecALUGroup.SFUId)
