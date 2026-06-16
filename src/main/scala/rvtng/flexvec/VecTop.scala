@@ -23,7 +23,14 @@ case class VecParams(
                     sparsememAddrBits: Int = 32,
                     sparseBankCount: Int = 32,
                     sparseEntriesPerBank: Int = 64,
-                    sparseWordBytes: Int = 4
+                    sparseWordBytes: Int = 4,
+
+                    vecWriteQueueTrackDepth: Int = 4,
+                    vecShuffleLatency: Int = 2,
+                    vecIntLatency: Int = 2,
+                    vecFpLatency: Int = 4,
+                    vecMuxLatency: Int = 2,
+                    vecCmpLatency: Int = 1
                     ) {
   def log2MaxInstCount = log2Ceil(maxInstCount)
   def log2MaxThreadCount = log2Ceil(maxThreadCount)

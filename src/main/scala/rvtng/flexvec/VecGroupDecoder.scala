@@ -1,0 +1,164 @@
+package rvtng.flexvec
+
+import chisel3._
+import chisel3.util._
+
+object VecGroupAluGroup {
+    val none = 0.U(3.W)
+    val lsu = 1.U(3.W)
+    val shuffle = 2.U(3.W)
+    val int = 3.U(3.W)
+    val fp = 4.U(3.W)
+    val mux = 5.U(3.W)
+    val cmp = 6.U(3.W)
+}
+
+object VecGroupSubOp {
+    val none = 0.U(6.W)
+
+    val lsuRegularLoad = 0.U(6.W)
+    val lsuRegularStore = 1.U(6.W)
+    val lsuSparseIndexed = 2.U(6.W)
+    val lsuSparseDyn = 3.U(6.W)
+
+    val shiftBase = 8.U(6.W)
+    val intBase = 16.U(6.W)
+    val fpBase = 24.U(6.W)
+    val shuffleBase = 32.U(6.W)
+    val muxBase = 40.U(6.W)
+    val cmpBase = 48.U(6.W)
+}
+
+class VecGroupDecodedInst extends Bundle {
+    val isScalar = Bool()
+    val isScalarBranch = Bool()
+    val unit = UInt(2.W)
+    val aluGroup = UInt(3.W)
+    val subOp = UInt(6.W)
+    val src1Valid = Bool()
+    val src1 = UInt(5.W)
+    val src2Valid = Bool()
+    val src2 = UInt(5.W)
+    val writesVec = Bool()
+    val writeQueue = UInt(1.W)
+    val variableLatency = Bool()
+    val fixedLatency = UInt(8.W)
+}
+
+class VecGroupDecoder(params: VecParams) extends Module {
+    val io = IO(new Bundle {
+        val inst = Input(new VecInst)
+        val decoded = Output(new VecGroupDecodedInst)
+    })
+
+    private val inst = io.inst
+    private val op6 = inst.op6
+    private val isRegularLoad = op6 === "b010000".U
+    private val isRegularStore = op6 === "b010001".U
+    private val isSparseIndexed = op6 >= "b010010".U && op6 <= "b010111".U
+    private val isSparseDyn = op6 === "b011000".U || op6 === "b011001".U
+    private val isShuffle = op6 === "b011111".U
+    private val isVectorShift = op6 === "b100000".U
+    private val isVectorInt = op6 === "b100001".U
+    private val isVectorFp = op6 === "b100010".U
+    private val isMuxCmp = op6 === "b100011".U
+
+    private val regularLoadToScalar =
+        inst.subfunc3 === "b110".U || inst.subfunc3 === "b111".U || inst.raw(16, 12) === "b10000".U
+    private val regularStoreMasked = inst.raw(22)
+    private val regularStoreFromScalar = !regularStoreMasked && inst.subfunc3(1)
+    private val sparseIndexedWritesVec = isSparseIndexed && (op6 === "b010010".U || op6 >= "b010100".U)
+    private val sparseDynStore =
+        isSparseDyn && !inst.raw(26) && inst.raw(11, 10) === 1.U && !inst.vb
+    private val muxCmpWritesVec = isMuxCmp && inst.mux_cmp_kind === 0.U
+    private val cmpWritesScalar = isMuxCmp && (inst.mux_cmp_kind === 1.U || inst.mux_cmp_kind === 2.U)
+
+    private val src1Valid = WireDefault(false.B)
+    private val src1 = WireDefault(0.U(5.W))
+    private val src2Valid = WireDefault(false.B)
+    private val src2 = WireDefault(0.U(5.W))
+    when(isRegularLoad && inst.vrs2 =/= 0.U) {
+        src1Valid := true.B
+        src1 := inst.vrs1
+    }.elsewhen(isRegularStore && !regularStoreFromScalar) {
+        src1Valid := true.B
+        src1 := inst.vrs1
+    }.elsewhen(isSparseIndexed || isSparseDyn) {
+        src1Valid := true.B
+        src1 := inst.vrs1
+        src2Valid := true.B
+        src2 := inst.vrs2
+    }.elsewhen(isShuffle) {
+        src1Valid := true.B
+        src1 := inst.vrs1
+    }.elsewhen(isVectorShift) {
+        src1Valid := true.B
+        src1 := inst.vrs1_low
+    }.elsewhen(isVectorInt || isVectorFp || isMuxCmp) {
+        src1Valid := true.B
+        src1 := inst.vrs1
+        src2Valid := true.B
+        src2 := inst.vrs2
+    }
+
+    private val group = WireDefault(VecGroupAluGroup.none)
+    private val subOp = WireDefault(VecGroupSubOp.none)
+    private val latency = WireDefault(0.U(8.W))
+    when(isRegularLoad) {
+        group := VecGroupAluGroup.lsu
+        subOp := VecGroupSubOp.lsuRegularLoad
+    }.elsewhen(isRegularStore) {
+        group := VecGroupAluGroup.lsu
+        subOp := VecGroupSubOp.lsuRegularStore
+    }.elsewhen(isSparseIndexed) {
+        group := VecGroupAluGroup.lsu
+        subOp := VecGroupSubOp.lsuSparseIndexed
+    }.elsewhen(isSparseDyn) {
+        group := VecGroupAluGroup.lsu
+        subOp := VecGroupSubOp.lsuSparseDyn
+    }.elsewhen(isShuffle) {
+        group := VecGroupAluGroup.shuffle
+        subOp := VecGroupSubOp.shuffleBase | inst.subfunc3
+        latency := params.vecShuffleLatency.U
+    }.elsewhen(isVectorShift) {
+        group := VecGroupAluGroup.int
+        subOp := VecGroupSubOp.shiftBase | inst.shift_op
+        latency := params.vecIntLatency.U
+    }.elsewhen(isVectorInt) {
+        group := VecGroupAluGroup.int
+        subOp := VecGroupSubOp.intBase | inst.func8(5, 0)
+        latency := params.vecIntLatency.U
+    }.elsewhen(isVectorFp) {
+        group := VecGroupAluGroup.fp
+        subOp := VecGroupSubOp.fpBase | inst.func8(5, 3)
+        latency := params.vecFpLatency.U
+    }.elsewhen(isMuxCmp && muxCmpWritesVec) {
+        group := VecGroupAluGroup.mux
+        subOp := VecGroupSubOp.muxBase | inst.mux_cmp_kind
+        latency := params.vecMuxLatency.U
+    }.elsewhen(cmpWritesScalar) {
+        group := VecGroupAluGroup.cmp
+        subOp := VecGroupSubOp.cmpBase | inst.mux_cmp_kind
+        latency := params.vecCmpLatency.U
+    }
+
+    io.decoded.isScalar := op6 === "b111110".U || op6 === "b111111".U
+    io.decoded.isScalarBranch := op6 === "b111111".U
+    io.decoded.unit := Mux(group === VecGroupAluGroup.lsu, VecGroupIssueUnit.lsu,
+        Mux(group === VecGroupAluGroup.shuffle, VecGroupIssueUnit.shuffle, VecGroupIssueUnit.subCore))
+    io.decoded.aluGroup := group
+    io.decoded.subOp := subOp
+    io.decoded.src1Valid := src1Valid
+    io.decoded.src1 := src1
+    io.decoded.src2Valid := src2Valid
+    io.decoded.src2 := src2
+    io.decoded.writesVec :=
+        (isRegularLoad && !regularLoadToScalar) ||
+        sparseIndexedWritesVec ||
+        (isSparseDyn && !sparseDynStore) ||
+        isShuffle || isVectorShift || isVectorInt || isVectorFp || muxCmpWritesVec
+    io.decoded.writeQueue := inst.vb.asUInt
+    io.decoded.variableLatency :=
+        (isRegularLoad && !regularLoadToScalar) || sparseIndexedWritesVec || (isSparseDyn && !sparseDynStore)
+    io.decoded.fixedLatency := Mux(io.decoded.variableLatency || !io.decoded.writesVec, 0.U, latency)
+}
