@@ -33,6 +33,7 @@ class VecInst extends Bundle {
     val data = UInt(64.W)
     
     // 使用 def 别名解析位域
+    def inst:         UInt = raw
     def op6:          UInt = raw(31, 26)
     def op5:          UInt = raw(31, 27)
     def unit:         UInt = raw(26, 23)
@@ -60,6 +61,24 @@ object VecInst {
   }
 }
 
+class VecVForkCmd extends Bundle {
+    val raw = UInt(41.W)
+    def dynFlow: Bool = raw(40)
+    def epi0End: UInt = raw(39, 32)
+    def epi1End: UInt = raw(31, 24)
+    def loopEnd: UInt = raw(23, 16)
+    def pro1End: UInt = raw(15,  8)
+    def pro0End: UInt = raw( 7,  0)
+}
+
+object VecVForkCmd {
+    def apply(raw: UInt): VecVForkCmd = {
+        val fields = Wire(new VecVForkCmd)
+        fields.raw := raw
+        fields
+    }
+}
+
 /*
 * FlexVec 模块顶层指令分派逻辑。
 * 功能：
@@ -69,10 +88,15 @@ object VecInst {
 *   1. 输入寄存器队列为输入打拍
 *   2. 对于队头的 CSR 指令立即执行
 *   3. 对于队头的 Vec 指令，当 Inst Queue 非满时且 instQEnq ready 时立即压入 InstQ，否之阻塞等待
-*   4. 对于队头的 VFork 指令，当 Inst Queue 非满时且 instQEnq ready 且 ForkReq ready 时立即压入
-*      InstQ 和 vForkReq，否之阻塞等待
+*   4. TCSR0 写触发 vFork，不写入 InstQ；动态模式 fork 所有未发射指令，静态模式 fork epi0End 条
+*   5. TCSR1 写作为 vec sync，等待已发射 vFork block 全部提交后再释放
 */
 class VecInstDispatch(params: VecParams) extends Module {
+    require(params.maxInflightBlock > 0, "VecInstDispatch needs at least one inflight vFork block")
+    private val countWidth = params.log2MaxInstCount + 1
+    private val inflightWidth = log2Ceil(params.maxInflightBlock + 1)
+    private val vecUnit = 3.U
+
     val io = IO(new Bundle {
         val instReq  = Flipped(Decoupled(new TensorInst()))
         val instResp = Decoupled(new TensorResp())
@@ -82,7 +106,7 @@ class VecInstDispatch(params: VecParams) extends Module {
         val vForkReq = Decoupled(new VecVForkReq(params))
 
         // From VFork
-        val vForkCommit = Flipped(Decoupled(UInt(9.W))) // VFork 提交一组向量指令，顺带释放对应表项
+        val vForkCommit = Flipped(Decoupled(UInt(countWidth.W))) // VFork 提交一组向量指令，顺带释放对应表项
     })
 
     // 输入指令队列，2 项
@@ -92,18 +116,22 @@ class VecInstDispatch(params: VecParams) extends Module {
     io.instResp <> Queue(instRespRaw, 2, false, false)
 
     // 指令解码
-    val inst = VecInst(instQ.bits.instWord, instQ.bits.rdData)
+    val inst = VecInst(instQ.bits.instWord(31, 0), instQ.bits.rdData)
 
     // 根据 op5 解码 TCSR
-    val is_tcsr = inst.op5 === 0.U && inst.unit =/= 0.U
-    val is_sb   = inst.op5 === 0.U && inst.unit === 0.U
+    val is_base = inst.op5 === 0.U
+    val is_tcsr = is_base && inst.unit === vecUnit
+    val is_sb   = is_base && inst.unit === 0.U && inst.tcsr_address === vecUnit
     val is_tcsr_read = inst.tcsr_read
+    val is_vec = !is_base
+    val illegal = is_base && !is_tcsr && !is_sb
+    chisel3.assert(!(instQ.valid && illegal))
     // 特殊 TCSR 指令
     val is_ctrl = is_tcsr && inst.tcsr_address === 0.U
     val is_sync = is_tcsr && inst.tcsr_address === 1.U
 
     // 例化 TCSR
-    val tcsr = Reg(new FlexVecTCSR)
+    val tcsr = RegInit(0.U.asTypeOf(new FlexVecTCSR))
     def flattenFields(data: Data): Seq[Data] = data match {
         case vec: Vec[_] => vec.flatMap(elem => flattenFields(elem))
         case bundle: Record => bundle.elements.toSeq.reverse.flatMap { case (_, field) => flattenFields(field) }
@@ -117,9 +145,30 @@ class VecInstDispatch(params: VecParams) extends Module {
     // Issue ptr, vfork 执行起点
     val iq_iptr = RegInit(0.U(params.log2MaxInstCount.W))
     // 空闲项数
-    val iq_free = RegInit(params.maxInstCount.U)
+    val iq_free = RegInit(params.maxInstCount.U(countWidth.W))
     // 未发射指令数
-    val iq_wait = RegInit(params.maxInstCount.U)
+    val iq_wait = RegInit(0.U(countWidth.W))
+    // 已发射但尚未提交的 vFork block 数
+    val inflightBlocks = RegInit(0.U(inflightWidth.W))
+
+    val vforkCmd = VecVForkCmd(inst.data)
+    val vforkInstCount = Mux(vforkCmd.dynFlow, iq_wait, vforkCmd.epi0End.pad(countWidth))
+    val vforkNonEmpty = vforkInstCount =/= 0.U
+    val vforkCountValid = vforkInstCount <= iq_wait
+    val canTrackVFork = inflightBlocks =/= params.maxInflightBlock.U
+
+    val idle = inflightBlocks === 0.U
+
+    io.instQEnq.valid := instQ.valid && is_vec && iq_free =/= 0.U
+    io.instQEnq.bits := inst
+
+    io.vForkReq.valid := instQ.valid && is_ctrl && !is_tcsr_read && vforkNonEmpty && vforkCountValid && canTrackVFork
+    io.vForkReq.bits.startSlot := iq_iptr
+    io.vForkReq.bits.instCount := vforkInstCount
+    io.vForkReq.bits.cmd := vforkCmd
+    io.vForkReq.bits.csr := tcsr
+
+    io.vForkCommit.ready := true.B
 
     // TCSR 写操作
     instRespRaw.bits.rd   := inst.raw(11, 7)
@@ -134,29 +183,37 @@ class VecInstDispatch(params: VecParams) extends Module {
         }
     }}
 
-    // vFork 执行字段
-    val dynFlow = inst.data(40)
-    val epi0End = inst.data(39, 32)
-    val epi1End = inst.data(31, 24)
-    val loopEnd = inst.data(23, 16)
-    val pro1End = inst.data(15,  8)
-    val pro0End = inst.data( 7,  0)
-
     // 处理特殊的写入/读取寄存器
     when(instQ.valid && is_ctrl) {
-        when(!is_tcsr_read) {
-            // Trigger VFork Issue
-            io.vForkReq.valid := 1.B
-            when(io.vForkReq.ready) {
-                iq_iptr := iq_iptr + epi0End
-            }
-        }
         instRespRaw.bits.data := iq_free
     }
+    when(instQ.valid && is_sync) {
+        instRespRaw.bits.data := iq_wait
+    }
 
-    // vFork
+    val readReady = !is_tcsr_read || instRespRaw.ready
+    val ctrlWriteReady = is_tcsr_read || !vforkNonEmpty || !vforkCountValid || (canTrackVFork && io.vForkReq.ready)
+    val syncWriteReady = is_tcsr_read || idle
+    val tcsrReady = is_tcsr && readReady && Mux(is_ctrl, ctrlWriteReady, Mux(is_sync, syncWriteReady, true.B))
+    val sbReady = is_sb && readReady
+    val vecReady = is_vec && io.instQEnq.ready && iq_free =/= 0.U
 
-    instQ.ready := (is_tcsr && (!is_tcsr_read || io.instResp.ready))
+    instQ.ready := instQ.valid && (tcsrReady || sbReady || vecReady)
+
+    val vecEnqFire = instQ.fire && is_vec
+    val commitFire = io.vForkCommit.fire
+    val commitCount = Mux(commitFire, io.vForkCommit.bits, 0.U(countWidth.W))
+
+    when(vecEnqFire) {
+        iq_wptr := iq_wptr + 1.U
+    }
+    when(io.vForkReq.fire) {
+        iq_iptr := iq_iptr + vforkInstCount
+    }
+
+    iq_wait := iq_wait + vecEnqFire.asUInt - Mux(io.vForkReq.fire, vforkInstCount, 0.U(countWidth.W))
+    iq_free := iq_free + commitCount - vecEnqFire.asUInt
+    inflightBlocks := inflightBlocks + io.vForkReq.fire.asUInt - commitFire.asUInt
 
     
 }

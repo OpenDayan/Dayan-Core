@@ -8,6 +8,7 @@ import rvtng.uram._
 
 case class VecParams(
                     maxInstCount: Int = 512,//VecInstQueue 最多能缓存多少条向量指令。
+                    maxInflightBlock: Int = 4, // vFork 最多同时跟踪的在途 block 数量。
                     maxThreadCount: Int = 8, // 每个 Subcore 最多同时 8 个并行线程
                     maxVecSubCore:  Int = 2, // 两个 Vec SubCore
                     laneWidth: Int = 64,
