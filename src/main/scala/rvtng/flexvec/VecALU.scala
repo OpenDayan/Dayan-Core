@@ -109,30 +109,45 @@ class MuxMinMaxCompareGroup(params: VecParams) extends Module {
   // val regScalarResult = RegInit(0.U.asTypeOf(Valid(UInt(params.subRegLaneWidth.W))))
   val regScalarResultBits = RegInit(VecInit(Seq.fill(params.subRegLaneWidth)(false.B)))
   val regScalarResultValid = RegInit(false.B)
+  // val lastLaunchSlot = slot === (ratio - 1).U
   val lastLaunchSlot = slot === (ratio - 1).U
-  val launchActive = RegInit(false.B)
+  val canAccept = !regReq.valid || lastLaunchSlot
+  // val launchActive = RegInit(false.B)
 
   // regReq.valid := io.req.valid
   //第一拍进行数据寄存 上游保证 regReq.valid 期间绝对没有请求
-  when(io.req.valid){
-    assert(!regReq.valid, "Group0 received request while busy")
+  // when(io.req.valid){
+  //   assert(!regReq.valid, "Group0 received request while busy")
+  //   regReq.bits := io.req.bits
+  //   regReq.valid:= true.B
+  //   launchActive := true.B
+  //   slot := 0.U
+  // }
+  when(io.req.valid) {
+    assert(canAccept, "Group0 received request while busy")
     regReq.bits := io.req.bits
-    regReq.valid:= true.B
-    launchActive := true.B
+    regReq.valid := true.B
     slot := 0.U
-  }
-  //regReq.valid：Group仍然忙，保存的请求仍属于当前指令
-  //第二拍 进行循环发射
-  when(launchActive) {
-      when(lastLaunchSlot) {
-        // 最后一个slot已经送入计算单元
-        launchActive := false.B
-      }.otherwise {
-        slot := slot + 1.U
-      }
+  }.elsewhen(regReq.valid) {
+    when(lastLaunchSlot) {
+      regReq.valid := false.B
+    }.otherwise {
+      slot := slot + 1.U
     }
+  }
+  // //regReq.valid：Group仍然忙，保存的请求仍属于当前指令
+  // //第二拍 进行循环发射
+  // when(launchActive) {
+  //     when(lastLaunchSlot) {
+  //       // 最后一个slot已经送入计算单元
+  //       launchActive := false.B
+  //       regReq.valid := false.B
+  //     }.otherwise {
+  //       slot := slot - 1.U
+  //     }
+  //   }
   // 计算单元输入
-  val launchValid = regReq.valid && launchActive
+  val launchValid = regReq.valid
   val launchSlot = slot
   val launchLast = launchValid && lastLaunchSlot
 
@@ -231,12 +246,7 @@ class MuxMinMaxCompareGroup(params: VecParams) extends Module {
       regResp.bits.addr := regReq.bits.cmd.dstAddr
     }
   }
-  // 输出后释放 Group
-  val outputDone = regResp.valid || regScalarResultValid
 
-  when(outputDone) {
-    regReq.valid := false.B
-  }
   io.resp := regResp
   io.scalarResult.valid := regScalarResultValid
   io.scalarResult.bits := regScalarResultBits.asUInt
@@ -262,24 +272,21 @@ class FPAddSubGroup(params: VecParams) extends Module {
     }
 
     val slot = RegInit(0.U(slotWidth.W))
-    val launchActive = RegInit(false.B)
 
     val regReq = RegInit(0.U.asTypeOf(Valid(new VecALUReq(params))))
     val regResp = RegInit(0.U.asTypeOf(Valid(new SubRegfileWriteReq(params))))
 
     // regReq.valid := io.req.valid
     val lastLaunchSlot = slot === (ratio - 1).U
+    val canAccept = !regReq.valid || lastLaunchSlot
     when(io.req.valid) {
-      assert(!regReq.valid, "FPAddSubGroup received request while busy")
-
+      assert(canAccept, "Group1 received request while busy")
       regReq.bits := io.req.bits
       regReq.valid := true.B
-      launchActive := true.B
       slot := 0.U
-    }
-    when(launchActive) {
+    }.elsewhen(regReq.valid) {
       when(lastLaunchSlot) {
-        launchActive := false.B
+        regReq.valid := false.B
       }.otherwise {
         slot := slot + 1.U
       }
@@ -288,7 +295,7 @@ class FPAddSubGroup(params: VecParams) extends Module {
     val isSub = regReq.bits.cmd.groupOp === FPAddSubGroupOp.Sub
     val opValid = isAdd || isSub
 
-    val launchValid = regReq.valid && launchActive && opValid
+    val launchValid = regReq.valid && opValid
     val launchSlot = slot
     val launchLast = launchValid && lastLaunchSlot
 
@@ -368,11 +375,6 @@ class FPAddSubGroup(params: VecParams) extends Module {
     regResp.valid := true.B
     regResp.bits.addr := returnAddr
   }
-
-
-  when(regResp.valid) {
-    regReq.valid := false.B
-  }
   io.resp := regResp
 }
 class MultiplyGroup(params: VecParams) extends Module {
@@ -399,14 +401,14 @@ class MultiplyGroup(params: VecParams) extends Module {
     val regResp = RegInit(0.U.asTypeOf(Valid(new SubRegfileWriteReq(params))))
 
     val slot = RegInit(0.U(slotWidth.W))
-    val launchActive = RegInit(false.B)
     val lastLaunchSlot = slot === (ratio - 1).U
+    val canAccept = !regReq.valid || lastLaunchSlot
 
     val isFP32Mul = regReq.bits.cmd.groupOp === MultiplyGroupOp.FP32Mul
     val isUIntMul24 = regReq.bits.cmd.groupOp === MultiplyGroupOp.UIntMul24
     val opValid = isFP32Mul || isUIntMul24
 
-    val launchValid = regReq.valid && launchActive && opValid
+    val launchValid = regReq.valid  && opValid
     val launchSlot = slot
     val launchLast = launchValid && lastLaunchSlot
 
@@ -414,15 +416,13 @@ class MultiplyGroup(params: VecParams) extends Module {
     val fpLaunchValid  = launchValid && isFP32Mul
 
     when(io.req.valid) {
-      assert(!regReq.valid, "MultiplyGroup received request while busy")
+      assert(canAccept, "Group2 received request while busy")
       regReq.bits := io.req.bits
       regReq.valid := true.B
-      launchActive := true.B
       slot := 0.U
-    }
-    when(launchActive) {
+    }.elsewhen(regReq.valid) {
       when(lastLaunchSlot) {
-        launchActive := false.B
+        regReq.valid := false.B
       }.otherwise {
         slot := slot + 1.U
       }
@@ -543,9 +543,6 @@ class MultiplyGroup(params: VecParams) extends Module {
       regResp.bits.addr := fpReturnAddr
     }
 
-    when(regResp.valid) {
-      regReq.valid := false.B
-    }
 
     io.resp := regResp
 }
@@ -574,29 +571,27 @@ class IntegerGroup(params: VecParams) extends Module {
   val regResp = RegInit(0.U.asTypeOf(Valid(new SubRegfileWriteReq(params))))
 
   val lastLaunchSlot = slot === (ratio - 1).U
-  val launchActive = RegInit(false.B)
+  val canAccept = !regReq.valid || lastLaunchSlot
 
   // regReq.valid := io.req.valid
   //第一拍进行数据寄存 上游保证 regReq.valid 期间绝对没有请求
-  when(io.req.valid){
-    assert(!regReq.valid, "Group0 received request while busy")
+  when(io.req.valid) {
+    assert(canAccept, "Group3 received request while busy")
     regReq.bits := io.req.bits
-    regReq.valid:= true.B
-    launchActive := true.B
+    regReq.valid := true.B
     slot := 0.U
-  }
-  //regReq.valid：Group仍然忙，保存的请求仍属于当前指令
-  //第二拍 进行循环发射
-  when(launchActive) {
-      when(lastLaunchSlot) {
-        // 最后一个slot已经送入计算单元
-        launchActive := false.B
-      }.otherwise {
-        slot := slot + 1.U
-      }
+  }.elsewhen(regReq.valid) {
+    when(lastLaunchSlot) {
+      regReq.valid := false.B
+    }.otherwise {
+      slot := slot + 1.U
     }
+  }
+  val opValid =
+    regReq.bits.cmd.groupOp >= IntegerGroupOp.VvRol &&
+    regReq.bits.cmd.groupOp <= IntegerGroupOp.VSrl
   // 计算单元输入
-  val launchValid = regReq.valid && launchActive
+  val launchValid = regReq.valid && opValid
   val launchSlot = slot
   val launchLast = launchValid && lastLaunchSlot
 
@@ -606,9 +601,7 @@ class IntegerGroup(params: VecParams) extends Module {
   val returnLast = launchLast
 
 
-  val opValid =
-    regReq.bits.cmd.groupOp >= IntegerGroupOp.VvRol &&
-    regReq.bits.cmd.groupOp <= IntegerGroupOp.VSrl
+  
   val launchVrs1 = Wire(Vec(unitCount, UInt(32.W)))
   val launchVrs2 = Wire(Vec(unitCount, UInt(32.W)))
   for (unit <- 0 until unitCount) {
@@ -685,9 +678,7 @@ class IntegerGroup(params: VecParams) extends Module {
     regResp.valid := true.B
     regResp.bits.addr := regReq.bits.cmd.dstAddr
   }
-  when(regResp.valid) {
-    regReq.valid := false.B
-  }
+
 
   io.resp := regResp
 }
@@ -710,37 +701,34 @@ class SFUGroup(params: VecParams) extends Module {
       idx := (unit * ratio).U(laneIdxWidth.W) + slotExt
       idx
     }
-
-    val slot = RegInit(0.U(slotWidth.W))
-    val launchActive = RegInit(false.B)
-
     val regReq = RegInit( 0.U.asTypeOf(Valid(new VecALUReq(params))))
 
     val regResp = RegInit(0.U.asTypeOf(Valid(new SubRegfileWriteReq(params))))
-
+    val slot = RegInit(0.U(slotWidth.W))
     val lastLaunchSlot = slot === (ratio - 1).U
+    val canAccept = !regReq.valid || lastLaunchSlot
+
+    
+
 
     when(io.req.valid) {
-      assert(!regReq.valid, "SFUGroup received request while busy")
-
+      assert(canAccept, "Group4 received request while busy")
       regReq.bits := io.req.bits
       regReq.valid := true.B
-      launchActive := true.B
       slot := 0.U
-    }
-    when(launchActive) {
+    }.elsewhen(regReq.valid) {
       when(lastLaunchSlot) {
-        launchActive := false.B
+        regReq.valid := false.B
       }.otherwise {
         slot := slot + 1.U
       }
-  }
+    }
 
     val opValid = regReq.bits.cmd.groupOp <= SFUGroupOp.Rcp
     when(regReq.valid) {
       assert(opValid, "Unsupported SFU operation")
     }
-    val launchValid = regReq.valid && launchActive && opValid
+    val launchValid = regReq.valid  && opValid
     val launchSlot = slot
     val launchLast = launchValid && lastLaunchSlot
     val cores = Seq.fill(unitCount) {
@@ -800,9 +788,7 @@ class SFUGroup(params: VecParams) extends Module {
       regResp.valid := true.B
       regResp.bits.addr := returnAddr
     }
-    when(regResp.valid) {
-      regReq.valid := false.B
-    }
+
     io.resp := regResp
 
 
@@ -834,26 +820,22 @@ class ConvertGroup(params: VecParams) extends Module {
       idx := (unit * ratio).U(laneIdxWidth.W) + slotExt
       idx
     }
-
     val slot = RegInit(0.U(slotWidth.W))
-    val launchActive = RegInit(false.B)
-
     val regReq = RegInit(0.U.asTypeOf(Valid(new VecALUReq(params))))
 
     val regResp = RegInit(0.U.asTypeOf(Valid(new SubRegfileWriteReq(params))))
-
     val lastLaunchSlot = slot === (ratio - 1).U
-    when(io.req.valid) {
-      assert(!regReq.valid, "ConvertGroup received request while busy")
+    val canAccept = !regReq.valid || lastLaunchSlot
 
+  
+    when(io.req.valid) {
+      assert(canAccept, "Group5 received request while busy")
       regReq.bits := io.req.bits
       regReq.valid := true.B
-      launchActive := true.B
       slot := 0.U
-    }
-    when(launchActive) {
+    }.elsewhen(regReq.valid) {
       when(lastLaunchSlot) {
-        launchActive := false.B
+        regReq.valid := false.B
       }.otherwise {
         slot := slot + 1.U
       }
@@ -867,7 +849,7 @@ class ConvertGroup(params: VecParams) extends Module {
       assert(implementedOp, "Convert operation is not implemented")
     }
 
-    val launchValid = regReq.valid && launchActive && implementedOp
+    val launchValid = regReq.valid  && implementedOp
     val launchSlot = slot
     val launchLast = launchValid && lastLaunchSlot
 
@@ -932,9 +914,6 @@ class ConvertGroup(params: VecParams) extends Module {
       regResp.valid := true.B
       regResp.bits.addr := regReq.bits.cmd.dstAddr
     }
-    when(regResp.valid) {
-      regReq.valid := false.B
-    }
 
     io.resp := regResp
   }
@@ -960,6 +939,8 @@ class VecALU(params: VecParams) extends Module {
       io.req.valid && io.req.bits.cmd.group === group.U
     }    
 
+    //再发射间隔：ratio拍
+
     //group0 : 2 + ratio - 1 = 2 拍 MuxMinMaxCompare —— 选择器 最大最小 对比  
     val muxminmaxcompare = Module(new MuxMinMaxCompareGroup(params)).io
     muxminmaxcompare.req.bits := io.req.bits
@@ -967,25 +948,25 @@ class VecALU(params: VecParams) extends Module {
     io.writeData(FlexVecALUGroup.MuxMinMaxCompareId) := muxminmaxcompare.resp
     io.scalarResult := muxminmaxcompare.scalarResult
 
-    //group1:4+ ratio - 1 = 5拍 FPAddSub —— 浮点加减 
+    //group1:4+ ratio - 1 = 5拍 FPAddSub —— 浮点加减  
     val fpaddsub = Module(new FPAddSubGroup(params)).io
     fpaddsub.req.bits := io.req.bits
     fpaddsub.req.valid := groupValid(FlexVecALUGroup.FPAddSubId)
     io.writeData(FlexVecALUGroup.FPAddSubId) := fpaddsub.resp
 
-    //group2：4拍 Multiply —— fp32 int 乘法  
+    //group2：4+ ratio - 1 = 5拍 Multiply —— fp32 int 乘法  
     val multiply = Module(new MultiplyGroup(params)).io
     multiply.req.bits := io.req.bits
     multiply.req.valid := groupValid(FlexVecALUGroup.MultiplyId)
     io.writeData(FlexVecALUGroup.MultiplyId) := multiply.resp
 
-    //group3：2拍 Integer —— 移位 + 整数加减 + bitwise   
+    //group3：3拍 Integer —— 移位 + 整数加减 + bitwise   
     val integer = Module(new IntegerGroup(params)).io
     integer.req.bits := io.req.bits
     integer.req.valid := groupValid(FlexVecALUGroup.IntegerId)
     io.writeData(FlexVecALUGroup.IntegerId) := integer.resp
 
-    //group4：11拍 sfu  需要确认 输出是否需要额外打一拍
+    //group4：18拍 sfu  需要确认 输出是否需要额外打一拍
     val sfu = Module(new SFUGroup(params)).io
     sfu.req.bits := io.req.bits
     sfu.req.valid := groupValid(FlexVecALUGroup.SFUId)

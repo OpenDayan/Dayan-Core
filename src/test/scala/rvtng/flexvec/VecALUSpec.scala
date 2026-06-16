@@ -30,6 +30,15 @@ class VecALUSpec extends AnyFlatSpec with ChiselSim {
     FlexVecALUGroup.ConvertId          -> 2
   )
 
+  private val groupIssueGap = Map(
+    FlexVecALUGroup.MuxMinMaxCompareId -> params.muxMinMaxRatio,
+    FlexVecALUGroup.FPAddSubId         -> params.fpAddSubRatio,
+    FlexVecALUGroup.MultiplyId         -> params.multiplyRatio,
+    FlexVecALUGroup.IntegerId          -> params.integerRatio,
+    FlexVecALUGroup.SFUId              -> params.sfuRatio,
+    FlexVecALUGroup.ConvertId          -> params.convertRatio
+  )
+
   private case class Request(
     group: Int,
     op: Int,
@@ -356,7 +365,6 @@ class VecALUSpec extends AnyFlatSpec with ChiselSim {
         tick(Some(req.copy(dstAddr = nextAddr)))
         nextAddr = (nextAddr + 17) & addrMask
         drain()
-        tick()
       }
 
       directed(Request(0, 0, lanePattern(0x11), lanePattern(0x22), scalarMask = BigInt("a55a", 16)))
@@ -433,12 +441,28 @@ class VecALUSpec extends AnyFlatSpec with ChiselSim {
           val group = available(random.nextInt(available.length))
           val req = randomRequest(group, serial)
           tick(Some(req))
-          busyUntil(group) = cycle + groupLatency(group)
+          busyUntil(group) = cycle - 1 + groupIssueGap(group)
         } else {
           tick()
         }
       }
       drain()
+
+      // ------------------------------------------------------------------
+      // Part 2b: Minimum legal same-group issue distance. Each group receives
+      // two requests separated by exactly ratio cycles, while the first
+      // result may still be in that group's internal pipeline.
+      // ------------------------------------------------------------------
+      for (group <- 0 until params.aluGroupCount) {
+        val first = randomRequest(group, 700 + group * 2)
+        val second = randomRequest(group, 701 + group * 2)
+        tick(Some(first))
+        for (_ <- 1 until groupIssueGap(group)) {
+          tick()
+        }
+        tick(Some(second))
+        drain()
+      }
 
       // ------------------------------------------------------------------
       // Part 3: Reset and bubble propagation. No request means no response,
@@ -471,7 +495,6 @@ class VecALUSpec extends AnyFlatSpec with ChiselSim {
       val issueByCycle = pressureRequests.map(req => (targetCycle - groupLatency(req.group)) -> req).toMap
       while (cycle < targetCycle) tick(issueByCycle.get(cycle))
       drain()
-      tick()
 
       // ------------------------------------------------------------------
       // Part 5: Floating-point special values for add, multiply, compare, and
@@ -496,7 +519,7 @@ class VecALUSpec extends AnyFlatSpec with ChiselSim {
           val group = available(serial % available.length)
           val req = randomRequest(group, 1000 + serial)
           tick(Some(req))
-          busyUntil(group) = cycle + groupLatency(group)
+          busyUntil(group) = cycle - 1 + groupIssueGap(group)
         } else tick()
       }
       drain()
