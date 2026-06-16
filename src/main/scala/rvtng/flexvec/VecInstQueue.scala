@@ -9,11 +9,6 @@ class VecInstFetchReq(params: VecParams) extends Bundle {
     val src = Vec(params.totalThreadCount, Bool())
 }
 
-class VecInst extends Bundle {
-    val inst = UInt(32.W)
-    val data = UInt(64.W)
-}
-
 class VecInstFetchResp(params: VecParams) extends Bundle {
     val dst = Vec(params.totalThreadCount, Bool())
     val inst = new VecInst
