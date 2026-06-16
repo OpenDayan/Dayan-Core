@@ -23,10 +23,10 @@ class VecALUSpec extends AnyFlatSpec with ChiselSim {
 
   private val groupLatency = Map(
     FlexVecALUGroup.MuxMinMaxCompareId -> 2,
-    FlexVecALUGroup.FPAddSubId         -> 4,
-    FlexVecALUGroup.MultiplyId         -> 4,
-    FlexVecALUGroup.IntegerId          -> 2,
-    FlexVecALUGroup.SFUId              -> 11,
+    FlexVecALUGroup.FPAddSubId         -> 5,
+    FlexVecALUGroup.MultiplyId         -> 5,
+    FlexVecALUGroup.IntegerId          -> 3,
+    FlexVecALUGroup.SFUId              -> 18,
     FlexVecALUGroup.ConvertId          -> 2
   )
 
@@ -356,6 +356,7 @@ class VecALUSpec extends AnyFlatSpec with ChiselSim {
         tick(Some(req.copy(dstAddr = nextAddr)))
         nextAddr = (nextAddr + 17) & addrMask
         drain()
+        tick()
       }
 
       directed(Request(0, 0, lanePattern(0x11), lanePattern(0x22), scalarMask = BigInt("a55a", 16)))
@@ -432,7 +433,7 @@ class VecALUSpec extends AnyFlatSpec with ChiselSim {
           val group = available(random.nextInt(available.length))
           val req = randomRequest(group, serial)
           tick(Some(req))
-          busyUntil(group) = cycle - 1 + groupLatency(group)
+          busyUntil(group) = cycle + groupLatency(group)
         } else {
           tick()
         }
@@ -470,6 +471,7 @@ class VecALUSpec extends AnyFlatSpec with ChiselSim {
       val issueByCycle = pressureRequests.map(req => (targetCycle - groupLatency(req.group)) -> req).toMap
       while (cycle < targetCycle) tick(issueByCycle.get(cycle))
       drain()
+      tick()
 
       // ------------------------------------------------------------------
       // Part 5: Floating-point special values for add, multiply, compare, and
@@ -494,7 +496,7 @@ class VecALUSpec extends AnyFlatSpec with ChiselSim {
           val group = available(serial % available.length)
           val req = randomRequest(group, 1000 + serial)
           tick(Some(req))
-          busyUntil(group) = cycle - 1 + groupLatency(group)
+          busyUntil(group) = cycle + groupLatency(group)
         } else tick()
       }
       drain()
