@@ -141,15 +141,6 @@ class MuxMinMaxCompareGroup(params: VecParams) extends Module {
   val returnSlot = launchSlot
   val returnLast = launchLast
 
-  // val selectMask = Wire(Vec(params.subRegLaneWidth, Bool()))
-  // val result = Wire(Vec(params.subRegLaneWidth, UInt(32.W)))
-  
-
-  // val less = (regReq.bits.cmd.groupOp == MuxMinMaxCompareOp.IntMaxMin &&  !regReq.bits.cmd.imm(0))
-  //             || (((regReq.bits.cmd.groupOp == MuxMinMaxCompareOp.IntCmp) || (regReq.bits.cmd.groupOp == MuxMinMaxCompareOp.FloatCmp)) && regReq.bits.cmd.imm(2))
-  // val greater = (regReq.bits.cmd.groupOp == MuxMinMaxCompareOp.IntMaxMin &&  regReq.bits.cmd.imm(0))
-  //             || (((regReq.bits.cmd.groupOp == MuxMinMaxCompareOp.IntCmp) || (regReq.bits.cmd.groupOp == MuxMinMaxCompareOp.FloatCmp)) && regReq.bits.cmd.imm(0))
-  // val equal = ((regReq.bits.cmd.groupOp == MuxMinMaxCompareOp.IntCmp) || (regReq.bits.cmd.groupOp == MuxMinMaxCompareOp.FloatCmp)) && regReq.bits.cmd.imm(1)         
   val isCmp =
     (regReq.bits.cmd.groupOp === MuxMinMaxCompareOp.IntCmp) ||
     (regReq.bits.cmd.groupOp === MuxMinMaxCompareOp.FloatCmp)
@@ -171,17 +162,7 @@ class MuxMinMaxCompareGroup(params: VecParams) extends Module {
   val greater =
     (isMaxMin && regReq.bits.cmd.imm(0)) ||
     (isCmp && regReq.bits.cmd.imm(0))
-  // val resultValid = regReq.valid && (isMux || isMaxMin)
-  // val scalarResultValid = regReq.valid && isCmp
 
-  // val regResultValid =  RegNext(resultValid, false.B)
-  // val regResultAddr =  RegEnable(regReq.bits.cmd.dstAddr,resultValid)
-  // val regResultData =  RegEnable(result,resultValid)
-
-  // val regScalarResultValid = RegNext(scalarResultValid, false.B)
-  // val regScalarResultData = RegEnable( selectMask.asUInt,scalarResultValid)
-  // val regScalarBits = RegInit(VecInit(Seq.fill(params.subRegLaneWidth)(false.B)))
-  // val regScalarResultBits = RegInit(VecInit(Seq.fill(params.subRegLaneWidth)(false.B)))
   val launchVrs1 = Wire(Vec(unitCount, UInt(32.W)))
   val launchVrs2 = Wire(Vec(unitCount, UInt(32.W)))
   val launchMask = Wire(Vec(unitCount, Bool()))
@@ -222,28 +203,10 @@ class MuxMinMaxCompareGroup(params: VecParams) extends Module {
     val rawEqual = Mux(isFloat, fpCompare.io.eq, intEqual)
     val rawGreater = Mux(isFloat, fpCompare.io.gt, intGreater)
 
-    // selectMask(lane) :=
-    //   (less && rawLess) ||
-    //   (equal && rawEqual) ||
-    //   (greater && rawGreater)
     val laneSelect =
       (less && rawLess) ||
       (equal && rawEqual) ||
       (greater && rawGreater)
-      //HardFloat 遇到 NaN 时，lt/eq/gt 都是0 Max/Min 当前会选择 vrs2。是否符合指令要求
-    // result(lane) := Mux(
-    //   isMaxMin,
-    //   Mux(
-    //     selectMask(lane),
-    //     regReq.bits.vrs1Data(lane),
-    //     regReq.bits.vrs2Data(lane)
-    //   ),
-    //   Mux(
-    //     regReq.bits.scalarMask(lane),
-    //     regReq.bits.vrs2Data(lane),
-    //     regReq.bits.vrs1Data(lane)
-    //   )
-    // )
     
     val laneResult = Mux(
       isMaxMin,
@@ -256,12 +219,7 @@ class MuxMinMaxCompareGroup(params: VecParams) extends Module {
     }
     
   }
-  // regScalarResult.bits := regScalarBits.asUInt
-  // io.resp.bits.data :=  regResultData
-  // io.resp.bits.addr := regResultAddr
-  // io.resp.valid := regResultValid 
-  // io.scalarResult.valid := regScalarResultValid
-  // io.scalarResult.bits := regScalarResultData
+
   regResp.valid := false.B
   regScalarResultValid := false.B
   val returnComplete = returnValid && returnLast
@@ -326,9 +284,6 @@ class FPAddSubGroup(params: VecParams) extends Module {
         slot := slot + 1.U
       }
     }
-    // when(io.req.valid){
-    //   regReq.bits := io.req.bits
-    // }
     val isAdd = regReq.bits.cmd.groupOp === FPAddSubGroupOp.Add
     val isSub = regReq.bits.cmd.groupOp === FPAddSubGroupOp.Sub
     val opValid = isAdd || isSub
@@ -355,7 +310,6 @@ class FPAddSubGroup(params: VecParams) extends Module {
     val returnLast = s2Last
     val returnAddr = s2DstAddr
 
-    // val roundedResult = Wire(Vec(params.subRegLaneWidth, UInt(32.W)))
     val launchVrs1 = Wire(Vec(unitCount, UInt(32.W)))
     val launchVrs2 = Wire(Vec(unitCount, UInt(32.W)))
     for (unit <- 0 until unitCount) {
@@ -408,21 +362,14 @@ class FPAddSubGroup(params: VecParams) extends Module {
         regResp.bits.data(returnLane) := unitResult
       }
   }
-  // val s2Valid = RegNext(s1Valid, false.B)
-  // val s2DstAddr = RegEnable(s1DstAddr, s1Valid)
+
   regResp.valid := false.B
   when(returnValid && returnLast) {
     regResp.valid := true.B
     regResp.bits.addr := returnAddr
   }
 
-  // val s3Valid = RegNext(s2Valid, false.B)
-  // val s3DstAddr = RegEnable(s2DstAddr, s2Valid)
-  // val s3Result = RegEnable(roundedResult, s2Valid)
 
-  // io.resp.valid := s3Valid
-  // io.resp.bits.addr := s3DstAddr
-  // io.resp.bits.data := s3Result
   when(regResp.valid) {
     regReq.valid := false.B
   }
@@ -454,12 +401,6 @@ class MultiplyGroup(params: VecParams) extends Module {
     val slot = RegInit(0.U(slotWidth.W))
     val launchActive = RegInit(false.B)
     val lastLaunchSlot = slot === (ratio - 1).U
-
-    // val regReq = RegInit(0.U.asTypeOf(Valid(new VecALUReq(params))))
-    // regReq.valid := io.req.valid
-    // when(io.req.valid){
-    //   regReq.bits := io.req.bits
-    // }
 
     val isFP32Mul = regReq.bits.cmd.groupOp === MultiplyGroupOp.FP32Mul
     val isUIntMul24 = regReq.bits.cmd.groupOp === MultiplyGroupOp.UIntMul24
@@ -534,20 +475,7 @@ class MultiplyGroup(params: VecParams) extends Module {
         regResp.bits.data(returnLane) := intResultS2
       }
     }
-    // val intValidS1 = RegNext(regReq.valid && isUIntMul24, false.B)
-    // val intResultS1 = RegEnable(intResult, regReq.valid && isUIntMul24)
-    // val intAddrS1 = RegEnable(regReq.bits.cmd.dstAddr, regReq.valid && isUIntMul24)
 
-    // val intValidS2 = RegNext(intValidS1, false.B)
-    // val intResultS2 = RegEnable(intResultS1, intValidS1)
-    // val intAddrS2 = RegEnable(intAddrS1, intValidS1)
-
-    // val intValidS3 = RegNext(intValidS2, false.B)
-    // val intAddrS3 = RegEnable(intAddrS2, intValidS2)
-    // val intResultS3 = RegEnable(intResultS2, intValidS2)
-    
-    //mul
-    // val fpReqValid = regReq.valid && isFP32Mul
     val fpValidS1 = RegNext(fpLaunchValid, false.B)
     val fpSlotS1 = RegEnable(launchSlot, fpLaunchValid)
     val fpLastS1 = RegEnable(launchLast, fpLaunchValid)
@@ -564,16 +492,6 @@ class MultiplyGroup(params: VecParams) extends Module {
     val fpReturnSlot = fpSlotS2
     val fpReturnLast = fpLastS2
     val fpReturnAddr = fpAddrS2
-
-    // val fpValidS1 = RegNext(fpReqValid, false.B)
-    // val fpRmS1 = RegEnable(regReq.bits.cmd.rm, fpReqValid)
-    // val fpAddrS1 = RegEnable(regReq.bits.cmd.dstAddr, fpReqValid)
-
-    // val fpValidS2 = RegNext(fpValidS1, false.B)
-    // val fpRmS2 = RegEnable(fpRmS1, fpValidS1)
-    // val fpAddrS2 = RegEnable(fpAddrS1, fpValidS1)
-
-    // val fpResult = Wire(Vec(params.subRegLaneWidth, UInt(32.W)))
 
     for (unit <- 0 until unitCount) {
       val launchLane = laneIdx(unit, launchSlot)
@@ -638,13 +556,6 @@ class IntegerGroup(params: VecParams) extends Module {
     val resp = Valid(new SubRegfileWriteReq(params))
   })
     
-  // val regReq = RegInit(0.U.asTypeOf(Valid(new VecALUReq(params))))
-  // regReq.valid := io.req.valid
-  // when(io.req.valid){
-  //   regReq.bits := io.req.bits
-  // }
-  // val result = Wire(Vec(params.subRegLaneWidth, UInt(32.W)))
-  // result := 0.U.asTypeOf(result)
   private val ratio = params.integerRatio
   private val unitCount = params.subRegLaneWidth / ratio
   private val slotWidth = math.max(1, log2Ceil(ratio))
@@ -767,15 +678,7 @@ class IntegerGroup(params: VecParams) extends Module {
       regResp.bits.data(returnLane) := laneResult
     }
   }
-  // val resultValid = regReq.valid && opValid
 
-  // val regResultValid = RegNext(resultValid, false.B)
-  // val regResultAddr = RegEnable(regReq.bits.cmd.dstAddr,resultValid)
-  // val regResultData = RegEnable(result,resultValid)
-
-  // io.resp.valid := regResultValid
-  // io.resp.bits.addr := regResultAddr
-  // io.resp.bits.data := regResultData
   regResp.valid := false.B
 
   when(returnValid && returnLast) {
@@ -795,15 +698,8 @@ class SFUGroup(params: VecParams) extends Module {
     })
     
     val addrWidth = params.log2MaxThreadCount + params.log2VecRegCount
-    // val result = Wire(Vec(params.subRegLaneWidth, UInt(32.W)))
-    // val regReq = RegInit(
-    //   0.U.asTypeOf(Valid(new VecALUReq(params)))
-    // )
-    // regReq.valid := io.req.valid
-    // when(io.req.valid) {
-    //   regReq.bits := io.req.bits
-    // }
-     private val ratio = params.sfuRatio
+
+    private val ratio = params.sfuRatio
     private val unitCount = params.subRegLaneWidth / ratio
     private val slotWidth = math.max(1, log2Ceil(ratio))
     private val laneIdxWidth = log2Ceil(params.subRegLaneWidth)
@@ -847,7 +743,6 @@ class SFUGroup(params: VecParams) extends Module {
     val launchValid = regReq.valid && launchActive && opValid
     val launchSlot = slot
     val launchLast = launchValid && lastLaunchSlot
-    // val calcValid = regReq.valid && opValid
     val cores = Seq.fill(unitCount) {
       Module(new SpecialFunctionUnit())
     }
@@ -866,7 +761,6 @@ class SFUGroup(params: VecParams) extends Module {
       cores(unit).io.input := launchVrs1(unit)
       cores(unit).io.valid_in := launchValid
       cores(unit).io.task_id := 0.U
-      // result(lane) := cores(lane).io.output
     }
     val addrPipe = RegInit(VecInit(Seq.fill(sfuLatency)(0.U(addrWidth.W))))
     val validPipe = RegInit(VecInit(Seq.fill(sfuLatency)(false.B)))
@@ -884,36 +778,11 @@ class SFUGroup(params: VecParams) extends Module {
       lastPipe(stage) := lastPipe(stage - 1)
     }
 
-    // io.resp.valid := validPipe(sfuLatency - 1)
-    // io.resp.bits.addr := addrPipe(sfuLatency - 1)
-    // io.resp.bits.data := result
-
-    // when(io.resp.valid) {
-    //   for (lane <- 0 until params.subRegLaneWidth) {
-    //     assert(cores(lane).io.valid_out, "SFU result valid latency mismatch")
-    //   }
-    // }
-    // val coreResultValid = validPipe(sfuLatency - 1)
-    // val coreResultAddr = addrPipe(sfuLatency - 1)
     val returnValid = validPipe(sfuLatency - 1)
     val returnAddr = addrPipe(sfuLatency - 1)
     val returnSlot = slotPipe(sfuLatency - 1)
     val returnLast = lastPipe(sfuLatency - 1)
-  //   when(coreResultValid) {
-  //   for (lane <- 0 until params.subRegLaneWidth) {
-  //     assert(
-  //       cores(lane).io.valid_out,
-  //       "SFU result valid latency mismatch"
-  //     )
-  //   }
-  // }
-  // // 最终输出寄存器
-  // val regResultValid = RegNext(coreResultValid, false.B)
-  // val regResultAddr = RegEnable(coreResultAddr,coreResultValid)
-  // val regResultData = RegEnable(result,coreResultValid)
-  // io.resp.valid := regResultValid
-  // io.resp.bits.addr := regResultAddr
-  // io.resp.bits.data := regResultData
+
     for (unit <- 0 until unitCount) {
       val returnLane = laneIdx(unit, returnSlot)
 
@@ -953,13 +822,7 @@ class ConvertGroup(params: VecParams) extends Module {
     //   FP32 -> FP16
     //   BF16 -> MXFP8
     //   BF16 -> NVFP4
-    // val regReq = RegInit(0.U.asTypeOf(Valid(new VecALUReq(params))))
-    // regReq.valid := io.req.valid
-    // when(io.req.valid){
-    //   regReq.bits := io.req.bits
-    // }
-    // val result = Wire(Vec(params.subRegLaneWidth, UInt(32.W)))
-    // result := 0.U.asTypeOf(result)
+
     private val ratio = params.convertRatio
     private val unitCount = params.subRegLaneWidth / ratio
     private val slotWidth = math.max(1, log2Ceil(ratio))
@@ -1003,7 +866,6 @@ class ConvertGroup(params: VecParams) extends Module {
     when(regReq.valid) {
       assert(implementedOp, "Convert operation is not implemented")
     }
-    // val calcValid = regReq.valid && implementedOp
 
     val launchValid = regReq.valid && launchActive && implementedOp
     val launchSlot = slot
@@ -1064,19 +926,6 @@ class ConvertGroup(params: VecParams) extends Module {
         regResp.bits.data(returnLane) := laneResult
       }
     }
-    // val resultValid = RegNext(calcValid, false.B)
-    // val resultAddr = RegEnable(regReq.bits.cmd.dstAddr, calcValid)
-    // val resultReg = RegEnable(result, calcValid)
-
-    // io.resp.valid := resultValid
-    // io.resp.bits.addr := resultAddr
-    // io.resp.bits.data := resultReg
-    // when(regReq.valid) {
-    //   assert(
-    //     implementedOp,
-    //     "Convert operation is not implemented"
-    //   )
-    // }
     regResp.valid := false.B
 
     when(returnValid && returnLast) {
