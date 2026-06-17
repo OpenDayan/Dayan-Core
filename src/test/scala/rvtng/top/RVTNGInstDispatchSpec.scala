@@ -1,0 +1,81 @@
+package rvtng.top
+
+import chisel3._
+import chisel3.simulator.scalatest.ChiselSim
+import org.scalatest.flatspec.AnyFlatSpec
+
+class RVTNGInstDispatchSpec extends AnyFlatSpec with ChiselSim {
+  behavior of "RVTNGInstDispatch"
+
+  private def tcsrInst(unit: Int, addr: Int = 0, read: Boolean = false): BigInt =
+    BigInt(unit) << 23 |
+      BigInt(addr) << 13 |
+      BigInt(if (read) 1 else 0) << 12 |
+      0x0b
+
+  private def vecInst: BigInt =
+    BigInt(2) << 27 | 0x0b
+
+  private def macroInst: BigInt =
+    0x3f
+
+  private def clearInputs(dut: RVTNGInstDispatch): Unit = {
+    dut.instReq.valid.poke(false.B)
+    dut.instReq.bits.instWord.poke(0.U)
+    dut.instReq.bits.rs1Data.poke(0.U)
+    dut.instReq.bits.rs2Data.poke(0.U)
+    dut.instReq.bits.rdData.poke(0.U)
+
+    dut.sbReq.ready.poke(true.B)
+    dut.matReq.ready.poke(true.B)
+    dut.dmaReq.ready.poke(true.B)
+    dut.vecReq.ready.poke(true.B)
+    dut.macroReq.ready.poke(true.B)
+
+    dut.sbResp.valid.poke(false.B)
+    dut.sbResp.bits.data.poke(0.U)
+    dut.sbResp.bits.rd.poke(0.U)
+    dut.matResp.valid.poke(false.B)
+    dut.matResp.bits.data.poke(0.U)
+    dut.matResp.bits.rd.poke(0.U)
+    dut.dmaResp.valid.poke(false.B)
+    dut.dmaResp.bits.data.poke(0.U)
+    dut.dmaResp.bits.rd.poke(0.U)
+    dut.vecResp.valid.poke(false.B)
+    dut.vecResp.bits.data.poke(0.U)
+    dut.vecResp.bits.rd.poke(0.U)
+    dut.macroResp.valid.poke(false.B)
+    dut.macroResp.bits.data.poke(0.U)
+    dut.macroResp.bits.rd.poke(0.U)
+    dut.instResp.ready.poke(true.B)
+  }
+
+  private def drive(dut: RVTNGInstDispatch, raw: BigInt): Unit = {
+    dut.instReq.valid.poke(true.B)
+    dut.instReq.bits.instWord.poke(raw.U)
+    dut.clock.step()
+  }
+
+  it should "route Vec instructions separately from Macro instructions" in {
+    simulate(new RVTNGInstDispatch) { dut =>
+      clearInputs(dut)
+
+      drive(dut, vecInst)
+      dut.vecReq.valid.expect(true.B)
+      dut.macroReq.valid.expect(false.B)
+      dut.matReq.valid.expect(false.B)
+
+      drive(dut, tcsrInst(unit = 3))
+      dut.vecReq.valid.expect(true.B)
+      dut.macroReq.valid.expect(false.B)
+
+      drive(dut, macroInst)
+      dut.macroReq.valid.expect(true.B)
+      dut.vecReq.valid.expect(false.B)
+
+      drive(dut, tcsrInst(unit = 4))
+      dut.macroReq.valid.expect(true.B)
+      dut.vecReq.valid.expect(false.B)
+    }
+  }
+}

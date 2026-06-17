@@ -11,7 +11,8 @@ class VecGroupCtrlSpec extends AnyFlatSpec with ChiselSim {
     maxInstCount = 16,
     maxInflightBlock = 2,
     maxThreadCount = 2,
-    maxVecSubCore = 1,
+    maxVecGroup = 1,
+    maxVecSubCore = 4,
     vecIntLatency = 2
   )
 

@@ -11,7 +11,8 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with ChiselSim {
     maxInstCount = 16,
     maxInflightBlock = 2,
     maxThreadCount = 4,
-    maxVecSubCore = 1
+    maxVecGroup = 1,
+    maxVecSubCore = 4
   )
 
   private def vforkPayload(pro0: Int, pro1: Int, loop: Int, epi1: Int, epi0: Int): BigInt =

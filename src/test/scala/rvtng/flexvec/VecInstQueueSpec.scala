@@ -11,7 +11,8 @@ class VecInstQueueSpec extends AnyFlatSpec with ChiselSim {
   private val params = VecParams(
     maxInstCount = 16,
     maxThreadCount = threadCount,
-    maxVecSubCore = 1
+    maxVecGroup = 1,
+    maxVecSubCore = 4
   )
   private val bankCount = params.instQueueBank
 

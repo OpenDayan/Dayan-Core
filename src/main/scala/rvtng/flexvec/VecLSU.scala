@@ -22,14 +22,14 @@ class VecSubCoreReadResp(params: VecParams) extends Bundle {
 }
 
 class VecSubCoreWriteReq(params: VecParams) extends Bundle {
-    val subCore = UInt(2.W)
+    val subCore = UInt(params.log2MaxVecSubCore.W)
     val write = new SubRegfileWriteReq(params)
 }
 
 class VecLSUCmd(params: VecParams) extends Bundle {
     val threadId = UInt(math.max(1, log2Ceil(params.maxThreadCount)).W)
     val variableId = UInt(math.max(1, log2Ceil(params.vecWriteQueueTrackDepth)).W)
-    val subCore = UInt(2.W)
+    val subCore = UInt(params.log2MaxVecSubCore.W)
     val writeAddr = UInt((params.log2MaxThreadCount + params.log2VecRegCount).W)
     val baseAddr = UInt(params.sparsememAddrBits.W)
     val mask = UInt(params.laneWidth.W)
@@ -66,7 +66,7 @@ class VecLSUSparseResp(params: VecParams) extends Bundle {
 class VecLSURoute(params: VecParams) extends Bundle {
     val threadId = UInt(math.max(1, log2Ceil(params.maxThreadCount)).W)
     val variableId = UInt(math.max(1, log2Ceil(params.vecWriteQueueTrackDepth)).W)
-    val subCore = UInt(2.W)
+    val subCore = UInt(params.log2MaxVecSubCore.W)
     val writeAddr = UInt((params.log2MaxThreadCount + params.log2VecRegCount).W)
     val writesVec = Bool()
 }
@@ -77,7 +77,7 @@ class VecLSU(params: VecParams) extends Module {
 
     val io = IO(new Bundle {
         val cmd = Flipped(Decoupled(new VecLSUCmd(params)))
-        val rfReadResp = Vec(4, Flipped(Decoupled(new VecSubCoreReadResp(params))))
+        val rfReadResp = Vec(params.maxVecSubCore, Flipped(Decoupled(new VecSubCoreReadResp(params))))
         val rfWrite = Decoupled(new VecSubCoreWriteReq(params))
         val issueResp = Valid(new VecGroupIssueResp(params))
 
@@ -114,7 +114,7 @@ class VecLSU(params: VecParams) extends Module {
     private val rfCanAccept =
         (!rfNeedsDataSlot || dataQ.io.enq.ready) &&
         (!rfNeedsAddrSlot || addrQ.io.enq.ready)
-    for (i <- 0 until 4) {
+    for (i <- 0 until params.maxVecSubCore) {
         io.rfReadResp(i).ready := rfSelOH(i) && rfCanAccept
     }
     dataQ.io.enq.valid := rfValid.asUInt.orR && rfCanAccept && rfNeedsDataSlot

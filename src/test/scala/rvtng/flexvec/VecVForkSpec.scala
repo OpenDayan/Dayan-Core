@@ -11,7 +11,8 @@ class VecVForkSpec extends AnyFlatSpec with ChiselSim {
     maxInstCount = 16,
     maxInflightBlock = 2,
     maxThreadCount = 4,
-    maxVecSubCore = 1
+    maxVecGroup = 1,
+    maxVecSubCore = 4
   )
 
   private def clearInputs(dut: VecVFork): Unit = {

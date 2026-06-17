@@ -82,17 +82,21 @@ class RVTNGTop(
   }
   vec match {
     case Some(v) =>
-      v.instReq <> disp.macroReq
-      v.instResp <> disp.macroResp
+      v.instReq <> disp.vecReq
+      v.instResp <> disp.vecResp
       v.sbComp <> sb.sbComp(1)
     case None =>
-      disp.macroReq.ready := true.B
-      disp.macroResp.valid := false.B
-      disp.macroResp.bits := DontCare
+      disp.vecReq.ready := true.B
+      disp.vecResp.valid := false.B
+      disp.vecResp.bits := DontCare
       sb.sbComp(1).valid := false.B
       sb.sbComp(1).bits := DontCare
-      assert(!disp.macroReq.fire, "RVTNGTop received a Vec instruction while Vec is disabled")
+      assert(!disp.vecReq.fire, "RVTNGTop received a Vec instruction while Vec is disabled")
   }
+  disp.macroReq.ready := true.B
+  disp.macroResp.valid := false.B
+  disp.macroResp.bits := DontCare
+  assert(!disp.macroReq.fire, "RVTNGTop received an unsupported Macro instruction")
   dma match {
     case Some(d) =>
       d.instReq <> disp.dmaReq

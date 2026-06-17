@@ -95,7 +95,7 @@ class VecInstDispatch(params: VecParams) extends Module {
     require(params.maxInflightBlock > 0, "VecInstDispatch needs at least one inflight vFork block")
     private val countWidth = params.log2MaxInstCount + 1
     private val inflightWidth = log2Ceil(params.maxInflightBlock + 1)
-    private val vecUnit = 4.U
+    private val vecUnit = 3.U
 
     val io = IO(new Bundle {
         val instReq  = Flipped(Decoupled(new TensorInst()))

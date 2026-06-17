@@ -11,7 +11,8 @@ class VecGroupScalerSpec extends AnyFlatSpec with ChiselSim {
     maxInstCount = 16,
     maxInflightBlock = 2,
     maxThreadCount = 4,
-    maxVecSubCore = 1
+    maxVecGroup = 1,
+    maxVecSubCore = 4
   )
 
   private def scalarRaw(sd: Int, func8: Int, s2: Int, func2: Int, s1: Int): BigInt =

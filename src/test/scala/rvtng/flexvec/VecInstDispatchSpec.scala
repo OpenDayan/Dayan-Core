@@ -10,7 +10,8 @@ class VecInstDispatchSpec extends AnyFlatSpec with ChiselSim {
   private val params = VecParams(
     maxInstCount = 16,
     maxThreadCount = 4,
-    maxVecSubCore = 1
+    maxVecGroup = 1,
+    maxVecSubCore = 4
   )
 
   private def vecInst(tag: Int): BigInt =

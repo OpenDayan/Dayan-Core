@@ -19,7 +19,7 @@ class VecGroupIssueReq(params: VecParams) extends Bundle {
     val unit = UInt(2.W)
     val aluGroup = UInt(3.W)
     val subOp = UInt(6.W)
-    val subCore = UInt(2.W)
+    val subCore = UInt(params.log2MaxVecSubCore.W)
     val last = Bool()
     val src1Valid = Bool()
     val src1Addr = UInt((params.log2MaxThreadCount + params.log2VecRegCount).W)
@@ -68,7 +68,7 @@ class VecGroupScalarIssueResp(params: VecParams) extends Bundle {
 *   - 标量发射请求独立仲裁到 Group 共享 Scalar ALU / Scalar RF。
 */
 class VecGroupThreadController(params: VecParams, groupId: Int, threadId: Int) extends Module {
-    require(groupId >= 0 && groupId < params.maxVecSubCore)
+    require(groupId >= 0 && groupId < params.maxVecGroup)
     require(threadId >= 0 && threadId < params.maxThreadCount)
     require(params.vecWriteQueueTrackDepth > 0 && params.vecWriteQueueTrackDepth <= 16)
     require(Seq(params.vecShuffleLatency, params.vecIntLatency, params.vecFpLatency,
@@ -223,7 +223,7 @@ class VecGroupThreadController(params: VecParams, groupId: Int, threadId: Int) e
     io.issueReq.bits.ptr := fetchPtr
     io.issueReq.bits.inst := instReg
     io.issueReq.bits.task := task
-    io.issueReq.bits.subCore := (threadId % 4).U(2.W)
+    io.issueReq.bits.subCore := (threadId % params.maxVecSubCore).U(params.log2MaxVecSubCore.W)
     io.issueReq.bits.last := task.cmd.dynFlow && pc === (task.instCount - 1.U)
     io.issueReq.bits.unit := decodedReg.unit
     io.issueReq.bits.aluGroup := decodedReg.aluGroup

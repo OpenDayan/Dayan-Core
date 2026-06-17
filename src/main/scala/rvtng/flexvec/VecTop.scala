@@ -18,8 +18,9 @@ case class VecParams(
 
                     maxInstCount: Int = 512,//VecInstQueue 最多能缓存多少条向量指令。
                     maxInflightBlock: Int = 4, // vFork 最多同时跟踪的在途 block 数量。
-                    maxThreadCount: Int = 8, // 每个 Subcore 最多同时 8 个并行线程
-                    maxVecSubCore:  Int = 4, // 四个 Vec SubCore
+                    maxThreadCount: Int = 8, // 每个 VecGroup 最多同时 8 个并行线程
+                    maxVecGroup: Int = 2, // 两个 VecGroup
+                    maxVecSubCore:  Int = 4, // 每个 VecGroup 内四个 VecSubCore
                     laneWidth: Int = 64,
                     uramParms: URAMParms = URAMParms(),
                     instQueueBank: Int = 2,
@@ -44,9 +45,10 @@ case class VecParams(
                     ) {
   def log2MaxInstCount = log2Ceil(maxInstCount)
   def log2MaxThreadCount = log2Ceil(maxThreadCount)
-  def totalThreadCount = maxVecSubCore * maxThreadCount
+  def totalThreadCount = maxVecGroup * maxThreadCount
   def lsuIdWidth = log2MaxThreadCount + math.max(1, log2Ceil(vecWriteQueueTrackDepth))
   def uramAddrBits = uramParms.addrWidth
+  def log2MaxVecSubCore = math.max(1, log2Ceil(maxVecSubCore))
 
   def log2VecRegCount = log2Ceil(vecRegCount)
   def subRegEntriesPerThreadPerBank = vecRegCount / subRegBankCount
@@ -58,6 +60,8 @@ case class VecParams(
   require(integerRatio > 0)
   require(sfuRatio > 0)
   require(convertRatio > 0)
+  require(maxVecGroup > 0)
+  require(maxVecSubCore > 0)
 
   require(subRegLaneWidth % muxMinMaxRatio == 0)
   require(subRegLaneWidth % fpAddSubRatio == 0)
@@ -70,10 +74,10 @@ case class VecParams(
 }
 
 class FlexVecTop(params: VecParams) extends Module {
-  require(params.maxVecSubCore > 0, "FlexVecTop needs at least one VecGroup")
+  require(params.maxVecGroup > 0, "FlexVecTop needs at least one VecGroup")
 
   private val countWidth = params.log2MaxInstCount + 1
-  private val groupIdxWidth = math.max(1, log2Ceil(params.maxVecSubCore))
+  private val groupIdxWidth = math.max(1, log2Ceil(params.maxVecGroup))
   private val uramChannelParams = URAMChannelParms(
     portCount = 1,
     portBytes = params.lsuPortBytes,
@@ -89,7 +93,7 @@ class FlexVecTop(params: VecParams) extends Module {
     val instReq = Flipped(Decoupled(new TensorInst()))
     val instResp = Decoupled(new TensorResp())
     val sbComp = Decoupled(new ScoreboardComp())
-    val uramIfs = MixedVec(Seq(new URAMIf(uramChannelParams)))
+    val uramIfs = MixedVec(Seq.fill(params.maxVecGroup)(new URAMIf(uramChannelParams)))
   })
 
   private val dispatch = Module(new VecInstDispatch(params))
@@ -97,7 +101,7 @@ class FlexVecTop(params: VecParams) extends Module {
   private val vfork = Module(new VecVFork(params))
   private val sparseMem = Module(new SparseMem(params))
   private val scoreboard = Module(new InstScoreboard(params.maxInflightBlock + 1))
-  private val groups = Seq.tabulate(params.maxVecSubCore)(g => Module(new VecGroup(params, g)))
+  private val groups = Seq.tabulate(params.maxVecGroup)(g => Module(new VecGroup(params, g)))
 
   dispatch.io.instReq <> io.instReq
   instQueue.io.instReq <> dispatch.io.instQEnq
@@ -122,29 +126,29 @@ class FlexVecTop(params: VecParams) extends Module {
 
   private val groupTaskReady = VecInit(groups.map(_.io.taskIn.ready))
   private val groupTaskSelOH = PriorityEncoderOH(groupTaskReady)
-  for (g <- 0 until params.maxVecSubCore) {
+  for (g <- 0 until params.maxVecGroup) {
     groups(g).io.taskIn.valid := vfork.io.taskReq.valid && groupTaskSelOH(g)
     groups(g).io.taskIn.bits := vfork.io.taskReq.bits
   }
   vfork.io.taskReq.ready := groupTaskReady.asUInt.orR
 
-  private val taskRespArb = Module(new RRArbiter(new VecVForkTaskResp(params), params.maxVecSubCore))
-  for (g <- 0 until params.maxVecSubCore) {
+  private val taskRespArb = Module(new RRArbiter(new VecVForkTaskResp(params), params.maxVecGroup))
+  for (g <- 0 until params.maxVecGroup) {
     taskRespArb.io.in(g) <> groups(g).io.taskResp
   }
   vfork.io.taskResp <> taskRespArb.io.out
 
-  for (g <- 0 until params.maxVecSubCore) {
+  for (g <- 0 until params.maxVecGroup) {
     for (t <- 0 until params.maxThreadCount) {
       instQueue.io.req(g * params.maxThreadCount + t) <> groups(g).io.instReq(t)
     }
     groups(g).io.instResp := instQueue.io.resp
   }
 
-  private val issueRespQueues = Seq.fill(params.maxVecSubCore)(
+  private val issueRespQueues = Seq.fill(params.maxVecGroup)(
     Module(new Queue(Valid(new VecGroupIssueResp(params)), 2, pipe = true, flow = true))
   )
-  for (g <- 0 until params.maxVecSubCore) {
+  for (g <- 0 until params.maxVecGroup) {
     val acceptsExternalIssue = groups(g).io.issueReq.fire
     groups(g).io.issueReq.ready := issueRespQueues(g).io.enq.ready
     issueRespQueues(g).io.enq.valid := acceptsExternalIssue
@@ -155,42 +159,28 @@ class FlexVecTop(params: VecParams) extends Module {
     groups(g).io.issueResp := issueRespQueues(g).io.deq.bits
   }
 
-  private val uramReqArb = Module(new RRArbiter(new VecLSUUramReq(params), params.maxVecSubCore))
-  for (g <- 0 until params.maxVecSubCore) {
-    uramReqArb.io.in(g) <> groups(g).io.uramReq
+  for (g <- 0 until params.maxVecGroup) {
+    val groupUramReq = groups(g).io.uramReq
+    val groupUramResp = groups(g).io.uramResp
+    val uramIf = io.uramIfs(g)
+
+    groupUramReq.ready := uramIf.a.ready
+    uramIf.a.valid := groupUramReq.valid
+    uramIf.a.bits.id := groupUramReq.bits.id
+    uramIf.a.bits.port(0).valid := true.B
+    uramIf.a.bits.port(0).bits.address := groupUramReq.bits.address
+    uramIf.a.bits.port(0).bits.byteEnable := FillInterleaved(4, groupUramReq.bits.mask)
+    uramIf.a.bits.port(0).bits.writeEnable.get := groupUramReq.bits.isWrite
+    uramIf.a.bits.port(0).bits.data.get := groupUramReq.bits.data.asUInt
+
+    groupUramResp.valid := uramIf.d.valid
+    groupUramResp.bits.id := uramIf.d.bits.id
+    groupUramResp.bits.data := uramIf.d.bits.data.get(0).asTypeOf(Vec(params.subRegLaneWidth, UInt(32.W)))
+    uramIf.d.ready := groupUramResp.ready
   }
 
-  private val uramRouteQ = Module(new Queue(UInt(groupIdxWidth.W), 16))
-  uramRouteQ.io.enq.valid := uramReqArb.io.out.fire
-  uramRouteQ.io.enq.bits := uramReqArb.io.chosen
-  uramReqArb.io.out.ready := io.uramIfs(0).a.ready && uramRouteQ.io.enq.ready
-
-  io.uramIfs(0).a.valid := uramReqArb.io.out.valid && uramRouteQ.io.enq.ready
-  io.uramIfs(0).a.bits.id := uramReqArb.io.out.bits.id
-  io.uramIfs(0).a.bits.port(0).valid := true.B
-  io.uramIfs(0).a.bits.port(0).bits.address := uramReqArb.io.out.bits.address
-  io.uramIfs(0).a.bits.port(0).bits.byteEnable :=
-    FillInterleaved(4, uramReqArb.io.out.bits.mask)
-  io.uramIfs(0).a.bits.port(0).bits.writeEnable.get := uramReqArb.io.out.bits.isWrite
-  io.uramIfs(0).a.bits.port(0).bits.data.get := uramReqArb.io.out.bits.data.asUInt
-
-  private val uramResp = Wire(Decoupled(new VecLSUUramResp(params)))
-  uramResp.valid := io.uramIfs(0).d.valid && uramRouteQ.io.deq.valid
-  uramResp.bits.id := io.uramIfs(0).d.bits.id
-  uramResp.bits.data := io.uramIfs(0).d.bits.data.get(0).asTypeOf(Vec(params.subRegLaneWidth, UInt(32.W)))
-  io.uramIfs(0).d.ready := uramResp.ready && uramRouteQ.io.deq.valid
-  uramRouteQ.io.deq.ready := uramResp.fire
-
-  for (g <- 0 until params.maxVecSubCore) {
-    groups(g).io.uramResp.valid := uramResp.valid && uramRouteQ.io.deq.bits === g.U
-    groups(g).io.uramResp.bits := uramResp.bits
-  }
-  uramResp.ready := Mux1H(
-    (0 until params.maxVecSubCore).map(g => (uramRouteQ.io.deq.bits === g.U) -> groups(g).io.uramResp.ready)
-  )
-
-  private val sparseReqArb = Module(new RRArbiter(new VecLSUSparseReq(params), params.maxVecSubCore))
-  for (g <- 0 until params.maxVecSubCore) {
+  private val sparseReqArb = Module(new RRArbiter(new VecLSUSparseReq(params), params.maxVecGroup))
+  for (g <- 0 until params.maxVecGroup) {
     sparseReqArb.io.in(g) <> groups(g).io.sparseReq
   }
 
@@ -212,11 +202,11 @@ class FlexVecTop(params: VecParams) extends Module {
   sparseMem.resp.ready := sparseResp.ready && sparseRouteQ.io.deq.valid
   sparseRouteQ.io.deq.ready := sparseResp.fire
 
-  for (g <- 0 until params.maxVecSubCore) {
+  for (g <- 0 until params.maxVecGroup) {
     groups(g).io.sparseResp.valid := sparseResp.valid && sparseRouteQ.io.deq.bits.group === g.U
     groups(g).io.sparseResp.bits := sparseResp.bits
   }
   sparseResp.ready := Mux1H(
-    (0 until params.maxVecSubCore).map(g => (sparseRouteQ.io.deq.bits.group === g.U) -> groups(g).io.sparseResp.ready)
+    (0 until params.maxVecGroup).map(g => (sparseRouteQ.io.deq.bits.group === g.U) -> groups(g).io.sparseResp.ready)
   )
 }

@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.util._
 
 class VecGroupCtrl(params: VecParams, groupId: Int) extends Module {
-    require(groupId >= 0 && groupId < params.maxVecSubCore)
+    require(groupId >= 0 && groupId < params.maxVecGroup)
     require(params.subRegBankCount == 4)
 
     val io = IO(new Bundle {

@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.util._
 
 class VecGroup(params: VecParams, groupId: Int) extends Module {
-    require(params.maxVecSubCore == 4, "VecGroup currently instantiates exactly four VecSubCore modules")
+    require(params.maxVecSubCore == 4, "VecGroup currently supports four VecSubCore modules")
 
     val io = IO(new Bundle {
         val taskIn = Flipped(Decoupled(new VecVForkTaskReq(params)))
@@ -25,7 +25,7 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
     private val ctrl = Module(new VecGroupCtrl(params, groupId))
     private val scaler = Module(new VecGroupScaler(params))
     private val lsu = Module(new VecLSU(params))
-    private val subCores = Seq.fill(4)(Module(new VecSubCore(params)))
+    private val subCores = Seq.fill(params.maxVecSubCore)(Module(new VecSubCore(params)))
     private val ctrlIssueToSubCore = ctrl.io.issueReq.bits.unit === VecGroupIssueUnit.subCore
     private val ctrlIssueToLSU = ctrl.io.issueReq.bits.unit === VecGroupIssueUnit.lsu
 
@@ -86,7 +86,7 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
         (!lsuCmd.needsData || lsu.io.hasDataCredit) &&
         (!lsuCmd.needsAddr || lsu.io.hasAddrCredit)
 
-    for (i <- 0 until 4) {
+    for (i <- 0 until params.maxVecSubCore) {
         val selected = ctrl.io.issueReq.bits.subCore === i.U
         val subCoreSelected = ctrlIssueToSubCore && selected
         val lsuSelected = ctrlIssueToLSU && selected && (lsuCmd.needsAddr || lsuCmd.needsData)
@@ -100,13 +100,13 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
     }
     io.issueReq.bits := ctrl.io.issueReq.bits
     private val lsuRfReadReady = Mux(lsuCmd.needsAddr || lsuCmd.needsData,
-        Mux1H((0 until 4).map(i => (ctrl.io.issueReq.bits.subCore === i.U) -> subCores(i).io.extReadReq.ready)),
+        Mux1H((0 until params.maxVecSubCore).map(i => (ctrl.io.issueReq.bits.subCore === i.U) -> subCores(i).io.extReadReq.ready)),
         true.B
     )
     lsu.io.cmd.valid := ctrl.io.issueReq.valid && ctrlIssueToLSU && lsuRfReadReady && lsuHasCredits
     lsu.io.cmd.bits := lsuCmd
     ctrl.io.issueReq.ready := Mux(ctrlIssueToSubCore,
-        Mux1H((0 until 4).map(i => (ctrl.io.issueReq.bits.subCore === i.U) -> subCores(i).io.issueReq.ready)),
+        Mux1H((0 until params.maxVecSubCore).map(i => (ctrl.io.issueReq.bits.subCore === i.U) -> subCores(i).io.issueReq.ready)),
         Mux(ctrlIssueToLSU,
             lsu.io.cmd.ready && lsuRfReadReady && lsuHasCredits,
             io.issueReq.ready
@@ -114,7 +114,7 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
     )
     io.issueReq.valid := ctrl.io.issueReq.valid && !ctrlIssueToSubCore && !ctrlIssueToLSU
 
-    lsu.io.rfWrite.ready := Mux1H((0 until 4).map(i =>
+    lsu.io.rfWrite.ready := Mux1H((0 until params.maxVecSubCore).map(i =>
         (lsu.io.rfWrite.bits.subCore === i.U) -> subCores(i).io.lsuWrite.ready
     ))
     io.uramReq <> lsu.io.uramReq
