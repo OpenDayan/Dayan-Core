@@ -133,9 +133,15 @@ object `package` extends SbtModule with ScalafmtModule {
 
   def genTop = Task.Input { sys.props.getOrElse("top", "") }
   def genReplSeqMem = Task.Input { sys.props.getOrElse("repl-seq-mem", "") }
+  def genEnableMat = Task.Input { sys.props.getOrElse("rvtng.enableMat", "true") }
+  def genEnableLSU = Task.Input { sys.props.getOrElse("rvtng.enableLSU", "true") }
+  def genEnableVec = Task.Input { sys.props.getOrElse("rvtng.enableVec", "true") }
   def gen = Task {
     val top = genTop()
     val replSeqMem = genReplSeqMem()
+    val enableMat = genEnableMat()
+    val enableLSU = genEnableLSU()
+    val enableVec = genEnableVec()
     if (top == "") {
       Task.log.error(
         "Please provide top name via -D top=[TOP Name]"
@@ -155,6 +161,11 @@ object `package` extends SbtModule with ScalafmtModule {
       Jvm.callProcess(
         mainClass = s"${packageName}.Main",
         classPath = runClasspath().map(_.path),
+        jvmArgs = Seq(
+          s"-Drvtng.enableMat=${enableMat}",
+          s"-Drvtng.enableLSU=${enableLSU}",
+          s"-Drvtng.enableVec=${enableVec}"
+        ),
         mainArgs = argMap
           .filter(kv => kv._2.nonEmpty)
           .toSeq

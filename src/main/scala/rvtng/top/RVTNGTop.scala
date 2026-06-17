@@ -3,7 +3,7 @@ package rvtng.top
 import chisel3._
 import chisel3.util._
 import rvtng.bus.{AXI4ToURAM, DPIAXI4}
-import rvtng.neovec.{VecParams, NeoVecTop}
+import rvtng.flexvec.{FlexVecTop, VecParams}
 import rvtng.neomat.{MatParams, MatTop}
 import rvtng.dma.{DMAParams, DMATop}
 import rvtng.neouram.{URAMParms, PartialURAM}
@@ -13,6 +13,25 @@ import _root_.circt.stage.ChiselStage
 
 import freechips.rocketchip.amba.axi4._
 
+case class RVTNGTopConfig(
+  enableMat: Boolean = true,
+  enableLSU: Boolean = true,
+  enableVec: Boolean = true
+)
+
+object RVTNGTopConfig {
+  def fromSystemProperties(prefix: String = "rvtng."): RVTNGTopConfig = {
+    def bool(name: String, default: Boolean): Boolean =
+      sys.props.get(prefix + name).map(_.toBoolean).getOrElse(default)
+
+    RVTNGTopConfig(
+      enableMat = bool("enableMat", true),
+      enableLSU = bool("enableLSU", true),
+      enableVec = bool("enableVec", true)
+    )
+  }
+}
+
 // Full 8-TFlops/GHz/Core Implementation
 class RVTNGTop(
   matParams: MatParams, 
@@ -20,21 +39,25 @@ class RVTNGTop(
   vecParams: VecParams,
   axi4Params: AXI4BundleParameters,
   uramParams: URAMParms,
+  config: RVTNGTopConfig = RVTNGTopConfig(),
   name: String = "RVTNGTop") extends Module {
   RVTPerfPlacer.clear()
 
   // 实例化 MAT、Vec、DMA、URAM，并完成顶层指令分发、Scoreboard 实现。
-  val mat = Module(new MatTop(matParams)).io
-  val dma = Module(new DMATop(dmaParams, true)).io
-  val vec = Module(new NeoVecTop(vecParams)).io
+  private val mat = if (config.enableMat) Some(Module(new MatTop(matParams)).io) else None
+  private val dma = if (config.enableLSU) Some(Module(new DMATop(dmaParams, true)).io) else None
+  private val vec = if (config.enableVec) Some(Module(new FlexVecTop(vecParams)).io) else None
   val axi2u = Module(new AXI4ToURAM(axi4Params, uramParams)).io
-  val uram = PartialURAM(mat.uramIfs ++ dma.uramIfs ++ vec.uramIfs ++ Seq(axi2u.uramIf))
+  private val matUramIfs = mat.toSeq.flatMap(_.uramIfs)
+  private val dmaUramIfs = dma.toSeq.flatMap(_.uramIfs)
+  private val vecUramIfs = vec.toSeq.flatMap(_.uramIfs)
+  val uram = PartialURAM(matUramIfs ++ dmaUramIfs ++ vecUramIfs ++ Seq(axi2u.uramIf))
   // Scoreboard
   private val sb = Module(new RVTNGScoreBoard(8, 3))
 
   val instReq = IO(Flipped(Decoupled(new TensorInst)))
   val instResp = IO(Decoupled(new TensorResp))
-  val axi4 = dma.axi4.map(i => IO(i.cloneType))
+  val axi4 = dma.toSeq.flatMap(_.axi4.map(i => IO(i.cloneType)))
   val axi4s = IO(Flipped(axi2u.axi4.cloneType))
   val perf = IO(Output(new RVTPerfEvent))
   axi2u.axi4 <> axi4s
@@ -44,16 +67,46 @@ class RVTNGTop(
   private val disp = Module(new RVTNGInstDispatch)
   disp.instReq  <> instReq
   disp.instResp <> instResp
-  mat.instReq <> disp.matReq
-  mat.instResp <> disp.matResp
-  mat.sbComp <> sb.sbComp(0)
-  vec.instReq <> disp.macroReq
-  vec.instResp <> disp.macroResp
-  vec.sbComp <> sb.sbComp(1)
-  dma.instReq <> disp.dmaReq
-  dma.instResp <> disp.dmaResp
-  dma.sbComp <> sb.sbComp(2)
-  dma.axi4.foreach{i => axi4.foreach{j => i <> j}}
+  mat match {
+    case Some(m) =>
+      m.instReq <> disp.matReq
+      m.instResp <> disp.matResp
+      m.sbComp <> sb.sbComp(0)
+    case None =>
+      disp.matReq.ready := true.B
+      disp.matResp.valid := false.B
+      disp.matResp.bits := DontCare
+      sb.sbComp(0).valid := false.B
+      sb.sbComp(0).bits := DontCare
+      assert(!disp.matReq.fire, "RVTNGTop received a MAT instruction while MAT is disabled")
+  }
+  vec match {
+    case Some(v) =>
+      v.instReq <> disp.macroReq
+      v.instResp <> disp.macroResp
+      v.sbComp <> sb.sbComp(1)
+    case None =>
+      disp.macroReq.ready := true.B
+      disp.macroResp.valid := false.B
+      disp.macroResp.bits := DontCare
+      sb.sbComp(1).valid := false.B
+      sb.sbComp(1).bits := DontCare
+      assert(!disp.macroReq.fire, "RVTNGTop received a Vec instruction while Vec is disabled")
+  }
+  dma match {
+    case Some(d) =>
+      d.instReq <> disp.dmaReq
+      d.instResp <> disp.dmaResp
+      d.sbComp <> sb.sbComp(2)
+      d.axi4.foreach { dmaAxi => axi4.foreach { topAxi => dmaAxi <> topAxi } }
+    case None =>
+      disp.dmaReq.ready := true.B
+      disp.dmaResp.valid := false.B
+      disp.dmaResp.bits := DontCare
+      sb.sbComp(2).valid := false.B
+      sb.sbComp(2).bits := DontCare
+      assert(!disp.dmaReq.fire, "RVTNGTop received an LSU/DMA instruction while LSU is disabled")
+  }
   axi4.foreach { bus =>
     RVTPerfPlacer("memoryReadEvent", bus.r.valid && bus.r.ready)
     RVTPerfPlacer("memoryWriteEvent", bus.w.valid && bus.w.ready)
@@ -66,6 +119,7 @@ class RVTNGTop(
 }
 
 object RVTNGTop extends App {
+  private val config = RVTNGTopConfig.fromSystemProperties()
   private val matParams = MatParams(cM = 16, cN = 8, cK = 32)
   private val dmaParams = DMAParams()
   private val vecParams = VecParams()
@@ -74,7 +128,7 @@ object RVTNGTop extends App {
   )
   private val uramParams = URAMParms()
   ChiselStage.emitSystemVerilog(
-    new RVTNGTop(matParams, dmaParams, vecParams, axi4sParms, uramParams),
+    new RVTNGTop(matParams, dmaParams, vecParams, axi4sParms, uramParams, config),
     firtoolOpts = Array(
       "-disable-all-randomization",
       "-strip-debug-info",
@@ -87,7 +141,9 @@ object RVTNGTop extends App {
   )
 }
 
-class RVTNGTestTop() extends Module {
+class RVTNGTestTop(config: RVTNGTopConfig) extends Module {
+  def this() = this(RVTNGTopConfig.fromSystemProperties())
+
   private val uramParams = URAMParms(implTarget = "EMU")
   private val matParams = MatParams(cM = 16, cN = 8, cK = 32, uramParms = uramParams)
   private val dmaParams = DMAParams(uramParams = uramParams)
@@ -99,13 +155,13 @@ class RVTNGTestTop() extends Module {
   private val axi4sParms = AXI4BundleParameters(
     addrBits = dmaParams.addressBits, dataBits = dmaParams.dataBits, idBits = dmaParams.sourceBits
   )
-  private val core = Module(new RVTNGTop(matParams, dmaParams, vecParams, axi4sParms, uramParams))
+  private val core = Module(new RVTNGTop(matParams, dmaParams, vecParams, axi4sParms, uramParams, config))
 
   val instReq = IO(Flipped(Decoupled(new TensorInst)))
   val instResp = IO(Decoupled(new TensorResp))
   val axi4s = IO(Flipped(new AXI4Bundle(axi4sParms)))
   // DPI Instance
-  private val axi4 = Module(new DPIAXI4(axi4Parms, 0)).axi
+  private val axi4 = if (config.enableLSU) Some(Module(new DPIAXI4(axi4Parms, 0)).axi) else None
   private val pcu = Module(
     new PerformanceCounterUnit(
       nCores = 1,
@@ -116,7 +172,7 @@ class RVTNGTestTop() extends Module {
 
   core.instReq <> instReq
   core.instResp <> instResp
-  core.axi4.foreach { dmaAxi => axi4 <> dmaAxi }
+  core.axi4.foreach { dmaAxi => axi4.foreach(_ <> dmaAxi) }
   core.axi4s <> axi4s
   pcu.io.events(0) := core.perf
   pcu.io.apb.psel := false.B
@@ -129,10 +185,10 @@ class RVTNGTestTop() extends Module {
   pcu.io.apb.pauser := DontCare
 }
 
-
 object RVTNGTestTop extends App {
+  private val config = RVTNGTopConfig.fromSystemProperties()
   ChiselStage.emitSystemVerilog(
-    new RVTNGTestTop(),
+    new RVTNGTestTop(config),
     firtoolOpts = Array(
       "-disable-all-randomization",
       "-strip-debug-info",

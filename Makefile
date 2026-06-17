@@ -57,11 +57,11 @@ verilog:
 	./mill $(JAVA_OPTS) -D top=$(VERILOG_TOP) gen
 
 sim-verilog:
-	./mill $(JAVA_OPTS) -D top=$(SIM_TOP_PACKAGE).$(SIM_TOP) gen
+	./mill $(JAVA_OPTS) -D top=$(SIM_TOP_PACKAGE).$(SIM_TOP) -D rvtng.enableMat=false gen
 
 sim-config: sim-verilog
 	@if [ ! -f generated/$(SIM_TOP_PACKAGE).$(SIM_TOP)/filelist.f ]; then \
-		./mill $(JAVA_OPTS) -D top=$(SIM_TOP_PACKAGE).$(SIM_TOP) gen; \
+		./mill $(JAVA_OPTS) -D top=$(SIM_TOP_PACKAGE).$(SIM_TOP) -D rvtng.enableMat=false gen; \
 	fi
 	@$(MAKE) -s sim-clean
 	cmake -S sim -B $(SIM_BUILD_DIR) -DTOP_NAME=$(SIM_TOP) -DTOP_PACKAGE=$(SIM_TOP_PACKAGE) -DNPU_QEMU_BIN=$(abspath $(NPU_QEMU_BIN)) -DNPU_FIRMWARE_ELF=$(abspath $(NPU_FIRMWARE_ELF)) $(SIM_CMAKE_ARGS)

@@ -95,7 +95,7 @@ class VecInstDispatch(params: VecParams) extends Module {
     require(params.maxInflightBlock > 0, "VecInstDispatch needs at least one inflight vFork block")
     private val countWidth = params.log2MaxInstCount + 1
     private val inflightWidth = log2Ceil(params.maxInflightBlock + 1)
-    private val vecUnit = 3.U
+    private val vecUnit = 4.U
 
     val io = IO(new Bundle {
         val instReq  = Flipped(Decoupled(new TensorInst()))
@@ -104,6 +104,8 @@ class VecInstDispatch(params: VecParams) extends Module {
         val instQEnq = Decoupled(new VecInst())
         // To VFork
         val vForkReq = Decoupled(new VecVForkReq(params))
+        // To local scoreboard
+        val sbReq = Decoupled(new TensorInst())
 
         // From VFork
         val vForkCommit = Flipped(Decoupled(UInt(countWidth.W))) // VFork 提交一组向量指令，顺带释放对应表项
@@ -162,6 +164,9 @@ class VecInstDispatch(params: VecParams) extends Module {
     io.instQEnq.valid := instQ.valid && is_vec && iq_free =/= 0.U
     io.instQEnq.bits := inst
 
+    io.sbReq.valid := instQ.valid && is_sb
+    io.sbReq.bits := instQ.bits
+
     io.vForkReq.valid := instQ.valid && is_ctrl && !is_tcsr_read && vforkNonEmpty && vforkCountValid && canTrackVFork
     io.vForkReq.bits.startSlot := iq_iptr
     io.vForkReq.bits.instCount := vforkInstCount
@@ -173,7 +178,7 @@ class VecInstDispatch(params: VecParams) extends Module {
     // TCSR 写操作
     instRespRaw.bits.rd   := inst.raw(11, 7)
     instRespRaw.bits.data := 0.U
-    instRespRaw.valid := instQ.valid && (is_tcsr || is_sb) && is_tcsr_read
+    instRespRaw.valid := instQ.valid && is_tcsr && is_tcsr_read
     flatTcsr.zipWithIndex.foreach{ case(field, idx) => {
         when(instQ.valid && is_tcsr && inst.tcsr_address === (idx + 2).U) {
             when(!is_tcsr_read) {
@@ -195,7 +200,7 @@ class VecInstDispatch(params: VecParams) extends Module {
     val ctrlWriteReady = is_tcsr_read || !vforkNonEmpty || !vforkCountValid || (canTrackVFork && io.vForkReq.ready)
     val syncWriteReady = is_tcsr_read || idle
     val tcsrReady = is_tcsr && readReady && Mux(is_ctrl, ctrlWriteReady, Mux(is_sync, syncWriteReady, true.B))
-    val sbReady = is_sb && readReady
+    val sbReady = is_sb && io.sbReq.ready
     val vecReady = is_vec && io.instQEnq.ready && iq_free =/= 0.U
 
     instQ.ready := instQ.valid && (tcsrReady || sbReady || vecReady)
