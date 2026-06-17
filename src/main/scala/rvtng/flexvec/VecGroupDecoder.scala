@@ -4,13 +4,20 @@ import chisel3._
 import chisel3.util._
 
 object VecGroupAluGroup {
-    val none = 0.U(3.W)
-    val lsu = 1.U(3.W)
-    val shuffle = 2.U(3.W)
-    val int = 3.U(3.W)
-    val fp = 4.U(3.W)
-    val mux = 5.U(3.W)
-    val cmp = 6.U(3.W)
+    val muxMinMaxCompare = FlexVecALUGroup.MuxMinMaxCompare
+    val fpAddSub = FlexVecALUGroup.FPAddSub
+    val multiply = FlexVecALUGroup.Multiply
+    val integer = FlexVecALUGroup.Integer
+    val sfu = FlexVecALUGroup.SFU
+    val convert = FlexVecALUGroup.Convert
+    val none = 7.U(3.W)
+
+    val int = integer
+    val fp = multiply
+    val mux = muxMinMaxCompare
+    val cmp = muxMinMaxCompare
+    val lsu = none
+    val shuffle = none
 }
 
 object VecGroupSubOp {
@@ -27,6 +34,14 @@ object VecGroupSubOp {
     val shuffleBase = 32.U(6.W)
     val muxBase = 40.U(6.W)
     val cmpBase = 48.U(6.W)
+
+    val mux2 = MuxMinMaxCompareOp.Mux2
+    val intCmp = MuxMinMaxCompareOp.IntCmp
+    val floatCmp = MuxMinMaxCompareOp.FloatCmp
+    val fpAdd = FPAddSubGroupOp.Add
+    val fpSub = FPAddSubGroupOp.Sub
+    val fpMul = MultiplyGroupOp.FP32Mul
+    val intMul24 = MultiplyGroupOp.UIntMul24
 }
 
 class VecGroupDecodedInst extends Bundle {
@@ -105,47 +120,55 @@ class VecGroupDecoder(params: VecParams) extends Module {
     private val subOp = WireDefault(VecGroupSubOp.none)
     private val latency = WireDefault(0.U(8.W))
     when(isRegularLoad) {
-        group := VecGroupAluGroup.lsu
+        group := VecGroupAluGroup.none
         subOp := VecGroupSubOp.lsuRegularLoad
     }.elsewhen(isRegularStore) {
-        group := VecGroupAluGroup.lsu
+        group := VecGroupAluGroup.none
         subOp := VecGroupSubOp.lsuRegularStore
     }.elsewhen(isSparseIndexed) {
-        group := VecGroupAluGroup.lsu
+        group := VecGroupAluGroup.none
         subOp := VecGroupSubOp.lsuSparseIndexed
     }.elsewhen(isSparseDyn) {
-        group := VecGroupAluGroup.lsu
+        group := VecGroupAluGroup.none
         subOp := VecGroupSubOp.lsuSparseDyn
     }.elsewhen(isShuffle) {
-        group := VecGroupAluGroup.shuffle
+        group := VecGroupAluGroup.none
         subOp := VecGroupSubOp.shuffleBase | inst.subfunc3
         latency := params.vecShuffleLatency.U
     }.elsewhen(isVectorShift) {
-        group := VecGroupAluGroup.int
+        group := VecGroupAluGroup.integer
         subOp := VecGroupSubOp.shiftBase | inst.shift_op
         latency := params.vecIntLatency.U
+    }.elsewhen(isVectorInt && inst.func8 === 0x06.U) {
+        group := VecGroupAluGroup.multiply
+        subOp := VecGroupSubOp.intBase | inst.func8(5, 0)
+        latency := params.vecMultiplyLatency.U
     }.elsewhen(isVectorInt) {
-        group := VecGroupAluGroup.int
+        group := VecGroupAluGroup.integer
         subOp := VecGroupSubOp.intBase | inst.func8(5, 0)
         latency := params.vecIntLatency.U
+    }.elsewhen(isVectorFp && inst.func8(5, 3) === 2.U) {
+        group := VecGroupAluGroup.multiply
+        subOp := VecGroupSubOp.fpBase | inst.func8(5, 3)
+        latency := params.vecMultiplyLatency.U
     }.elsewhen(isVectorFp) {
-        group := VecGroupAluGroup.fp
+        group := VecGroupAluGroup.fpAddSub
         subOp := VecGroupSubOp.fpBase | inst.func8(5, 3)
         latency := params.vecFpLatency.U
     }.elsewhen(isMuxCmp && muxCmpWritesVec) {
-        group := VecGroupAluGroup.mux
+        group := VecGroupAluGroup.muxMinMaxCompare
         subOp := VecGroupSubOp.muxBase | inst.mux_cmp_kind
         latency := params.vecMuxLatency.U
     }.elsewhen(cmpWritesScalar) {
-        group := VecGroupAluGroup.cmp
+        group := VecGroupAluGroup.muxMinMaxCompare
         subOp := VecGroupSubOp.cmpBase | inst.mux_cmp_kind
         latency := params.vecCmpLatency.U
     }
 
     io.decoded.isScalar := op6 === "b111110".U || op6 === "b111111".U
     io.decoded.isScalarBranch := op6 === "b111111".U
-    io.decoded.unit := Mux(group === VecGroupAluGroup.lsu, VecGroupIssueUnit.lsu,
-        Mux(group === VecGroupAluGroup.shuffle, VecGroupIssueUnit.shuffle, VecGroupIssueUnit.subCore))
+    io.decoded.unit := Mux(isRegularLoad || isRegularStore || isSparseIndexed || isSparseDyn, VecGroupIssueUnit.lsu,
+        Mux(isShuffle, VecGroupIssueUnit.shuffle, VecGroupIssueUnit.subCore))
     io.decoded.aluGroup := group
     io.decoded.subOp := subOp
     io.decoded.src1Valid := src1Valid

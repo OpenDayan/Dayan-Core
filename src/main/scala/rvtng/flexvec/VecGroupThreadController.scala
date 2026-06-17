@@ -22,11 +22,14 @@ class VecGroupIssueReq(params: VecParams) extends Bundle {
     val subCore = UInt(2.W)
     val last = Bool()
     val src1Valid = Bool()
+    val src1Addr = UInt((params.log2MaxThreadCount + params.log2VecRegCount).W)
     val src1Bank = UInt(2.W)
     val src2Valid = Bool()
+    val src2Addr = UInt((params.log2MaxThreadCount + params.log2VecRegCount).W)
     val src2Bank = UInt(2.W)
     val writesVec = Bool()
     val writeQueue = UInt(1.W)
+    val writeAddr = UInt((params.log2MaxThreadCount + params.log2VecRegCount).W)
     val writeBank = UInt(2.W)
     val fixedLatency = UInt(8.W)
     val variableLatency = Bool()
@@ -76,6 +79,7 @@ class VecGroupThreadController(params: VecParams, groupId: Int, threadId: Int) e
     private val trackDepth = params.vecWriteQueueTrackDepth
     private val trackIdxWidth = math.max(1, log2Ceil(trackDepth))
     private val variableIdWidth = math.max(1, log2Ceil(trackDepth))
+    private val rfAddrWidth = params.log2MaxThreadCount + params.log2VecRegCount
     private val globalThreadId = groupId * params.maxThreadCount + threadId
 
     val io = IO(new Bundle {
@@ -167,9 +171,20 @@ class VecGroupThreadController(params: VecParams, groupId: Int, threadId: Int) e
         val q1Bank = (writeHead(1) - vrs(3, 0))(1, 0)
         Mux(vrs(4), q1Bank, q0Bank)
     }
+    private def sourceAddr(vrs: UInt): UInt = {
+        val q0Idx = writeHead(0) - vrs(3, 0)
+        val q1Idx = writeHead(1) - vrs(3, 0)
+        val regIdx = Cat(vrs(4), Mux(vrs(4), q1Idx, q0Idx))
+        Cat(threadId.U(params.log2MaxThreadCount.W), regIdx)(rfAddrWidth - 1, 0)
+    }
     private val src1Bank = sourceBank(decodedReg.src1)
     private val src2Bank = sourceBank(decodedReg.src2)
-    private val writeBank = Mux(destQueue.asBool, writeHead(1) + 1.U, writeHead(0) + 1.U)(1, 0)
+    private val src1Addr = sourceAddr(decodedReg.src1)
+    private val src2Addr = sourceAddr(decodedReg.src2)
+    private val writeIdx = Mux(destQueue.asBool, writeHead(1) + 1.U, writeHead(0) + 1.U)
+    private val writeRegIdx = Cat(destQueue, writeIdx)
+    private val writeAddr = Cat(threadId.U(params.log2MaxThreadCount.W), writeRegIdx)(rfAddrWidth - 1, 0)
+    private val writeBank = writeIdx(1, 0)
     private val destOverflowDone = Mux(destQueue.asBool, trackDone(1)(trackDepth - 1), trackDone(0)(trackDepth - 1))
     private val variableIdBusy = Wire(Vec(trackDepth, Bool()))
     for (id <- 0 until trackDepth) {
@@ -214,11 +229,14 @@ class VecGroupThreadController(params: VecParams, groupId: Int, threadId: Int) e
     io.issueReq.bits.aluGroup := decodedReg.aluGroup
     io.issueReq.bits.subOp := decodedReg.subOp
     io.issueReq.bits.src1Valid := decodedReg.src1Valid
+    io.issueReq.bits.src1Addr := src1Addr
     io.issueReq.bits.src1Bank := src1Bank
     io.issueReq.bits.src2Valid := decodedReg.src2Valid
+    io.issueReq.bits.src2Addr := src2Addr
     io.issueReq.bits.src2Bank := src2Bank
     io.issueReq.bits.writesVec := decodedReg.writesVec
     io.issueReq.bits.writeQueue := destQueue
+    io.issueReq.bits.writeAddr := writeAddr
     io.issueReq.bits.writeBank := writeBank
     io.issueReq.bits.fixedLatency := decodedReg.fixedLatency
     io.issueReq.bits.variableLatency := decodedReg.variableLatency
