@@ -1,13 +1,14 @@
 package rvtng.flexvec
 
 import chisel3._
+import chisel3.experimental.hierarchy.Instantiate
 import chisel3.util._
 
-class VecGroupCtrl(params: VecParams, groupId: Int) extends Module {
-    require(groupId >= 0 && groupId < params.maxVecGroup)
+class VecGroupCtrl(params: VecParams) extends Module {
     require(params.subRegBankCount == 4)
 
     val io = IO(new Bundle {
+        val groupId = Input(UInt(math.max(1, log2Ceil(params.maxVecGroup)).W))
         val taskIn = Flipped(Decoupled(new VecVForkTaskReq(params)))
         val taskResp = Decoupled(new VecVForkTaskResp(params))
 
@@ -21,7 +22,7 @@ class VecGroupCtrl(params: VecParams, groupId: Int) extends Module {
     })
 
     private val threads = Seq.tabulate(params.maxThreadCount) { t =>
-        Module(new VecGroupThreadController(params, groupId, t))
+        Instantiate(new VecGroupThreadController(params))
     }
     private val rfBankCount = params.subRegBankCount
     private val maxFixedLatency = Seq(
@@ -53,6 +54,8 @@ class VecGroupCtrl(params: VecParams, groupId: Int) extends Module {
         val earlierReady = if (t == 0) false.B else VecInit(threadReady.take(t)).asUInt.orR
         threads(t).io.taskIn.valid := io.taskIn.valid && threadReady(t) && !earlierReady
         threads(t).io.taskIn.bits := io.taskIn.bits
+        threads(t).io.groupId := io.groupId
+        threads(t).io.threadId := t.U
 
         io.instReq(t) <> threads(t).io.instReq
         threads(t).io.instResp := io.instResp

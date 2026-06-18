@@ -21,6 +21,7 @@ class VecGroupCtrlSpec extends AnyFlatSpec with ChiselSim {
     (BigInt("100001", 2) << 26) | (BigInt(0x04) << 7)
 
   private def clearInputs(dut: VecGroupCtrl): Unit = {
+    dut.io.groupId.poke(0.U)
     dut.io.taskIn.valid.poke(false.B)
     dut.io.taskIn.bits.poke(0.U.asTypeOf(new VecVForkTaskReq(params)))
     dut.io.taskResp.ready.poke(true.B)
@@ -70,7 +71,7 @@ class VecGroupCtrlSpec extends AnyFlatSpec with ChiselSim {
   }
 
   it should "hold vector issue for RF or ALU reservation conflicts" in {
-    simulate(new VecGroupCtrl(params, groupId = 0)) { dut =>
+    simulate(new VecGroupCtrl(params)) { dut =>
       clearInputs(dut)
       dut.io.issueReq.ready.poke(false.B)
       enqueueTask(dut, slotId = 0)

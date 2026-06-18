@@ -1,12 +1,15 @@
 package rvtng.flexvec
 
 import chisel3._
+import chisel3.experimental.hierarchy.{Instantiate, instantiable, public}
 import chisel3.util._
 
-class VecGroup(params: VecParams, groupId: Int) extends Module {
+@instantiable
+class VecGroup(params: VecParams) extends Module {
     require(params.maxVecSubCore == 4, "VecGroup currently supports four VecSubCore modules")
 
-    val io = IO(new Bundle {
+    @public val io = IO(new Bundle {
+        val groupId = Input(UInt(math.max(1, log2Ceil(params.maxVecGroup)).W))
         val taskIn = Flipped(Decoupled(new VecVForkTaskReq(params)))
         val taskResp = Decoupled(new VecVForkTaskResp(params))
 
@@ -22,13 +25,14 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
         val sparseResp = Flipped(Decoupled(new VecLSUSparseResp(params)))
     })
 
-    private val ctrl = Module(new VecGroupCtrl(params, groupId))
+    private val ctrl = Module(new VecGroupCtrl(params))
     private val scaler = Module(new VecGroupScaler(params))
     private val lsu = Module(new VecLSU(params))
-    private val subCores = Seq.fill(params.maxVecSubCore)(Module(new VecSubCore(params)))
+    private val subCores = Seq.fill(params.maxVecSubCore)(Instantiate(new VecSubCore(params)))
     private val ctrlIssueToSubCore = ctrl.io.issueReq.bits.unit === VecGroupIssueUnit.subCore
     private val ctrlIssueToLSU = ctrl.io.issueReq.bits.unit === VecGroupIssueUnit.lsu
 
+    ctrl.io.groupId := io.groupId
     ctrl.io.taskIn <> io.taskIn
     io.taskResp <> ctrl.io.taskResp
     io.instReq <> ctrl.io.instReq

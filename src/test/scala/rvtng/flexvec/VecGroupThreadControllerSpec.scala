@@ -23,6 +23,8 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with ChiselSim {
       BigInt(pro0 & 0xff)
 
   private def clearInputs(dut: VecGroupThreadController): Unit = {
+    dut.io.groupId.poke(0.U)
+    dut.io.threadId.poke(0.U)
     dut.io.taskIn.valid.poke(false.B)
     dut.io.taskIn.bits.poke(0.U.asTypeOf(new VecVForkTaskReq(params)))
     dut.io.taskResp.ready.poke(true.B)
@@ -99,7 +101,7 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with ChiselSim {
   }
 
   it should "issue static vFork ranges in task order and complete the task" in {
-    simulate(new VecGroupThreadController(params, groupId = 0, threadId = 0)) { dut =>
+    simulate(new VecGroupThreadController(params)) { dut =>
       clearInputs(dut)
       enqueueTask(dut)
 
@@ -119,7 +121,7 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with ChiselSim {
   }
 
   it should "complete non-branch scalar instructions after the fixed scalar delay" in {
-    simulate(new VecGroupThreadController(params, groupId = 0, threadId = 0)) { dut =>
+    simulate(new VecGroupThreadController(params)) { dut =>
       clearInputs(dut)
       enqueueDynamicScalarTask(dut)
 
@@ -155,7 +157,7 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with ChiselSim {
   }
 
   it should "wait for variable-latency vector completion before task response" in {
-    simulate(new VecGroupThreadController(params, groupId = 0, threadId = 0)) { dut =>
+    simulate(new VecGroupThreadController(params)) { dut =>
       clearInputs(dut)
       enqueueDynamicScalarTask(dut)
 

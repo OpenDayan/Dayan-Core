@@ -1,6 +1,7 @@
 package rvtng.flexvec
 
 import chisel3._
+import chisel3.experimental.hierarchy.{instantiable, public}
 import chisel3.util._
 
 object VecGroupIssueUnit {
@@ -67,9 +68,8 @@ class VecGroupScalarIssueResp(params: VecParams) extends Bundle {
 *   - 向量发射请求由 VecGroupCtrl 统一仲裁到 LSU / Shuffle / SubCore。
 *   - 标量发射请求独立仲裁到 Group 共享 Scalar ALU / Scalar RF。
 */
-class VecGroupThreadController(params: VecParams, groupId: Int, threadId: Int) extends Module {
-    require(groupId >= 0 && groupId < params.maxVecGroup)
-    require(threadId >= 0 && threadId < params.maxThreadCount)
+@instantiable
+class VecGroupThreadController(params: VecParams) extends Module {
     require(params.vecWriteQueueTrackDepth > 0 && params.vecWriteQueueTrackDepth <= 16)
     require(Seq(params.vecShuffleLatency, params.vecIntLatency, params.vecFpLatency,
         params.vecMuxLatency, params.vecCmpLatency).forall(l => l > 0 && l < 256))
@@ -80,9 +80,12 @@ class VecGroupThreadController(params: VecParams, groupId: Int, threadId: Int) e
     private val trackIdxWidth = math.max(1, log2Ceil(trackDepth))
     private val variableIdWidth = math.max(1, log2Ceil(trackDepth))
     private val rfAddrWidth = params.log2MaxThreadCount + params.log2VecRegCount
-    private val globalThreadId = groupId * params.maxThreadCount + threadId
+    private val groupIdWidth = math.max(1, log2Ceil(params.maxVecGroup))
+    private val globalThreadIdWidth = math.max(1, log2Ceil(params.totalThreadCount))
 
-    val io = IO(new Bundle {
+    @public val io = IO(new Bundle {
+        val groupId = Input(UInt(groupIdWidth.W))
+        val threadId = Input(UInt(threadIdWidth.W))
         val taskIn = Flipped(Decoupled(new VecVForkTaskReq(params)))
         val taskResp = Decoupled(new VecVForkTaskResp(params))
 
@@ -133,10 +136,13 @@ class VecGroupThreadController(params: VecParams, groupId: Int, threadId: Int) e
 
     private val pcInRange = pc < rangeEnd && pc < task.instCount
     private val dynamicComplete = pc >= task.instCount
-    private val issueRespForThread = io.issueResp.valid && io.issueResp.bits.threadId === threadId.U
-    private val scalarRespForThread = io.scalarIssueResp.valid && io.scalarIssueResp.bits.threadId === threadId.U
+    private val issueRespForThread = io.issueResp.valid && io.issueResp.bits.threadId === io.threadId
+    private val scalarRespForThread = io.scalarIssueResp.valid && io.scalarIssueResp.bits.threadId === io.threadId
 
     private val fetchPtr = task.startSlot + pc(params.log2MaxInstCount - 1, 0)
+    private val globalThreadId =
+        (io.groupId * params.maxThreadCount.U)(globalThreadIdWidth - 1, 0) +
+        io.threadId.pad(globalThreadIdWidth)
     private val respHitVec = VecInit((0 until params.instQueueBank).map { b =>
         io.instResp(b).dst(globalThreadId)
     })
@@ -175,7 +181,7 @@ class VecGroupThreadController(params: VecParams, groupId: Int, threadId: Int) e
         val q0Idx = writeHead(0) - vrs(3, 0)
         val q1Idx = writeHead(1) - vrs(3, 0)
         val regIdx = Cat(vrs(4), Mux(vrs(4), q1Idx, q0Idx))
-        Cat(threadId.U(params.log2MaxThreadCount.W), regIdx)(rfAddrWidth - 1, 0)
+        Cat(io.threadId, regIdx)(rfAddrWidth - 1, 0)
     }
     private val src1Bank = sourceBank(decodedReg.src1)
     private val src2Bank = sourceBank(decodedReg.src2)
@@ -183,7 +189,7 @@ class VecGroupThreadController(params: VecParams, groupId: Int, threadId: Int) e
     private val src2Addr = sourceAddr(decodedReg.src2)
     private val writeIdx = Mux(destQueue.asBool, writeHead(1) + 1.U, writeHead(0) + 1.U)
     private val writeRegIdx = Cat(destQueue, writeIdx)
-    private val writeAddr = Cat(threadId.U(params.log2MaxThreadCount.W), writeRegIdx)(rfAddrWidth - 1, 0)
+    private val writeAddr = Cat(io.threadId, writeRegIdx)(rfAddrWidth - 1, 0)
     private val writeBank = writeIdx(1, 0)
     private val destOverflowDone = Mux(destQueue.asBool, trackDone(1)(trackDepth - 1), trackDone(0)(trackDepth - 1))
     private val variableIdBusy = Wire(Vec(trackDepth, Bool()))
@@ -214,16 +220,16 @@ class VecGroupThreadController(params: VecParams, groupId: Int, threadId: Int) e
 
     io.instReq.valid := state === sFetch && fetchNeeded
     io.instReq.bits.ptr := fetchPtr
-    io.instReq.bits.src := VecInit((0 until params.totalThreadCount).map(i => (i == globalThreadId).B))
+    io.instReq.bits.src := VecInit(UIntToOH(globalThreadId, params.totalThreadCount).asBools)
 
     io.issueReq.valid := state === sIssue && vectorCanIssue
-    io.issueReq.bits.threadId := threadId.U(threadIdWidth.W)
+    io.issueReq.bits.threadId := io.threadId
     io.issueReq.bits.slotId := task.slotId
     io.issueReq.bits.pc := pc
     io.issueReq.bits.ptr := fetchPtr
     io.issueReq.bits.inst := instReg
     io.issueReq.bits.task := task
-    io.issueReq.bits.subCore := (threadId % params.maxVecSubCore).U(params.log2MaxVecSubCore.W)
+    io.issueReq.bits.subCore := io.threadId.pad(params.log2MaxVecSubCore)(params.log2MaxVecSubCore - 1, 0)
     io.issueReq.bits.last := task.cmd.dynFlow && pc === (task.instCount - 1.U)
     io.issueReq.bits.unit := decodedReg.unit
     io.issueReq.bits.aluGroup := decodedReg.aluGroup
@@ -243,7 +249,7 @@ class VecGroupThreadController(params: VecParams, groupId: Int, threadId: Int) e
     io.issueReq.bits.variableId := nextVariableId
 
     io.scalarIssueReq.valid := state === sScalerIssue
-    io.scalarIssueReq.bits.threadId := threadId.U(threadIdWidth.W)
+    io.scalarIssueReq.bits.threadId := io.threadId
     io.scalarIssueReq.bits.slotId := task.slotId
     io.scalarIssueReq.bits.pc := pc
     io.scalarIssueReq.bits.ptr := fetchPtr

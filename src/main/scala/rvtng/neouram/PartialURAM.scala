@@ -2,6 +2,7 @@ package rvtng.neouram
 
 import _root_.circt.stage.ChiselStage
 import chisel3._
+import chisel3.experimental.hierarchy.Instantiate
 import chisel3.util._
 
 import rvtng.utils.RVTPerfPlacer
@@ -90,7 +91,7 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms])
     {
       // MultiStageArbiter，对有效输入做仲裁
       // val arb = Module(new MultiStageArbiter(new URAMInternReq(params, srcIdWidth), stages, curSrcId)).io
-      val arb = Module(
+      val arb = Instantiate(
         new AtomicArbiter(new URAMInternReq(params, srcIdWidth), curSrcId)
       ).io
       arb.inGrantSel := leastPriorityPortId

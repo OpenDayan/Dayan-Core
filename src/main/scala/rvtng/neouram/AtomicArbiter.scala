@@ -1,6 +1,7 @@
 package rvtng.neouram
 
 import chisel3._
+import chisel3.experimental.hierarchy.{instantiable, public}
 import chisel3.util._
 import freechips.rocketchip.util.SeqToAugmentedSeq
 
@@ -35,8 +36,9 @@ class UniCtrlRRArbiter[T <: Data](
 // 注意： 由于 URAM 设计约束，Arbiter 每周期仅内从输入中选择一个有效信号。因此推翻之前的 Multi-stage 设计，转而使用更固定的一种 Multi-stage 方案
 // Stage-1: RRArbiter 选择输入后被延迟一个周期，输出选择结果
 // Stage-2: 根据 Stage-1 的选择结果，从inDelay中选择对应数据，延迟一个周期输出
+@instantiable
 class AtomicArbiter[T <: Data](gen: T, N: Int) extends Module {
-    val io = IO(new Bundle {
+    @public val io = IO(new Bundle {
         val in = Vec(N, Flipped(Decoupled(gen)))
         val inQosOH = Input(Vec(N, UInt(4.W)))
         val inDelay = Input(Vec(N, gen))
@@ -75,4 +77,3 @@ class AtomicArbiter[T <: Data](gen: T, N: Int) extends Module {
 
     assert(!io.out.valid || io.out.ready , "Output must be ready when valid is high")
 }
-

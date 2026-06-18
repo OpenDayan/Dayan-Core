@@ -1,10 +1,12 @@
 package rvtng.flexvec
 
 import chisel3._
+import chisel3.experimental.hierarchy.{Instantiate, instantiable, public}
 import chisel3.util._
 
+@instantiable
 class VecSubCore(params: VecParams) extends Module {
-    val io = IO(new Bundle {
+    @public val io = IO(new Bundle {
         val issueReq = Flipped(Decoupled(new VecGroupIssueReq(params)))
         val extReadReq = Flipped(Decoupled(new VecSubCoreReadReq(params)))
         val extReadResp = Decoupled(new VecSubCoreReadResp(params))
@@ -13,7 +15,7 @@ class VecSubCore(params: VecParams) extends Module {
 
     private val issuePipeDepth = 8
     private val rf = Module(new SubRegisterFile(params))
-    private val alu = Module(new VecALU(params))
+    private val alu = Instantiate(new VecALU(params))
     private val issuePipe = Module(new Queue(new VecGroupIssueReq(params), issuePipeDepth, pipe = true, flow = false))
     private val extMeta = Module(new Queue(new VecSubCoreReadReq(params), issuePipeDepth, pipe = true, flow = false))
 

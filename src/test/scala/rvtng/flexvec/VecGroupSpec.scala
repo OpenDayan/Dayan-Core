@@ -1,6 +1,7 @@
 package rvtng.flexvec
 
 import chisel3.simulator.scalatest.ChiselSim
+import chisel3._
 import org.scalatest.flatspec.AnyFlatSpec
 
 class VecGroupSpec extends AnyFlatSpec with ChiselSim {
@@ -12,6 +13,8 @@ class VecGroupSpec extends AnyFlatSpec with ChiselSim {
       maxInflightBlock = 2,
       maxThreadCount = 4,
       maxVecSubCore = 4
-    ), groupId = 0)) { _ => }
+    ))) { dut =>
+      dut.io.groupId.poke(0.U)
+    }
   }
 }

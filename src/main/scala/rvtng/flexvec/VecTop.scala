@@ -2,6 +2,7 @@ package rvtng.flexvec
 
 import _root_.circt.stage.ChiselStage
 import chisel3._
+import chisel3.experimental.hierarchy.{Instantiate, instantiable, public}
 import chisel3.util._
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
 import rvtng.utils.InstScoreboard
@@ -73,6 +74,7 @@ case class VecParams(
     "FlexVec LSU URAM channel must cover an integer number of URAM words")
 }
 
+@instantiable
 class FlexVecTop(params: VecParams) extends Module {
   require(params.maxVecGroup > 0, "FlexVecTop needs at least one VecGroup")
 
@@ -89,7 +91,7 @@ class FlexVecTop(params: VecParams) extends Module {
     earlyDeallocate = true
   )
 
-  val io = IO(new Bundle {
+  @public val io = IO(new Bundle {
     val instReq = Flipped(Decoupled(new TensorInst()))
     val instResp = Decoupled(new TensorResp())
     val sbComp = Decoupled(new ScoreboardComp())
@@ -101,7 +103,10 @@ class FlexVecTop(params: VecParams) extends Module {
   private val vfork = Module(new VecVFork(params))
   private val sparseMem = Module(new SparseMem(params))
   private val scoreboard = Module(new InstScoreboard(params.maxInflightBlock + 1))
-  private val groups = Seq.tabulate(params.maxVecGroup)(g => Module(new VecGroup(params, g)))
+  private val groups = Seq.fill(params.maxVecGroup)(Instantiate(new VecGroup(params)))
+  for (g <- 0 until params.maxVecGroup) {
+    groups(g).io.groupId := g.U
+  }
 
   dispatch.io.instReq <> io.instReq
   instQueue.io.instReq <> dispatch.io.instQEnq

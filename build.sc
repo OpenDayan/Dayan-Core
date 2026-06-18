@@ -126,6 +126,8 @@ object `package` extends SbtModule with ScalafmtModule {
     )
   def mvnDeps = Seq(chiselMvn)
   def scalacPluginMvnDeps = Seq(chiselPluginMvn)
+  override def scalacOptions =
+    super.scalacOptions() ++ Seq("-Ymacro-annotations")
 
   def transitiveSourceFiles = Task {
     Task.traverse(recursiveModuleDeps.toSeq)(_.allSourceFiles)().flatten

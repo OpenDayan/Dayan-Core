@@ -1,6 +1,7 @@
 package rvtng.sfu
 
 import chisel3._
+import chisel3.experimental.hierarchy.{instantiable, public}
 import chisel3.util._
 
 /** 
@@ -43,8 +44,9 @@ class SFUCoreInterface extends Bundle {
  *  - pipeline_busy仅用于监控，不用于背压控制
  *  - 外部背压通过输入FIFO的ready_in信号传递
  */
+@instantiable
 class SpecialFunctionUnit(singleCycle: Boolean = false) extends Module {
-  val io = IO(new SFUCoreInterface())
+  @public val io = IO(new SFUCoreInterface())
   
   val PIPELINE_DEPTH = SFUConfig.totalLatency(singleCycle)
   

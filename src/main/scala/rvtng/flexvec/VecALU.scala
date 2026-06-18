@@ -4,6 +4,7 @@ import rvtng.sfu.SpecialFunctionUnit
  import rvtng.neovec.cvt._
 import _root_.circt.stage.ChiselStage
 import chisel3._
+import chisel3.experimental.hierarchy.{Instantiate, instantiable, public}
 import chisel3.util._
 class VecALUCmd(params: VecParams) extends Bundle {
     private val addrWidth =
@@ -84,8 +85,9 @@ object FlexVecALUGroup {
     val BF16ToMXFP8 = 6.U(4.W)
     val BF16ToNVFP4 = 7.U(4.W)
   }
+@instantiable
 class MuxMinMaxCompareGroup(params: VecParams) extends Module {
-  val io = IO(new Bundle {
+  @public val io = IO(new Bundle {
     val req = Flipped(Valid(new VecALUReq(params)))
     val resp = Valid(new SubRegfileWriteReq(params))
     val scalarResult = Valid(UInt(params.subRegLaneWidth.W))
@@ -253,8 +255,9 @@ class MuxMinMaxCompareGroup(params: VecParams) extends Module {
 
 }
 
+@instantiable
 class FPAddSubGroup(params: VecParams) extends Module {
-    val io = IO(new Bundle {
+    @public val io = IO(new Bundle {
       val req = Flipped(Valid(new VecALUReq(params)))
       val resp = Valid(new SubRegfileWriteReq(params))
     })
@@ -377,8 +380,9 @@ class FPAddSubGroup(params: VecParams) extends Module {
   }
   io.resp := regResp
 }
+@instantiable
 class MultiplyGroup(params: VecParams) extends Module {
-    val io = IO(new Bundle {
+    @public val io = IO(new Bundle {
       val req = Flipped(Valid(new VecALUReq(params)))
       val resp = Valid(new SubRegfileWriteReq(params))
     })
@@ -547,8 +551,9 @@ class MultiplyGroup(params: VecParams) extends Module {
     io.resp := regResp
 }
 
+@instantiable
 class IntegerGroup(params: VecParams) extends Module {
-  val io = IO(new Bundle {
+  @public val io = IO(new Bundle {
     val req = Flipped(Valid(new VecALUReq(params)))
     val resp = Valid(new SubRegfileWriteReq(params))
   })
@@ -682,8 +687,9 @@ class IntegerGroup(params: VecParams) extends Module {
 
   io.resp := regResp
 }
+@instantiable
 class SFUGroup(params: VecParams) extends Module {
-    val io = IO(new Bundle {
+    @public val io = IO(new Bundle {
       val req = Flipped(Valid(new VecALUReq(params)))
       val resp = Valid(new SubRegfileWriteReq(params))
     })
@@ -732,9 +738,9 @@ class SFUGroup(params: VecParams) extends Module {
     val launchSlot = slot
     val launchLast = launchValid && lastLaunchSlot
     val cores = Seq.fill(unitCount) {
-      Module(new SpecialFunctionUnit())
+      Instantiate(new SpecialFunctionUnit())
     }
-    val sfuLatency = cores.head.PIPELINE_DEPTH
+    val sfuLatency = rvtng.sfu.SFUConfig.totalLatency(singleCycle = false)
     val launchVrs1 = Wire(Vec(unitCount, UInt(32.W)))
     for (unit <- 0 until unitCount) {
       launchVrs1(unit) := Mux1H(
@@ -793,8 +799,9 @@ class SFUGroup(params: VecParams) extends Module {
 
 
 }
+@instantiable
 class ConvertGroup(params: VecParams) extends Module {
-    val io = IO(new Bundle {
+    @public val io = IO(new Bundle {
       val req = Flipped(Valid(new VecALUReq(params)))
       val resp = Valid(new SubRegfileWriteReq(params))
     })
@@ -917,8 +924,9 @@ class ConvertGroup(params: VecParams) extends Module {
 
     io.resp := regResp
   }
+@instantiable
 class VecALU(params: VecParams) extends Module {
-    val io = IO(new Bundle {
+    @public val io = IO(new Bundle {
       val req = Flipped(Valid(new VecALUReq(params)))
       val writeData = Output(
         Vec(
@@ -942,38 +950,38 @@ class VecALU(params: VecParams) extends Module {
     //再发射间隔：ratio拍
 
     //group0 : 2 + ratio - 1 = 2 拍 MuxMinMaxCompare —— 选择器 最大最小 对比  
-    val muxminmaxcompare = Module(new MuxMinMaxCompareGroup(params)).io
+    val muxminmaxcompare = Instantiate(new MuxMinMaxCompareGroup(params)).io
     muxminmaxcompare.req.bits := io.req.bits
     muxminmaxcompare.req.valid := groupValid(FlexVecALUGroup.MuxMinMaxCompareId)
     io.writeData(FlexVecALUGroup.MuxMinMaxCompareId) := muxminmaxcompare.resp
     io.scalarResult := muxminmaxcompare.scalarResult
 
     //group1:4+ ratio - 1 = 5拍 FPAddSub —— 浮点加减  
-    val fpaddsub = Module(new FPAddSubGroup(params)).io
+    val fpaddsub = Instantiate(new FPAddSubGroup(params)).io
     fpaddsub.req.bits := io.req.bits
     fpaddsub.req.valid := groupValid(FlexVecALUGroup.FPAddSubId)
     io.writeData(FlexVecALUGroup.FPAddSubId) := fpaddsub.resp
 
     //group2：4+ ratio - 1 = 5拍 Multiply —— fp32 int 乘法  
-    val multiply = Module(new MultiplyGroup(params)).io
+    val multiply = Instantiate(new MultiplyGroup(params)).io
     multiply.req.bits := io.req.bits
     multiply.req.valid := groupValid(FlexVecALUGroup.MultiplyId)
     io.writeData(FlexVecALUGroup.MultiplyId) := multiply.resp
 
     //group3：3拍 Integer —— 移位 + 整数加减 + bitwise   
-    val integer = Module(new IntegerGroup(params)).io
+    val integer = Instantiate(new IntegerGroup(params)).io
     integer.req.bits := io.req.bits
     integer.req.valid := groupValid(FlexVecALUGroup.IntegerId)
     io.writeData(FlexVecALUGroup.IntegerId) := integer.resp
 
     //group4：18拍 sfu  需要确认 输出是否需要额外打一拍
-    val sfu = Module(new SFUGroup(params)).io
+    val sfu = Instantiate(new SFUGroup(params)).io
     sfu.req.bits := io.req.bits
     sfu.req.valid := groupValid(FlexVecALUGroup.SFUId)
     io.writeData(FlexVecALUGroup.SFUId) := sfu.resp
 
     // group5: 2拍 Convert
-    val convert = Module(new ConvertGroup(params)).io
+    val convert = Instantiate(new ConvertGroup(params)).io
     convert.req.bits := io.req.bits
     convert.req.valid := groupValid(FlexVecALUGroup.ConvertId)
     io.writeData(FlexVecALUGroup.ConvertId) := convert.resp
