@@ -197,15 +197,7 @@ class MuxMinMaxCompareGroup(params: VecParams) extends Module {
   val canAccept = !regReq.valid || lastLaunchSlot
   // val launchActive = RegInit(false.B)
 
-  // regReq.valid := io.req.valid
-  //第一拍进行数据寄存 上游保证 regReq.valid 期间绝对没有请求
-  // when(io.req.valid){
-  //   assert(!regReq.valid, "Group0 received request while busy")
-  //   regReq.bits := io.req.bits
-  //   regReq.valid:= true.B
-  //   launchActive := true.B
-  //   slot := 0.U
-  // }
+
   when(io.req.valid) {
     assert(canAccept, "Group0 received request while busy")
     regReq.bits := io.req.bits
@@ -218,17 +210,7 @@ class MuxMinMaxCompareGroup(params: VecParams) extends Module {
       slot := slot + 1.U
     }
   }
-  // //regReq.valid：Group仍然忙，保存的请求仍属于当前指令
-  // //第二拍 进行循环发射
-  // when(launchActive) {
-  //     when(lastLaunchSlot) {
-  //       // 最后一个slot已经送入计算单元
-  //       launchActive := false.B
-  //       regReq.valid := false.B
-  //     }.otherwise {
-  //       slot := slot - 1.U
-  //     }
-  //   }
+
   // 计算单元输入
   val launchValid = regReq.valid
   val launchSlot = slot
@@ -497,9 +479,6 @@ class MultiplyGroup(params: VecParams) extends Module {
     val launchSlot = slot
     val launchLast = launchValid && lastLaunchSlot
 
-    // val intLaunchValid = launchValid && isUIntMul24
-    // val fpLaunchValid  = launchValid && isFP32Mul
-
     when(io.req.valid) {
       assert(canAccept, "Group2 received request while busy")
       regReq.bits := io.req.bits
@@ -513,21 +492,6 @@ class MultiplyGroup(params: VecParams) extends Module {
       }
     }
     
-    // //mul24
-    // val intValidS1 = RegNext(intLaunchValid, false.B)
-    // val intSlotS1 = RegEnable(launchSlot, intLaunchValid)
-    // val intLastS1 = RegEnable(launchLast, intLaunchValid)
-    // val intAddrS1 = RegEnable(regReq.bits.cmd.dstAddr, intLaunchValid)
-
-    // val intValidS2 = RegNext(intValidS1, false.B)
-    // val intSlotS2 = RegEnable(intSlotS1, intValidS1)
-    // val intLastS2 = RegEnable(intLastS1, intValidS1)
-    // val intAddrS2 = RegEnable(intAddrS1, intValidS1)
-
-    // val intReturnValid = intValidS2
-    // val intReturnSlot = intSlotS2
-    // val intReturnLast = intLastS2
-    // val intReturnAddr = intAddrS2
 
     val mulValidS1 = RegNext(launchValid, false.B)
     val mulSlotS1 = RegEnable(launchSlot, launchValid)
@@ -580,78 +544,7 @@ class MultiplyGroup(params: VecParams) extends Module {
       }
     }
 
-    // for (unit <- 0 until unitCount) {
-    //   val launchLane = laneIdx(unit, launchSlot)
-    //   val a24 = launchVrs1(unit)(23, 0)
-    //   val b24 = launchVrs2(unit)(23, 0)
-    //   val product = a24 * b24 // 48位
-      
-    //   val intResultS1 = RegEnable(product(31, 0),intLaunchValid)
 
-    //   val intResultS2 = RegEnable(intResultS1,intValidS1)
-
-    //   val returnLane = laneIdx(unit, intReturnSlot)
-
-    //   when(intReturnValid) {
-    //     regResp.bits.data(returnLane) := intResultS2
-    //   }
-    // }
-
-    // val fpValidS1 = RegNext(fpLaunchValid, false.B)
-    // val fpSlotS1 = RegEnable(launchSlot, fpLaunchValid)
-    // val fpLastS1 = RegEnable(launchLast, fpLaunchValid)
-    // val fpRmS1 = RegEnable(regReq.bits.cmd.rm, fpLaunchValid)
-    // val fpAddrS1 = RegEnable(regReq.bits.cmd.dstAddr, fpLaunchValid)
-
-    // val fpValidS2 = RegNext(fpValidS1, false.B)
-    // val fpSlotS2 = RegEnable(fpSlotS1, fpValidS1)
-    // val fpLastS2 = RegEnable(fpLastS1, fpValidS1)
-    // val fpRmS2 = RegEnable(fpRmS1, fpValidS1)
-    // val fpAddrS2 = RegEnable(fpAddrS1, fpValidS1)
-
-    // val fpReturnValid = fpValidS2
-    // val fpReturnSlot = fpSlotS2
-    // val fpReturnLast = fpLastS2
-    // val fpReturnAddr = fpAddrS2
-
-    // for (unit <- 0 until unitCount) {
-    //   val launchLane = laneIdx(unit, launchSlot)
-    //   val returnLane = laneIdx(unit, fpReturnSlot)
-    //   val s1A = RegEnable(
-    //     rawFloatFromFN(8, 24, launchVrs1(unit)),
-    //     fpLaunchValid
-    //   )
-    //   val s1B = RegEnable(
-    //     rawFloatFromFN(8, 24, launchVrs2(unit)),
-    //     fpLaunchValid
-    //   )
-
-    //   // S1 周期中的组合乘法
-    //   val multiplier = Module(new MulRawFN(8, 24))
-    //   multiplier.io.a := s1A
-    //   multiplier.io.b := s1B
-
-    //   // S1 结束时捕获，进入 S2
-    //   val s2RawOut = RegEnable(multiplier.io.rawOut, fpValidS1)
-    //   val s2Invalid = RegEnable(multiplier.io.invalidExc, fpValidS1)
-      
-    //   // S2 周期中的组合舍入
-    //   val rounder = Module(new RoundRawFNToRecFN(8, 24, 0))
-    //   rounder.io.in := s2RawOut
-    //   rounder.io.invalidExc := s2Invalid
-    //   rounder.io.infiniteExc := false.B
-    //   rounder.io.roundingMode := fpRmS2
-    //   rounder.io.detectTininess := false.B
-
-    //   val unitResult = fNFromRecFN(8, 24, rounder.io.out)
-    //   when(fpReturnValid) {
-    //     regResp.bits.data(returnLane) := unitResult
-    //   }
-    // }
-    // assert(
-    //   !(fpReturnValid && fpReturnLast && intReturnValid && intReturnLast),
-    //   "FP32Mul and UIntMul24 responses conflict"
-    // )
     
     regResp.valid := false.B
 
@@ -660,14 +553,6 @@ class MultiplyGroup(params: VecParams) extends Module {
       regResp.bits.addr := returnAddr
     }
 
-    // when(intReturnValid && intReturnLast) {
-    //   regResp.valid := true.B
-    //   regResp.bits.addr := intReturnAddr
-    // }
-    // when(fpReturnValid && fpReturnLast) {
-    //   regResp.valid := true.B
-    //   regResp.bits.addr := fpReturnAddr
-    // }
 
 
     io.resp := regResp
