@@ -62,6 +62,18 @@ class VecGroup(params: VecParams) extends Module {
         }
         op
     }
+    private def lsuMask(req: VecGroupIssueReq): UInt = {
+        val mask = Wire(UInt(params.laneWidth.W))
+        val fullSubRegMask = Fill(params.subRegLaneWidth, true.B)
+        val instMask = req.inst.data(params.laneWidth - 1, 0)
+        mask := instMask
+        when(req.subOp === VecGroupSubOp.lsuRegularLoad) {
+            mask := fullSubRegMask
+        }.elsewhen(req.subOp === VecGroupSubOp.lsuRegularStore && !req.inst.raw(22)) {
+            mask := fullSubRegMask
+        }
+        mask
+    }
 
     private val lsuReadReq = Wire(new VecSubCoreReadReq(params))
     lsuReadReq.vrs1Addr := ctrl.io.issueReq.bits.src1Addr
@@ -79,7 +91,7 @@ class VecGroup(params: VecParams) extends Module {
     lsuCmd.subCore := ctrl.io.issueReq.bits.subCore
     lsuCmd.writeAddr := ctrl.io.issueReq.bits.writeAddr
     lsuCmd.baseAddr := ctrl.io.issueReq.bits.inst.data(params.sparsememAddrBits - 1, 0)
-    lsuCmd.mask := ctrl.io.issueReq.bits.inst.data(params.laneWidth - 1, 0)
+    lsuCmd.mask := lsuMask(ctrl.io.issueReq.bits)
     lsuCmd.sparseOp := sparseOp(ctrl.io.issueReq.bits)
     lsuCmd.needsAddr := lsuReadReq.hasAddr
     lsuCmd.needsData := lsuReadReq.hasData
@@ -125,8 +137,8 @@ class VecGroup(params: VecParams) extends Module {
     lsu.io.uramResp <> io.uramResp
     io.sparseReq <> lsu.io.sparseReq
     lsu.io.sparseResp <> io.sparseResp
-    ctrl.io.issueResp.valid := io.issueResp.valid || lsu.io.issueResp.valid
-    ctrl.io.issueResp.bits := Mux(io.issueResp.valid, io.issueResp.bits, lsu.io.issueResp.bits)
+    ctrl.io.issueResp.valid := lsu.io.issueResp.valid || io.issueResp.valid
+    ctrl.io.issueResp.bits := Mux(lsu.io.issueResp.valid, lsu.io.issueResp.bits, io.issueResp.bits)
 
     scaler.io.req <> ctrl.io.scalarIssueReq
     ctrl.io.scalarIssueResp.valid := scaler.io.resp.valid

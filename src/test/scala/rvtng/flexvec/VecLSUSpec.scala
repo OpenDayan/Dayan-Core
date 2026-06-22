@@ -60,6 +60,7 @@ class VecLSUSpec extends AnyFlatSpec with ChiselSim {
       dut.io.uramReq.bits.id.expect(((2 << 2) | 1).U)
       dut.io.uramReq.bits.isWrite.expect(false.B)
       dut.io.uramReq.bits.address.expect(0x1234.U)
+      dut.io.uramReq.bits.mask.expect("hffff".U)
       dut.io.uramReq.ready.poke(true.B)
       dut.clock.step()
       dut.io.uramReq.ready.poke(false.B)
@@ -108,6 +109,7 @@ class VecLSUSpec extends AnyFlatSpec with ChiselSim {
 
       dut.io.uramReq.valid.expect(true.B)
       dut.io.uramReq.bits.isWrite.expect(true.B)
+      dut.io.uramReq.bits.mask.expect("h00ff".U)
       dut.io.uramReq.bits.data(5).expect(6.U)
       dut.io.uramReq.ready.poke(true.B)
       dut.clock.step()

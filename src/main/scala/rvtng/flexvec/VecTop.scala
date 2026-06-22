@@ -154,14 +154,16 @@ class FlexVecTop(params: VecParams) extends Module {
     Module(new Queue(Valid(new VecGroupIssueResp(params)), 2, pipe = true, flow = true))
   )
   for (g <- 0 until params.maxVecGroup) {
+    val externalIssueNeedsResp = groups(g).io.issueReq.bits.variableLatency
     val acceptsExternalIssue = groups(g).io.issueReq.fire
-    groups(g).io.issueReq.ready := issueRespQueues(g).io.enq.ready
-    issueRespQueues(g).io.enq.valid := acceptsExternalIssue
+    groups(g).io.issueReq.ready := !externalIssueNeedsResp || issueRespQueues(g).io.enq.ready
+    issueRespQueues(g).io.enq.valid := acceptsExternalIssue && externalIssueNeedsResp
     issueRespQueues(g).io.enq.bits.valid := true.B
     issueRespQueues(g).io.enq.bits.bits.threadId := groups(g).io.issueReq.bits.threadId
     issueRespQueues(g).io.enq.bits.bits.variableId := groups(g).io.issueReq.bits.variableId
     issueRespQueues(g).io.deq.ready := true.B
-    groups(g).io.issueResp := issueRespQueues(g).io.deq.bits
+    groups(g).io.issueResp.valid := issueRespQueues(g).io.deq.valid && issueRespQueues(g).io.deq.bits.valid
+    groups(g).io.issueResp.bits := issueRespQueues(g).io.deq.bits.bits
   }
 
   for (g <- 0 until params.maxVecGroup) {
