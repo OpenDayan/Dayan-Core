@@ -1,9 +1,11 @@
 package rvtng.dma
 
 import _root_.circt.stage.ChiselStage
-import rvtng.bus.{TLMessages, TLUH}
+import rvtng.bus.TLUH
 import chisel3._
 import chisel3.util._
+
+import freechips.rocketchip.tilelink.TLMessages
 
 // Tilelink Adapter
 

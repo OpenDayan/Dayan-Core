@@ -2,7 +2,7 @@ package rvtng.top
 
 import chisel3._
 import chisel3.util._
-import rvtng.bus.{TLBundle, TLBundleParameters, AXI4ToURAM, AXI4Bundle, AXI4BundleParameters, DPIAXI4}
+import rvtng.bus.{AXI4ToURAM, DPIAXI4}
 import rvtng.neovec.{VecParams, NeoVecTop}
 import rvtng.neomat.{MatParams, MatTop}
 import rvtng.dma.{DMAParams, DMATop}
@@ -10,6 +10,8 @@ import rvtng.neouram.{URAMParms, PartialURAM}
 import rvtng.utils.{genPipe, PerformanceCounterUnit, RVTPerfEvent, RVTPerfPlacer}
 import freechips.rocketchip.amba.apb.APBBundleParameters
 import _root_.circt.stage.ChiselStage
+
+import freechips.rocketchip.amba.axi4._
 
 // Full 8-TFlops/GHz/Core Implementation
 class RVTNGTop(
@@ -68,7 +70,7 @@ object RVTNGTop extends App {
   private val dmaParams = DMAParams()
   private val vecParams = VecParams()
   private val axi4sParms = AXI4BundleParameters(
-    addressBits = dmaParams.addressBits, dataBits = dmaParams.dataBits, idBits = dmaParams.sourceBits
+    addrBits = dmaParams.addressBits, dataBits = dmaParams.dataBits, idBits = dmaParams.sourceBits
   )
   private val uramParams = URAMParms()
   ChiselStage.emitSystemVerilog(
@@ -92,10 +94,10 @@ class RVTNGTestTop() extends Module {
   private val vecParams = VecParams(uramParms = uramParams)
   
   private val axi4Parms = AXI4BundleParameters(
-    addressBits = dmaParams.addressBits, dataBits = dmaParams.dataBits, idBits = dmaParams.sourceBits
+    addrBits = dmaParams.addressBits, dataBits = dmaParams.dataBits, idBits = dmaParams.sourceBits
   )
   private val axi4sParms = AXI4BundleParameters(
-    addressBits = dmaParams.addressBits, dataBits = dmaParams.dataBits, idBits = dmaParams.sourceBits
+    addrBits = dmaParams.addressBits, dataBits = dmaParams.dataBits, idBits = dmaParams.sourceBits
   )
   private val core = Module(new RVTNGTop(matParams, dmaParams, vecParams, axi4sParms, uramParams))
 

@@ -5,14 +5,16 @@ import chisel3.util._
 import rvtng.neouram.{URAMParms, URAMChannelParms, URAMIf}
 import freechips.rocketchip.util.SeqToAugmentedSeq
 
+import freechips.rocketchip.amba.axi4._
+
 class AXI4ReqToAXI4ARW(val axi4Params: AXI4BundleParameters) extends Module {
   private val portBytes = axi4Params.dataBits / 8
   require(isPow2(portBytes), "portBytes must be power of 2")
 
   val io = IO(new Bundle {
-    val ar = Flipped(Decoupled(new AXI4AXBundle(axi4Params)))
-    val aw = Flipped(Decoupled(new AXI4AXBundle(axi4Params)))
-    val w  = Flipped(Decoupled(new AXI4WBundle(axi4Params)))
+    val ar = Flipped(Decoupled(new AXI4BundleAR(axi4Params)))
+    val aw = Flipped(Decoupled(new AXI4BundleAW(axi4Params)))
+    val w  = Flipped(Decoupled(new AXI4BundleW(axi4Params)))
     val arw = Decoupled(new AXI4ARWBundle(axi4Params))
   })
 

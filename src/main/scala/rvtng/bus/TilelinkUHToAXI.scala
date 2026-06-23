@@ -5,6 +5,9 @@ package rvtng.bus
 import chisel3._
 import chisel3.util._
 
+import freechips.rocketchip.amba.axi4._
+import freechips.rocketchip.tilelink._
+
 class TilelinkUHToAXI(val tlParms: TLBundleParameters) extends Module {
   // tlWr can be mapped to AXI4 - AW+W+B, with no Burst Transaction, no ID reuse.
   val tlWr = IO(Flipped(new TLBundle(tlParms)))

@@ -7,6 +7,9 @@ import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
 import rvtng.neouram.{URAMParms, PartialURAM}
 import _root_.circt.stage.ChiselStage
 
+import freechips.rocketchip.amba.axi4._
+import freechips.rocketchip.tilelink._
+
 case class DMAParams(
                       addressBits: Int = 48,
                       dataBits: Int = 512,
@@ -48,10 +51,11 @@ class DMATop(params: DMAParams, useAxi: Boolean) extends Module {
   // tlWr can be mapped to AXI4 - AW+W+B, with no Burst Transaction, no ID reuse.
   // tlRd can be mapped to AXI4 - AR+R, with no Burst Transaction, no ID reuse.
   private val axi4Parms = AXI4BundleParameters(
-    addressBits = params.addressBits, dataBits = params.dataBits, idBits = params.sourceBits - 1
+    addrBits = params.addressBits, dataBits = params.dataBits, idBits = params.sourceBits - 1
   )
   private val tlParms = TLBundleParameters(addressBits = params.addressBits, dataBits = params.dataBits,
-    sourceBits = params.sourceBits, sinkBits = params.sinkBits, sizeBits = log2Ceil(params.dataBits / 8), hasBCE = false)
+    sourceBits = params.sourceBits, sinkBits = params.sinkBits, sizeBits = log2Ceil(params.dataBits / 8), 
+    echoFields = Nil, requestFields = Nil, responseFields = Nil, hasBCE = false)
 
 
   // 子模块
@@ -170,7 +174,7 @@ class DMATop(params: DMAParams, useAxi: Boolean) extends Module {
 
 class DMATestTop(params: DMAParams) extends Module {
   private val axi4Parms = AXI4BundleParameters(
-    addressBits = params.addressBits, dataBits = params.dataBits, idBits = params.sourceBits - 1
+    addrBits = params.addressBits, dataBits = params.dataBits, idBits = params.sourceBits - 1
   )
 
   // AXI4 Interface

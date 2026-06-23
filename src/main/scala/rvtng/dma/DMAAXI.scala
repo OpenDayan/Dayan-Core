@@ -4,6 +4,8 @@ import chisel3._
 import chisel3.util._
 import rvtng.bus._
 
+import freechips.rocketchip.amba.axi4._
+
 object DMAAXI {
   val BurstFixed = 0.U(2.W)
   val BurstIncr = 1.U(2.W)
@@ -87,6 +89,10 @@ class DMAAXIReader(params: DMAParams) extends Module {
   axi.ar.bits.size := log2Ceil(beatBytes).U
   axi.ar.bits.len := arIssueBeats - 1.U
   axi.ar.bits.burst := Mux(arIssueBeats === 1.U, DMAAXI.BurstFixed, DMAAXI.BurstIncr)
+  axi.ar.bits.lock := DontCare
+  axi.ar.bits.cache := DontCare
+  axi.ar.bits.prot := DontCare
+  axi.ar.bits.qos := DontCare
 
   readReq.ready := Mux(state === sIdle,
     Mux(arBurstBeats === 1.U, axi.ar.ready, true.B),
@@ -159,6 +165,10 @@ class DMAAXIWriter(params: DMAParams) extends Module {
   axi.aw.bits.size := log2Ceil(beatBytes).U
   axi.aw.bits.len := awBurstBeats - 1.U
   axi.aw.bits.burst := Mux(awBurstBeats === 1.U, DMAAXI.BurstFixed, DMAAXI.BurstIncr)
+  axi.aw.bits.lock := DontCare
+  axi.aw.bits.cache := DontCare
+  axi.aw.bits.prot := DontCare
+  axi.aw.bits.qos := DontCare
 
   private val sendFirstW = state === sWriteData && wIdx === 0.U
   private val sendTailW = state === sWriteData && wIdx =/= 0.U

@@ -4,8 +4,10 @@ import chisel3._
 import chisel3.util._
 import chisel3.experimental.IntParam
 
+import freechips.rocketchip.amba.axi4._
+
 class DPIAXI4Base(params: AXI4BundleParameters, Id: Int) extends BlackBox(Map(
-                "ADDR_BITS" -> IntParam(params.addressBits),
+                "ADDR_BITS" -> IntParam(params.addrBits),
                 "DATA_BITS" -> IntParam(params.dataBits),
                 "ID_BITS" -> IntParam(params.idBits),
                 "ID" -> IntParam(Id)

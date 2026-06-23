@@ -2,8 +2,11 @@ package rvtng.bus
 
 import chisel3._
 import chisel3.util._
-import rvtng.bus.TLMessages._
+// import rvtng.bus.TLMessages._
 import rvtng.neouram.{URAMParms, URAMChannelParms, URAMIf}
+
+import freechips.rocketchip.tilelink._
+import freechips.rocketchip.tilelink.TLMessages._
 
 class TilelinkUHToURAM(val tlParms: TLBundleParameters, val uramParms: URAMParms) extends Module {
   private val portBytes = tlParms.dataBits / 8
