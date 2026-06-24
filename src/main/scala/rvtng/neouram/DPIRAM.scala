@@ -58,23 +58,32 @@ class DPIRAMBase(DWIDTH: Int = 256, AWIDTH: Int = 10)
        |  );
        |
        |  logic [${DWIDTH - 1}:0] read_data_q;
+       |  logic [${DWIDTH - 1}:0] dpi_read_data;
        |  logic read_enable_q;
        |  int dpi_address;
+       |
+       |  always_ff @(posedge clock) begin
+       |    if (reset) begin
+       |      read_data_q <= '0;
+       |    end else begin
+       |      dpi_address = int'(address);
+       |      if (enable) begin
+       |        if (write_enable) begin
+       |          DPIRamWrite(id, byte_enable, dpi_address, write_data);
+       |        end else begin
+       |          DPIRamRead(id, dpi_address, dpi_read_data);
+       |          read_data_q <= dpi_read_data;
+       |        end
+       |      end
+       |    end
+       |  end
        |
        |  always_ff @(posedge clock) begin
        |    if (reset) begin
        |      read_enable_q <= 1'b0;
        |      read_data <= '0;
        |    end else begin
-       |      dpi_address = int'(address);
        |      read_enable_q <= enable && !write_enable;
-       |      if (enable) begin
-       |        if (write_enable) begin
-       |          DPIRamWrite(id, byte_enable, dpi_address, write_data);
-       |        end else begin
-       |          DPIRamRead(id, dpi_address, read_data_q);
-       |        end
-       |      end
        |      if (read_enable_q) begin
        |        read_data <= read_data_q;
        |      end
