@@ -16,13 +16,14 @@ SIM_TOP ?= RVTNGTestTop
 SIM_TOP_PACKAGE ?= top
 SIM_BUILD_DIR ?= sim/build
 SIM_CMAKE_ARGS ?=
+SIM_BUILD_JOBS ?=
 NPU_QEMU_DIR ?= dependencies/npu-qemu
 NPU_QEMU_BIN ?= $(NPU_QEMU_DIR)/build/dl-riscv64
 NPU_QEMU_JOBS ?= 16
 NPU_FIRMWARE_DIR ?= dependencies/npu-firmware/bl0
 NPU_FIRMWARE_ELF ?= $(NPU_FIRMWARE_DIR)/bootrom.elf
 
-.PHONY: all CodeStatistics Idea verilog sram-wrappers deps bsp test testonly testwave surver qemu firmware sim-verilog sim-config sim-build sim sim-clean
+.PHONY: all CodeStatistics Idea verilog sram-wrappers deps bsp test testonly testwave surver qemu firmware sim-verilog sim-config sim-build sim sim-clean clean
 
 bsp:
 	./mill mill.bsp.BSP/install
@@ -57,17 +58,23 @@ verilog:
 	./mill $(JAVA_OPTS) -D top=$(VERILOG_TOP) gen
 
 sim-verilog:
-	./mill $(JAVA_OPTS) -D top=$(SIM_TOP_PACKAGE).$(SIM_TOP) -D rvtng.enableMat=false gen
+	./mill $(JAVA_OPTS) -D top=$(SIM_TOP_PACKAGE).$(SIM_TOP) gen
 
 sim-config: sim-verilog
-	@if [ ! -f generated/$(SIM_TOP_PACKAGE).$(SIM_TOP)/filelist.f ]; then \
-		./mill $(JAVA_OPTS) -D top=$(SIM_TOP_PACKAGE).$(SIM_TOP) -D rvtng.enableMat=false gen; \
-	fi
 	@$(MAKE) -s sim-clean
 	cmake -S sim -B $(SIM_BUILD_DIR) -DTOP_NAME=$(SIM_TOP) -DTOP_PACKAGE=$(SIM_TOP_PACKAGE) -DNPU_QEMU_BIN=$(abspath $(NPU_QEMU_BIN)) -DNPU_FIRMWARE_ELF=$(abspath $(NPU_FIRMWARE_ELF)) $(SIM_CMAKE_ARGS)
 
 sim-build: qemu firmware
-	cmake --build $(SIM_BUILD_DIR) --target $(SIM_TOP) -j
+	@build_jobs="$(SIM_BUILD_JOBS)"; \
+	if [ -z "$$build_jobs" ]; then \
+		build_jobs=$$(printf '%s\n' "$$MAKEFLAGS" | sed -nE 's/(^|.*[[:space:]])-j([0-9]+)($$|[[:space:]].*)/\2/p'); \
+	fi; \
+	if [ -n "$$build_jobs" ]; then \
+		cmake -S sim -B $(SIM_BUILD_DIR) -DTOP_NAME=$(SIM_TOP) -DTOP_PACKAGE=$(SIM_TOP_PACKAGE) -DNPU_QEMU_BIN=$(abspath $(NPU_QEMU_BIN)) -DNPU_FIRMWARE_ELF=$(abspath $(NPU_FIRMWARE_ELF)) -DVERILATOR_COMPILE_JOBS=$$build_jobs -DVERILATOR_HIERARCHICAL_THREADS=$$build_jobs -DVERILATOR_VERILATE_JOBS=$$build_jobs -DVERILATOR_BUILD_JOBS=$$build_jobs $(SIM_CMAKE_ARGS); \
+		CMAKE_BUILD_PARALLEL_LEVEL=$$build_jobs cmake --build $(SIM_BUILD_DIR) --target $(SIM_TOP) -j $$build_jobs; \
+	else \
+		cmake --build $(SIM_BUILD_DIR) --target $(SIM_TOP) -j; \
+	fi
 
 sim: sim-build wave
 	$(SIM_BUILD_DIR)/$(SIM_TOP)
@@ -111,6 +118,7 @@ RVTNG.tar: generated/RVTNGTop/filelist.f
 	tar -cvf RVTNG.tar generated/RVTNGTop/
 
 clean:
+	./mill $(JAVA_OPTS) clean gen
 	rm -rf build
 	rm -rf generated
 	rm -rf wave

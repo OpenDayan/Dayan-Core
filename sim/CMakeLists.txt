@@ -35,6 +35,11 @@ set(TOP_PACKAGE "top" CACHE STRING "Chisel package path used under generated/")
 set(RVTNG_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
 set(RTL_DIR ${RVTNG_ROOT}/generated/${TOP_PACKAGE}.${TOP_NAME})
 set(VERILOG_FILELIST ${RTL_DIR}/filelist.f)
+set(VERILATOR_HIER_BLOCKS_FILE
+    ${CMAKE_CURRENT_SOURCE_DIR}/verilator_hier_blocks.vlt
+    CACHE FILEPATH "Verilator control file listing modules for hierarchical Verilation")
+set(VERILATOR_HIER_PCH_ALIASES_SCRIPT
+    ${CMAKE_CURRENT_SOURCE_DIR}/verilator_hier_pch_aliases.cmake)
 
 set(NPU_QEMU_BIN
     ${RVTNG_ROOT}/dependencies/npu-qemu/build/dl-riscv64
@@ -81,9 +86,38 @@ set(SIM_SOURCES
   ${RVTNG_ROOT}/csrc/utils/DPIAXI4.cpp
 )
 
-add_executable(${TOP_NAME} ${SIM_SOURCES})
+set(THREADS 4 CACHE STRING "Verilated simulation runtime threads; 0 uses physical core count")
+cmake_host_system_information(RESULT PHYSICAL_CORES QUERY NUMBER_OF_PHYSICAL_CORES)
+if(THREADS STREQUAL "0")
+  set(THREADS ${PHYSICAL_CORES})
+endif()
+message(STATUS "THREADS (simulation runtime): ${THREADS}")
 
-target_include_directories(${TOP_NAME} PRIVATE
+option(TRACE_FST "Enable FST tracing" ON)
+message(STATUS "TRACE_FST: ${TRACE_FST}")
+
+option(VERILATOR_HIERARCHICAL "Enable Verilator hierarchical compilation" ON)
+set(VERILATOR_COMPILE_JOBS "auto" CACHE STRING
+    "Parallel jobs for Verilator compilation; auto follows cmake/make -j when available")
+set(VERILATOR_HIERARCHICAL_THREADS "${VERILATOR_COMPILE_JOBS}" CACHE STRING
+    "Parallel hierarchical Verilation jobs; auto follows VERILATOR_COMPILE_JOBS")
+set(VERILATOR_VERILATE_JOBS "${VERILATOR_COMPILE_JOBS}" CACHE STRING
+    "Parallel Verilator jobs used while generating hierarchical blocks; auto follows VERILATOR_COMPILE_JOBS")
+set(VERILATOR_BUILD_JOBS "${VERILATOR_COMPILE_JOBS}" CACHE STRING
+    "Parallel C++ build jobs used by Verilator --build; auto follows VERILATOR_COMPILE_JOBS")
+message(STATUS "VERILATOR_HIERARCHICAL: ${VERILATOR_HIERARCHICAL}")
+
+function(rvtng_resolve_job_count INPUT FALLBACK OUTPUT)
+  if("${INPUT}" STREQUAL "" OR "${INPUT}" STREQUAL "auto" OR "${INPUT}" STREQUAL "AUTO")
+    set(${OUTPUT} "${FALLBACK}" PARENT_SCOPE)
+  elseif("${INPUT}" MATCHES "^[1-9][0-9]*$")
+    set(${OUTPUT} "${INPUT}" PARENT_SCOPE)
+  else()
+    message(FATAL_ERROR "Invalid job count '${INPUT}' for ${OUTPUT}; use a positive integer or auto")
+  endif()
+endfunction()
+
+set(RVTNG_SIM_INCLUDE_DIRS
   ${CMAKE_CURRENT_SOURCE_DIR}/src
   ${RTL_DIR}
   ${RVTNG_ROOT}/csrc
@@ -94,7 +128,7 @@ target_include_directories(${TOP_NAME} PRIVATE
   ${spdlog_SOURCE_DIR}/include
 )
 
-target_compile_definitions(${TOP_NAME} PRIVATE
+set(RVTNG_SIM_DEFINES
   RVTNG_QEMU_BIN="${NPU_QEMU_BIN}"
   RVTNG_FIRMWARE_ELF="${NPU_FIRMWARE_ELF}"
   RVTNG_WAVE_FILE="wave/${TOP_NAME}.fst"
@@ -102,25 +136,25 @@ target_compile_definitions(${TOP_NAME} PRIVATE
   VL_USER_STOP
 )
 
-target_link_libraries(${TOP_NAME} PRIVATE
-  dramsim3
-  ftxui::screen
-  ftxui::dom
-  ftxui::component
-  spdlog::spdlog
-)
+function(rvtng_escape_c_string INPUT OUTPUT)
+  set(VALUE "${INPUT}")
+  string(REPLACE "\\" "\\\\" VALUE "${VALUE}")
+  string(REPLACE "\"" "\\\"" VALUE "${VALUE}")
+  set(${OUTPUT} "${VALUE}" PARENT_SCOPE)
+endfunction()
 
-set(THREADS 4 CACHE STRING "Verilator simulation threads; 0 uses physical core count")
-cmake_host_system_information(RESULT PHYSICAL_CORES QUERY NUMBER_OF_PHYSICAL_CORES)
-if(THREADS STREQUAL "0")
-  set(THREADS ${PHYSICAL_CORES})
-endif()
-message(STATUS "THREADS: ${THREADS}")
+rvtng_escape_c_string("${NPU_QEMU_BIN}" RVTNG_QEMU_BIN_CSTR)
+rvtng_escape_c_string("${NPU_FIRMWARE_ELF}" RVTNG_FIRMWARE_ELF_CSTR)
+rvtng_escape_c_string("wave/${TOP_NAME}.fst" RVTNG_WAVE_FILE_CSTR)
+set(RVTNG_SIM_CONFIG_HEADER ${CMAKE_CURRENT_BINARY_DIR}/rvtng_sim_config.h)
+file(WRITE ${RVTNG_SIM_CONFIG_HEADER}
+"#pragma once
+#define RVTNG_QEMU_BIN \"${RVTNG_QEMU_BIN_CSTR}\"
+#define RVTNG_FIRMWARE_ELF \"${RVTNG_FIRMWARE_ELF_CSTR}\"
+#define RVTNG_WAVE_FILE \"${RVTNG_WAVE_FILE_CSTR}\"
+")
 
-option(TRACE_FST "Enable FST tracing" ON)
-message(STATUS "TRACE_FST: ${TRACE_FST}")
-
-set(VERILATOR_ARGS
+set(RVTNG_VERILATOR_ARGS
   --timescale 1ns/1ps
   -Wno-fatal
   --max-num-width 1048576
@@ -132,23 +166,162 @@ set(VERILATOR_ARGS
   --output-split-cfuncs 100
 )
 
-if(TRACE_FST)
-  verilate(${TOP_NAME}
-    SOURCES ${VERILOG_SOURCES}
-    TOP_MODULE ${TOP_NAME}
-    PREFIX V${TOP_NAME}
-    TRACE_FST
-    INCLUDE_DIRS ${RTL_DIR}
-    THREADS ${THREADS}
-    VERILATOR_ARGS ${VERILATOR_ARGS}
+if(VERILATOR_HIERARCHICAL)
+  if(NOT EXISTS ${VERILATOR_HIER_BLOCKS_FILE})
+    message(FATAL_ERROR "Missing VERILATOR_HIER_BLOCKS_FILE: ${VERILATOR_HIER_BLOCKS_FILE}")
+  endif()
+
+  set(RVTNG_VERILATOR_WRAPPER ${VERILATOR_ROOT}/bin/verilator)
+  set(RVTNG_HIER_MDIR ${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/${TOP_NAME}.dir/V${TOP_NAME}.hier.dir)
+  set(RVTNG_HIER_OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${TOP_NAME})
+  set(RVTNG_HIER_STAMP ${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/${TOP_NAME}.hier.stamp)
+
+  rvtng_resolve_job_count("${VERILATOR_COMPILE_JOBS}" "${PHYSICAL_CORES}" RVTNG_VERILATOR_COMPILE_JOBS_EFFECTIVE)
+  rvtng_resolve_job_count("${VERILATOR_HIERARCHICAL_THREADS}" "${RVTNG_VERILATOR_COMPILE_JOBS_EFFECTIVE}" RVTNG_VERILATOR_HIERARCHICAL_THREADS_EFFECTIVE)
+  rvtng_resolve_job_count("${VERILATOR_VERILATE_JOBS}" "${RVTNG_VERILATOR_COMPILE_JOBS_EFFECTIVE}" RVTNG_VERILATOR_VERILATE_JOBS_EFFECTIVE)
+  rvtng_resolve_job_count("${VERILATOR_BUILD_JOBS}" "${RVTNG_VERILATOR_COMPILE_JOBS_EFFECTIVE}" RVTNG_VERILATOR_BUILD_JOBS_EFFECTIVE)
+
+  list(APPEND RVTNG_VERILATOR_ARGS
+    --hierarchical
+    --hierarchical-threads ${RVTNG_VERILATOR_HIERARCHICAL_THREADS_EFFECTIVE}
+    -j ${RVTNG_VERILATOR_VERILATE_JOBS_EFFECTIVE}
   )
+
+  set(RVTNG_HIER_CFLAGS
+    -std=gnu++20
+    -O3
+    -DNDEBUG
+    -DSPDLOG_COMPILED_LIB
+    -DVL_USER_FATAL
+    -DVL_USER_STOP
+    -include
+    ${RVTNG_SIM_CONFIG_HEADER}
+  )
+  if(TRACE_FST)
+    list(APPEND RVTNG_VERILATOR_ARGS --trace-fst)
+    list(APPEND RVTNG_HIER_CFLAGS
+      -DVM_TRACE=1
+      -DVM_TRACE_FST=1
+      -DVM_TRACE_SAIF=0
+      -DVM_TRACE_VCD=0
+    )
+  else()
+    list(APPEND RVTNG_HIER_CFLAGS
+      -DVM_TRACE=0
+      -DVM_TRACE_FST=0
+      -DVM_TRACE_SAIF=0
+      -DVM_TRACE_VCD=0
+    )
+  endif()
+  foreach(RVTNG_INCLUDE_DIR IN LISTS RVTNG_SIM_INCLUDE_DIRS)
+    list(APPEND RVTNG_HIER_CFLAGS "-I${RVTNG_INCLUDE_DIR}")
+  endforeach()
+  string(JOIN " " RVTNG_HIER_CFLAGS_STR ${RVTNG_HIER_CFLAGS})
+
+  set(RVTNG_HIER_LDFLAGS
+    ${CMAKE_CURRENT_BINARY_DIR}/dramsim3/libdramsim3.a
+    ${ftxui_BINARY_DIR}/libftxui-screen.a
+    ${ftxui_BINARY_DIR}/libftxui-dom.a
+    ${ftxui_BINARY_DIR}/libftxui-component.a
+    ${spdlog_BINARY_DIR}/libspdlog.a
+    -lz
+    -pthread
+    -lpthread
+    -latomic
+    ${ftxui_BINARY_DIR}/libftxui-dom.a
+    ${ftxui_BINARY_DIR}/libftxui-screen.a
+  )
+  string(JOIN " " RVTNG_HIER_LDFLAGS_STR ${RVTNG_HIER_LDFLAGS})
+
+  message(STATUS "VERILATOR_HIER_BLOCKS_FILE: ${VERILATOR_HIER_BLOCKS_FILE}")
+  message(STATUS "VERILATOR_COMPILE_JOBS: ${VERILATOR_COMPILE_JOBS}")
+  message(STATUS "VERILATOR_HIERARCHICAL_THREADS: ${VERILATOR_HIERARCHICAL_THREADS}")
+  message(STATUS "VERILATOR_VERILATE_JOBS: ${VERILATOR_VERILATE_JOBS}")
+  message(STATUS "VERILATOR_BUILD_JOBS: ${VERILATOR_BUILD_JOBS}")
+  message(STATUS "Effective Verilator compile jobs: hierarchical=${RVTNG_VERILATOR_HIERARCHICAL_THREADS_EFFECTIVE}, verilate=${RVTNG_VERILATOR_VERILATE_JOBS_EFFECTIVE}, build=${RVTNG_VERILATOR_BUILD_JOBS_EFFECTIVE}")
+
+  add_custom_command(
+    OUTPUT ${RVTNG_HIER_STAMP}
+    COMMAND ${CMAKE_COMMAND} -E rm -rf ${RVTNG_HIER_MDIR}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${RVTNG_HIER_MDIR}
+    COMMAND ${CMAKE_COMMAND} -E env
+      VERILATOR_ROOT=${VERILATOR_ROOT}
+      MAKEFLAGS=
+      ${RVTNG_VERILATOR_WRAPPER}
+      --compiler gcc
+      --prefix V${TOP_NAME}
+      --Mdir ${RVTNG_HIER_MDIR}
+      --top-module ${TOP_NAME}
+      --threads ${THREADS}
+      --cc
+      --exe
+      -o ${TOP_NAME}
+      -I${RTL_DIR}
+      -y ${RTL_DIR}
+      ${RVTNG_VERILATOR_ARGS}
+      -CFLAGS ${RVTNG_HIER_CFLAGS_STR}
+      -LDFLAGS ${RVTNG_HIER_LDFLAGS_STR}
+      ${VERILATOR_HIER_BLOCKS_FILE}
+      -f ${VERILOG_FILELIST}
+      ${SIM_SOURCES}
+    COMMAND ${CMAKE_COMMAND} -E env
+      VERILATOR_ROOT=${VERILATOR_ROOT}
+      MAKEFLAGS=
+      ${CMAKE_MAKE_PROGRAM}
+      -C ${RVTNG_HIER_MDIR}
+      -f V${TOP_NAME}_hier.mk
+      -j ${RVTNG_VERILATOR_VERILATE_JOBS_EFFECTIVE}
+      hier_verilation
+    COMMAND ${CMAKE_COMMAND}
+      -DRVTNG_HIER_MDIR=${RVTNG_HIER_MDIR}
+      -P ${VERILATOR_HIER_PCH_ALIASES_SCRIPT}
+    COMMAND ${CMAKE_COMMAND} -E env
+      VERILATOR_ROOT=${VERILATOR_ROOT}
+      MAKEFLAGS=
+      ${CMAKE_MAKE_PROGRAM}
+      -C ${RVTNG_HIER_MDIR}
+      -f V${TOP_NAME}_hier.mk
+      -j ${RVTNG_VERILATOR_BUILD_JOBS_EFFECTIVE}
+      hier_build
+    COMMAND ${CMAKE_COMMAND} -E copy ${RVTNG_HIER_MDIR}/${TOP_NAME} ${RVTNG_HIER_OUTPUT}
+    COMMAND ${CMAKE_COMMAND} -E touch ${RVTNG_HIER_STAMP}
+    DEPENDS ${RVTNG_VERILATOR_WRAPPER} ${VERILATOR_HIER_BLOCKS_FILE} ${VERILATOR_HIER_PCH_ALIASES_SCRIPT} ${RVTNG_SIM_CONFIG_HEADER} ${VERILOG_FILELIST} ${VERILOG_SOURCES} ${SIM_SOURCES}
+    WORKING_DIRECTORY ${RTL_DIR}
+    VERBATIM
+  )
+  add_custom_target(${TOP_NAME} ALL DEPENDS ${RVTNG_HIER_STAMP})
+  add_dependencies(${TOP_NAME} dramsim3 ftxui::screen ftxui::dom ftxui::component spdlog::spdlog)
 else()
-  verilate(${TOP_NAME}
-    SOURCES ${VERILOG_SOURCES}
-    TOP_MODULE ${TOP_NAME}
-    PREFIX V${TOP_NAME}
-    INCLUDE_DIRS ${RTL_DIR}
-    THREADS ${THREADS}
-    VERILATOR_ARGS ${VERILATOR_ARGS}
+  add_executable(${TOP_NAME} ${SIM_SOURCES})
+  target_include_directories(${TOP_NAME} PRIVATE ${RVTNG_SIM_INCLUDE_DIRS})
+  target_compile_definitions(${TOP_NAME} PRIVATE ${RVTNG_SIM_DEFINES})
+  target_link_libraries(${TOP_NAME} PRIVATE
+    dramsim3
+    ftxui::screen
+    ftxui::dom
+    ftxui::component
+    spdlog::spdlog
   )
+
+  list(APPEND VERILATOR_SOURCES ${VERILOG_SOURCES})
+  if(TRACE_FST)
+    verilate(${TOP_NAME}
+      SOURCES ${VERILATOR_SOURCES}
+      TOP_MODULE ${TOP_NAME}
+      PREFIX V${TOP_NAME}
+      TRACE_FST
+      INCLUDE_DIRS ${RTL_DIR}
+      THREADS ${THREADS}
+      VERILATOR_ARGS ${RVTNG_VERILATOR_ARGS}
+    )
+  else()
+    verilate(${TOP_NAME}
+      SOURCES ${VERILATOR_SOURCES}
+      TOP_MODULE ${TOP_NAME}
+      PREFIX V${TOP_NAME}
+      INCLUDE_DIRS ${RTL_DIR}
+      THREADS ${THREADS}
+      VERILATOR_ARGS ${RVTNG_VERILATOR_ARGS}
+    )
+  endif()
 endif()

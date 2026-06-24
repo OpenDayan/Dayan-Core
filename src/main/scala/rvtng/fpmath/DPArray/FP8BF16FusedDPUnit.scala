@@ -2,6 +2,7 @@ package rvtng.fpmath.DPArray
 
 import _root_.circt.stage.ChiselStage
 import chisel3._
+import chisel3.experimental.hierarchy.{instantiable, public}
 import chisel3.util._
 import rvtng.fpmath.DPArray.U8m2n2k1U4m2n2k2Mul
 import rvtng.fpmath.{SignedFPToFPModule, U8U4FusedMxNyKzMul, converter}
@@ -12,21 +13,22 @@ import rvtng.fpmath.{SignedFPToFPModule, U8U4FusedMxNyKzMul, converter}
 // wE: width of Exponent
 // wF: width of Fraction (Signed)
 // wI: width of Inner Fraction Adder for FP8
+@instantiable
 class FP8BF16FusedDPUnit[S <: Module with U8U4FusedMxNyKzMul]
 (
   mulGen: (Int, Int, Int) => S,
   tM: Int = 2, tN: Int = 2, tK: Int = 2,
   wE: Int = 9, wF: Int = 24, wI: Int = 24, enableStickBit: Boolean = true, debugFP32Output: Boolean = false
 ) extends Module {
-  val latency = 4
+  @public val latency = 4
   require(wF >= 17, "BF16 Should be full precise")
   require(wI >= wF, "Inner Fraction Adder should GE than output Fraction Width")
   require(tK == 2, "tK Must be 2 for now.")
-  val a_in = IO(Input(Vec(tM, Vec(tK, UInt(8.W))))) // Packed m2k2-FP8 or m2k1-BF16 (m,k)
-  val b_in = IO(Input(Vec(tN, Vec(tK, UInt(8.W)))))
+  @public val a_in = IO(Input(Vec(tM, Vec(tK, UInt(8.W))))) // Packed m2k2-FP8 or m2k1-BF16 (m,k)
+  @public val b_in = IO(Input(Vec(tN, Vec(tK, UInt(8.W)))))
 
-  val valid = IO(Input(Bool()))               // Clock Enable For First Stage
-  val bf16 = IO(Input(Bool()))                // Compute BF16 * BF16 Instead of FP8 * FP8
+  @public val valid = IO(Input(Bool()))       // Clock Enable For First Stage
+  @public val bf16 = IO(Input(Bool()))        // Compute BF16 * BF16 Instead of FP8 * FP8
 
   // Control Flow
   val valid_s1 = RegNext(valid)
@@ -144,12 +146,12 @@ class FP8BF16FusedDPUnit[S <: Module with U8U4FusedMxNyKzMul]
 
   // Output Logic
 
-  val c_exp_s1 = IO(Output(Vec(tM, Vec(tN, SInt(wE.W)))))
-  val c_exp_s2 = IO(Output(Vec(tM, Vec(tN, SInt(wE.W)))))
-  val c_exp_s3 = IO(Output(Vec(tM, Vec(tN, SInt(wE.W)))))
-  val c_exp_s4 = IO(Output(Vec(tM, Vec(tN, SInt(wE.W)))))  // Packed m2n2-Exp Output, exp no bias represent
-  val c_frac_s4 = IO(Output(Vec(tM, Vec(tN, SInt(wF.W))))) // Packed m2n2-Frac Signed 3.(wF-3)
-  val fp32Dbg = IO(Output(Vec(tM, Vec(tN, UInt(32.W)))))
+  @public val c_exp_s1 = IO(Output(Vec(tM, Vec(tN, SInt(wE.W)))))
+  @public val c_exp_s2 = IO(Output(Vec(tM, Vec(tN, SInt(wE.W)))))
+  @public val c_exp_s3 = IO(Output(Vec(tM, Vec(tN, SInt(wE.W)))))
+  @public val c_exp_s4 = IO(Output(Vec(tM, Vec(tN, SInt(wE.W)))))  // Packed m2n2-Exp Output, exp no bias represent
+  @public val c_frac_s4 = IO(Output(Vec(tM, Vec(tN, SInt(wF.W))))) // Packed m2n2-Frac Signed 3.(wF-3)
+  @public val fp32Dbg = IO(Output(Vec(tM, Vec(tN, UInt(32.W)))))
   for(m <- 0 until tM) {
     for(n <- 0 until tN) {
       val raw = c_s4(m)(n)

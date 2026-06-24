@@ -2,6 +2,7 @@ package rvtng.fpmath.DPArray
 
 import _root_.circt.stage.ChiselStage
 import chisel3._
+import chisel3.experimental.hierarchy.Instantiate
 import chisel3.util._
 import rvtng.fpmath.DPArray.U8m2n2k1U4m2n2k2Mul
 import rvtng.fpmath._
@@ -85,7 +86,7 @@ debugFP32Output: Boolean = false
   val mulMatrix = (0 until M / tM).map(tm => (0 until N / tN).map(tn => (0 until G).map(
     g => (0 until realSK).map(
       u => {
-    val mulUnitModule = Module(new FP8BF16FusedDPUnit(mulGen, tM = tM, tN = tN, tK = tK,
+    val mulUnitModule = Instantiate(new FP8BF16FusedDPUnit(mulGen, tM = tM, tN = tN, tK = tK,
       wE = wE, wF = wMul, wI = wMul, enableStickBit = enableStickBit, debugFP32Output = true))
         mulUnitModule.bf16 := bf16
         mulUnitModule.valid := valid
@@ -134,7 +135,7 @@ debugFP32Output: Boolean = false
   // wMul -> wShifter+log2Ceil(realK)
   // S1.(wMul-1) -> S(1 + log2Ceil(realK)).(wShifter-1)
   val reduceCore0 = (0 until M).map(m => (0 until N).map(n => {
-    val core = Module(new FPFracReduceNetwork(n = realK, wF = wMul, wI = wShifter, enableStickBit = enableStickBit))
+    val core = Instantiate(new FPFracReduceNetwork(n = realK, wF = wMul, wI = wShifter, enableStickBit = enableStickBit))
     core.frac_in := VecInit.tabulate(realK)(k =>  s4_frac(m)(n)(k))
     core.diff := VecInit.tabulate(realK)(k => s4_exp_diff(m)(n)(k))
     core
@@ -278,4 +279,3 @@ object FP8BF16FusedDPArray extends App {
     )
   )
 }
-
