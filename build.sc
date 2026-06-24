@@ -138,12 +138,14 @@ object `package` extends SbtModule with ScalafmtModule {
   def genEnableMat = Task.Input { sys.props.getOrElse("rvtng.enableMat", "true") }
   def genEnableLSU = Task.Input { sys.props.getOrElse("rvtng.enableLSU", "true") }
   def genEnableVec = Task.Input { sys.props.getOrElse("rvtng.enableVec", "true") }
+  def genEnableMacro = Task.Input { sys.props.getOrElse("rvtng.enableMacro", "true") }
   def gen = Task {
     val top = genTop()
     val replSeqMem = genReplSeqMem()
     val enableMat = genEnableMat()
     val enableLSU = genEnableLSU()
     val enableVec = genEnableVec()
+    val enableMacro = genEnableMacro()
     if (top == "") {
       Task.log.error(
         "Please provide top name via -D top=[TOP Name]"
@@ -166,7 +168,8 @@ object `package` extends SbtModule with ScalafmtModule {
         jvmArgs = Seq(
           s"-Drvtng.enableMat=${enableMat}",
           s"-Drvtng.enableLSU=${enableLSU}",
-          s"-Drvtng.enableVec=${enableVec}"
+          s"-Drvtng.enableVec=${enableVec}",
+          s"-Drvtng.enableMacro=${enableMacro}"
         ),
         mainArgs = argMap
           .filter(kv => kv._2.nonEmpty)

@@ -5,6 +5,7 @@ import chisel3.util._
 import rvtng.bus.{AXI4ToURAM, DPIAXI4}
 import rvtng.flexvec.{FlexVecTop, VecParams}
 import rvtng.neomat.{MatParams, MatTop}
+import rvtng.neovec.{NeoVecTop, VecParams => NeoVecParams}
 import rvtng.dma.{DMAParams, DMATop}
 import rvtng.neouram.{URAMParms, PartialURAM}
 import rvtng.utils.{genPipe, PerformanceCounterUnit, RVTPerfEvent, RVTPerfPlacer}
@@ -16,7 +17,8 @@ import freechips.rocketchip.amba.axi4._
 case class RVTNGTopConfig(
   enableMat: Boolean = true,
   enableLSU: Boolean = true,
-  enableVec: Boolean = true
+  enableVec: Boolean = true,
+  enableMacro: Boolean = true
 )
 
 object RVTNGTopConfig {
@@ -27,7 +29,8 @@ object RVTNGTopConfig {
     RVTNGTopConfig(
       enableMat = bool("enableMat", true),
       enableLSU = bool("enableLSU", true),
-      enableVec = bool("enableVec", true)
+      enableVec = bool("enableVec", true),
+      enableMacro = bool("enableMacro", true)
     )
   }
 }
@@ -37,6 +40,7 @@ class RVTNGTop(
   matParams: MatParams, 
   dmaParams: DMAParams,
   vecParams: VecParams,
+  macroParams: NeoVecParams,
   axi4Params: AXI4BundleParameters,
   uramParams: URAMParms,
   config: RVTNGTopConfig = RVTNGTopConfig(),
@@ -47,13 +51,15 @@ class RVTNGTop(
   private val mat = if (config.enableMat) Some(Module(new MatTop(matParams)).io) else None
   private val dma = if (config.enableLSU) Some(Module(new DMATop(dmaParams, true)).io) else None
   private val vec = if (config.enableVec) Some(Module(new FlexVecTop(vecParams)).io) else None
+  private val macroUnit = if (config.enableMacro) Some(Module(new NeoVecTop(macroParams)).io) else None
   val axi2u = Module(new AXI4ToURAM(axi4Params, uramParams)).io
   private val matUramIfs = mat.toSeq.flatMap(_.uramIfs)
   private val dmaUramIfs = dma.toSeq.flatMap(_.uramIfs)
   private val vecUramIfs = vec.toSeq.flatMap(_.uramIfs)
-  val uram = PartialURAM(matUramIfs ++ dmaUramIfs ++ vecUramIfs ++ Seq(axi2u.uramIf))
+  private val macroUramIfs = macroUnit.toSeq.flatMap(_.uramIfs)
+  val uram = PartialURAM(matUramIfs ++ dmaUramIfs ++ vecUramIfs ++ macroUramIfs ++ Seq(axi2u.uramIf))
   // Scoreboard
-  private val sb = Module(new RVTNGScoreBoard(8, 3))
+  private val sb = Module(new RVTNGScoreBoard(8, 4))
 
   val instReq = IO(Flipped(Decoupled(new TensorInst)))
   val instResp = IO(Decoupled(new TensorResp))
@@ -93,10 +99,19 @@ class RVTNGTop(
       sb.sbComp(1).bits := DontCare
       assert(!disp.vecReq.fire, "RVTNGTop received a Vec instruction while Vec is disabled")
   }
-  disp.macroReq.ready := true.B
-  disp.macroResp.valid := false.B
-  disp.macroResp.bits := DontCare
-  assert(!disp.macroReq.fire, "RVTNGTop received an unsupported Macro instruction")
+  macroUnit match {
+    case Some(m) =>
+      m.instReq <> disp.macroReq
+      m.instResp <> disp.macroResp
+      m.sbComp <> sb.sbComp(3)
+    case None =>
+      disp.macroReq.ready := true.B
+      disp.macroResp.valid := false.B
+      disp.macroResp.bits := DontCare
+      sb.sbComp(3).valid := false.B
+      sb.sbComp(3).bits := DontCare
+      assert(!disp.macroReq.fire, "RVTNGTop received a Macro instruction while Macro is disabled")
+  }
   dma match {
     case Some(d) =>
       d.instReq <> disp.dmaReq
@@ -127,12 +142,13 @@ object RVTNGTop extends App {
   private val matParams = MatParams(cM = 16, cN = 8, cK = 32)
   private val dmaParams = DMAParams()
   private val vecParams = VecParams()
+  private val macroParams = NeoVecParams()
   private val axi4sParms = AXI4BundleParameters(
     addrBits = dmaParams.addressBits, dataBits = dmaParams.dataBits, idBits = dmaParams.sourceBits
   )
   private val uramParams = URAMParms()
   ChiselStage.emitSystemVerilog(
-    new RVTNGTop(matParams, dmaParams, vecParams, axi4sParms, uramParams, config),
+    new RVTNGTop(matParams, dmaParams, vecParams, macroParams, axi4sParms, uramParams, config),
     firtoolOpts = Array(
       "-disable-all-randomization",
       "-strip-debug-info",
@@ -152,6 +168,7 @@ class RVTNGTestTop(config: RVTNGTopConfig) extends Module {
   private val matParams = MatParams(cM = 16, cN = 8, cK = 32, uramParms = uramParams)
   private val dmaParams = DMAParams(uramParams = uramParams)
   private val vecParams = VecParams(uramParms = uramParams)
+  private val macroParams = NeoVecParams(uramParms = uramParams)
   
   private val axi4Parms = AXI4BundleParameters(
     addrBits = dmaParams.addressBits, dataBits = dmaParams.dataBits, idBits = dmaParams.sourceBits
@@ -159,7 +176,7 @@ class RVTNGTestTop(config: RVTNGTopConfig) extends Module {
   private val axi4sParms = AXI4BundleParameters(
     addrBits = dmaParams.addressBits, dataBits = dmaParams.dataBits, idBits = dmaParams.sourceBits
   )
-  private val core = Module(new RVTNGTop(matParams, dmaParams, vecParams, axi4sParms, uramParams, config))
+  private val core = Module(new RVTNGTop(matParams, dmaParams, vecParams, macroParams, axi4sParms, uramParams, config))
 
   val instReq = IO(Flipped(Decoupled(new TensorInst)))
   val instResp = IO(Decoupled(new TensorResp))
