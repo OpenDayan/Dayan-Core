@@ -88,7 +88,7 @@ class DMAAXIReader(params: DMAParams) extends Module {
   axi.ar.bits.id := arIssueReq.id
   axi.ar.bits.size := log2Ceil(beatBytes).U
   axi.ar.bits.len := arIssueBeats - 1.U
-  axi.ar.bits.burst := Mux(arIssueBeats === 1.U, DMAAXI.BurstFixed, DMAAXI.BurstIncr)
+  axi.ar.bits.burst := DMAAXI.BurstIncr
   axi.ar.bits.lock := DontCare
   axi.ar.bits.cache := DontCare
   axi.ar.bits.prot := DontCare
@@ -164,7 +164,7 @@ class DMAAXIWriter(params: DMAParams) extends Module {
   axi.aw.bits.id := writeReq.bits.id
   axi.aw.bits.size := log2Ceil(beatBytes).U
   axi.aw.bits.len := awBurstBeats - 1.U
-  axi.aw.bits.burst := Mux(awBurstBeats === 1.U, DMAAXI.BurstFixed, DMAAXI.BurstIncr)
+  axi.aw.bits.burst := DMAAXI.BurstIncr
   axi.aw.bits.lock := DontCare
   axi.aw.bits.cache := DontCare
   axi.aw.bits.prot := DontCare
