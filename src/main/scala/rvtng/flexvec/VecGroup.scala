@@ -31,6 +31,8 @@ class VecGroup(params: VecParams) extends Module {
     private val subCores = Seq.fill(params.maxVecSubCore)(Instantiate(new VecSubCore(params)))
     private val ctrlIssueToSubCore = ctrl.io.issueReq.bits.unit === VecGroupIssueUnit.subCore
     private val ctrlIssueToLSU = ctrl.io.issueReq.bits.unit === VecGroupIssueUnit.lsu
+    private val subCoreCount = params.maxVecSubCore
+    private val subCoreIdxWidth = params.log2MaxVecSubCore
 
     ctrl.io.groupId := io.groupId
     ctrl.io.taskIn <> io.taskIn
@@ -75,40 +77,56 @@ class VecGroup(params: VecParams) extends Module {
         mask
     }
 
+    private val lsuBusy = RegInit(false.B)
+    private val lsuWaitingResp = RegInit(false.B)
+    private val lsuBeat = RegInit(0.U(subCoreIdxWidth.W))
+    private val lsuReqReg = Reg(new VecGroupIssueReq(params))
+    private val lsuReq = Mux(lsuBusy, lsuReqReg, ctrl.io.issueReq.bits)
+    private val lsuReqIsSparse = isLsuSparse(lsuReq)
+    private val lsuReqMask = lsuMask(lsuReq)
+    private val lsuBeatMask = (lsuReqMask >> (lsuBeat * params.subRegLaneWidth.U))(params.subRegLaneWidth - 1, 0)
+    private val lsuBeatOffset = Wire(UInt(params.sparsememAddrBits.W))
+    lsuBeatOffset := lsuBeat * params.lsuPortBytes.U
+
     private val lsuReadReq = Wire(new VecSubCoreReadReq(params))
-    lsuReadReq.vrs1Addr := ctrl.io.issueReq.bits.src1Addr
-    lsuReadReq.vrs1Valid := ctrl.io.issueReq.bits.src1Valid
-    lsuReadReq.vrs2Addr := ctrl.io.issueReq.bits.src2Addr
-    lsuReadReq.vrs2Valid := ctrl.io.issueReq.bits.src2Valid
-    lsuReadReq.hasAddr := lsuNeedsAddr(ctrl.io.issueReq.bits)
+    lsuReadReq.vrs1Addr := lsuReq.src1Addr
+    lsuReadReq.vrs1Valid := lsuReq.src1Valid
+    lsuReadReq.vrs2Addr := lsuReq.src2Addr
+    lsuReadReq.vrs2Valid := lsuReq.src2Valid
+    lsuReadReq.hasAddr := lsuNeedsAddr(lsuReq)
     lsuReadReq.addrFromVrs2 := false.B
-    lsuReadReq.hasData := lsuNeedsData(ctrl.io.issueReq.bits)
-    lsuReadReq.dataFromVrs2 := isLsuSparse(ctrl.io.issueReq.bits)
+    lsuReadReq.hasData := lsuNeedsData(lsuReq)
+    lsuReadReq.dataFromVrs2 := lsuReqIsSparse
 
     private val lsuCmd = Wire(new VecLSUCmd(params))
-    lsuCmd.threadId := ctrl.io.issueReq.bits.threadId
-    lsuCmd.variableId := ctrl.io.issueReq.bits.variableId
-    lsuCmd.subCore := ctrl.io.issueReq.bits.subCore
-    lsuCmd.writeAddr := ctrl.io.issueReq.bits.writeAddr
-    lsuCmd.baseAddr := ctrl.io.issueReq.bits.inst.data(params.sparsememAddrBits - 1, 0)
-    lsuCmd.mask := lsuMask(ctrl.io.issueReq.bits)
-    lsuCmd.sparseOp := sparseOp(ctrl.io.issueReq.bits)
+    lsuCmd.threadId := lsuReq.threadId
+    lsuCmd.variableId := lsuReq.variableId
+    lsuCmd.subCore := lsuBeat
+    lsuCmd.writeAddr := lsuReq.writeAddr
+    lsuCmd.baseAddr := Mux(
+        lsuReqIsSparse,
+        lsuReq.inst.data(params.sparsememAddrBits - 1, 0),
+        lsuReq.inst.data(params.sparsememAddrBits - 1, 0) + lsuBeatOffset
+    )
+    lsuCmd.mask := Mux(lsuReqIsSparse, lsuReqMask, lsuBeatMask)
+    lsuCmd.sparseOp := sparseOp(lsuReq)
     lsuCmd.needsAddr := lsuReadReq.hasAddr
     lsuCmd.needsData := lsuReadReq.hasData
-    lsuCmd.writesVec := ctrl.io.issueReq.bits.writesVec
-    lsuCmd.toSparse := isLsuSparse(ctrl.io.issueReq.bits)
+    lsuCmd.writesVec := lsuReq.writesVec
+    lsuCmd.toSparse := lsuReqIsSparse
 
+    private val lsuCanLaunch = (lsuBusy || (ctrl.io.issueReq.valid && ctrlIssueToLSU)) && !lsuWaitingResp
     private val lsuHasCredits =
         (!lsuCmd.needsData || lsu.io.hasDataCredit) &&
         (!lsuCmd.needsAddr || lsu.io.hasAddrCredit)
 
     for (i <- 0 until params.maxVecSubCore) {
-        val selected = ctrl.io.issueReq.bits.subCore === i.U
-        val subCoreSelected = ctrlIssueToSubCore && selected
-        val lsuSelected = ctrlIssueToLSU && selected && (lsuCmd.needsAddr || lsuCmd.needsData)
+        val selected = lsuBeat === i.U
+        val subCoreSelected = ctrlIssueToSubCore
+        val lsuSelected = lsuCanLaunch && selected && (lsuCmd.needsAddr || lsuCmd.needsData)
         subCores(i).io.issueReq.valid := ctrl.io.issueReq.valid && subCoreSelected
         subCores(i).io.issueReq.bits := ctrl.io.issueReq.bits
-        subCores(i).io.extReadReq.valid := ctrl.io.issueReq.valid && lsuSelected && lsu.io.cmd.ready && lsuHasCredits
+        subCores(i).io.extReadReq.valid := lsuSelected && lsu.io.cmd.ready && lsuHasCredits
         subCores(i).io.extReadReq.bits := lsuReadReq
         lsu.io.rfReadResp(i) <> subCores(i).io.extReadResp
         subCores(i).io.lsuWrite.valid := lsu.io.rfWrite.valid && lsu.io.rfWrite.bits.subCore === i.U
@@ -116,15 +134,18 @@ class VecGroup(params: VecParams) extends Module {
     }
     io.issueReq.bits := ctrl.io.issueReq.bits
     private val lsuRfReadReady = Mux(lsuCmd.needsAddr || lsuCmd.needsData,
-        Mux1H((0 until params.maxVecSubCore).map(i => (ctrl.io.issueReq.bits.subCore === i.U) -> subCores(i).io.extReadReq.ready)),
+        Mux1H((0 until params.maxVecSubCore).map(i => (lsuBeat === i.U) -> subCores(i).io.extReadReq.ready)),
         true.B
     )
-    lsu.io.cmd.valid := ctrl.io.issueReq.valid && ctrlIssueToLSU && lsuRfReadReady && lsuHasCredits
+    lsu.io.cmd.valid := lsuCanLaunch && lsuRfReadReady && lsuHasCredits
     lsu.io.cmd.bits := lsuCmd
+    private val lsuBeatFire = lsu.io.cmd.fire
+    private val lsuLastBeat = lsuReqIsSparse || lsuBeat === (subCoreCount - 1).U
+    private val subCoreReadyAll = VecInit(subCores.map(_.io.issueReq.ready)).asUInt.andR
     ctrl.io.issueReq.ready := Mux(ctrlIssueToSubCore,
-        Mux1H((0 until params.maxVecSubCore).map(i => (ctrl.io.issueReq.bits.subCore === i.U) -> subCores(i).io.issueReq.ready)),
+        subCoreReadyAll,
         Mux(ctrlIssueToLSU,
-            lsu.io.cmd.ready && lsuRfReadReady && lsuHasCredits,
+            !lsuBusy && lsuBeatFire,
             io.issueReq.ready
         )
     )
@@ -137,8 +158,28 @@ class VecGroup(params: VecParams) extends Module {
     lsu.io.uramResp <> io.uramResp
     io.sparseReq <> lsu.io.sparseReq
     lsu.io.sparseResp <> io.sparseResp
-    ctrl.io.issueResp.valid := lsu.io.issueResp.valid || io.issueResp.valid
-    ctrl.io.issueResp.bits := Mux(lsu.io.issueResp.valid, lsu.io.issueResp.bits, io.issueResp.bits)
+    private val lsuLogicalRespValid = lsu.io.issueResp.valid && (!lsuBusy || lsuLastBeat)
+    ctrl.io.issueResp.valid := lsuLogicalRespValid || io.issueResp.valid
+    ctrl.io.issueResp.bits := Mux(lsuLogicalRespValid, lsu.io.issueResp.bits, io.issueResp.bits)
+
+    when(!lsuBusy && ctrl.io.issueReq.fire && ctrlIssueToLSU) {
+        lsuReqReg := ctrl.io.issueReq.bits
+        lsuBusy := !lsuLastBeat
+        lsuWaitingResp := !lsuLastBeat
+        lsuBeat := 0.U
+    }.elsewhen(lsuBusy && lsuBeatFire) {
+        lsuWaitingResp := true.B
+    }
+
+    when(lsu.io.issueResp.valid && lsuBusy) {
+        lsuWaitingResp := false.B
+        when(lsuLastBeat) {
+            lsuBusy := false.B
+            lsuBeat := 0.U
+        }.otherwise {
+            lsuBeat := lsuBeat + 1.U
+        }
+    }
 
     scaler.io.req <> ctrl.io.scalarIssueReq
     ctrl.io.scalarIssueResp.valid := scaler.io.resp.valid
