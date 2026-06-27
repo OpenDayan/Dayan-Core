@@ -10,6 +10,7 @@ UnitTest.mk
 MatTest.mk
 reports
 reports.*.csv
+*.rpt
 *.bgn
 *.bit
 *.bld

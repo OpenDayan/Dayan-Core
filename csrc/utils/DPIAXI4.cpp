@@ -50,9 +50,9 @@ public:
                 this->callBackWrite(addr, id);
             }
         );
-        r_addr_.reserve(max_id);
-        r_beat_.reserve(max_id);
-        w_beat_.reserve(max_id);
+        r_addr_.resize(max_id);
+        r_beat_.resize(max_id);
+        w_beat_.resize(max_id);
     }
 
     ~MyAXIImpl() = default;
@@ -258,12 +258,12 @@ private:
             local_ar_left_ = ar_len + 1;
             local_ar_addr_ = ar_addr;
             local_ar_id_   = ar_id;
-            if(ar_id > max_id) {
+            if(ar_id >= max_id) {
                 cli_debug_message("Warning: ar_id %d exceed current max_id %ld.\n", ar_id, max_id);
                 max_id = ar_id + 1;
-                r_addr_.reserve(max_id);
-                r_beat_.reserve(max_id);
-                w_beat_.reserve(max_id);
+                r_addr_.resize(max_id);
+                r_beat_.resize(max_id);
+                w_beat_.resize(max_id);
             }
             r_beat_[ar_id] = ar_len;
             r_addr_[ar_id] = ar_addr;
@@ -305,12 +305,12 @@ private:
             local_aw_left_ = aw_len + 1;
             local_aw_addr_ = aw_addr;
             local_aw_id_   = aw_id;
-            if(aw_id > max_id) {
+            if(aw_id >= max_id) {
                 cli_debug_message("Warning: aw_id %d exceed current max_id %ld.\n", aw_id, max_id);
                 max_id = aw_id + 1;
-                r_addr_.reserve(max_id);
-                r_beat_.reserve(max_id);
-                w_beat_.reserve(max_id);
+                r_addr_.resize(max_id);
+                r_beat_.resize(max_id);
+                w_beat_.resize(max_id);
             }
             w_beat_[aw_id] = aw_len;
         }
@@ -325,7 +325,7 @@ private:
         if (local_aw_left_) {
             if (w_valid || !local_w_ready_) {
                 if (sys_->WillAcceptTransaction(local_aw_addr_, true)) {
-                    sys_->AddTransaction(local_aw_addr_, true, local_aw_id_ | (local_aw_left_ << 32));
+                    sys_->AddTransaction(local_aw_addr_, true, local_aw_id_ | (static_cast<uint64_t>(local_aw_left_) << 32));
 
                     const char *src =
                         local_w_ready_
@@ -447,8 +447,10 @@ private:
 extern "C" void *DPIAXI4Init(
     int id,
     int addr_bits,
-    int data_bits
+    int data_bits,
+    int id_bits
 ) {
+    (void)id_bits;
     auto *impl = new MyAXIImpl(id, addr_bits, data_bits);
     return reinterpret_cast<void *>(impl);
 }
