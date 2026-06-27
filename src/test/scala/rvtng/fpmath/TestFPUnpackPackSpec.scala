@@ -31,4 +31,26 @@ class TestFPUnpackPackSpec extends AnyFlatSpec with ChiselSim {
       }
     }
   }
+
+  it should "round-trip BF16-aligned subnormal FP32 values" in {
+    simulate(new TestFPUnpackPack) { dut =>
+      val directed = Seq(
+        BigInt("00010000", 16),
+        BigInt("00020000", 16),
+        BigInt("00100000", 16),
+        BigInt("001f0000", 16),
+        BigInt("00200000", 16),
+        BigInt("00400000", 16),
+        BigInt("007f0000", 16),
+        BigInt("80010000", 16),
+        BigInt("80100000", 16),
+        BigInt("807f0000", 16)
+      )
+
+      directed.foreach { bits =>
+        dut.fpIn.poke(bits.U)
+        dut.fpOut.expect(bits.U)
+      }
+    }
+  }
 }

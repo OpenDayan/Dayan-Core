@@ -17,12 +17,9 @@ class SignedFPToFPModule(wE: Int, wF: Int, bias: Int) extends Module {
   private val addedExp = converter.clipSub(exp, bias.S +& clzFrac.zext -& 127.S, 255.S, 0.S)
   private val addedExpRaw = exp -& (bias.S +& clzFrac.zext -& 127.S)
   // TODO: Simplified Logic here.
-  when(addedExpRaw === 0.S) {
-    // SubNorm Situation 0
-    fp := Cat(sign, 0.U(8.W), 0x7fffff.U(23.W))
-  }.elsewhen(addedExpRaw < 0.S) {
-    // SubNorm Situation 1
-    val sft = clzFrac.zext + addedExpRaw
+  when(addedExpRaw <= 0.S) {
+    // SubNorm Situation
+    val sft = clzFrac.zext + addedExpRaw - 1.S
     val subFrac = Mux(sft > 0.S, fracAbs << sft.asUInt, fracAbs >> (-sft).asUInt)
     if(wF >= 24) {
       fp := Cat(sign, 0.U(8.W), subFrac(wF - 2, wF - 2 - 22))
@@ -56,5 +53,3 @@ object SignedFPToFPModule extends App {
     )
   )
 }
-
-

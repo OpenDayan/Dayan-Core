@@ -15,7 +15,9 @@ class FPUnpackModule(wE: Int, wF: Int, bias: Int) extends Module {
   val iExp = fp(30, 23)
   val iFrac = fp(22, 0) // .23b
 
-  exp := ((iExp +& 1.U) - 127.U).asSInt
+  exp := Mux(iExp === 0.U && iFrac =/= 0.U,
+    (-125).S(wE.W),
+    ((iExp +& 1.U) - 127.U).asSInt)
   val extFrac = Cat(0.U(1.W), Mux(iExp === 0.U, 0.U(1.W), 1.U(1.W)), iFrac) // s1.23b == 25b
   val sFrac = Mux(iSgn.asBool, -extFrac, extFrac).asSInt
 
@@ -49,6 +51,5 @@ object TestFPUnpackPack extends App {
     )
   )
 }
-
 
 
