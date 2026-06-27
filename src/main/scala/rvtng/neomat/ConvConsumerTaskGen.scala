@@ -5,11 +5,13 @@ import chisel3.util._
 
 class ConvConsumerTaskGen(params: MatParams) extends Module {
   private val coTileStep = params.sN * params.cN
-  private val ciTileStep = params.sK * params.cK
+  private val baseCiTileStep = params.sK * params.cK
   private val wTileStep = params.sM * params.cM
   private val subCoStep = params.cN
-  private val subCiStep = params.cK
+  private val baseSubCiStep = params.cK
   private val subWStep = params.cM
+  private val fp4CiTileStep = baseCiTileStep * 4
+  private val fp4SubCiStep = baseSubCiStep * 4
 
   val io = IO(new Bundle {
     val cmdIn = Flipped(Decoupled(new ConvConsumerTaskGenCmd(params)))
@@ -23,6 +25,9 @@ class ConvConsumerTaskGen(params: MatParams) extends Module {
   val finish = Wire(Bool())
   io.cmdIn.ready := !valid || finish
   val cmd = RegEnable(io.cmdIn.bits, io.cmdIn.fire)
+  val wideK = NeoMatDataType.is4BitK(cmd.dataType)
+  val ciTileStep = Mux(wideK, fp4CiTileStep.U(params.MNKWidth.W), baseCiTileStep.U(params.MNKWidth.W))
+  val subCiStep = Mux(wideK, fp4SubCiStep.U(params.MNKWidth.W), baseSubCiStep.U(params.MNKWidth.W))
 
   val aScoreBoard = Mem(params.countATile, UInt(params.log2CountATile.W))
   val bScoreBoard = Mem(params.countBTile, UInt(params.log2CountBTile.W))
@@ -43,13 +48,13 @@ class ConvConsumerTaskGen(params: MatParams) extends Module {
   val remainingCiTile = Mux(curCiTile < cmd.taskCi, cmd.taskCi - curCiTile, 0.U)
   val remainingWTile = Mux(curWTile < cmd.taskWo, cmd.taskWo - curWTile, 0.U)
   val remainingCoTile = Mux(curCoTile < cmd.taskCo, cmd.taskCo - curCoTile, 0.U)
-  val activeCiBlock = Mux(remainingCiTile > ciTileStep.U, ciTileStep.U, remainingCiTile)
+  val activeCiBlock = Mux(remainingCiTile > ciTileStep, ciTileStep, remainingCiTile)
   val activeWBlock = Mux(remainingWTile > wTileStep.U, wTileStep.U, remainingWTile)
   val activeCoBlock = Mux(remainingCoTile > coTileStep.U, coTileStep.U, remainingCoTile)
-  val lastCiTile = curCiTile + ciTileStep.U >= cmd.taskCi
+  val lastCiTile = curCiTile + ciTileStep >= cmd.taskCi
   val lastWTile = curWTile + wTileStep.U >= cmd.taskWo
   val lastCoTile = curCoTile + coTileStep.U >= cmd.taskCo
-  val lastSubCi = curSubCi + subCiStep.U >= activeCiBlock
+  val lastSubCi = curSubCi + subCiStep >= activeCiBlock
   val lastSubW = curSubW + subWStep.U >= activeWBlock
   val lastSubCo = curSubCo + subCoStep.U >= activeCoBlock
 
@@ -103,7 +108,7 @@ class ConvConsumerTaskGen(params: MatParams) extends Module {
                   curH := curH + 1.U
                 }
               }.otherwise {
-                curCiTile := curCiTile + ciTileStep.U
+                curCiTile := curCiTile + ciTileStep
               }
             }.otherwise {
               curWTile := curWTile + wTileStep.U
@@ -112,7 +117,7 @@ class ConvConsumerTaskGen(params: MatParams) extends Module {
             curCoTile := curCoTile + coTileStep.U
           }
         }.otherwise {
-          curSubCi := curSubCi + subCiStep.U
+          curSubCi := curSubCi + subCiStep
         }
       }.otherwise {
         curSubW := curSubW + subWStep.U
@@ -122,7 +127,9 @@ class ConvConsumerTaskGen(params: MatParams) extends Module {
     }
   }
 
-  val subCiIdx = curSubCi / subCiStep.U
+  val baseSubCiIdx = curSubCi >> params.log2CK
+  val fp4SubCiIdx = curSubCi >> (params.log2CK + 2)
+  val subCiIdx = Mux(wideK, fp4SubCiIdx, baseSubCiIdx)
   val subWIdx = curSubW / subWStep.U
   val subCoIdx = curSubCo / subCoStep.U
   val aScoreBoardIdx = (subCiIdx << params.log2SM).asUInt | subWIdx

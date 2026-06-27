@@ -12,8 +12,12 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
   val io = IO(new Bundle {
     val start = Input(Bool())
     val regC = Input(UInt(params.log2CountCTile.W))
+    val aValue = Input(UInt(16.W))
+    val bValue = Input(UInt(16.W))
     val done = Output(Bool())
     val out = Output(Vec(params.cM, Vec(params.cN, UInt(32.W))))
+    val targetExp = Output(SInt(params.wE.W))
+    val targetFrac = Output(SInt(params.wF.W))
   })
 
   val exe = Module(new MatExec(params))
@@ -24,9 +28,13 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
   val holdAResp = RegInit(false.B)
   val holdBResp = RegInit(false.B)
   val resultReg = RegInit(VecInit(Seq.fill(params.cM)(VecInit(Seq.fill(params.cN)(0.U(32.W))))))
+  val targetExpReg = RegInit(0.S(params.wE.W))
+  val targetFracReg = RegInit(0.S(params.wF.W))
 
   exe.io.ldA.valid := state === sLoadA
   exe.io.ldA.bits.regId := 0.U
+  exe.io.ldA.bits.dataType := NeoMatDataType.bf16
+  exe.io.ldA.bits.wideK := false.B
   exe.io.ldA.bits.addr := 0.U
   exe.io.ldA.bits.stride := 32.U
   exe.io.ldA.bits.swizzle := 0.U
@@ -40,6 +48,8 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
 
   exe.io.ldB.valid := state === sLoadB
   exe.io.ldB.bits.regId := 0.U
+  exe.io.ldB.bits.dataType := NeoMatDataType.bf16
+  exe.io.ldB.bits.wideK := false.B
   exe.io.ldB.bits.addr := "h1000".U
   exe.io.ldB.bits.stride := 64.U
   exe.io.ldB.bits.swizzle := 0.U
@@ -93,8 +103,8 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
       exe.io.busAResp(c).regId := 0.U
       exe.io.busAResp(c).position := 0.U
       exe.io.busAResp(c).data := VecInit.tabulate(params.channelWidth) { idx =>
-        if (c == 3 && idx == 10) "h80".U(8.W)
-        else if (c == 3 && idx == 11) "h3f".U(8.W)
+        if (c == 3 && idx == 10) io.aValue(7, 0)
+        else if (c == 3 && idx == 11) io.aValue(15, 8)
         else 0.U(8.W)
       }
     }
@@ -106,8 +116,8 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
       exe.io.busBResp(c).regId := 0.U
       exe.io.busBResp(c).position := 0.U
       exe.io.busBResp(c).data := VecInit.tabulate(params.channelWidth) { idx =>
-        if (c == 7 && idx == 10) "h80".U(8.W)
-        else if (c == 7 && idx == 11) "h3f".U(8.W)
+        if (c == 7 && idx == 10) io.bValue(7, 0)
+        else if (c == 7 && idx == 11) io.bValue(15, 8)
         else 0.U(8.W)
       }
     }
@@ -119,6 +129,8 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
         .asTypeOf(Vec(params.cM, Vec(params.cN, MatInnerSingedFP(params))))
         .map(row => VecInit(row.map(FNFromSignedFP(_))))
     )
+    targetExpReg := exe.io.result.bits(3 * params.cN + 7).exp
+    targetFracReg := exe.io.result.bits(3 * params.cN + 7).frac
   }
 
   switch(state) {
@@ -150,6 +162,8 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
 
   io.done := state === sDone
   io.out := resultReg
+  io.targetExp := targetExpReg
+  io.targetFrac := targetFracReg
 }
 
 object MatExecBF16OneHotProbeEmit extends App {

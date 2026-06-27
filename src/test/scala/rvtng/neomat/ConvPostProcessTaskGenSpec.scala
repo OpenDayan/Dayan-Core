@@ -27,8 +27,10 @@ class ConvPostProcessTaskGenSpec extends AnyFlatSpec with ChiselSim {
     taskWk: BigInt,
     taskHo: BigInt,
     taskWo: BigInt,
-    accumulate: Boolean
+    accumulate: Boolean,
+    dataType: BigInt = 0
   ): Unit = {
+    dut.io.cmdIn.bits.dataType.poke(dataType.U)
     dut.io.cmdIn.bits.addr.poke(addr.U)
     dut.io.cmdIn.bits.hoStride.poke(hoStride.U)
     dut.io.cmdIn.bits.woStride.poke(woStride.U)
@@ -217,6 +219,7 @@ class ConvPostProcessTaskGenSpec extends AnyFlatSpec with ChiselSim {
       dut.io.cmdOut.ready.poke(true.B)
       dut.io.cmdIn.valid.poke(true.B)
       dut.io.cmdIn.bits.addr.poke("h2000".U)
+      dut.io.cmdIn.bits.dataType.poke(NeoMatDataType.bf16)
       dut.io.cmdIn.bits.hoStride.poke(1024.U)
       dut.io.cmdIn.bits.woStride.poke(64.U)
       dut.io.cmdIn.bits.swizzle.poke(0.U)
@@ -253,4 +256,47 @@ class ConvPostProcessTaskGenSpec extends AnyFlatSpec with ChiselSim {
       dut.io.cmdOut.bits.last.expect(true.B)
     }
   }
+
+  Seq(NeoMatDataType.fp4.litValue -> "FP4", NeoMatDataType.sint4.litValue -> "SINT4").foreach {
+    case (dataType, name) =>
+      it should s"advance $name postprocess reduction by four base K groups" in {
+        simulate(new ConvPostProcessTaskGen(params)) { dut =>
+          pokeCmd(
+            dut,
+            addr = 256,
+            hoStride = 512,
+            woStride = 32,
+            taskCi = 16,
+            taskCo = 4,
+            taskHk = 1,
+            taskWk = 1,
+            taskHo = 1,
+            taskWo = 4,
+            accumulate = false,
+            dataType = dataType
+          )
+          issueCmd(dut)
+
+          dut.io.cmdOut.valid.expect(true.B)
+          dut.io.cmdOut.bits.addr.expect(256.U)
+          dut.io.cmdOut.bits.clear.expect(true.B)
+          dut.io.cmdOut.bits.last.expect(false.B)
+
+          dut.clock.step()
+          dut.io.cmdOut.bits.addr.expect(264.U)
+          dut.io.cmdOut.bits.clear.expect(true.B)
+          dut.io.cmdOut.bits.last.expect(false.B)
+
+          dut.clock.step()
+          dut.io.cmdOut.bits.addr.expect(320.U)
+          dut.io.cmdOut.bits.clear.expect(true.B)
+          dut.io.cmdOut.bits.last.expect(false.B)
+
+          dut.clock.step()
+          dut.io.cmdOut.bits.addr.expect(328.U)
+          dut.io.cmdOut.bits.clear.expect(true.B)
+          dut.io.cmdOut.bits.last.expect(true.B)
+        }
+      }
+    }
 }

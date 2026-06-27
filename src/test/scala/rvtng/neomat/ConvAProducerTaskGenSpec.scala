@@ -26,9 +26,11 @@ class ConvAProducerTaskGenSpec extends AnyFlatSpec with ChiselSim {
     scaleEnable: Boolean = false,
     scaleBaseAddr: BigInt = 0,
     scaleWiStride: BigInt = 0,
-    scaleHiStride: BigInt = 0
+    scaleHiStride: BigInt = 0,
+    dataType: BigInt = 0,
+    taskCi: BigInt = 8
   ): Unit = {
-    dut.io.cmdIn.bits.dataType.poke(0.U)
+    dut.io.cmdIn.bits.dataType.poke(dataType.U)
     dut.io.cmdIn.bits.bf16.poke(false.B)
     dut.io.cmdIn.bits.addr.poke(addr.U)
     dut.io.cmdIn.bits.scaleEnable.poke((if (scaleEnable) 1 else 0).B)
@@ -40,7 +42,7 @@ class ConvAProducerTaskGenSpec extends AnyFlatSpec with ChiselSim {
     dut.io.cmdIn.bits.swizzle.poke(0.U)
     dut.io.cmdIn.bits.taskHi.poke(8.U)
     dut.io.cmdIn.bits.taskWi.poke(taskWi.U)
-    dut.io.cmdIn.bits.taskCi.poke(8.U)
+    dut.io.cmdIn.bits.taskCi.poke(taskCi.U)
     dut.io.cmdIn.bits.taskHk.poke(1.U)
     dut.io.cmdIn.bits.taskWk.poke(1.U)
     dut.io.cmdIn.bits.taskHo.poke(1.U)
@@ -128,6 +130,25 @@ class ConvAProducerTaskGenSpec extends AnyFlatSpec with ChiselSim {
       expectCmd(dut, expectedAddr = 38, expectedStride = 10, expectedRegId = 3, expectedHiValid = true, expectedMask = 0x3)
     }
   }
+
+  Seq(NeoMatDataType.fp4.litValue -> "FP4", NeoMatDataType.sint4.litValue -> "SINT4").foreach {
+    case (dataType, name) =>
+      it should s"advance $name subCi by four base K groups and mark wideK" in {
+        simulate(new ConvAProducerTaskGen(params)) { dut =>
+          pokeCmd(dut, addr = 16, hiStride = 100, wiStride = 10, taskWi = 4, padL = 0, dataType = dataType, taskCi = 16)
+          issueCmd(dut)
+
+          expectCmd(dut, expectedAddr = 16, expectedStride = 10, expectedRegId = 0, expectedHiValid = true, expectedMask = 0x3)
+          dut.io.cmdOut.bits.wideK.expect(true.B)
+          dut.clock.step()
+          expectCmd(dut, expectedAddr = 36, expectedStride = 10, expectedRegId = 1, expectedHiValid = true, expectedMask = 0x3)
+          dut.io.cmdOut.bits.wideK.expect(true.B)
+          dut.clock.step()
+          expectCmd(dut, expectedAddr = 20, expectedStride = 10, expectedRegId = 2, expectedHiValid = true, expectedMask = 0x3)
+          dut.io.cmdOut.bits.wideK.expect(true.B)
+        }
+      }
+    }
 
   it should "disable A scale metadata when scaleEnable is false" in {
     simulate(new ConvAProducerTaskGen(params)) { dut =>

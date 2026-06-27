@@ -56,6 +56,8 @@ class MatExecReductionProbe(params: MatParams) extends Module {
 
   exe.io.ldA.valid := state === sLdA0 || state === sLdA1
   exe.io.ldA.bits.regId := Mux(state === sLdA0, 0.U, 1.U)
+  exe.io.ldA.bits.dataType := NeoMatDataType.bf16
+  exe.io.ldA.bits.wideK := false.B
   exe.io.ldA.bits.addr := 0.U
   exe.io.ldA.bits.stride := 32.U
   exe.io.ldA.bits.swizzle := 0.U
@@ -69,6 +71,8 @@ class MatExecReductionProbe(params: MatParams) extends Module {
 
   exe.io.ldB.valid := state === sLdB0 || state === sLdB1
   exe.io.ldB.bits.regId := Mux(state === sLdB0, 0.U, 1.U)
+  exe.io.ldB.bits.dataType := NeoMatDataType.bf16
+  exe.io.ldB.bits.wideK := false.B
   exe.io.ldB.bits.addr := "h1000".U
   exe.io.ldB.bits.stride := 64.U
   exe.io.ldB.bits.swizzle := 0.U

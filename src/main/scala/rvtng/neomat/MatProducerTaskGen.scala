@@ -6,6 +6,7 @@ import _root_.circt.stage.ChiselStage
 
 // Producer 指令，用于触发一组 Load/Store 任务
 class MatProducerTaskGenCmd(params: MatParams) extends Bundle {
+  val dataType = UInt(NeoMatDataType.width.W)
   val addr    = UInt(params.addrWidth.W)
   val stride  = UInt(params.addrWidth.W)
   val swizzle = UInt(24.W)
@@ -24,6 +25,8 @@ class DPAScaleLoadInfo(params: MatParams) extends Bundle {
 // 原始 DPArray 指令
 class DPALoadCmd(params: MatParams, log2CountXTile: Int) extends Bundle {
   val regId = UInt(log2CountXTile.W)
+  val dataType = UInt(NeoMatDataType.width.W)
+  val wideK = Bool()
   val addr = UInt(params.addrWidth.W)
   val stride = UInt(params.addrWidth.W)
   val swizzle = UInt(24.W)
@@ -181,6 +184,8 @@ class MatProducerTaskGen(params: MatParams, log2CountXTile: Int, sMajor: Int, sM
   }
 
   // 生成控制命令
+  io.cmdOut.bits.dataType := cmd.dataType
+  io.cmdOut.bits.wideK := false.B
   io.cmdOut.bits.swizzle := cmd.swizzle
   io.cmdOut.bits.stride := cmd.stride
   io.cmdOut.bits.addr := cmd.addr + cmd.stride * curMajor * majorStride.U + minorStride.U * curMinor

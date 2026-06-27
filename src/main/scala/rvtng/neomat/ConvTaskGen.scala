@@ -97,6 +97,7 @@ class ConvTaskGen(params: MatParams) extends Module {
 
   val ppCmd = Wire(DecoupledIO(new ConvPostProcessTaskGenCmd(params)))
   ppCmd.valid := io.cmdIn.fire
+  ppCmd.bits.dataType := io.cmdIn.bits.dataType
   ppCmd.bits.addr := io.cmdIn.bits.cBaseAddr
   ppCmd.bits.hoStride := io.cmdIn.bits.hoStride
   ppCmd.bits.woStride := io.cmdIn.bits.woStride

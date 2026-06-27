@@ -39,6 +39,7 @@ object ConvAddressGen {
     val hiBase = state.h * cmd.strideH + state.r * cmd.dilationH
     val wiBase = (state.wTile + state.subWTile) * cmd.strideW + state.s * cmd.dilationW
     val ciOffset = state.ciTile + state.subCiTile
+    val ciByteOffset = Mux(NeoMatDataType.is4BitK(cmd.dataType), ciOffset >> 1, ciOffset)
 
     val hiGePad = hiBase >= cmd.padU
     val hiOffset = Mux(hiGePad, hiBase - cmd.padU, 0.U(params.MNKWidth.W))
@@ -48,7 +49,7 @@ object ConvAddressGen {
       val laneWiBase = (state.wTile + state.subWTile + lane.U) * cmd.strideW + state.s * cmd.dilationW
       val laneGePad = laneWiBase >= cmd.padL
       val laneOffset = Mux(laneGePad, laneWiBase - cmd.padL, 0.U(params.MNKWidth.W))
-      cmd.addr + hiOffset * cmd.hiStride + laneOffset * cmd.wiStride + ciOffset
+      cmd.addr + hiOffset * cmd.hiStride + laneOffset * cmd.wiStride + ciByteOffset
     }
 
     val wiValidMask = VecInit.tabulate(params.cM) { lane =>

@@ -49,9 +49,9 @@ class MatTop(params: MatParams) extends Module {
   private val aTileSize = params.cM * params.cK
   private val bTileSize = params.cN * params.cK
   private val cTileSize = params.cM * params.cN * 4
-  private val aTransactionCount = (aTileSize + (params.busChannel * params.channelWidth) - 1) / (params.busChannel * params.channelWidth)
+  private val aTransactionCount = (aTileSize * 2 + (params.busChannel * params.channelWidth) - 1) / (params.busChannel * params.channelWidth)
   private val log2ATransactionCount = log2Ceil(aTransactionCount)
-  private val bTransactionCount = (bTileSize + (params.busChannel * params.channelWidth) - 1) / (params.busChannel * params.channelWidth)
+  private val bTransactionCount = (bTileSize * 2 + (params.busChannel * params.channelWidth) - 1) / (params.busChannel * params.channelWidth)
   private val log2BTransactionCount = log2Ceil(bTransactionCount)
   private val cTransactionCount = (cTileSize + (params.busChannel * params.channelWidth) - 1) / (params.busChannel * params.channelWidth)
   private val log2CTransactionCount = log2Ceil(cTransactionCount)

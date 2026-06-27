@@ -8,9 +8,11 @@ import chisel3.util._
 // 每个 leaf 产出一次 A load。
 class ConvAProducerTaskGen(params: MatParams) extends Module {
   private val cW = params.cM
-  private val cCi = params.cK
   private val wBlock = params.sM * cW
-  private val ciBlock = params.sK * cCi
+  private val baseCiStep = params.cK
+  private val baseCiBlock = params.sK * baseCiStep
+  private val fp4CiStep = baseCiStep * 4
+  private val fp4CiBlock = baseCiBlock * 4
 
   val io = IO(new Bundle {
     val cmdIn = Flipped(Decoupled(new ConvAProducerTaskGenCmd(params)))
@@ -24,6 +26,9 @@ class ConvAProducerTaskGen(params: MatParams) extends Module {
   val finish = Wire(Bool())
   io.cmdIn.ready := !valid || finish
   val cmd = RegEnable(io.cmdIn.bits, io.cmdIn.fire)
+  val wideK = NeoMatDataType.is4BitK(cmd.dataType)
+  val ciStep = Mux(wideK, fp4CiStep.U(params.MNKWidth.W), baseCiStep.U(params.MNKWidth.W))
+  val ciBlock = Mux(wideK, fp4CiBlock.U(params.MNKWidth.W), baseCiBlock.U(params.MNKWidth.W))
 
   val trFreeCount = RegInit((1 << params.log2CountATile).U)
   val trRdyCount = RegInit(0.U((params.log2CountATile + 1).W))
@@ -69,15 +74,15 @@ class ConvAProducerTaskGen(params: MatParams) extends Module {
   val lastR = curR === (cmd.taskHk - 1.U)
   val lastS = curS === (cmd.taskWk - 1.U)
   val lastH = curH === (cmd.taskHo - 1.U)
-  val nextCiTile = curCiTile + ciBlock.U
+  val nextCiTile = curCiTile + ciBlock
   val nextWTile = curWTile + wBlock.U
   val remainingCiTile = Mux(curCiTile < cmd.taskCi, cmd.taskCi - curCiTile, 0.U)
   val remainingWTile = Mux(curWTile < cmd.taskWo, cmd.taskWo - curWTile, 0.U)
-  val activeCiBlock = Mux(remainingCiTile > ciBlock.U, ciBlock.U, remainingCiTile)
+  val activeCiBlock = Mux(remainingCiTile > ciBlock, ciBlock, remainingCiTile)
   val activeWBlock = Mux(remainingWTile > wBlock.U, wBlock.U, remainingWTile)
   val lastCiTile = nextCiTile >= cmd.taskCi
   val lastWTile = nextWTile >= cmd.taskWo
-  val lastSubCiTile = curSubCiTile + cCi.U >= activeCiBlock
+  val lastSubCiTile = curSubCiTile + ciStep >= activeCiBlock
   val lastSubWTile = curSubWTile + cW.U >= activeWBlock
 
   finish := valid & io.cmdOut.fire &
@@ -130,7 +135,7 @@ class ConvAProducerTaskGen(params: MatParams) extends Module {
           curWTile := nextWTile
         }
       }.otherwise {
-        curSubCiTile := curSubCiTile + cCi.U
+        curSubCiTile := curSubCiTile + ciStep
       }
     }.otherwise {
       curSubWTile := curSubWTile + cW.U
@@ -139,6 +144,8 @@ class ConvAProducerTaskGen(params: MatParams) extends Module {
 
   // A producer 与 GEMM/B producer 一样采用动态 regId 分配，消费者通过
   // ack 阶段记录 subCi/subW -> regId 的映射关系。
+  io.cmdOut.bits.dataType := cmd.dataType
+  io.cmdOut.bits.wideK := wideK
   io.cmdOut.bits.addr := addrInfo.addr
   io.cmdOut.bits.stride := addrInfo.stride
   io.cmdOut.bits.swizzle := cmd.swizzle

@@ -173,4 +173,60 @@ class ConvConsumerTaskGenSpec extends AnyFlatSpec with ChiselSim {
       expectCalc(regA = 1, regB = 1, regC = 3, releaseA = true, releaseB = true)
     }
   }
+
+  Seq(NeoMatDataType.fp4 -> "FP4", NeoMatDataType.sint4 -> "SINT4").foreach {
+    case (dataType, name) =>
+      it should s"advance $name reduction by 128 logical K elements per calc" in {
+        simulate(new ConvConsumerTaskGen(realParams)) { dut =>
+          dut.io.cmdIn.bits.dataType.poke(dataType)
+          dut.io.cmdIn.bits.bf16.poke(false.B)
+          dut.io.cmdIn.bits.taskCi.poke(128.U)
+          dut.io.cmdIn.bits.taskCo.poke(8.U)
+          dut.io.cmdIn.bits.taskHk.poke(1.U)
+          dut.io.cmdIn.bits.taskWk.poke(1.U)
+          dut.io.cmdIn.bits.taskHo.poke(1.U)
+          dut.io.cmdIn.bits.taskWo.poke(8.U)
+
+          dut.io.cmdOut.ready.poke(true.B)
+          dut.io.aAck.valid.poke(true.B)
+          dut.io.bAck.valid.poke(true.B)
+          dut.io.ppAlloc.valid.poke(true.B)
+          dut.io.cmdIn.valid.poke(true.B)
+          while (!dut.io.cmdIn.ready.peek().litToBoolean) {
+            dut.clock.step()
+          }
+          dut.clock.step()
+          dut.io.cmdIn.valid.poke(false.B)
+
+          var nextA = 0
+          var nextB = 0
+
+          def expectCalc(regA: Int, regB: Int, clear: Boolean, writeback: Boolean): Unit = {
+            dut.io.aAck.bits.regId.poke(nextA.U)
+            dut.io.bAck.bits.regId.poke(nextB.U)
+            dut.io.cmdOut.valid.expect(true.B)
+            dut.io.cmdOut.bits.regA.expect(regA.U)
+            dut.io.cmdOut.bits.regB.expect(regB.U)
+            dut.io.cmdOut.bits.regC.expect(0.U)
+            dut.io.cmdOut.bits.releaseA.expect(true.B)
+            dut.io.cmdOut.bits.releaseB.expect(true.B)
+            dut.io.cmdOut.bits.clear.expect((if (clear) 1 else 0).B)
+            dut.io.cmdOut.bits.writeback.expect((if (writeback) 1 else 0).B)
+
+            val aReady = dut.io.aAck.ready.peek().litToBoolean
+            val bReady = dut.io.bAck.ready.peek().litToBoolean
+            dut.clock.step()
+            if (aReady) {
+              nextA = (nextA + 1) % realParams.countATile
+            }
+            if (bReady) {
+              nextB = (nextB + 1) % realParams.countBTile
+            }
+          }
+
+          expectCalc(regA = 0, regB = 0, clear = true, writeback = true)
+          dut.io.cmdOut.valid.expect(false.B)
+        }
+      }
+    }
 }

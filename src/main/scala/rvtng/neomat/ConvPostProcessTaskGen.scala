@@ -7,7 +7,8 @@ import chisel3.util._
 // r -> s -> h -> ciTile -> wTile -> coTile -> subW -> subCo
 // 每个 leaf 产出一次输出 tile 写回请求，对应 O[h, w +: cW, co +: cCo]。
 class ConvPostProcessTaskGen(params: MatParams) extends Module {
-  private val ciTileStep = params.sK * params.cK
+  private val baseCiTileStep = params.sK * params.cK
+  private val fp4CiTileStep = baseCiTileStep * 4
   private val wTileStep = params.sM * params.cM
   private val coTileStep = params.sN * params.cN
   private val subWStep = params.cM
@@ -22,6 +23,8 @@ class ConvPostProcessTaskGen(params: MatParams) extends Module {
   val finish = Wire(Bool())
   io.cmdIn.ready := !valid || finish
   val cmd = RegEnable(io.cmdIn.bits, io.cmdIn.fire)
+  val wideK = NeoMatDataType.is4BitK(cmd.dataType)
+  val ciTileStep = Mux(wideK, fp4CiTileStep.U(params.MNKWidth.W), baseCiTileStep.U(params.MNKWidth.W))
 
   val curR = Reg(UInt(params.MNKWidth.W))
   val curS = Reg(UInt(params.MNKWidth.W))
@@ -38,10 +41,10 @@ class ConvPostProcessTaskGen(params: MatParams) extends Module {
   val remainingCiTile = Mux(curCiTile < cmd.taskCi, cmd.taskCi - curCiTile, 0.U)
   val remainingWTile = Mux(curWTile < cmd.taskWo, cmd.taskWo - curWTile, 0.U)
   val remainingCoTile = Mux(curCoTile < cmd.taskCo, cmd.taskCo - curCoTile, 0.U)
-  val activeCiBlock = Mux(remainingCiTile > ciTileStep.U, ciTileStep.U, remainingCiTile)
+  val activeCiBlock = Mux(remainingCiTile > ciTileStep, ciTileStep, remainingCiTile)
   val activeWBlock = Mux(remainingWTile > wTileStep.U, wTileStep.U, remainingWTile)
   val activeCoBlock = Mux(remainingCoTile > coTileStep.U, coTileStep.U, remainingCoTile)
-  val lastCiTile = curCiTile + ciTileStep.U >= cmd.taskCi
+  val lastCiTile = curCiTile + ciTileStep >= cmd.taskCi
   val lastWTile = curWTile + wTileStep.U >= cmd.taskWo
   val lastCoTile = curCoTile + coTileStep.U >= cmd.taskCo
   val lastSubW = curSubW + subWStep.U >= activeWBlock
@@ -116,7 +119,7 @@ class ConvPostProcessTaskGen(params: MatParams) extends Module {
                 hAddrOffset := hAddrOffset + cmd.hoStride
               }
             }.otherwise {
-              curCiTile := curCiTile + ciTileStep.U
+              curCiTile := curCiTile + ciTileStep
             }
           }.otherwise {
             curWTile := curWTile + wTileStep.U

@@ -3,7 +3,7 @@ package rvtng.neomat
 import chisel3._
 import chisel3.util._
 import _root_.circt.stage.ChiselStage
-import rvtng.fpmath.DPArray.{FP8BF16FusedDPArray, U8m2n2k1U4m2n2k2Mul, U8k1U4k2MulAsic}
+import rvtng.fpmath.DPArray.DPArray
 import rvtng.fpmath.signedFP.SignedFP
 import rvtng.utils.genPipe
 import rvtng.utils.RVTPerfPlacer
@@ -59,9 +59,9 @@ class MatInnerTileChannelWriteResp extends Bundle {
 class MatExec(params: MatParams) extends Module {
   val aTileSize = params.cM * params.cK
   val bTileSize = params.cN * params.cK
-  val aTransactionCount = (aTileSize + (params.busChannel * params.channelWidth) - 1) / (params.busChannel * params.channelWidth)
+  val aTransactionCount = (aTileSize * 2 + (params.busChannel * params.channelWidth) - 1) / (params.busChannel * params.channelWidth)
   val log2ATransactionCount = log2Ceil(aTransactionCount)
-  val bTransactionCount = (bTileSize + (params.busChannel * params.channelWidth) - 1) / (params.busChannel * params.channelWidth)
+  val bTransactionCount = (bTileSize * 2 + (params.busChannel * params.channelWidth) - 1) / (params.busChannel * params.channelWidth)
   val log2BTransactionCount = log2Ceil(bTransactionCount)
   val aScaleTransactionCount = (params.cM + params.busChannel - 1) / params.busChannel
   val log2AScaleTransactionCount = math.max(1, log2Ceil(aScaleTransactionCount))
@@ -101,21 +101,25 @@ class MatExec(params: MatParams) extends Module {
   dontTouch(busDataA_2B)
   dontTouch(busDataB_2B)
 
-  // TODO0: ADD ASIC Compile Options
-  // TODO: Use Systolic Array like structure here.
-  val dpa = Module(new FP8BF16FusedDPArray(
-    // (tM, tN, tK) => new U8m2n2k1U4m2n2k2Mul(tM, tN, tK),
-    (tM, tN, tK) => {
-      if(params.implTarget == "FPGA" || params.implTarget == "EMU") {
-        new U8m2n2k1U4m2n2k2Mul(tM, tN, tK)
-      } else {
-        new U8k1U4k2MulAsic(tM, tN, tK)
-      }
-    },
-    tM = 2, tN = 2, tK = 2,
-    M = params.cM, N = params.cN, K = params.cK, sK = params.cK, // Note: sK is deperated for now.
-    wE = params.wE, wF = params.wF,
-    debugFP32Output = true, enableStickBit = false, wMul = 17
+  private val dpPairs = 8
+  private val dpCtrls = dpPairs * 2
+  private val dpFracWidth = 32
+  private val dpSumWidth = dpFracWidth + log2Ceil(dpCtrls)
+  private val dpLatency = 8
+  // Protect DPUnit's internal C-bank RAW hazard, not the full result latency.
+  // A calc command reaches DPUnit input one cycle after fire, reads acc_reg at
+  // DPUnit s6 and writes it back at s7; with 4 round-robin C banks this must
+  // only block the same regC for the next three accepted calc commands.
+  private val cHazardDepth = 3
+  require(params.countCTile <= 4, "The new DPUnit accumulator exposes 4 C banks.")
+  require(params.cK == 32,
+    "MatExec DPUnit input packing expects a 32B base K group; FP4 uses wideData as two consecutive groups.")
+
+  val dpa = Module(new DPArray(
+    rows = params.cM,
+    cols = params.cN,
+    nPairs = dpPairs,
+    fracWidth = dpFracWidth
   ))
 
   // Tile Register
@@ -125,12 +129,28 @@ class MatExec(params: MatParams) extends Module {
   val bScaleTile = Module(new MatScaleRegisters(params, params.log2CountBTile, params.cN))
 
   // Tile View
-  val aTileFP8 = aTile.io.data.asTypeOf(Vec(params.cM, Vec(params.cK, UInt(8.W))))
-  val bTileFP8 = bTile.io.data.asTypeOf(Vec(params.cN, Vec(params.cK, UInt(8.W))))
-  val aTileBF16 = aTile.io.data.asTypeOf(Vec(params.cM, Vec(params.cK / 2, UInt(16.W))))
-  val bTileBF16 = bTile.io.data.asTypeOf(Vec(params.cN, Vec(params.cK / 2, UInt(16.W))))
-  dontTouch(aTileFP8)
-  dontTouch(bTileFP8)
+  val aTileBytes = Wire(Vec(params.cM, Vec(params.cK, UInt(8.W))))
+  val bTileBytes = Wire(Vec(params.cN, Vec(params.cK, UInt(8.W))))
+  val aTileWideBytes = Wire(Vec(params.cM, Vec(params.cK * 2, UInt(8.W))))
+  val bTileWideBytes = Wire(Vec(params.cN, Vec(params.cK * 2, UInt(8.W))))
+  for (m <- 0 until params.cM) {
+    for (k <- 0 until params.cK) {
+      aTileBytes(m)(k) := aTile.io.data(m * params.cK + k)
+      aTileWideBytes(m)(k) := aTile.io.wideData(m * params.cK * 2 + k)
+      aTileWideBytes(m)(params.cK + k) := aTile.io.wideData(m * params.cK * 2 + params.cK + k)
+    }
+  }
+  for (n <- 0 until params.cN) {
+    for (k <- 0 until params.cK) {
+      bTileBytes(n)(k) := bTile.io.data(n * params.cK + k)
+      bTileWideBytes(n)(k) := bTile.io.wideData(n * params.cK * 2 + k)
+      bTileWideBytes(n)(params.cK + k) := bTile.io.wideData(n * params.cK * 2 + params.cK + k)
+    }
+  }
+  val aTileBF16 = aTileBytes.asTypeOf(Vec(params.cM, Vec(params.cK / 2, UInt(16.W))))
+  val bTileBF16 = bTileBytes.asTypeOf(Vec(params.cN, Vec(params.cK / 2, UInt(16.W))))
+  dontTouch(aTileBytes)
+  dontTouch(bTileBytes)
   dontTouch(aTileBF16)
   dontTouch(bTileBF16)
 
@@ -147,7 +167,7 @@ class MatExec(params: MatParams) extends Module {
   aScaleTile.io.cmdIn.bits := io.ldA.bits
   aNeedScaleQ.io.enq.valid := aCmdFire
   aNeedScaleQ.io.enq.bits := io.ldA.bits.scale.enable
-  val aPayloadAvail = aPayloadDoneCount + io.busAAck.asUInt
+  val aPayloadAvail = aPayloadDoneCount + aTile.io.ack.asUInt
   val aScaleAvail = aScaleDoneCount + (io.busAScaleAck || aScaleTile.io.localAck).asUInt
   val aAckComplete = aNeedScaleQ.io.deq.valid &&
     (aPayloadAvail =/= 0.U) &&
@@ -195,7 +215,7 @@ class MatExec(params: MatParams) extends Module {
   bScaleTile.io.cmdIn.bits := io.ldB.bits
   bNeedScaleQ.io.enq.valid := bCmdFire
   bNeedScaleQ.io.enq.bits := io.ldB.bits.scale.enable
-  val bPayloadAvail = bPayloadDoneCount + io.busBAck.asUInt
+  val bPayloadAvail = bPayloadDoneCount + bTile.io.ack.asUInt
   val bScaleAvail = bScaleDoneCount + (io.busBScaleAck || bScaleTile.io.localAck).asUInt
   val bAckComplete = bNeedScaleQ.io.deq.valid &&
     (bPayloadAvail =/= 0.U) &&
@@ -235,17 +255,33 @@ class MatExec(params: MatParams) extends Module {
   bScaleTile.io.re := io.calc.fire
   bScaleTile.io.regId := io.calc.bits.regB
 
-  // 时序模块，硬流水处理 r0 及 cout 的输出问题
-  val delayedVld = genPipe(io.calc.fire, dpa.r0Latency + 3)
-  val delayedCmd = genPipe(io.calc.bits, dpa.r0Latency + 3)
+  private def dpOutToMatInner(exp: SInt, frac: SInt): SignedFP = {
+    val out = Wire(new SignedFP(params.wE, params.wF))
+    val isZero = frac === 0.S
+    val adjustedExp = exp + 1.S
+    val clippedExp = Mux(adjustedExp > ((BigInt(1) << (params.wE - 1)) - 1).S,
+      ((BigInt(1) << (params.wE - 1)) - 1).S,
+      Mux(adjustedExp < (-(BigInt(1) << (params.wE - 1))).S,
+        (-(BigInt(1) << (params.wE - 1))).S,
+        adjustedExp))
+    out.exp := Mux(isZero, (-(BigInt(1) << (params.wE - 1))).S(params.wE.W),
+      clippedExp.asUInt(params.wE - 1, 0).asSInt)
+    out.frac := Mux(isZero, 0.S(params.wF.W),
+      frac(dpSumWidth - 1, dpSumWidth - params.wF).asSInt)
+    out
+  }
+
+  // 时序模块，硬流水处理 TileRegister 同步读和 DPUnit 输出。
   val calcCmdD1 = RegEnable(io.calc.bits, io.calc.fire)
   val calcFireD1 = RegNext(io.calc.fire, false.B)
+  val delayedCmd = genPipe(calcCmdD1, dpLatency)
 
   // Calc Handshake
-  val cRegPipe = Reg(Vec(3, new Bundle {
+  class CRegPipeEntry extends Bundle {
     val valid = Bool()
     val regId = UInt(params.log2CountCTile.W)
-  }))
+  }
+  val cRegPipe = RegInit(VecInit(Seq.fill(cHazardDepth)(0.U.asTypeOf(new CRegPipeEntry))))
   cRegPipe.foldLeft({
     val initV = Wire(cRegPipe(0).cloneType)
     initV.valid := io.calc.fire
@@ -265,51 +301,60 @@ class MatExec(params: MatParams) extends Module {
   io.ldARelease := io.calc.fire & io.calc.bits.releaseA
   io.ldBRelease := io.calc.fire & io.calc.bits.releaseB
 
-  dpa.valid := calcFireD1
-  RVTPerfPlacer("matExecEvent", dpa.valid)
-  dpa.bf16 := calcCmdD1.bf16
   aTile.io.re := io.calc.fire
   bTile.io.re := io.calc.fire
   aTile.io.regId := io.calc.bits.regA
   bTile.io.regId := io.calc.bits.regB
-  dpa.a := aTileFP8
-  dpa.b := bTileFP8
-  require(dpa.G == 1, "MatExec currently maps one loaded scale per output lane to one DPA scale group.")
-  val calcUsesScaleD1 = calcFireD1 && NeoMatDataType.isMXFP8E4M3(calcCmdD1.dataType)
-  val loadedAScale = WireDefault(0.U.asTypeOf(dpa.a_scale))
-  val loadedBScale = WireDefault(0.U.asTypeOf(dpa.b_scale))
+
+  val calcDataTypeD1 = calcCmdD1.dataType
+  val calcModeTF32D1 = NeoMatDataType.isBF16(calcDataTypeD1) ||
+    calcDataTypeD1 === NeoMatDataType.fp16
+  val calcModeFP14D1 = NeoMatDataType.isFP8(calcDataTypeD1) ||
+    NeoMatDataType.isMXFP8(calcDataTypeD1) ||
+    NeoMatDataType.isINT8(calcDataTypeD1)
+  val calcModeFP4D1 = NeoMatDataType.isFP4(calcDataTypeD1)
+  val calcModeINT4D1 = NeoMatDataType.isINT4(calcDataTypeD1)
+  val calcModeSupportedD1 = calcModeTF32D1 || calcModeFP14D1 || calcModeFP4D1 || calcModeINT4D1
+
+  dpa.io.in_valid := calcFireD1 && calcModeSupportedD1
+  dpa.io.in_mode_tf32 := calcModeTF32D1
+  dpa.io.in_mode_fp14 := calcModeFP14D1
+  dpa.io.in_mode_fp4 := calcModeFP4D1
+  dpa.io.in_mode_int4 := calcModeINT4D1
+  dpa.io.in_acc_idx := calcCmdD1.regC.pad(2)(1, 0)
+  dpa.io.in_acc_clear := calcCmdD1.clear
+  RVTPerfPlacer("matExecEvent", dpa.io.in_valid)
+
+  val calcUsesMXFP8ScaleD1 = NeoMatDataType.isMXFP8E4M3(calcDataTypeD1)
+  val identityFP11 = "b00000001000".U(11.W)
   for (m <- 0 until params.cM) {
-    loadedAScale(m)(0) := aScaleTile.io.data(m)
+    val scaleExp = Mux(calcUsesMXFP8ScaleD1, aScaleTile.io.data(m), 0.S(9.W))
+    val tileWords = MatOperandPacker.wordsFromStorageBytes(aTileWideBytes(m), dpPairs)
+    dpa.io.in_a(m) := MatOperandPacker.applyMXFP8Scale(tileWords, scaleExp, calcUsesMXFP8ScaleD1)
+    for (p <- 0 until dpPairs) {
+      dpa.io.in_scale_a(m)(p) := identityFP11
+    }
   }
   for (n <- 0 until params.cN) {
-    loadedBScale(n)(0) := bScaleTile.io.data(n)
-  }
-  dpa.a_scale := Mux(calcUsesScaleD1, loadedAScale, 0.U.asTypeOf(dpa.a_scale))
-  dpa.b_scale := Mux(calcUsesScaleD1, loadedBScale, 0.U.asTypeOf(dpa.b_scale))
-
-  // 内建的小型 cBuffer
-  val cTile = Reg(Vec(params.sM * params.sN, Vec(params.cM * params.cN, MatInnerSingedFP(params))))
-  dpa.r0_cin_exp_in := RegNext(Mux(!delayedVld(dpa.r0Latency) | delayedCmd(dpa.r0Latency).clear,
-    VecInit.tabulate(params.cM)(m => VecInit.tabulate(params.cN)(n => (-(BigInt(1) << (params.wE - 1))).S(params.wE.W))),
-    VecInit(cTile(delayedCmd(dpa.r0Latency).regC).map(_.exp)).asTypeOf(dpa.r0_cin_exp_in)))
-  dpa.r0_cin_frac_in := RegNext(Mux(!delayedVld(dpa.r0Latency) | delayedCmd(dpa.r0Latency).clear,
-    VecInit.tabulate(params.cM)(m => VecInit.tabulate(params.cN)(n => 0.S(params.wF.W))),
-    VecInit(cTile(delayedCmd(dpa.r0Latency).regC).map(_.frac)).asTypeOf(dpa.r0_cin_frac_in)))
-  val dpaOut = Wire(Vec(params.cM * params.cN, MatInnerSingedFP(params)))
-  val dpaOutExp = dpa.cout_exp.asTypeOf(Vec(params.cM * params.cN, SInt(params.wE.W)))
-  val dpaOutFrac = dpa.cout_frac.asTypeOf(Vec(params.cM * params.cN, SInt(params.wF.W)))
-  // 补全 zip 展开
-  dpaOut
-    .zip(dpaOutExp.zip(dpaOutFrac))
-    .foreach { case (out, (exp, frac)) =>
-      out.exp := exp
-      out.frac := frac
+    val scaleExp = Mux(calcUsesMXFP8ScaleD1, bScaleTile.io.data(n), 0.S(9.W))
+    val tileWords = MatOperandPacker.wordsFromStorageBytes(bTileWideBytes(n), dpPairs)
+    dpa.io.in_b(n) := MatOperandPacker.applyMXFP8Scale(tileWords, scaleExp, calcUsesMXFP8ScaleD1)
+    for (p <- 0 until dpPairs) {
+      dpa.io.in_scale_b(n)(p) := identityFP11
     }
-  when(delayedVld(dpa.r0Latency + 3)) {
-    cTile(delayedCmd(dpa.r0Latency + 3).regC) := dpaOut
   }
 
-  io.result.valid := delayedVld(dpa.r0Latency + 3) & delayedCmd(dpa.r0Latency + 3).writeback
+  chisel3.assert(!calcFireD1 || calcModeSupportedD1,
+    "MatExec received a datatype unsupported by the new DPUnit path.")
+
+  val dpaOut = Wire(Vec(params.cM * params.cN, MatInnerSingedFP(params)))
+  for (m <- 0 until params.cM) {
+    for (n <- 0 until params.cN) {
+      dpaOut(m * params.cN + n) := dpOutToMatInner(dpa.io.out_exp(m)(n), dpa.io.out_frac(m)(n))
+    }
+  }
+
+  io.result.valid := dpa.io.out_valid(0)(0) & delayedCmd(dpLatency).writeback
   io.result.bits := dpaOut
 
   chisel3.assert(!(io.result.valid & !io.result.ready))

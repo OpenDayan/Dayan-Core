@@ -14,13 +14,15 @@ class MatExecScaleAckSpec extends AnyFlatSpec with ChiselSim {
     sK = 2,
     cM = 2,
     cN = 2,
-    cK = 2,
+    cK = 32,
     busChannel = 2,
-    channelWidth = 2
+    channelWidth = 32
   )
 
   private def pokeLoad(load: DecoupledIO[DPALoadCmd], scaleEnable: Boolean): Unit = {
     load.bits.regId.poke(0.U)
+    load.bits.dataType.poke(NeoMatDataType.bf16)
+    load.bits.wideK.poke(false.B)
     load.bits.addr.poke(0.U)
     load.bits.stride.poke(1.U)
     load.bits.swizzle.poke(0.U)
@@ -96,6 +98,31 @@ class MatExecScaleAckSpec extends AnyFlatSpec with ChiselSim {
     dut.io.ldB.valid.poke(false.B)
   }
 
+  private def pokePayloadResp[T <: MatInnerTileChannelReadResp](resp: Vec[T]): Unit = {
+    resp.foreach { r =>
+      r.valid.poke(true.B)
+      r.regId.poke(0.U)
+      if (r.position.getWidth > 0) {
+        r.position.poke(0.U)
+      }
+      r.data.foreach(_.poke(0.U))
+    }
+  }
+
+  private def driveARespToTileAck(dut: MatExec): Unit = {
+    pokePayloadResp(dut.io.busAResp)
+    dut.clock.step()
+    initResp(dut.io.busAResp)
+    dut.clock.step()
+  }
+
+  private def driveBRespToTileAck(dut: MatExec): Unit = {
+    pokePayloadResp(dut.io.busBResp)
+    dut.clock.step()
+    initResp(dut.io.busBResp)
+    dut.clock.step()
+  }
+
   behavior of "MatExec scale ack merge"
 
   it should "ack A loads on payload ack only when scale is disabled" in {
@@ -103,10 +130,9 @@ class MatExecScaleAckSpec extends AnyFlatSpec with ChiselSim {
       initIO(dut)
       issueA(dut, scaleEnable = false)
 
-      dut.io.busAAck.poke(true.B)
+      driveARespToTileAck(dut)
       dut.io.ldAAck.expect(true.B)
       dut.clock.step()
-      dut.io.busAAck.poke(false.B)
       dut.io.ldAAck.expect(false.B)
     }
   }
@@ -116,10 +142,9 @@ class MatExecScaleAckSpec extends AnyFlatSpec with ChiselSim {
       initIO(dut)
       issueA(dut, scaleEnable = true)
 
-      dut.io.busAAck.poke(true.B)
+      driveARespToTileAck(dut)
       dut.io.ldAAck.expect(false.B)
       dut.clock.step()
-      dut.io.busAAck.poke(false.B)
       dut.io.busAScaleAck.poke(true.B)
       dut.io.ldAAck.expect(true.B)
       dut.clock.step()
@@ -137,10 +162,9 @@ class MatExecScaleAckSpec extends AnyFlatSpec with ChiselSim {
       dut.io.ldBAck.expect(false.B)
       dut.clock.step()
       dut.io.busBScaleAck.poke(false.B)
-      dut.io.busBAck.poke(true.B)
+      driveBRespToTileAck(dut)
       dut.io.ldBAck.expect(true.B)
       dut.clock.step()
-      dut.io.busBAck.poke(false.B)
       dut.io.ldBAck.expect(false.B)
     }
   }

@@ -17,8 +17,17 @@ object NeoMatDataType {
   def fp8E5M2: UInt = 5.U(width.W)
   def mxfp8E4M3: UInt = 6.U(width.W)
   def mxfp8E5M2: UInt = 7.U(width.W)
+  // TODO: 指令集待明确，以下新模式编码暂为 RTL 内部占位。
+  def fp4: UInt = 8.U(width.W)
+  def sint8: UInt = 10.U(width.W)
+  def uint8: UInt = 11.U(width.W)
+  def sint4: UInt = 12.U(width.W)
   def isBF16(x: UInt): Bool = x === bf16
   def isFP8(x: UInt): Bool = x === fp8E4M3 || x === fp8E5M2
+  def isFP4(x: UInt): Bool = x === fp4
+  def isINT8(x: UInt): Bool = x === sint8 || x === uint8
+  def isINT4(x: UInt): Bool = x === sint4
+  def is4BitK(x: UInt): Bool = isFP4(x) || isINT4(x)
   def isMXFP8E4M3(x: UInt): Bool = x === mxfp8E4M3
   def isMXFP8E5M2(x: UInt): Bool = x === mxfp8E5M2
   // Current functional MXFP8 support is E4M3-only; E5M2 is a reserved encoding.
@@ -145,6 +154,7 @@ class ConvConsumerTaskGenCmd(params: MatParams) extends Bundle {
 }
 
 class ConvPostProcessTaskGenCmd(params: MatParams) extends Bundle {
+  val dataType = UInt(NeoMatDataType.width.W)
   val addr = UInt(params.addrWidth.W)
   val hoStride = UInt(params.addrWidth.W)
   val woStride = UInt(params.addrWidth.W)

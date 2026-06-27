@@ -48,7 +48,9 @@ class MatTopDataTypeSpec extends AnyFlatSpec with ChiselSim {
     sK = 2,
     cM = 2,
     cN = 2,
-    cK = 2,
+    cK = 32,
+    busChannel = 2,
+    channelWidth = 32,
     tcsrBanks = 8
   )
 

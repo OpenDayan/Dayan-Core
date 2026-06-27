@@ -145,6 +145,37 @@ class ConvBProducerTaskGenSpec extends AnyFlatSpec with ChiselSim {
     }
   }
 
+  Seq(NeoMatDataType.fp4.litValue -> "FP4", NeoMatDataType.sint4.litValue -> "SINT4").foreach {
+    case (dataType, name) =>
+      it should s"advance $name subCi by four base K groups and mark wideK" in {
+        simulate(new ConvBProducerTaskGen(params)) { dut =>
+          pokeCmd(
+            dut,
+            addr = 64,
+            coStride = 80,
+            hkStride = 800,
+            wkStride = 8000,
+            bf16 = false,
+            taskCi = 16,
+            dataType = Some(dataType)
+          )
+          issueCmd(dut)
+
+          dut.io.cmdOut.valid.expect(true.B)
+          dut.io.cmdOut.bits.addr.expect(64.U)
+          dut.io.cmdOut.bits.wideK.expect(true.B)
+
+          dut.clock.step()
+          dut.io.cmdOut.bits.addr.expect(224.U)
+          dut.io.cmdOut.bits.wideK.expect(true.B)
+
+          dut.clock.step()
+          dut.io.cmdOut.bits.addr.expect(68.U)
+          dut.io.cmdOut.bits.wideK.expect(true.B)
+        }
+      }
+    }
+
   it should "stop subCi expansion at the active BF16 ci tail" in {
     simulate(new ConvBProducerTaskGen(params)) { dut =>
       pokeCmd(dut, addr = 64, coStride = 80, hkStride = 800, wkStride = 8000, bf16 = true, taskCi = 2, taskCo = 8, taskWo = 4)

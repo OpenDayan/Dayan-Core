@@ -9,10 +9,12 @@ import _root_.circt.stage.ChiselStage
 // 每个 leaf 产出一次 B load。
 class ConvBProducerTaskGen(params: MatParams) extends Module {
   private val coTileStep = params.sN * params.cN
-  private val ciTileStep = params.sK * params.cK
+  private val baseCiTileStep = params.sK * params.cK
   private val wTileStep  = params.sM * params.cM
   private val subCoStep  = params.cN
-  private val subCiStep  = params.cK
+  private val baseSubCiStep  = params.cK
+  private val fp4CiTileStep = baseCiTileStep * 4
+  private val fp4SubCiStep = baseSubCiStep * 4
 
   val io = IO(new Bundle {
     val cmdIn = Flipped(Decoupled(new ConvBProducerTaskGenCmd(params)))
@@ -26,7 +28,11 @@ class ConvBProducerTaskGen(params: MatParams) extends Module {
   val finish = Wire(Bool())
   io.cmdIn.ready := finish | !valid
   val cmd = RegEnable(io.cmdIn.bits, io.cmdIn.fire)
-  val ciByteAddressed = cmd.bf16 || NeoMatDataType.isFP8(cmd.dataType) || NeoMatDataType.isMXFP8E4M3(cmd.dataType)
+  val wideK = NeoMatDataType.is4BitK(cmd.dataType)
+  val ciByteAddressed = cmd.bf16 || NeoMatDataType.isFP8(cmd.dataType) ||
+    NeoMatDataType.isMXFP8E4M3(cmd.dataType) || wideK
+  val ciTileStep = Mux(wideK, fp4CiTileStep.U(params.MNKWidth.W), baseCiTileStep.U(params.MNKWidth.W))
+  val subCiStep = Mux(wideK, fp4SubCiStep.U(params.MNKWidth.W), baseSubCiStep.U(params.MNKWidth.W))
 
   val trFreeCount = RegInit((1 << params.log2CountBTile).U)
   val trRdyCount = RegInit(0.U((params.log2CountBTile + 1).W))
@@ -63,20 +69,22 @@ class ConvBProducerTaskGen(params: MatParams) extends Module {
   val remainingCiTile = Mux(curCiTile < cmd.taskCi, cmd.taskCi - curCiTile, 0.U)
   val remainingWTile = Mux(curWTile < cmd.taskWo, cmd.taskWo - curWTile, 0.U)
   val remainingCoTile = Mux(curCoTile < cmd.taskCo, cmd.taskCo - curCoTile, 0.U)
-  val activeCiBlock = Mux(remainingCiTile > ciTileStep.U, ciTileStep.U, remainingCiTile)
+  val activeCiBlock = Mux(remainingCiTile > ciTileStep, ciTileStep, remainingCiTile)
   val activeWBlock = Mux(remainingWTile > wTileStep.U, wTileStep.U, remainingWTile)
   val activeCoBlock = Mux(remainingCoTile > coTileStep.U, coTileStep.U, remainingCoTile)
-  val lastCiTile = curCiTile + ciTileStep.U >= cmd.taskCi
+  val lastCiTile = curCiTile + ciTileStep >= cmd.taskCi
   val lastWTile = curWTile + wTileStep.U >= cmd.taskWo
   val lastCoTile = curCoTile + coTileStep.U >= cmd.taskCo
-  val lastSubCi = curSubCi + subCiStep.U >= activeCiBlock
+  val lastSubCi = curSubCi + subCiStep >= activeCiBlock
   val lastSubCo = curSubCo + subCoStep.U >= activeCoBlock
 
   val curCiIndex = curCiTile + curSubCi
   val curCoIndex = curCoTile + curSubCo
   val ciGroup = curCiIndex >> params.log2CK
-  val ciTileAddrStep = Mux(ciByteAddressed, ciTileStep.U(params.addrWidth.W), (ciTileStep * 4).U(params.addrWidth.W))
-  val subCiAddrStep = Mux(ciByteAddressed, subCiStep.U(params.addrWidth.W), (subCiStep * 4).U(params.addrWidth.W))
+  val ciTileAddrStep = Mux(wideK, (baseCiTileStep * 2).U(params.addrWidth.W),
+    Mux(ciByteAddressed, baseCiTileStep.U(params.addrWidth.W), (baseCiTileStep * 4).U(params.addrWidth.W)))
+  val subCiAddrStep = Mux(wideK, (baseSubCiStep * 2).U(params.addrWidth.W),
+    Mux(ciByteAddressed, baseSubCiStep.U(params.addrWidth.W), (baseSubCiStep * 4).U(params.addrWidth.W)))
   val coTileAddrStep = cmd.coStride * coTileStep.U
   val subCoAddrStep = cmd.coStride * subCoStep.U
   val scaleCoTileAddrStep = cmd.scaleCoStride * coTileStep.U
@@ -176,7 +184,7 @@ class ConvBProducerTaskGen(params: MatParams) extends Module {
                 curH := curH + 1.U
               }
             }.otherwise {
-              curCiTile := curCiTile + ciTileStep.U
+              curCiTile := curCiTile + ciTileStep
               ciTileAddrOffset := ciTileAddrOffset + ciTileAddrStep
             }
           }.otherwise {
@@ -188,7 +196,7 @@ class ConvBProducerTaskGen(params: MatParams) extends Module {
           scaleCoTileAddrOffset := scaleCoTileAddrOffset + scaleCoTileAddrStep
         }
       }.otherwise {
-        curSubCi := curSubCi + subCiStep.U
+        curSubCi := curSubCi + subCiStep
         subCiAddrOffset := subCiAddrOffset + subCiAddrStep
       }
     }.otherwise {
@@ -198,6 +206,8 @@ class ConvBProducerTaskGen(params: MatParams) extends Module {
     }
   }
 
+  io.cmdOut.bits.dataType := cmd.dataType
+  io.cmdOut.bits.wideK := wideK
   io.cmdOut.bits.addr := loadAddr
   io.cmdOut.bits.stride := cmd.coStride
   io.cmdOut.bits.swizzle := cmd.swizzle
