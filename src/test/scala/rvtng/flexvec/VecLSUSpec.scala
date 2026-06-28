@@ -12,19 +12,57 @@ class VecLSUSpec extends AnyFlatSpec with ChiselSim {
     maxInflightBlock = 2,
     maxThreadCount = 4,
     maxVecSubCore = 4,
-    laneWidth = 16,
+    laneWidth = 64,
     subRegLaneWidth = 16,
-    vecWriteQueueTrackDepth = 4
+    vecWriteQueueTrackDepth = 4,
+    lsuPortBytes = 64
   )
+
+  private val threadId = 1
+  private val variableId = 2
+  private val rfWriteAddr = 5
+  private val baseAddr = 0x1000
+  private val fullMask = (BigInt(1) << params.laneWidth) - 1
+  private val variableIdWidth = math.max(1, chisel3.util.log2Ceil(params.vecWriteQueueTrackDepth))
+
+  private def u32(value: BigInt): BigInt =
+    value & ((BigInt(1) << 32) - 1)
+
+  private def reqId(beat: Int): BigInt =
+    (BigInt(threadId) << (variableIdWidth + params.log2LsuBeatCount)) |
+      (BigInt(variableId) << params.log2LsuBeatCount) |
+      BigInt(beat)
+
+  private def laneData(base: Int): Vector[BigInt] =
+    Vector.tabulate(params.laneWidth)(lane => u32(base + lane))
+
+  private def pokeRfData(dut: VecLSU, vrs1: Vector[BigInt], vrs2: Vector[BigInt]): Unit = {
+    require(vrs1.length == params.laneWidth)
+    require(vrs2.length == params.laneWidth)
+    for (s <- 0 until params.maxVecSubCore) {
+      for (l <- 0 until params.subRegLaneWidth) {
+        val lane = s * params.subRegLaneWidth + l
+        dut.io.cmd.bits.rfData(s).vrs1Data(l).poke(vrs1(lane).U)
+        dut.io.cmd.bits.rfData(s).vrs2Data(l).poke(vrs2(lane).U)
+      }
+    }
+  }
+
+  private def waitFor(dut: VecLSU, cond: => Boolean, clue: String): Unit = {
+    var cycles = 0
+    while (!cond) {
+      assert(cycles < 100, s"timeout waiting for $clue")
+      dut.clock.step()
+      cycles += 1
+    }
+  }
 
   private def clearInputs(dut: VecLSU): Unit = {
     dut.io.cmd.valid.poke(false.B)
-    dut.io.cmd.bits.poke(0.U.asTypeOf(new VecLSUCmd(params)))
-    for (i <- 0 until 4) {
-      dut.io.rfReadResp(i).valid.poke(false.B)
-      dut.io.rfReadResp(i).bits.poke(0.U.asTypeOf(new VecSubCoreReadResp(params)))
+    dut.io.cmd.bits.poke(0.U.asTypeOf(new VecLSUInput(params)))
+    for (i <- 0 until params.maxVecSubCore) {
+      dut.io.rfWriteReq(i).ready.poke(false.B)
     }
-    dut.io.rfWrite.ready.poke(false.B)
     dut.io.uramReq.ready.poke(false.B)
     dut.io.uramResp.valid.poke(false.B)
     dut.io.uramResp.bits.poke(0.U.asTypeOf(new VecLSUUramResp(params)))
@@ -33,132 +71,191 @@ class VecLSUSpec extends AnyFlatSpec with ChiselSim {
     dut.io.sparseResp.bits.poke(0.U.asTypeOf(new VecLSUSparseResp(params)))
   }
 
-  private def issueCmd(dut: VecLSU, cmd: VecLSUCmd => Unit): Unit = {
+  private def issueCmd(
+    dut: VecLSU,
+    op: VecLSUOp.Type,
+    vrs1: Vector[BigInt] = laneData(1000),
+    vrs2: Vector[BigInt] = laneData(2000),
+    mask: BigInt = fullMask
+  ): Unit = {
     dut.io.cmd.valid.poke(true.B)
-    dut.io.cmd.bits.poke(0.U.asTypeOf(new VecLSUCmd(params)))
-    cmd(dut.io.cmd.bits)
-    dut.io.cmd.ready.expect(true.B)
+    dut.io.cmd.bits.cmd.threadId.poke(threadId.U)
+    dut.io.cmd.bits.cmd.variableId.poke(variableId.U)
+    dut.io.cmd.bits.cmd.op.poke(op)
+    dut.io.cmd.bits.cmd.rfWriteAddr.poke(rfWriteAddr.U)
+    dut.io.cmd.bits.cmd.scalar.poke(baseAddr.U)
+    dut.io.cmd.bits.cmd.mask.poke(mask.U)
+    pokeRfData(dut, vrs1, vrs2)
     dut.clock.step()
     dut.io.cmd.valid.poke(false.B)
   }
 
-  it should "issue a fixed-address URAM load and commit after RF writeback" in {
-    simulate(new VecLSU(params)) { dut =>
-      clearInputs(dut)
-
-      issueCmd(dut, cmd => {
-        cmd.threadId.poke(2.U)
-        cmd.variableId.poke(1.U)
-        cmd.subCore.poke(3.U)
-        cmd.writeAddr.poke(11.U)
-        cmd.baseAddr.poke(0x1234.U)
-        cmd.mask.poke("hffff".U)
-        cmd.writesVec.poke(true.B)
-      })
-
-      dut.io.uramReq.valid.expect(true.B)
-      dut.io.uramReq.bits.id.expect(((2 << 2) | 1).U)
-      dut.io.uramReq.bits.isWrite.expect(false.B)
-      dut.io.uramReq.bits.address.expect(0x1234.U)
-      dut.io.uramReq.bits.mask.expect("hffff".U)
-      dut.io.uramReq.ready.poke(true.B)
-      dut.clock.step()
-      dut.io.uramReq.ready.poke(false.B)
-
-      dut.io.uramResp.valid.poke(true.B)
-      dut.io.uramResp.bits.id.poke(((2 << 2) | 1).U)
-      for (lane <- 0 until params.subRegLaneWidth) {
-        dut.io.uramResp.bits.data(lane).poke((lane + 100).U)
-      }
-      dut.io.rfWrite.ready.poke(false.B)
-      dut.io.uramResp.ready.expect(false.B)
-      dut.io.issueResp.valid.expect(false.B)
-
-      dut.io.rfWrite.ready.poke(true.B)
-      dut.io.rfWrite.valid.expect(true.B)
-      dut.io.rfWrite.bits.subCore.expect(3.U)
-      dut.io.rfWrite.bits.write.addr.expect(11.U)
-      dut.io.rfWrite.bits.write.data(7).expect(107.U)
-      dut.io.issueResp.valid.expect(true.B)
-      dut.io.issueResp.bits.threadId.expect(2.U)
-      dut.io.issueResp.bits.variableId.expect(1.U)
-    }
+  private def expectIssueResp(dut: VecLSU, isStore: Boolean): Unit = {
+    waitFor(dut, dut.io.issueResp.valid.peek().litToBoolean, "issueResp.valid")
+    dut.io.issueResp.bits.threadId.expect(threadId.U)
+    dut.io.issueResp.bits.variableId.expect(variableId.U)
+    dut.io.issueResp.bits.isStore.expect(isStore.B)
+    dut.clock.step()
   }
 
-  it should "hold a store until SubCore data arrives" in {
+  it should "elaborate the new LSU credit interface skeleton" in {
     simulate(new VecLSU(params)) { dut =>
       clearInputs(dut)
 
-      issueCmd(dut, cmd => {
-        cmd.threadId.poke(1.U)
-        cmd.variableId.poke(2.U)
-        cmd.baseAddr.poke(0x80.U)
-        cmd.mask.poke("h00ff".U)
-        cmd.needsData.poke(true.B)
-      })
-
+      dut.io.cmdCredit.expect(4.U)
       dut.io.uramReq.valid.expect(false.B)
-      dut.io.rfReadResp(0).valid.poke(true.B)
-      dut.io.rfReadResp(0).bits.hasData.poke(true.B)
-      for (lane <- 0 until params.subRegLaneWidth) {
-        dut.io.rfReadResp(0).bits.data(lane).poke((lane + 1).U)
+      dut.io.sparseReq.valid.expect(false.B)
+      dut.io.issueResp.valid.expect(false.B)
+      for (i <- 0 until params.maxVecSubCore) {
+        dut.io.rfWriteReq(i).valid.expect(false.B)
       }
-      dut.io.rfReadResp(0).ready.expect(true.B)
-      dut.clock.step()
-      dut.io.rfReadResp(0).valid.poke(false.B)
-
-      dut.io.uramReq.valid.expect(true.B)
-      dut.io.uramReq.bits.isWrite.expect(true.B)
-      dut.io.uramReq.bits.mask.expect("h00ff".U)
-      dut.io.uramReq.bits.data(5).expect(6.U)
-      dut.io.uramReq.ready.poke(true.B)
-      dut.clock.step()
-      dut.io.uramReq.ready.poke(false.B)
-
-      dut.io.uramResp.valid.poke(true.B)
-      dut.io.uramResp.bits.id.poke(((1 << 2) | 2).U)
-      dut.io.issueResp.valid.expect(true.B)
-      dut.io.issueResp.bits.threadId.expect(1.U)
-      dut.io.issueResp.bits.variableId.expect(2.U)
-      dut.io.rfWrite.valid.expect(false.B)
     }
   }
 
-  it should "backpressure commands on SubCore data and address credits" in {
+  it should "split URAM stores into LSU-width beats and complete after write responses" in {
     simulate(new VecLSU(params)) { dut =>
       clearInputs(dut)
+      val storeData = laneData(1000)
+      issueCmd(dut, VecLSUOp.uramStore, vrs1 = storeData)
 
-      for (i <- 0 until 8) {
-        issueCmd(dut, cmd => {
-          cmd.threadId.poke((i % params.maxThreadCount).U)
-          cmd.variableId.poke(0.U)
-          cmd.needsData.poke(true.B)
-        })
+      dut.io.uramReq.ready.poke(true.B)
+      for (beat <- 0 until params.lsuBeatCount) {
+        waitFor(dut, dut.io.uramReq.valid.peek().litToBoolean, s"uram store beat $beat")
+        dut.io.uramReq.bits.id.expect(reqId(beat).U)
+        dut.io.uramReq.bits.isWrite.expect(true.B)
+        dut.io.uramReq.bits.address.expect((baseAddr + beat * params.lsuPortBytes).U)
+        dut.io.uramReq.bits.mask.expect(((BigInt(1) << params.lsuBeatLaneWidth) - 1).U)
+        for (laneInBeat <- 0 until params.lsuBeatLaneWidth) {
+          val lane = beat * params.lsuBeatLaneWidth + laneInBeat
+          dut.io.uramReq.bits.data(laneInBeat).expect(storeData(lane).U)
+        }
+        dut.clock.step()
       }
-      dut.io.hasDataCredit.expect(false.B)
-      dut.io.cmd.valid.poke(true.B)
-      dut.io.cmd.bits.poke(0.U.asTypeOf(new VecLSUCmd(params)))
-      dut.io.cmd.bits.needsData.poke(true.B)
-      dut.io.cmd.ready.expect(false.B)
+      dut.io.uramReq.ready.poke(false.B)
 
+      for (beat <- 0 until params.lsuBeatCount) {
+        dut.io.uramResp.valid.poke(true.B)
+        dut.io.uramResp.bits.id.poke(reqId(beat).U)
+        dut.clock.step()
+      }
+      dut.io.uramResp.valid.poke(false.B)
+
+      expectIssueResp(dut, isStore = true)
+    }
+  }
+
+  it should "write URAM load responses back through the RF write ports" in {
+    simulate(new VecLSU(params)) { dut =>
       clearInputs(dut)
-      dut.reset.poke(true.B)
+      issueCmd(dut, VecLSUOp.uramLoad)
+
+      dut.io.uramReq.ready.poke(true.B)
+      for (beat <- 0 until params.lsuBeatCount) {
+        waitFor(dut, dut.io.uramReq.valid.peek().litToBoolean, s"uram load beat $beat")
+        dut.io.uramReq.bits.id.expect(reqId(beat).U)
+        dut.io.uramReq.bits.isWrite.expect(false.B)
+        dut.io.uramReq.bits.address.expect((baseAddr + beat * params.lsuPortBytes).U)
+        dut.clock.step()
+      }
+      dut.io.uramReq.ready.poke(false.B)
+
+      val loadData = laneData(3000)
+      for (beat <- 0 until params.lsuBeatCount) {
+        dut.io.uramResp.valid.poke(true.B)
+        dut.io.uramResp.bits.id.poke(reqId(beat).U)
+        for (laneInBeat <- 0 until params.lsuBeatLaneWidth) {
+          val lane = beat * params.lsuBeatLaneWidth + laneInBeat
+          dut.io.uramResp.bits.data(laneInBeat).poke(loadData(lane).U)
+        }
+        dut.clock.step()
+      }
+      dut.io.uramResp.valid.poke(false.B)
+
+      for (s <- 0 until params.maxVecSubCore) {
+        dut.io.rfWriteReq(s).ready.poke(true.B)
+      }
+      waitFor(dut, dut.io.rfWriteReq.map(_.valid.peek().litToBoolean).forall(identity), "all RF write requests")
+      for (s <- 0 until params.maxVecSubCore) {
+        dut.io.rfWriteReq(s).bits.addr.expect(rfWriteAddr.U)
+        for (l <- 0 until params.subRegLaneWidth) {
+          val lane = s * params.subRegLaneWidth + l
+          dut.io.rfWriteReq(s).bits.data(l).expect(loadData(lane).U)
+        }
+      }
       dut.clock.step()
-      dut.reset.poke(false.B)
-      clearInputs(dut)
 
-      for (i <- 0 until 4) {
-        issueCmd(dut, cmd => {
-          cmd.threadId.poke(i.U)
-          cmd.variableId.poke(1.U)
-          cmd.needsAddr.poke(true.B)
-        })
+      expectIssueResp(dut, isStore = false)
+    }
+  }
+
+  it should "forward sparse stores as one 64-lane SparseMem request" in {
+    simulate(new VecLSU(params)) { dut =>
+      clearInputs(dut)
+      val data = laneData(4000)
+      val offsets = laneData(32)
+      issueCmd(dut, VecLSUOp.sparseStore, vrs1 = data, vrs2 = offsets)
+
+      dut.io.sparseReq.ready.poke(true.B)
+      waitFor(dut, dut.io.sparseReq.valid.peek().litToBoolean, "sparse store request")
+      dut.io.sparseReq.bits.id.expect(reqId(0).U)
+      dut.io.sparseReq.bits.req.baseAddr.expect(baseAddr.U)
+      dut.io.sparseReq.bits.req.op.expect(SparseMemOp.v2sm)
+      dut.io.sparseReq.bits.req.mask.expect(fullMask.U)
+      for (lane <- 0 until params.laneWidth) {
+        dut.io.sparseReq.bits.req.inData(lane).expect(data(lane).U)
+        dut.io.sparseReq.bits.req.offset(lane).expect(offsets(lane).U)
       }
-      dut.io.hasAddrCredit.expect(false.B)
-      dut.io.cmd.valid.poke(true.B)
-      dut.io.cmd.bits.poke(0.U.asTypeOf(new VecLSUCmd(params)))
-      dut.io.cmd.bits.needsAddr.poke(true.B)
-      dut.io.cmd.ready.expect(false.B)
+      dut.clock.step()
+      dut.io.sparseReq.ready.poke(false.B)
+
+      dut.io.sparseResp.valid.poke(true.B)
+      dut.io.sparseResp.bits.id.poke(reqId(0).U)
+      dut.clock.step()
+      dut.io.sparseResp.valid.poke(false.B)
+
+      for (s <- 0 until params.maxVecSubCore) {
+        dut.io.rfWriteReq(s).valid.expect(false.B)
+      }
+      expectIssueResp(dut, isStore = true)
+    }
+  }
+
+  it should "write sparse load responses back through the RF write ports" in {
+    simulate(new VecLSU(params)) { dut =>
+      clearInputs(dut)
+      val passthrough = laneData(5000)
+      val offsets = laneData(64)
+      issueCmd(dut, VecLSUOp.sparseLoad, vrs1 = passthrough, vrs2 = offsets)
+
+      dut.io.sparseReq.ready.poke(true.B)
+      waitFor(dut, dut.io.sparseReq.valid.peek().litToBoolean, "sparse load request")
+      dut.io.sparseReq.bits.req.op.expect(SparseMemOp.sm2v)
+      dut.clock.step()
+      dut.io.sparseReq.ready.poke(false.B)
+
+      val sparseOut = laneData(6000)
+      dut.io.sparseResp.valid.poke(true.B)
+      dut.io.sparseResp.bits.id.poke(reqId(0).U)
+      for (lane <- 0 until params.laneWidth) {
+        dut.io.sparseResp.bits.outData(lane).poke(sparseOut(lane).U)
+      }
+      dut.clock.step()
+      dut.io.sparseResp.valid.poke(false.B)
+
+      for (s <- 0 until params.maxVecSubCore) {
+        dut.io.rfWriteReq(s).ready.poke(true.B)
+      }
+      waitFor(dut, dut.io.rfWriteReq.map(_.valid.peek().litToBoolean).forall(identity), "sparse RF write requests")
+      for (s <- 0 until params.maxVecSubCore) {
+        dut.io.rfWriteReq(s).bits.addr.expect(rfWriteAddr.U)
+        for (l <- 0 until params.subRegLaneWidth) {
+          val lane = s * params.subRegLaneWidth + l
+          dut.io.rfWriteReq(s).bits.data(l).expect(sparseOut(lane).U)
+        }
+      }
+      dut.clock.step()
+
+      expectIssueResp(dut, isStore = false)
     }
   }
 }

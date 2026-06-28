@@ -40,6 +40,7 @@ class VecGroupIssueReq(params: VecParams) extends Bundle {
 class VecGroupIssueResp(params: VecParams) extends Bundle {
     val threadId = UInt(math.max(1, log2Ceil(params.maxThreadCount)).W)
     val variableId = UInt(math.max(1, log2Ceil(params.vecWriteQueueTrackDepth)).W)
+    val isStore = Bool()
 }
 
 class VecGroupScalarIssueReq(params: VecParams) extends Bundle {
@@ -118,6 +119,7 @@ class VecGroupThreadController(params: VecParams) extends Module {
     private val trackVariable = RegInit(VecInit(Seq.fill(2)(VecInit(Seq.fill(trackDepth)(false.B)))))
     private val trackVariableId = RegInit(VecInit(Seq.fill(2)(VecInit(Seq.fill(trackDepth)(0.U(variableIdWidth.W))))))
     private val trackRemaining = RegInit(VecInit(Seq.fill(2)(VecInit(Seq.fill(trackDepth)(0.U(8.W))))))
+    private val pendingStoreCount = RegInit(0.U((log2Ceil(trackDepth + 1) + 1).W))
 
     private val pro0End = task.cmd.pro0End.pad(pcWidth)
     private val pro1End = task.cmd.pro1End.pad(pcWidth)
@@ -206,9 +208,16 @@ class VecGroupThreadController(params: VecParams) extends Module {
     private val writeQueueReady = !decodedReg.writesVec || destOverflowDone
     private val variableReady = !decodedReg.variableLatency || hasVariableId
     private val vectorCanIssue = sourceReady && writeQueueReady && variableReady
+    private val issueIsStore =
+        decodedReg.unit === VecGroupIssueUnit.lsu &&
+        (decodedReg.subOp === VecGroupSubOp.lsuRegularStore ||
+            ((decodedReg.subOp === VecGroupSubOp.lsuSparseIndexed ||
+                decodedReg.subOp === VecGroupSubOp.lsuSparseDyn) && !decodedReg.writesVec))
+    private val storeCompletes = issueRespForThread && io.issueResp.bits.isStore
     private val pendingVariable = VecInit((0 until 2).flatMap { b =>
         (0 until trackDepth).map { i => trackValid(b)(i) && trackVariable(b)(i) }
     }).asUInt.orR
+    private val pendingStore = pendingStoreCount =/= 0.U
     private val fetchNeeded =
         (phase === pDyn && !dynamicComplete) ||
         (phase =/= pDyn && phase =/= pComplete && pcInRange)
@@ -274,11 +283,11 @@ class VecGroupThreadController(params: VecParams) extends Module {
 
     when(state === sFetch && !fetchNeeded) {
         when(phase === pDyn) {
-            when(dynamicComplete && !pendingVariable) {
+            when(dynamicComplete && !pendingVariable && !pendingStore) {
                 state := sResp
             }
         }.elsewhen(phase === pComplete) {
-            when(!pendingVariable) {
+            when(!pendingVariable && !pendingStore) {
                 state := sResp
             }
         }.otherwise {
@@ -344,6 +353,13 @@ class VecGroupThreadController(params: VecParams) extends Module {
             writeHead(destQueue) := writeHead(destQueue) + 1.U
         }
         state := sFetch
+    }
+
+    private val storeIssues = io.issueReq.fire && issueIsStore
+    when(io.taskIn.fire) {
+        pendingStoreCount := 0.U
+    }.elsewhen(storeIssues || storeCompletes) {
+        pendingStoreCount := pendingStoreCount + storeIssues.asUInt - storeCompletes.asUInt
     }
     when(io.scalarIssueReq.fire) {
         when(!decodedReg.isScalarBranch) {

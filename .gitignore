@@ -383,3 +383,6 @@ __pycache__/
 
 # AI tool configuration
 .claude/
+
+
+flexvec_reference/

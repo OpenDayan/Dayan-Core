@@ -42,19 +42,27 @@ case class VecParams(
                     vecFpLatency: Int = 4,
                     vecMultiplyLatency: Int = 5,
                     vecMuxLatency: Int = 2,
-                    vecCmpLatency: Int = 1
+                    vecCmpLatency: Int = 1,
+                    lsuPortBytes: Int = 64,
                     ) {
   def log2MaxInstCount = log2Ceil(maxInstCount)
   def log2MaxThreadCount = log2Ceil(maxThreadCount)
   def totalThreadCount = maxVecGroup * maxThreadCount
-  def lsuIdWidth = log2MaxThreadCount + math.max(1, log2Ceil(vecWriteQueueTrackDepth))
+  
+  def lsuBeatLaneWidth = lsuPortBytes / 4
+  def lsuBeatCount = laneWidth / lsuBeatLaneWidth
+  def log2LsuBeatCount = math.max(1, log2Ceil(lsuBeatCount))
+  def lsuBeatIdWidth = log2LsuBeatCount
+  def lsuCmdIdWidth = log2MaxThreadCount + math.max(1, log2Ceil(vecWriteQueueTrackDepth))
+  def lsuIdWidth = lsuCmdIdWidth + lsuBeatIdWidth
   def uramAddrBits = uramParms.addrWidth
   def log2MaxVecSubCore = math.max(1, log2Ceil(maxVecSubCore))
 
   def log2VecRegCount = log2Ceil(vecRegCount)
   def subRegEntriesPerThreadPerBank = vecRegCount / subRegBankCount
   def subRegBankDepth = maxThreadCount * subRegEntriesPerThreadPerBank
-  def lsuPortBytes = subRegLaneWidth * 4
+
+
   require(muxMinMaxRatio > 0)
   require(fpAddSubRatio > 0)
   require(multiplyRatio > 0)
@@ -161,6 +169,7 @@ class FlexVecTop(params: VecParams) extends Module {
     issueRespQueues(g).io.enq.bits.valid := true.B
     issueRespQueues(g).io.enq.bits.bits.threadId := groups(g).io.issueReq.bits.threadId
     issueRespQueues(g).io.enq.bits.bits.variableId := groups(g).io.issueReq.bits.variableId
+    issueRespQueues(g).io.enq.bits.bits.isStore := false.B
     issueRespQueues(g).io.deq.ready := true.B
     groups(g).io.issueResp.valid := issueRespQueues(g).io.deq.valid && issueRespQueues(g).io.deq.bits.valid
     groups(g).io.issueResp.bits := issueRespQueues(g).io.deq.bits.bits
@@ -182,7 +191,7 @@ class FlexVecTop(params: VecParams) extends Module {
 
     groupUramResp.valid := uramIf.d.valid
     groupUramResp.bits.id := uramIf.d.bits.id
-    groupUramResp.bits.data := uramIf.d.bits.data.get(0).asTypeOf(Vec(params.subRegLaneWidth, UInt(32.W)))
+    groupUramResp.bits.data := uramIf.d.bits.data.get(0).asTypeOf(Vec(params.lsuBeatLaneWidth, UInt(32.W)))
     uramIf.d.ready := groupUramResp.ready
   }
 
