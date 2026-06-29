@@ -19,8 +19,6 @@ private object MatTileRegistersSramSuffix {
 //  - 用于控制的指令接口 + 简化 URAM 接口
 //  - 用于运算器读出的读接口（RegID + 单周期后返回查询结果）
 class MatTileRegisters(params: MatParams, log2CountXTile: Int, dataWidth: Int) extends Module {
-  require(params.channelWidth == params.cK,
-    "MatTileRegisters logical row view expects one K group per bus channel.")
   require(dataWidth % params.cK == 0,
     "MatTileRegisters dataWidth must be an integer number of K groups.")
   private val sramSuffixId = MatTileRegistersSramSuffix.alloc()
@@ -81,28 +79,23 @@ class MatTileRegisters(params: MatParams, log2CountXTile: Int, dataWidth: Int) e
   io.busReq.bits.stride := cmd.stride
   io.busReq.bits.swizzle := cmd.swizzle
   io.busReq.bits.position := curPos
+  io.busReq.bits.dataType := cmd.dataType
+  io.busReq.bits.wideK := cmd.wideK
   io.busReq.bits.last := curPos === activeLastPos
   io.busReq.bits.zeroPad := cmd.zeroPad
-
-  val regWideK = RegInit(VecInit(Seq.fill(regCount)(false.B)))
-  val regDataType = RegInit(VecInit(Seq.fill(regCount)(NeoMatDataType.bf16)))
-  val zeroPads = RegInit(VecInit(Seq.fill(regCount)(0.U.asTypeOf(new ConvAZeroPadMask(params)))))
-  when(io.cmdIn.fire) {
-    regWideK(io.cmdIn.bits.regId) := io.cmdIn.bits.wideK
-    regDataType(io.cmdIn.bits.regId) := io.cmdIn.bits.dataType
-    zeroPads(io.cmdIn.bits.regId) := io.cmdIn.bits.zeroPad
-  }
 
   val respValid = RegNext(VecInit(io.busResp.map(_.valid)), VecInit(Seq.fill(params.busChannel)(false.B)))
   val respRegId = RegNext(VecInit(io.busResp.map(_.regId)))
   val respPosition = RegNext(VecInit(io.busResp.map(_.position)))
+  val respDataType = RegNext(VecInit(io.busResp.map(_.dataType)))
+  val respWideK = RegNext(VecInit(io.busResp.map(_.wideK)))
+  val respZeroPad = RegNext(VecInit(io.busResp.map(_.zeroPad)))
+  val respLast = RegNext(VecInit(io.busResp.map(_.last)))
   val respData = RegNext(VecInit(io.busResp.map(_.data)))
 
   val writeLast = Wire(Vec(params.busChannel, Bool()))
   for(c <- 0 until params.busChannel) {
-    val respWideK = regWideK(respRegId(c))
-    val lastPos = Mux(respWideK, (maxTransactionCount - 1).U, (transactionCount - 1).U)
-    writeLast(c) := respValid(c) && respPosition(c) === lastPos
+    writeLast(c) := respValid(c) && respLast(c)
   }
   io.ack := RegNext(writeLast.asUInt.orR, false.B)
 
@@ -116,10 +109,9 @@ class MatTileRegisters(params: MatParams, log2CountXTile: Int, dataWidth: Int) e
   val processedRespData = Wire(Vec(params.busChannel, Vec(2, Vec(params.channelWidth, UInt(8.W)))))
   val logicalLaneSlots = transactionCount * params.busChannel
   for(c <- 0 until params.busChannel) {
-    val respWideK = regWideK(respRegId(c))
-    val pad = zeroPads(respRegId(c))
+    val pad = respZeroPad(c)
     val zeroPadActive = !(pad.hiValid && pad.wiValidMask.andR)
-    val rowGroup = Mux(respWideK, respPosition(c) >> 1, respPosition(c))
+    val rowGroup = Mux(respWideK(c), respPosition(c) >> 1, respPosition(c))
     val laneIdx = rowGroup * params.busChannel.U + c.U
     val laneValidTable = VecInit((0 until transactionCount * params.busChannel).map { idx =>
       if (idx < params.cM) pad.wiValidMask(idx) else true.B
@@ -135,7 +127,7 @@ class MatTileRegisters(params: MatParams, log2CountXTile: Int, dataWidth: Int) e
     )
 
     if (params.channelWidth == 32) {
-      val packedBytes = MatOperandPacker.packStorageBytes(paddedRespData(c), regDataType(respRegId(c)))
+      val packedBytes = MatOperandPacker.packStorageBytes(paddedRespData(c), respDataType(c))
       for (k <- 0 until params.channelWidth) {
         processedRespData(c)(0)(k) := packedBytes(k)
         processedRespData(c)(1)(k) := packedBytes(params.channelWidth + k)
@@ -167,8 +159,8 @@ class MatTileRegisters(params: MatParams, log2CountXTile: Int, dataWidth: Int) e
       val wideStoragePos = respPosition(c)
       val nonWideStoragePos = Wire(UInt(log2TransactionCount.W))
       nonWideStoragePos := (respPosition(c) << 1) | (pos & 1).U
-      val storagePos = Mux(regWideK(respRegId(c)), wideStoragePos, nonWideStoragePos)
-      val writeData = Mux(regWideK(respRegId(c)), paddedRespData(c),
+      val storagePos = Mux(respWideK(c), wideStoragePos, nonWideStoragePos)
+      val writeData = Mux(respWideK(c), paddedRespData(c),
         if (pos % 2 == 0) processedRespData(c)(0) else processedRespData(c)(1))
 
       storage.io.w.req.valid := respValid(c) && storagePos === pos.U

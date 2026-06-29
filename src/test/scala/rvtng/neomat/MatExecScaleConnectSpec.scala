@@ -81,6 +81,11 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
       r.valid.poke(false.B)
       r.regId.poke(0.U)
       r.position.poke(0.U)
+      r.dataType.poke(NeoMatDataType.bf16)
+      r.wideK.poke(false.B)
+      r.zeroPad.hiValid.poke(true.B)
+      r.zeroPad.wiValidMask.poke("b11".U)
+      r.last.poke(false.B)
       r.data.foreach(_.poke(0.U))
     }
   }
@@ -134,6 +139,11 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
       resp(c).valid.poke(channelHasData.B)
       resp(c).regId.poke(0.U)
       resp(c).position.poke(0.U)
+      resp(c).dataType.poke(NeoMatDataType.bf16)
+      resp(c).wideK.poke(false.B)
+      resp(c).zeroPad.hiValid.poke(true.B)
+      resp(c).zeroPad.wiValidMask.poke("b11".U)
+      resp(c).last.poke(channelHasData.B)
       for (i <- 0 until params.channelWidth) {
         val idx = c * params.channelWidth + i
         resp(c).data(i).poke((if (idx < bytes.length) bytes(idx) else 0).U)

@@ -30,6 +30,20 @@ class MatTileRegistersSpec extends AnyFlatSpec with ChiselSim {
     channelWidth = 32
   )
 
+  private def pokeRespMeta(
+    resp: MatInnerTileChannelReadResp,
+    dataType: UInt,
+    wideK: Boolean,
+    padMask: BigInt,
+    last: Boolean
+  ): Unit = {
+    resp.dataType.poke(dataType)
+    resp.wideK.poke(wideK.B)
+    resp.zeroPad.hiValid.poke(true.B)
+    resp.zeroPad.wiValidMask.poke(padMask.U)
+    resp.last.poke(last.B)
+  }
+
   behavior of "MatTileRegisters"
 
   it should "apply wiValidMask to the upper transaction lanes as well" in {
@@ -42,6 +56,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with ChiselSim {
         resp.valid.poke(false.B)
         resp.regId.poke(0.U)
         resp.position.poke(0.U)
+        pokeRespMeta(resp, NeoMatDataType.bf16, wideK = false, padMask = 0xffff, last = false)
         resp.data.foreach(_.poke(0.U))
       }
 
@@ -65,6 +80,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with ChiselSim {
         dut.io.busResp(c).valid.poke(true.B)
         dut.io.busResp(c).regId.poke(0.U)
         dut.io.busResp(c).position.poke(0.U)
+        pokeRespMeta(dut.io.busResp(c), NeoMatDataType.bf16, wideK = false, padMask = 0x00ff, last = false)
         dut.io.busResp(c).data(0).poke((c + 1).U)
       }
       dut.clock.step()
@@ -73,6 +89,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with ChiselSim {
         dut.io.busResp(c).valid.poke(true.B)
         dut.io.busResp(c).regId.poke(0.U)
         dut.io.busResp(c).position.poke(1.U)
+        pokeRespMeta(dut.io.busResp(c), NeoMatDataType.bf16, wideK = false, padMask = 0x00ff, last = true)
         dut.io.busResp(c).data(0).poke((c + 17).U)
       }
       dut.clock.step()
@@ -102,6 +119,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with ChiselSim {
         resp.valid.poke(false.B)
         resp.regId.poke(0.U)
         resp.position.poke(0.U)
+        pokeRespMeta(resp, NeoMatDataType.fp4, wideK = true, padMask = 0xffff, last = false)
         resp.data.foreach(_.poke(0.U))
       }
 
@@ -136,6 +154,8 @@ class MatTileRegistersSpec extends AnyFlatSpec with ChiselSim {
           dut.io.busResp(c).valid.poke(true.B)
           dut.io.busResp(c).regId.poke(0.U)
           dut.io.busResp(c).position.poke(pos.U)
+          pokeRespMeta(dut.io.busResp(c), NeoMatDataType.fp4, wideK = true,
+            padMask = 0xffff, last = pos == expectedAddrs.length - 1)
           dut.io.busResp(c).data(0).poke((base + c + 1).U)
         }
         dut.clock.step()
@@ -176,6 +196,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with ChiselSim {
         resp.valid.poke(false.B)
         resp.regId.poke(0.U)
         resp.position.poke(0.U)
+        pokeRespMeta(resp, NeoMatDataType.fp4, wideK = true, padMask = 1, last = false)
         resp.data.foreach(_.poke(0.U))
       }
 
@@ -211,6 +232,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with ChiselSim {
         dut.io.busResp(0).valid.poke(true.B)
         dut.io.busResp(0).regId.poke(0.U)
         dut.io.busResp(0).position.poke(0.U)
+        pokeRespMeta(dut.io.busResp(0), NeoMatDataType.fp4, wideK = true, padMask = 1, last = false)
         dut.io.busResp(0).data(k).poke(k.U)
       }
       dut.clock.step()
@@ -219,6 +241,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with ChiselSim {
         dut.io.busResp(0).valid.poke(true.B)
         dut.io.busResp(0).regId.poke(0.U)
         dut.io.busResp(0).position.poke(1.U)
+        pokeRespMeta(dut.io.busResp(0), NeoMatDataType.fp4, wideK = true, padMask = 1, last = true)
         dut.io.busResp(0).data(k).poke((64 + k).U)
       }
       dut.clock.step()
@@ -250,6 +273,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with ChiselSim {
         resp.valid.poke(false.B)
         resp.regId.poke(0.U)
         resp.position.poke(0.U)
+        pokeRespMeta(resp, NeoMatDataType.bf16, wideK = false, padMask = 1, last = false)
         resp.data.foreach(_.poke(0.U))
       }
 
@@ -278,6 +302,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with ChiselSim {
       dut.io.busResp(0).valid.poke(true.B)
       dut.io.busResp(0).regId.poke(0.U)
       dut.io.busResp(0).position.poke(0.U)
+      pokeRespMeta(dut.io.busResp(0), NeoMatDataType.bf16, wideK = false, padMask = 1, last = true)
       for (i <- 0 until 16) {
         dut.io.busResp(0).data(i * 2).poke(0x80.U)
         dut.io.busResp(0).data(i * 2 + 1).poke(0x3f.U)

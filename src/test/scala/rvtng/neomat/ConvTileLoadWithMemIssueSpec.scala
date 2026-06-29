@@ -22,7 +22,7 @@ class ConvATileWithMemIssueProbe(params: MatParams) extends Module {
     val uramAValid = Output(Bool())
     val uramAAddr = Output(Vec(params.busChannel, UInt(params.addrWidth.W)))
     val uramAId = Output(UInt(issue.io.uramIf.params.idWidth.W))
-    val tileBf16 = Output(Vec(params.cM, Vec(params.cK / 2, UInt(16.W))))
+    val tileBytes = Output(Vec(params.cM, Vec(params.cK, UInt(8.W))))
   })
 
   producer.io.cmdIn <> io.cmdIn
@@ -40,6 +40,9 @@ class ConvATileWithMemIssueProbe(params: MatParams) extends Module {
   issue.io.busRReq(0).bits.swizzle := tile.io.busReq.bits.swizzle
   issue.io.busRReq(0).bits.portMask := Fill(params.busChannel, 1.U(1.W))
   issue.io.busRReq(0).bits.byteMode := false.B
+  issue.io.busRReq(0).bits.dataType := tile.io.busReq.bits.dataType
+  issue.io.busRReq(0).bits.wideK := tile.io.busReq.bits.wideK
+  issue.io.busRReq(0).bits.zeroPad := tile.io.busReq.bits.zeroPad
   issue.io.busRReq(0).bits.last := tile.io.busReq.bits.last
   tile.io.busResp := issue.io.busRResp(0)
   tile.io.re := io.tileRe
@@ -53,7 +56,7 @@ class ConvATileWithMemIssueProbe(params: MatParams) extends Module {
   io.uramAValid := issue.io.uramIf.a.valid
   io.uramAId := issue.io.uramIf.a.bits.id
   io.uramAAddr := VecInit(issue.io.uramIf.a.bits.port.map(_.bits.address))
-  io.tileBf16 := tile.io.data.asTypeOf(Vec(params.cM, Vec(params.cK / 2, UInt(16.W))))
+  io.tileBytes := tile.io.data.asTypeOf(Vec(params.cM, Vec(params.cK, UInt(8.W))))
 }
 
 class ConvBTileWithMemIssueProbe(params: MatParams) extends Module {
@@ -73,7 +76,7 @@ class ConvBTileWithMemIssueProbe(params: MatParams) extends Module {
     val uramAValid = Output(Bool())
     val uramAAddr = Output(Vec(params.busChannel, UInt(params.addrWidth.W)))
     val uramAId = Output(UInt(issue.io.uramIf.params.idWidth.W))
-    val tileBf16 = Output(Vec(params.cN, Vec(params.cK / 2, UInt(16.W))))
+    val tileBytes = Output(Vec(params.cN, Vec(params.cK, UInt(8.W))))
   })
 
   producer.io.cmdIn <> io.cmdIn
@@ -91,6 +94,9 @@ class ConvBTileWithMemIssueProbe(params: MatParams) extends Module {
   issue.io.busRReq(0).bits.swizzle := tile.io.busReq.bits.swizzle
   issue.io.busRReq(0).bits.portMask := Fill(params.busChannel, 1.U(1.W))
   issue.io.busRReq(0).bits.byteMode := false.B
+  issue.io.busRReq(0).bits.dataType := tile.io.busReq.bits.dataType
+  issue.io.busRReq(0).bits.wideK := tile.io.busReq.bits.wideK
+  issue.io.busRReq(0).bits.zeroPad := tile.io.busReq.bits.zeroPad
   issue.io.busRReq(0).bits.last := tile.io.busReq.bits.last
   tile.io.busResp := issue.io.busRResp(0)
   tile.io.re := io.tileRe
@@ -104,7 +110,7 @@ class ConvBTileWithMemIssueProbe(params: MatParams) extends Module {
   io.uramAValid := issue.io.uramIf.a.valid
   io.uramAId := issue.io.uramIf.a.bits.id
   io.uramAAddr := VecInit(issue.io.uramIf.a.bits.port.map(_.bits.address))
-  io.tileBf16 := tile.io.data.asTypeOf(Vec(params.cN, Vec(params.cK / 2, UInt(16.W))))
+  io.tileBytes := tile.io.data.asTypeOf(Vec(params.cN, Vec(params.cK, UInt(8.W))))
 }
 
 class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with ChiselSim {
@@ -120,6 +126,8 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with ChiselSim {
   )
 
   private val bf16One = BigInt("3f80", 16)
+  private val packedBf16ZeroBytes = Seq(0x00, 0x00, 0x00, 0x01)
+  private val packedBf16OneBytes = Seq(0x00, 0x04, 0x00, 0x00)
 
   private def oneHotPortWord(activePort: Int, targetPort: Int, elemK: Int): BigInt = {
     val bytes = (0 until params.channelWidth).map { idx =>
@@ -184,9 +192,17 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with ChiselSim {
       dut.io.tileRegId.poke(0.U)
       dut.clock.step()
 
-      for (w <- 0 until params.cM; ci <- 0 until params.cK / 2) {
-        val expected = if (w == 3 && ci == 5) bf16One.U else 0.U
-        dut.io.tileBf16(w)(ci).expect(expected)
+      for (w <- 0 until params.cM; k <- 0 until params.cK) {
+        val wordIdx = k / 4
+        val wordByte = k % 4
+        val expected =
+          if (w == 3 && wordIdx == 5)
+            packedBf16OneBytes(wordByte)
+          else
+            packedBf16ZeroBytes(wordByte)
+        val observed = dut.io.tileBytes(w)(k).peek().litValue
+        assert(observed == expected,
+          s"A packed byte w=$w k=$k observed=0x${observed.toString(16)} expected=0x${Integer.toHexString(expected)}")
       }
     }
   }
@@ -237,9 +253,17 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with ChiselSim {
       dut.io.tileRegId.poke(0.U)
       dut.clock.step()
 
-      for (co <- 0 until params.cN; ci <- 0 until params.cK / 2) {
-        val expected = if (co == 7 && ci == 5) bf16One.U else 0.U
-        dut.io.tileBf16(co)(ci).expect(expected)
+      for (co <- 0 until params.cN; k <- 0 until params.cK) {
+        val wordIdx = k / 4
+        val wordByte = k % 4
+        val expected =
+          if (co == 7 && wordIdx == 5)
+            packedBf16OneBytes(wordByte)
+          else
+            packedBf16ZeroBytes(wordByte)
+        val observed = dut.io.tileBytes(co)(k).peek().litValue
+        assert(observed == expected,
+          s"B packed byte co=$co k=$k observed=0x${observed.toString(16)} expected=0x${Integer.toHexString(expected)}")
       }
     }
   }

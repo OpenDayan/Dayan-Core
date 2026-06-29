@@ -197,6 +197,9 @@ class MatScaleRegisters(
     }
   }
   io.busReq.bits.byteMode := cmdMode === modeByte
+  io.busReq.bits.dataType := cmd.dataType
+  io.busReq.bits.wideK := cmd.wideK
+  io.busReq.bits.zeroPad := cmd.scale.zeroPad
   io.busReq.bits.last := curPos === activeLastPos
 
   when(io.cmdIn.fire && io.cmdIn.bits.scale.enable) {

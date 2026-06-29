@@ -54,6 +54,14 @@ class MatExecReductionProbe(params: MatParams) extends Module {
   exe.io.busBScaleResp := 0.U.asTypeOf(exe.io.busBScaleResp)
   exe.io.flushScale := false.B
 
+  private def driveBf16PayloadMeta(resp: MatInnerTileChannelReadResp): Unit = {
+    resp.dataType := NeoMatDataType.bf16
+    resp.wideK := false.B
+    resp.zeroPad.hiValid := true.B
+    resp.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
+    resp.last := true.B
+  }
+
   exe.io.ldA.valid := state === sLdA0 || state === sLdA1
   exe.io.ldA.bits.regId := Mux(state === sLdA0, 0.U, 1.U)
   exe.io.ldA.bits.dataType := NeoMatDataType.bf16
@@ -152,6 +160,7 @@ class MatExecReductionProbe(params: MatParams) extends Module {
       exe.io.busAResp(c).valid := true.B
       exe.io.busAResp(c).regId := curLoadReg
       exe.io.busAResp(c).position := 0.U
+      driveBf16PayloadMeta(exe.io.busAResp(c))
       exe.io.busAResp(c).data := VecInit.tabulate(params.channelWidth) { idx =>
         if (c == 3 && idx == 10) Mux(curLoadReg === 0.U, "h80".U(8.W), 0.U(8.W))
         else if (c == 3 && idx == 11) Mux(curLoadReg === 0.U, "h3f".U(8.W), 0.U(8.W))
@@ -165,6 +174,7 @@ class MatExecReductionProbe(params: MatParams) extends Module {
       exe.io.busBResp(c).valid := true.B
       exe.io.busBResp(c).regId := curLoadReg
       exe.io.busBResp(c).position := 0.U
+      driveBf16PayloadMeta(exe.io.busBResp(c))
       exe.io.busBResp(c).data := VecInit.tabulate(params.channelWidth) { idx =>
         if (c == 7 && idx == 10) Mux(curLoadReg === 0.U, "h80".U(8.W), 0.U(8.W))
         else if (c == 7 && idx == 11) Mux(curLoadReg === 0.U, "h3f".U(8.W), 0.U(8.W))

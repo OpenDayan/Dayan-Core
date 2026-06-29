@@ -244,6 +244,10 @@ class MatPostProcess(params: MatParams) extends Module {
   io.busRReq.bits.swizzle := readCmd.swizzle
   io.busRReq.bits.portMask := Fill(params.busChannel, 1.U(1.W))
   io.busRReq.bits.byteMode := false.B
+  io.busRReq.bits.dataType := NeoMatDataType.bf16
+  io.busRReq.bits.wideK := false.B
+  io.busRReq.bits.zeroPad.hiValid := true.B
+  io.busRReq.bits.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
   io.busRReq.bits.last := 0.B
 
   // bus 完成请求队列

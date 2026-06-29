@@ -42,6 +42,11 @@ class MatExecScaleAckSpec extends AnyFlatSpec with ChiselSim {
       if (r.position.getWidth > 0) {
         r.position.poke(0.U)
       }
+      r.dataType.poke(NeoMatDataType.bf16)
+      r.wideK.poke(false.B)
+      r.zeroPad.hiValid.poke(true.B)
+      r.zeroPad.wiValidMask.poke("b11".U)
+      r.last.poke(false.B)
       r.data.foreach(_.poke(0.U))
     }
   }
@@ -105,6 +110,11 @@ class MatExecScaleAckSpec extends AnyFlatSpec with ChiselSim {
       if (r.position.getWidth > 0) {
         r.position.poke(0.U)
       }
+      r.dataType.poke(NeoMatDataType.bf16)
+      r.wideK.poke(false.B)
+      r.zeroPad.hiValid.poke(true.B)
+      r.zeroPad.wiValidMask.poke("b11".U)
+      r.last.poke(true.B)
       r.data.foreach(_.poke(0.U))
     }
   }

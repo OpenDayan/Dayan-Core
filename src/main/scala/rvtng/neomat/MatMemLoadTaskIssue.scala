@@ -19,7 +19,8 @@ class MatMemLoadTaskIssue(params: MatParams, srcCount: Int, regIdWidth: Int, pos
     val byteMode = Bool()
     val portMask = UInt(params.busChannel.W)
     val byteOffsets = Vec(params.busChannel, UInt(log2ChannelBytes.W))
-    
+    val dataType = UInt(NeoMatDataType.width.W)
+    val wideK = Bool()
     val zeroPad = new ConvAZeroPadMask(params)
   }
 
@@ -54,10 +55,9 @@ class MatMemLoadTaskIssue(params: MatParams, srcCount: Int, regIdWidth: Int, pos
   inInfo.last := arb.out.bits.last
   inInfo.byteMode := arb.out.bits.byteMode
   inInfo.portMask := arb.out.bits.portMask
-
-  // 对齐接口
-  inInfo.zeroPad.hiValid := true.B
-  inInfo.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
+  inInfo.dataType := arb.out.bits.dataType
+  inInfo.wideK := arb.out.bits.wideK
+  inInfo.zeroPad := arb.out.bits.zeroPad
 
   // Req -> A
   io.uramIf.a.bits.id := inInfo.asUInt
@@ -82,6 +82,10 @@ class MatMemLoadTaskIssue(params: MatParams, srcCount: Int, regIdWidth: Int, pos
       resp.valid := io.uramIf.d.valid && outInfo.src === s.U && outInfo.portMask(idx)
       resp.regId := outInfo.regId
       resp.position := outInfo.position
+      resp.dataType := outInfo.dataType
+      resp.wideK := outInfo.wideK
+      resp.zeroPad := outInfo.zeroPad
+      resp.last := outInfo.last
       val rawData = io.uramIf.d.bits.data.map(_(idx)).getOrElse(0.U).asTypeOf(Vec(params.channelWidth, UInt(8.W)))
       val byteData = Wire(Vec(params.channelWidth, UInt(8.W)))
       byteData := 0.U.asTypeOf(byteData)

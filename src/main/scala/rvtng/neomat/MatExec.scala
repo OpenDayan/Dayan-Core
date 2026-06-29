@@ -22,6 +22,9 @@ class MatInnerTileReadReq(params: MatParams, regIdWidth: Int, posWidth: Int) ext
   val swizzle = UInt(24.W)
   val portMask = UInt(params.busChannel.W) // 允许 scale 合并读取只激活实际需要的 URAM ports。
   val byteMode = Bool() // byte-granular lane loads; response byte is returned in data(0).
+  val dataType = UInt(NeoMatDataType.width.W)
+  val wideK = Bool()
+  val zeroPad = new ConvAZeroPadMask(params)
   val last = Bool() // 最后一个请求
 }
 
@@ -32,6 +35,8 @@ class MatTileReadReq(params: MatParams, regIdWidth: Int, posWidth: Int) extends 
   val addr = UInt(params.addrWidth.W)
   val stride = UInt(params.addrWidth.W)
   val swizzle = UInt(24.W)
+  val dataType = UInt(NeoMatDataType.width.W)
+  val wideK = Bool()
   val last = Bool()
   val zeroPad = new ConvAZeroPadMask(params)
 }
@@ -40,6 +45,10 @@ class MatInnerTileChannelReadResp(params: MatParams, regIdWidth: Int, posWidth: 
   val valid = Bool()
   val regId = UInt(regIdWidth.W)
   val position = UInt(posWidth.W) // 一个 Tile Register Fetch 请求，可能会切分为多个 transaction 去执行，此时用 position 区别。
+  val dataType = UInt(NeoMatDataType.width.W)
+  val wideK = Bool()
+  val zeroPad = new ConvAZeroPadMask(params)
+  val last = Bool()
   val data = Vec(params.channelWidth, UInt(8.W))
 }
 
@@ -114,6 +123,8 @@ class MatExec(params: MatParams) extends Module {
   require(params.countCTile <= 4, "The new DPUnit accumulator exposes 4 C banks.")
   require(params.cK == 32,
     "MatExec DPUnit input packing expects a 32B base K group; FP4 uses wideData as two consecutive groups.")
+  require(params.channelWidth == params.cK,
+    "MatExec tile payload path expects one K group per bus channel.")
 
   val dpa = Module(new DPArray(
     rows = params.cM,
@@ -188,6 +199,9 @@ class MatExec(params: MatParams) extends Module {
   io.busAReq.bits.swizzle := aTileReq.bits.swizzle
   io.busAReq.bits.portMask := Fill(params.busChannel, 1.U(1.W))
   io.busAReq.bits.byteMode := false.B
+  io.busAReq.bits.dataType := aTileReq.bits.dataType
+  io.busAReq.bits.wideK := aTileReq.bits.wideK
+  io.busAReq.bits.zeroPad := aTileReq.bits.zeroPad
   io.busAReq.bits.last := aTileReq.bits.last
   aTile.io.busResp := io.busAResp
   aScaleTile.io.flush := io.flushScale
@@ -200,6 +214,9 @@ class MatExec(params: MatParams) extends Module {
   io.busAScaleReq.bits.swizzle := aScaleTile.io.busReq.bits.swizzle
   io.busAScaleReq.bits.portMask := aScaleTile.io.busReq.bits.portMask
   io.busAScaleReq.bits.byteMode := aScaleTile.io.busReq.bits.byteMode
+  io.busAScaleReq.bits.dataType := aScaleTile.io.busReq.bits.dataType
+  io.busAScaleReq.bits.wideK := aScaleTile.io.busReq.bits.wideK
+  io.busAScaleReq.bits.zeroPad := aScaleTile.io.busReq.bits.zeroPad
   io.busAScaleReq.bits.last := aScaleTile.io.busReq.bits.last
   aScaleTile.io.busResp := io.busAScaleResp
 
@@ -236,6 +253,9 @@ class MatExec(params: MatParams) extends Module {
   io.busBReq.bits.swizzle := bTileReq.bits.swizzle
   io.busBReq.bits.portMask := Fill(params.busChannel, 1.U(1.W))
   io.busBReq.bits.byteMode := false.B
+  io.busBReq.bits.dataType := bTileReq.bits.dataType
+  io.busBReq.bits.wideK := bTileReq.bits.wideK
+  io.busBReq.bits.zeroPad := bTileReq.bits.zeroPad
   io.busBReq.bits.last := bTileReq.bits.last
   bTile.io.busResp := io.busBResp
   bScaleTile.io.flush := io.flushScale
@@ -248,6 +268,9 @@ class MatExec(params: MatParams) extends Module {
   io.busBScaleReq.bits.swizzle := bScaleTile.io.busReq.bits.swizzle
   io.busBScaleReq.bits.portMask := bScaleTile.io.busReq.bits.portMask
   io.busBScaleReq.bits.byteMode := bScaleTile.io.busReq.bits.byteMode
+  io.busBScaleReq.bits.dataType := bScaleTile.io.busReq.bits.dataType
+  io.busBScaleReq.bits.wideK := bScaleTile.io.busReq.bits.wideK
+  io.busBScaleReq.bits.zeroPad := bScaleTile.io.busReq.bits.zeroPad
   io.busBScaleReq.bits.last := bScaleTile.io.busReq.bits.last
   bScaleTile.io.busResp := io.busBScaleResp
   aScaleTile.io.re := io.calc.fire

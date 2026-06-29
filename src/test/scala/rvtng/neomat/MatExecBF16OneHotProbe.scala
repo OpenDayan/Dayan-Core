@@ -90,6 +90,14 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
   exe.io.busAScaleResp := 0.U.asTypeOf(exe.io.busAScaleResp)
   exe.io.busBScaleResp := 0.U.asTypeOf(exe.io.busBScaleResp)
 
+  private def driveBf16PayloadMeta(resp: MatInnerTileChannelReadResp): Unit = {
+    resp.dataType := NeoMatDataType.bf16
+    resp.wideK := false.B
+    resp.zeroPad.hiValid := true.B
+    resp.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
+    resp.last := true.B
+  }
+
   when(state === sLoadA && exe.io.busAReq.fire) {
     holdAResp := true.B
   }
@@ -102,6 +110,7 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
       exe.io.busAResp(c).valid := true.B
       exe.io.busAResp(c).regId := 0.U
       exe.io.busAResp(c).position := 0.U
+      driveBf16PayloadMeta(exe.io.busAResp(c))
       exe.io.busAResp(c).data := VecInit.tabulate(params.channelWidth) { idx =>
         if (c == 3 && idx == 10) io.aValue(7, 0)
         else if (c == 3 && idx == 11) io.aValue(15, 8)
@@ -115,6 +124,7 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
       exe.io.busBResp(c).valid := true.B
       exe.io.busBResp(c).regId := 0.U
       exe.io.busBResp(c).position := 0.U
+      driveBf16PayloadMeta(exe.io.busBResp(c))
       exe.io.busBResp(c).data := VecInit.tabulate(params.channelWidth) { idx =>
         if (c == 7 && idx == 10) io.bValue(7, 0)
         else if (c == 7 && idx == 11) io.bValue(15, 8)

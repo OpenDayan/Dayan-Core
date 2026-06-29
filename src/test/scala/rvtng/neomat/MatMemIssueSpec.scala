@@ -24,6 +24,15 @@ class MatMemIssueSpec extends AnyFlatSpec with ChiselSim with Matchers {
     uramParms = URAMParms(uramWord = 8)
   )
 
+  private val fullZeroPadMask = (BigInt(1) << loadParams.cM) - 1
+
+  private def pokeDefaultReadMeta(req: MatInnerTileReadReq): Unit = {
+    req.dataType.poke(NeoMatDataType.bf16)
+    req.wideK.poke(false.B)
+    req.zeroPad.hiValid.poke(true.B)
+    req.zeroPad.wiValidMask.poke(fullZeroPadMask.U)
+  }
+
   behavior of "MatMemLoadTaskIssue"
 
   it should "preserve port-to-channel payload ordering on URAM read responses" in {
@@ -41,6 +50,7 @@ class MatMemIssueSpec extends AnyFlatSpec with ChiselSim with Matchers {
       dut.io.busRReq(0).bits.swizzle.poke(0.U)
       dut.io.busRReq(0).bits.portMask.poke(((BigInt(1) << loadParams.busChannel) - 1).U)
       dut.io.busRReq(0).bits.byteMode.poke(false.B)
+      pokeDefaultReadMeta(dut.io.busRReq(0).bits)
       dut.io.busRReq(0).bits.last.poke(true.B)
       dut.io.busRReq(0).valid.poke(true.B)
 
@@ -64,6 +74,11 @@ class MatMemIssueSpec extends AnyFlatSpec with ChiselSim with Matchers {
         dut.io.busRResp(0)(chan).valid.expect(true.B)
         dut.io.busRResp(0)(chan).regId.expect(1.U)
         dut.io.busRResp(0)(chan).position.expect(2.U)
+        dut.io.busRResp(0)(chan).dataType.expect(NeoMatDataType.bf16)
+        dut.io.busRResp(0)(chan).wideK.expect(false.B)
+        dut.io.busRResp(0)(chan).zeroPad.hiValid.expect(true.B)
+        dut.io.busRResp(0)(chan).zeroPad.wiValidMask.expect(fullZeroPadMask.U)
+        dut.io.busRResp(0)(chan).last.expect(true.B)
         val expectedBytes = (0 until loadParams.channelWidth).map(byteIdx => ((chan + 1) * 16 + byteIdx) & 0xff)
         dut.io.busRResp(0)(chan).data.zip(expectedBytes).foreach { case (got, exp) =>
           got.expect(exp.U)
@@ -83,6 +98,7 @@ class MatMemIssueSpec extends AnyFlatSpec with ChiselSim with Matchers {
         req.bits.swizzle.poke(0.U)
         req.bits.portMask.poke(((BigInt(1) << loadParams.busChannel) - 1).U)
         req.bits.byteMode.poke(false.B)
+        pokeDefaultReadMeta(req.bits)
         req.bits.last.poke(false.B)
       }
       dut.io.uramIf.a.ready.poke(true.B)
@@ -99,6 +115,7 @@ class MatMemIssueSpec extends AnyFlatSpec with ChiselSim with Matchers {
         req.bits.swizzle.poke(0.U)
         req.bits.portMask.poke(((BigInt(1) << loadParams.busChannel) - 1).U)
         req.bits.byteMode.poke(false.B)
+        pokeDefaultReadMeta(req.bits)
         req.bits.last.poke(true.B)
         req.valid.poke(true.B)
         while (!dut.io.uramIf.a.valid.peek().litToBoolean) {
@@ -162,6 +179,7 @@ class MatMemIssueSpec extends AnyFlatSpec with ChiselSim with Matchers {
       dut.io.busRReq(0).bits.swizzle.poke(0.U)
       dut.io.busRReq(0).bits.portMask.poke(((BigInt(1) << loadParams.busChannel) - 1).U)
       dut.io.busRReq(0).bits.byteMode.poke(true.B)
+      pokeDefaultReadMeta(dut.io.busRReq(0).bits)
       dut.io.busRReq(0).bits.last.poke(true.B)
       dut.io.busRReq(0).valid.poke(true.B)
 
@@ -216,6 +234,7 @@ class MatMemIssueSpec extends AnyFlatSpec with ChiselSim with Matchers {
       dut.io.busRReq(0).bits.swizzle.poke(0.U)
       dut.io.busRReq(0).bits.portMask.poke("b0011".U)
       dut.io.busRReq(0).bits.byteMode.poke(false.B)
+      pokeDefaultReadMeta(dut.io.busRReq(0).bits)
       dut.io.busRReq(0).bits.last.poke(true.B)
       dut.io.busRReq(0).valid.poke(true.B)
 
