@@ -13,7 +13,7 @@ class VecGroupCtrlSpec extends AnyFlatSpec with ChiselSim {
     maxThreadCount = 2,
     maxVecGroup = 1,
     maxVecSubCore = 4,
-    vecIntLatency = 2
+    vecIntLatency = 3
   )
 
   private def dynamicPayload: BigInt = BigInt(1) << 40

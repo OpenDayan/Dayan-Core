@@ -48,8 +48,8 @@ class VecInst extends Bundle {
     def func8:        UInt = raw(14, 7)
     def subfunc3:     UInt = raw(14, 12)
     def mux_cmp_kind: UInt = raw(11, 10)
-    def shift_op:     UInt = raw(16, 15)
-    def shift_amount: UInt = raw(14, 12)
+    def shift_op:     UInt = raw(19, 17)
+    def shift_amount: UInt = raw(16, 12)
 }
 
 object VecInst {

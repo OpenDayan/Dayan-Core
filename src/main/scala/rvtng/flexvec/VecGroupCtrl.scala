@@ -33,7 +33,8 @@ class VecGroupCtrl(params: VecParams) extends Module {
         params.vecMuxLatency,
         params.vecCmpLatency
     ).max
-    private val rfReserveDepth = maxFixedLatency + 3
+    private val subCoreRfReadLatency = 4
+    private val rfReserveDepth = maxFixedLatency + subCoreRfReadLatency + 1
     private val aluGroupRatios = Seq(
         params.muxMinMaxRatio,
         params.fpAddSubRatio,
@@ -66,9 +67,9 @@ class VecGroupCtrl(params: VecParams) extends Module {
     private def bankMask(bank: UInt): UInt = UIntToOH(bank, rfBankCount)
 
     private def issueHasStructuralConflict(req: VecGroupIssueReq): Bool = {
-        val src1Conflict = req.src1Valid && rfReserved(0)(req.src1Bank)
-        val src2Conflict = req.src2Valid && rfReserved(1)(req.src2Bank)
-        val writeOffset = (req.fixedLatency + 2.U)(rfReserveIdxWidth - 1, 0)
+        val src1Conflict = req.src1Valid && rfReserved(1)(req.src1Bank)
+        val src2Conflict = req.src2Valid && rfReserved(2)(req.src2Bank)
+        val writeOffset = (req.fixedLatency + subCoreRfReadLatency.U)(rfReserveIdxWidth - 1, 0)
         val writeConflict =
             req.writesVec && !req.variableLatency && rfReserved(writeOffset)(req.writeBank)
         val fixedAlu =
@@ -112,11 +113,15 @@ class VecGroupCtrl(params: VecParams) extends Module {
     }
 
     when(io.issueReq.fire) {
+        when(io.issueReq.bits.src1Valid) {
+            rfReserveAdd(0) := bankMask(io.issueReq.bits.src1Bank)
+        }
         when(io.issueReq.bits.src2Valid) {
-            rfReserveAdd(0) := bankMask(io.issueReq.bits.src2Bank)
+            rfReserveAdd(1) := bankMask(io.issueReq.bits.src2Bank)
         }
         when(io.issueReq.bits.writesVec && !io.issueReq.bits.variableLatency) {
-            val writeOffsetAfterShift = (io.issueReq.bits.fixedLatency + 1.U)(rfReserveIdxWidth - 1, 0)
+            val writeOffsetAfterShift =
+                (io.issueReq.bits.fixedLatency + (subCoreRfReadLatency - 1).U)(rfReserveIdxWidth - 1, 0)
             for (i <- 0 until rfReserveDepth) {
                 when(writeOffsetAfterShift === i.U) {
                     rfReserveAdd(i) := bankMask(io.issueReq.bits.writeBank)

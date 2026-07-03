@@ -19,6 +19,10 @@ class VecGroupIssueReq(params: VecParams) extends Bundle {
     val task = new VecVForkTaskReq(params)
     val unit = UInt(2.W)
     val aluGroup = UInt(3.W)
+    val aluOp = UInt(4.W)
+    val rm = UInt(3.W)
+    val imm = UInt(5.W)
+    val scalarMask = UInt(params.subRegLaneWidth.W)
     val subOp = UInt(6.W)
     val subCore = UInt(params.log2MaxVecSubCore.W)
     val last = Bool()
@@ -29,6 +33,7 @@ class VecGroupIssueReq(params: VecParams) extends Bundle {
     val src2Addr = UInt((params.log2MaxThreadCount + params.log2VecRegCount).W)
     val src2Bank = UInt(2.W)
     val writesVec = Bool()
+    val writesScalar = Bool()
     val writeQueue = UInt(1.W)
     val writeAddr = UInt((params.log2MaxThreadCount + params.log2VecRegCount).W)
     val writeBank = UInt(2.W)
@@ -83,6 +88,7 @@ class VecGroupThreadController(params: VecParams) extends Module {
     private val rfAddrWidth = params.log2MaxThreadCount + params.log2VecRegCount
     private val groupIdWidth = math.max(1, log2Ceil(params.maxVecGroup))
     private val globalThreadIdWidth = math.max(1, log2Ceil(params.totalThreadCount))
+    private val subCoreRfReadLatency = 4
 
     @public val io = IO(new Bundle {
         val groupId = Input(UInt(groupIdWidth.W))
@@ -101,7 +107,7 @@ class VecGroupThreadController(params: VecParams) extends Module {
         val busy = Output(Bool())
     })
 
-    private val sIdle :: sFetch :: sFetchResp :: sDeps :: sIssue :: sScalerIssue :: sScalerResp :: sResp :: Nil = Enum(8)
+    private val sIdle :: sFetch :: sFetchResp :: sDeps :: sIssue :: sScalerIssue :: sScalerResp :: sVectorScalarWait :: sResp :: Nil = Enum(9)
     private val pDyn :: pPro0 :: pPro1 :: pLoop :: pEpi1 :: pEpi0 :: pComplete :: Nil = Enum(7)
 
     private val state = RegInit(sIdle)
@@ -114,6 +120,7 @@ class VecGroupThreadController(params: VecParams) extends Module {
     private val instReg = Reg(new VecInst)
     private val decodedReg = Reg(new VecGroupDecodedInst)
     private val scalarWait = RegInit(0.U(2.W))
+    private val vectorScalarWait = RegInit(0.U(8.W))
     private val writeHead = RegInit(VecInit(Seq.fill(2)(0.U(4.W))))
     private val trackValid = RegInit(VecInit(Seq.fill(2)(VecInit(Seq.fill(trackDepth)(false.B)))))
     private val trackVariable = RegInit(VecInit(Seq.fill(2)(VecInit(Seq.fill(trackDepth)(false.B)))))
@@ -242,6 +249,14 @@ class VecGroupThreadController(params: VecParams) extends Module {
     io.issueReq.bits.last := task.cmd.dynFlow && pc === (task.instCount - 1.U)
     io.issueReq.bits.unit := decodedReg.unit
     io.issueReq.bits.aluGroup := decodedReg.aluGroup
+    io.issueReq.bits.aluOp := decodedReg.aluOp
+    io.issueReq.bits.rm := instReg.raw(17, 15)
+    private val issueIsShift = decodedReg.subOp(5, 3) === VecGroupSubOp.shiftBase(5, 3)
+    private val issueIsCmp = decodedReg.subOp(5, 3) === VecGroupSubOp.cmpBase(5, 3)
+    io.issueReq.bits.imm := Mux(issueIsShift,
+        instReg.shift_amount,
+        Mux(issueIsCmp, instReg.raw(9, 7), instReg.raw(14, 10)))
+    io.issueReq.bits.scalarMask := instReg.data(params.subRegLaneWidth - 1, 0)
     io.issueReq.bits.subOp := decodedReg.subOp
     io.issueReq.bits.src1Valid := decodedReg.src1Valid
     io.issueReq.bits.src1Addr := src1Addr
@@ -250,6 +265,7 @@ class VecGroupThreadController(params: VecParams) extends Module {
     io.issueReq.bits.src2Addr := src2Addr
     io.issueReq.bits.src2Bank := src2Bank
     io.issueReq.bits.writesVec := decodedReg.writesVec
+    io.issueReq.bits.writesScalar := decodedReg.writesScalar
     io.issueReq.bits.writeQueue := destQueue
     io.issueReq.bits.writeAddr := writeAddr
     io.issueReq.bits.writeBank := writeBank
@@ -352,7 +368,20 @@ class VecGroupThreadController(params: VecParams) extends Module {
         when(decodedReg.writesVec) {
             writeHead(destQueue) := writeHead(destQueue) + 1.U
         }
-        state := sFetch
+        when(decodedReg.writesScalar) {
+            vectorScalarWait := decodedReg.fixedLatency + subCoreRfReadLatency.U
+            state := sVectorScalarWait
+        }.otherwise {
+            state := sFetch
+        }
+    }
+
+    when(state === sVectorScalarWait) {
+        when(vectorScalarWait === 0.U) {
+            state := sFetch
+        }.otherwise {
+            vectorScalarWait := vectorScalarWait - 1.U
+        }
     }
 
     private val storeIssues = io.issueReq.fire && issueIsStore
@@ -418,7 +447,8 @@ class VecGroupThreadController(params: VecParams) extends Module {
             nextTrackValid(b)(0) := true.B
             nextTrackVariable(b)(0) := decodedReg.variableLatency
             nextTrackVariableId(b)(0) := nextVariableId
-            nextTrackRemaining(b)(0) := Mux(decodedReg.variableLatency, 0.U, decodedReg.fixedLatency - 1.U)
+            nextTrackRemaining(b)(0) :=
+                Mux(decodedReg.variableLatency, 0.U, decodedReg.fixedLatency + (subCoreRfReadLatency - 1).U)
         }
     }
 

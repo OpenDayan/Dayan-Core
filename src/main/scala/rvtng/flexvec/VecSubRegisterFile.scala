@@ -26,11 +26,12 @@ class SubRegfileWriteReq(params: VecParams) extends Bundle {
   }
 
 class SubRegisterFile(params:VecParams) extends Module{
+    private val nbWritePortCount = params.aluGroupCount + 1
     //两个读口
     val readReq = IO(Flipped(Valid(new SubRegfileReadReq(params))))
     // val writeReq = IO(Flipped(Valid(new SubRegfileWriteReq(params))))
     //可配 数量无冲突 写口
-    val nbWriteReq = IO(Input(Vec( params.aluGroupCount,Valid(new SubRegfileWriteReq(params)))))
+    val nbWriteReq = IO(Input(Vec(nbWritePortCount,Valid(new SubRegfileWriteReq(params)))))
     // 一个 背压写口
     val blockWriteReq = IO(Flipped(Decoupled(new SubRegfileWriteReq(params))))
     //读数据
@@ -41,6 +42,7 @@ class SubRegisterFile(params:VecParams) extends Module{
     private val bankCount =  params.subRegBankCount
     private val entriesPerBank = params.maxThreadCount * params.vecRegCount / bankCount
     private val addrWidth = params.log2MaxThreadCount + params.log2VecRegCount
+
 
     val banks = Seq.tabulate(bankCount) { b =>
         Module(new SRAMTemplate(
@@ -80,10 +82,10 @@ class SubRegisterFile(params:VecParams) extends Module{
     val s2Vrs2Bank = s2Req.vrs2Addr(bankBits - 1, 0)
     val s2Vrs2Entry = s2Req.vrs2Addr(addrWidth - 1, bankBits)
 
-    val nbWriteBank = VecInit.tabulate(params.aluGroupCount) { i =>
+    val nbWriteBank = VecInit.tabulate(nbWritePortCount) { i =>
         nbWriteReq(i).bits.addr(bankBits - 1, 0)
     }
-    val nbWriteEntry = VecInit.tabulate(params.aluGroupCount) { i =>
+    val nbWriteEntry = VecInit.tabulate(nbWritePortCount) { i =>
         nbWriteReq(i).bits.addr(addrWidth - 1, bankBits)
     }
     val blockWriteBank = blockWriteReq.bits.addr(bankBits - 1, 0)
@@ -95,13 +97,17 @@ class SubRegisterFile(params:VecParams) extends Module{
         val fixedAccesses = Seq(
             s1Vrs1Valid && s1Vrs1Bank === b.U,
             s2Vrs2Valid && s2Vrs2Bank === b.U
-        ) ++ Seq.tabulate(params.aluGroupCount) { i =>
+        ) ++ Seq.tabulate(nbWritePortCount) { i =>
             nbWriteReq(i).valid && nbWriteBank(i) === b.U
         }
         bankOccupied(b) := VecInit(fixedAccesses).asUInt.orR
+        val nbConflictMask = VecInit(Seq.tabulate(nbWritePortCount) { i =>
+            nbWriteReq(i).valid && nbWriteBank(i) === b.U
+        }).asUInt
         assert(
             PopCount(VecInit(fixedAccesses)) <= 1.U,
-            "SubRegisterFile non-blocking bank conflict"
+            cf"SubRegisterFile non-blocking bank conflict bank=$b " +
+                cf"s1=$s1Vrs1Valid s2=$s2Vrs2Valid nb=$nbConflictMask"
         )
     }
     
@@ -117,7 +123,7 @@ class SubRegisterFile(params:VecParams) extends Module{
         val readVrs1 = s1Vrs1Valid && s1Vrs1Bank === b.U
         val readVrs2 = s2Vrs2Valid && s2Vrs2Bank === b.U
         val doRead = readVrs1 || readVrs2
-        val nbWriteOH = VecInit.tabulate(params.aluGroupCount) { i =>
+        val nbWriteOH = VecInit.tabulate(nbWritePortCount) { i =>
             nbWriteReq(i).valid && nbWriteBank(i) === b.U
         }
         val doNbWrite = nbWriteOH.asUInt.orR
@@ -203,4 +209,4 @@ class SubRegisterFile(params:VecParams) extends Module{
     }
     readResp.valid := readRespValidReg
     readResp.bits := readRespReg
-}   
+}

@@ -28,10 +28,28 @@ class VecGroup(params: VecParams) extends Module {
     private val ctrl = Module(new VecGroupCtrl(params))
     private val scaler = Module(new VecGroupScaler(params))
     private val lsu = Module(new VecLSU(params))
+    private val shuffleParams = rvtng.vec.VecParams(laneWidth = params.laneWidth)
+    private val shuffle = Module(new rvtng.network.Shuffle(UInt(32.W), shuffleParams, "FlexVecShuffle"))
     private val subCores = Seq.fill(params.maxVecSubCore)(Instantiate(new VecSubCore(params)))
 
     private val ctrlIssueToSubCore = ctrl.io.issueReq.bits.unit === VecGroupIssueUnit.subCore
     private val ctrlIssueToLSU = ctrl.io.issueReq.bits.unit === VecGroupIssueUnit.lsu
+    private val ctrlIssueToShuffle = ctrl.io.issueReq.bits.unit === VecGroupIssueUnit.shuffle
+    private val sIdle :: sWaitLsuRf :: sWaitShuffleRf :: sWaitMuxScalar :: Nil = Enum(4)
+    private val shuffleAmountWidth = math.max(1, log2Ceil(params.laneWidth))
+    private val state = RegInit(sIdle)
+    private val activeLsuReq = Reg(new VecGroupIssueReq(params))
+    private val activeShuffleReq = Reg(new VecGroupIssueReq(params))
+    private val activeShuffleAmount = Reg(UInt(shuffleAmountWidth.W))
+    private val activeShuffleAmountValid = RegInit(false.B)
+    private val activeMuxScalarMask = Reg(UInt(params.laneWidth.W))
+    private val activeMuxScalarMaskValid = RegInit(false.B)
+    private val shuffleWriteAddrQ = Module(new Queue(
+        UInt((params.log2MaxThreadCount + params.log2VecRegCount).W),
+        params.vecShuffleLatency + 2,
+        pipe = true,
+        flow = false
+    ))
 
     ctrl.io.groupId := io.groupId
     ctrl.io.taskIn <> io.taskIn
@@ -76,45 +94,185 @@ class VecGroup(params: VecParams) extends Module {
         }
         mask
     }
+    private def lsuNeedsRfData(req: VecGroupIssueReq): Bool =
+        req.unit === VecGroupIssueUnit.lsu && (req.src1Valid || req.src2Valid)
 
+    private val selectedLsuReq = Wire(new VecGroupIssueReq(params))
+    selectedLsuReq := Mux(state === sWaitLsuRf, activeLsuReq, ctrl.io.issueReq.bits)
     private val lsuInput = Wire(new VecLSUInput(params))
-    lsuInput.cmd.threadId := ctrl.io.issueReq.bits.threadId
-    lsuInput.cmd.variableId := ctrl.io.issueReq.bits.variableId
-    lsuInput.cmd.op := lsuOp(ctrl.io.issueReq.bits)
-    lsuInput.cmd.rfWriteAddr := ctrl.io.issueReq.bits.writeAddr
-    lsuInput.cmd.scalar := ctrl.io.issueReq.bits.inst.data
-    lsuInput.cmd.mask := lsuMask(ctrl.io.issueReq.bits)
+    lsuInput.cmd.threadId := selectedLsuReq.threadId
+    lsuInput.cmd.variableId := selectedLsuReq.variableId
+    lsuInput.cmd.op := lsuOp(selectedLsuReq)
+    lsuInput.cmd.rfWriteAddr := selectedLsuReq.writeAddr
+    lsuInput.cmd.scalar := selectedLsuReq.inst.data
+    lsuInput.cmd.mask := lsuMask(selectedLsuReq)
     lsuInput.rfData := 0.U.asTypeOf(lsuInput.rfData)
 
     private val lsuCanAccept = lsu.io.cmdCredit =/= 0.U
+    private val ctrlLsuNeedsRf = ctrlIssueToLSU && lsuNeedsRfData(ctrl.io.issueReq.bits)
+    private val ctrlLsuDirect = ctrlIssueToLSU && !ctrlLsuNeedsRf
+    private val extReadAllValid = VecInit(subCores.map(_.io.extReadResp.valid)).asUInt.andR
 
+    when(state === sWaitLsuRf) {
+        for (i <- 0 until params.maxVecSubCore) {
+            lsuInput.rfData(i).vrs1Data := subCores(i).io.extReadResp.bits.vrs1Data
+            lsuInput.rfData(i).vrs2Data := subCores(i).io.extReadResp.bits.vrs2Data
+        }
+    }
+
+    private val subCoreReadyAll = VecInit(subCores.map(_.io.issueReq.ready)).asUInt.andR
+    private val ctrlIssueNeedsScalarMask =
+        ctrlIssueToSubCore && ctrl.io.issueReq.bits.subOp(5, 3) === VecGroupSubOp.muxBase(5, 3)
+    private val issueMuxScalar =
+        state === sWaitMuxScalar && activeMuxScalarMaskValid && subCoreReadyAll
+    private val issueSubCore =
+        state === sIdle && ctrl.io.issueReq.valid && ctrlIssueToSubCore && !ctrlIssueNeedsScalarMask && subCoreReadyAll
+    private val issueLsuRfRead =
+        state === sIdle && ctrl.io.issueReq.valid && ctrlLsuNeedsRf && lsuCanAccept && subCoreReadyAll
+    private val issueShuffleRfRead =
+        state === sIdle && ctrl.io.issueReq.valid && ctrlIssueToShuffle &&
+            subCoreReadyAll && shuffleWriteAddrQ.io.enq.ready
+    private val issueShuffleDyn = ctrl.io.issueReq.bits.subOp(0)
     for (i <- 0 until params.maxVecSubCore) {
-        subCores(i).io.issueReq.valid := ctrl.io.issueReq.valid && ctrlIssueToSubCore
-        subCores(i).io.issueReq.bits := ctrl.io.issueReq.bits
+        val coreIssueBits = Wire(new VecGroupIssueReq(params))
+        coreIssueBits := ctrl.io.issueReq.bits
+        when(issueMuxScalar) {
+            coreIssueBits.scalarMask :=
+                activeMuxScalarMask((i + 1) * params.subRegLaneWidth - 1, i * params.subRegLaneWidth)
+        }
+        subCores(i).io.issueReq.valid := issueSubCore || issueMuxScalar || issueLsuRfRead || issueShuffleRfRead
+        subCores(i).io.issueReq.bits := coreIssueBits
         subCores(i).io.lsuWrite <> lsu.io.rfWriteReq(i)
     }
 
-    io.issueReq.bits := ctrl.io.issueReq.bits
-    io.issueReq.valid := ctrl.io.issueReq.valid && !ctrlIssueToSubCore && !ctrlIssueToLSU
+    private val issueToExternal =
+        state === sIdle && ctrl.io.issueReq.valid && !ctrlIssueToSubCore && !ctrlIssueToLSU && !ctrlIssueToShuffle
+    io.issueReq.bits := 0.U.asTypeOf(new VecGroupIssueReq(params))
+    io.issueReq.valid := issueToExternal
+    when(issueToExternal) {
+        io.issueReq.bits := ctrl.io.issueReq.bits
+    }
 
-    lsu.io.cmd.valid := ctrl.io.issueReq.valid && ctrlIssueToLSU && lsuCanAccept
+    lsu.io.cmd.valid :=
+        (state === sIdle && ctrl.io.issueReq.valid && ctrlLsuDirect && lsuCanAccept) ||
+        (state === sWaitLsuRf && extReadAllValid)
     lsu.io.cmd.bits := lsuInput
 
-    private val subCoreReadyAll = VecInit(subCores.map(_.io.issueReq.ready)).asUInt.andR
-    ctrl.io.issueReq.ready := Mux(ctrlIssueToSubCore,
-        subCoreReadyAll,
-        Mux(ctrlIssueToLSU, lsuCanAccept, io.issueReq.ready)
+    ctrl.io.issueReq.ready := Mux(state === sIdle,
+        Mux(ctrlIssueToSubCore,
+            !ctrlIssueNeedsScalarMask && subCoreReadyAll,
+            Mux(ctrlIssueToLSU,
+                Mux(ctrlLsuNeedsRf, lsuCanAccept && subCoreReadyAll, lsuCanAccept),
+                Mux(ctrlIssueToShuffle, subCoreReadyAll && shuffleWriteAddrQ.io.enq.ready, io.issueReq.ready)
+            )
+        ),
+        Mux(state === sWaitMuxScalar, activeMuxScalarMaskValid && subCoreReadyAll, false.B)
     )
+
+    when(state === sIdle && ctrl.io.issueReq.valid && ctrlIssueNeedsScalarMask) {
+        activeMuxScalarMaskValid := false.B
+        state := sWaitMuxScalar
+    }.elsewhen(state === sIdle && ctrl.io.issueReq.fire && ctrlLsuNeedsRf) {
+        activeLsuReq := ctrl.io.issueReq.bits
+        state := sWaitLsuRf
+    }.elsewhen(state === sIdle && ctrl.io.issueReq.fire && ctrlIssueToShuffle) {
+        activeShuffleReq := ctrl.io.issueReq.bits
+        activeShuffleAmount := ctrl.io.issueReq.bits.inst.data(shuffleAmountWidth - 1, 0)
+        activeShuffleAmountValid := !issueShuffleDyn
+        state := sWaitShuffleRf
+    }.elsewhen(state === sWaitLsuRf && extReadAllValid) {
+        assert(lsuCanAccept, "VecGroup reserved LSU credit but LSU cannot accept command")
+        state := sIdle
+    }.elsewhen(state === sWaitShuffleRf && extReadAllValid && activeShuffleAmountValid) {
+        assert(shuffleWriteAddrQ.io.enq.ready, "VecGroup shuffle metadata queue is full")
+        state := sIdle
+    }.elsewhen(state === sWaitMuxScalar && activeMuxScalarMaskValid && subCoreReadyAll) {
+        activeMuxScalarMaskValid := false.B
+        state := sIdle
+    }
+    when(scaler.io.readResp.valid) {
+        when(state === sWaitMuxScalar) {
+            activeMuxScalarMask := scaler.io.readResp.bits.data
+            activeMuxScalarMaskValid := true.B
+        }.otherwise {
+            activeShuffleAmount := scaler.io.readResp.bits.data(shuffleAmountWidth - 1, 0)
+            activeShuffleAmountValid := true.B
+        }
+    }
+
+    shuffle.io.inValid := state === sWaitShuffleRf && extReadAllValid && activeShuffleAmountValid
+    shuffle.io.opcode := activeShuffleReq.subOp(2, 0)
+    shuffle.io.amount := activeShuffleAmount
+    for (s <- 0 until params.maxVecSubCore) {
+        for (l <- 0 until params.subRegLaneWidth) {
+            shuffle.io.rs(s * params.subRegLaneWidth + l) := subCores(s).io.extReadResp.bits.vrs1Data(l)
+        }
+    }
+
+    shuffleWriteAddrQ.io.enq.valid := shuffle.io.inValid
+    shuffleWriteAddrQ.io.enq.bits := activeShuffleReq.writeAddr
+    shuffleWriteAddrQ.io.deq.ready := shuffle.io.outValid
+
+    when(shuffle.io.inValid) {
+        assert(shuffleWriteAddrQ.io.enq.ready, "VecGroup shuffle metadata queue is full")
+    }
+    when(shuffle.io.outValid) {
+        assert(shuffleWriteAddrQ.io.deq.valid, "VecGroup shuffle output has no write metadata")
+    }
+
+    for (s <- 0 until params.maxVecSubCore) {
+        subCores(s).io.shuffleWrite.valid := shuffle.io.outValid && shuffleWriteAddrQ.io.deq.valid
+        subCores(s).io.shuffleWrite.bits.addr := shuffleWriteAddrQ.io.deq.bits
+        for (l <- 0 until params.subRegLaneWidth) {
+            subCores(s).io.shuffleWrite.bits.data(l) := shuffle.io.out(s * params.subRegLaneWidth + l)
+        }
+    }
 
     io.uramReq <> lsu.io.uramReq
     lsu.io.uramResp <> io.uramResp
     io.sparseReq <> lsu.io.sparseReq
     lsu.io.sparseResp <> io.sparseResp
 
-    ctrl.io.issueResp.valid := lsu.io.issueResp.valid || io.issueResp.valid
-    ctrl.io.issueResp.bits := Mux(lsu.io.issueResp.valid, lsu.io.issueResp.bits, io.issueResp.bits)
+    private val lsuIssueRespQ = Module(new Queue(new VecGroupIssueResp(params), 2, pipe = true, flow = true))
+    private val extIssueRespQ = Module(new Queue(new VecGroupIssueResp(params), 2, pipe = true, flow = true))
+    lsuIssueRespQ.io.enq.valid := lsu.io.issueResp.valid
+    lsuIssueRespQ.io.enq.bits := lsu.io.issueResp.bits
+    extIssueRespQ.io.enq.valid := io.issueResp.valid
+    extIssueRespQ.io.enq.bits := io.issueResp.bits
+
+    when(lsu.io.issueResp.valid) {
+        assert(lsuIssueRespQ.io.enq.ready, "VecGroup LSU issue response queue is full")
+    }
+    when(io.issueResp.valid) {
+        assert(extIssueRespQ.io.enq.ready, "VecGroup external issue response queue is full")
+    }
+
+    ctrl.io.issueResp.valid := lsuIssueRespQ.io.deq.valid || extIssueRespQ.io.deq.valid
+    ctrl.io.issueResp.bits := Mux(lsuIssueRespQ.io.deq.valid, lsuIssueRespQ.io.deq.bits, extIssueRespQ.io.deq.bits)
+    lsuIssueRespQ.io.deq.ready := lsuIssueRespQ.io.deq.valid
+    extIssueRespQ.io.deq.ready := !lsuIssueRespQ.io.deq.valid && extIssueRespQ.io.deq.valid
+    private val scalarWriteValids = VecInit(subCores.map(_.io.scalarWrite.valid))
+    private val scalarWriteAnyValid = scalarWriteValids.asUInt.orR
+    private val scalarWriteAllValid = scalarWriteValids.asUInt.andR
+    scaler.io.writeReq.valid := scalarWriteAllValid
+    scaler.io.writeReq.bits.threadId := subCores.head.io.scalarWrite.bits.threadId
+    scaler.io.writeReq.bits.addr := subCores.head.io.scalarWrite.bits.addr
+    scaler.io.writeReq.bits.data := Cat(subCores.reverse.map(_.io.scalarWrite.bits.data(params.subRegLaneWidth - 1, 0)))
+    when(scalarWriteAnyValid) {
+        assert(scalarWriteAllValid, "VecGroup scalar write must return from all SubCores together")
+        for (s <- 1 until params.maxVecSubCore) {
+            assert(subCores(s).io.scalarWrite.bits.threadId === subCores.head.io.scalarWrite.bits.threadId,
+                "VecGroup scalar write thread mismatch")
+            assert(subCores(s).io.scalarWrite.bits.addr === subCores.head.io.scalarWrite.bits.addr,
+                "VecGroup scalar write address mismatch")
+        }
+    }
 
     scaler.io.req <> ctrl.io.scalarIssueReq
+    private val readScalarForMux = state === sIdle && ctrl.io.issueReq.valid && ctrlIssueNeedsScalarMask
+    scaler.io.readReq.valid := readScalarForMux || (issueShuffleRfRead && issueShuffleDyn)
+    scaler.io.readReq.bits.threadId := ctrl.io.issueReq.bits.threadId
+    scaler.io.readReq.bits.addr := Mux(readScalarForMux, ctrl.io.issueReq.bits.inst.s2, ctrl.io.issueReq.bits.inst.s1)
     ctrl.io.scalarIssueResp.valid := scaler.io.resp.valid
     ctrl.io.scalarIssueResp.bits := scaler.io.resp.bits
     scaler.io.resp.ready := true.B

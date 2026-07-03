@@ -3,6 +3,21 @@ package rvtng.flexvec
 import chisel3._
 import chisel3.util._
 
+class VecGroupScalarReadReq(params: VecParams) extends Bundle {
+    val threadId = UInt(math.max(1, log2Ceil(params.maxThreadCount)).W)
+    val addr = UInt(3.W)
+}
+
+class VecGroupScalarReadResp extends Bundle {
+    val data = UInt(64.W)
+}
+
+class VecGroupScalarWriteReq(params: VecParams) extends Bundle {
+    val threadId = UInt(math.max(1, log2Ceil(params.maxThreadCount)).W)
+    val addr = UInt(3.W)
+    val data = UInt(64.W)
+}
+
 /*
 * Group shared Scaler unit:
 *   - 每个 thread 有 8 项 64-bit scaler register。
@@ -15,6 +30,9 @@ class VecGroupScaler(params: VecParams) extends Module {
     val io = IO(new Bundle {
         val req = Flipped(Decoupled(new VecGroupScalarIssueReq(params)))
         val resp = Decoupled(new VecGroupScalarIssueResp(params))
+        val readReq = Flipped(Valid(new VecGroupScalarReadReq(params)))
+        val readResp = Valid(new VecGroupScalarReadResp)
+        val writeReq = Flipped(Valid(new VecGroupScalarWriteReq(params)))
     })
 
     private val regs = Reg(Vec(params.maxThreadCount, Vec(8, UInt(64.W))))
@@ -102,8 +120,16 @@ class VecGroupScaler(params: VecParams) extends Module {
     io.resp.valid := pipeValid(1) && pipeBranch(1)
     io.resp.bits := pipeResp(1)
 
+    private val readThread = RegEnable(io.readReq.bits.threadId, io.readReq.valid)
+    private val readAddr = RegEnable(io.readReq.bits.addr, io.readReq.valid)
+    io.readResp.valid := RegNext(io.readReq.valid, false.B)
+    io.readResp.bits.data := regs(readThread)(readAddr)
+
     when(pipeValid(1) && !pipeBranch(1) && pipeWriteValid(1)) {
         regs(pipeResp(1).threadId)(pipeWriteAddr(1)) := pipeWriteData(1)
+    }
+    when(io.writeReq.valid) {
+        regs(io.writeReq.bits.threadId)(io.writeReq.bits.addr) := io.writeReq.bits.data
     }
 
     when(pipe1Ready) {

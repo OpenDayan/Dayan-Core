@@ -38,8 +38,8 @@ case class VecParams(
 
                     vecWriteQueueTrackDepth: Int = 4,
                     vecShuffleLatency: Int = 2,
-                    vecIntLatency: Int = 2,
-                    vecFpLatency: Int = 4,
+                    vecIntLatency: Int = 3,
+                    vecFpLatency: Int = 5,
                     vecMultiplyLatency: Int = 5,
                     vecMuxLatency: Int = 2,
                     vecCmpLatency: Int = 1,
@@ -138,12 +138,33 @@ class FlexVecTop(params: VecParams) extends Module {
   dispatch.io.vForkCommit <> commitQ.io.deq
 
   private val groupTaskReady = VecInit(groups.map(_.io.taskIn.ready))
-  private val groupTaskSelOH = PriorityEncoderOH(groupTaskReady)
+  private val groupTaskReadyBits = groupTaskReady.asUInt
+  private val groupTaskPtr = RegInit(0.U(groupIdxWidth.W))
+  private val groupTaskSelOH = Wire(UInt(params.maxVecGroup.W))
+  groupTaskSelOH := MuxLookup(groupTaskPtr, 0.U(params.maxVecGroup.W))(
+    (0 until params.maxVecGroup).map { start =>
+      val orderedGroups = (0 until params.maxVecGroup).map(offset => (start + offset) % params.maxVecGroup)
+      val orderedReady = VecInit(orderedGroups.map(g => groupTaskReady(g))).asUInt
+      val orderedSelOH = PriorityEncoderOH(orderedReady)
+      val selOH = Wire(UInt(params.maxVecGroup.W))
+      selOH := 0.U
+      for (pos <- 0 until params.maxVecGroup) {
+        when(orderedSelOH(pos)) {
+          selOH := UIntToOH(orderedGroups(pos).U, params.maxVecGroup)
+        }
+      }
+      start.U -> selOH
+    }
+  )
   for (g <- 0 until params.maxVecGroup) {
     groups(g).io.taskIn.valid := vfork.io.taskReq.valid && groupTaskSelOH(g)
     groups(g).io.taskIn.bits := vfork.io.taskReq.bits
   }
-  vfork.io.taskReq.ready := groupTaskReady.asUInt.orR
+  vfork.io.taskReq.ready := (groupTaskSelOH & groupTaskReadyBits).orR
+  when(vfork.io.taskReq.fire) {
+    val chosen = OHToUInt(groupTaskSelOH)
+    groupTaskPtr := Mux(chosen === (params.maxVecGroup - 1).U, 0.U, chosen + 1.U)
+  }
 
   private val taskRespArb = Module(new RRArbiter(new VecVForkTaskResp(params), params.maxVecGroup))
   for (g <- 0 until params.maxVecGroup) {
