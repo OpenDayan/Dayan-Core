@@ -194,6 +194,14 @@ class MatScaleRegistersSpec extends AnyFlatSpec with ChiselSim {
     assert(seen == count, s"expected $count scale acks, got $seen")
   }
 
+  private def releaseWindow(dut: MatScaleRegisters, count: Int): Unit = {
+    for (_ <- 0 until count) {
+      dut.io.release.poke(true.B)
+      dut.clock.step()
+    }
+    dut.io.release.poke(false.B)
+  }
+
   private def readSlot(dut: MatScaleRegisters, slot: Int): Unit = {
     dut.io.regId.poke(slot.U)
     dut.io.re.poke(true.B)
@@ -312,6 +320,47 @@ class MatScaleRegistersSpec extends AnyFlatSpec with ChiselSim {
 
       readSlot(dut, slot = 0)
       dut.io.data(0).expect(e8m0Exp(0x80).S(9.W))
+    }
+  }
+
+  it should "retire back-to-back windows without carrying accepted counts across windows" in {
+    val rows = params.sM * params.cM
+    val slots = params.sM * params.sK
+    val rowMask = (BigInt(1) << rows) - 1
+
+    simulate(new MatScaleRegisters(params, params.log2CountATile, params.cM, isA = true)) { dut =>
+      initIO(dut)
+      issueWindowCmds(dut, slots, baseAddr = 0x400, rowStride = params.channelWidth,
+        activeRows = rows, activeKGroups = params.sK, rowMask = rowMask)
+      serveAWindowRequests(dut, expectedRequests = rows / params.busChannel)
+      waitForAcks(dut, slots)
+      releaseWindow(dut, slots)
+      dut.clock.step(2)
+
+      issueWindowCmds(dut, slots, baseAddr = 0x480, rowStride = params.channelWidth,
+        activeRows = rows, activeKGroups = params.sK, rowMask = rowMask)
+      serveAWindowRequests(dut, expectedRequests = rows / params.busChannel)
+      waitForAcks(dut, slots)
+      releaseWindow(dut, slots)
+      dut.clock.step(2)
+
+      dut.io.cmdIn.bits.scale.enable.poke(true.B)
+      dut.io.cmdIn.bits.scale.windowStart.poke(true.B)
+      dut.io.cmdIn.bits.scale.windowLast.poke(false.B)
+      dut.io.cmdIn.bits.scale.windowBaseAddr.poke(0x500.U)
+      dut.io.cmdIn.bits.scale.rowStride.poke(params.channelWidth.U)
+      dut.io.cmdIn.bits.scale.activeRows.poke(rows.U)
+      dut.io.cmdIn.bits.scale.activeKGroups.poke(params.sK.U)
+      dut.io.cmdIn.bits.scale.rowValidMask.poke(rowMask.U)
+      dut.io.cmdIn.valid.poke(true.B)
+
+      var cycles = 0
+      while (!dut.io.cmdIn.ready.peek().litToBoolean && cycles < 20) {
+        dut.clock.step()
+        cycles += 1
+      }
+      assert(dut.io.cmdIn.ready.peek().litToBoolean,
+        "a third scale window should be accepted after two normal retirements")
     }
   }
 }

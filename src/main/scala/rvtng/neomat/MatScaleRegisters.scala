@@ -109,12 +109,13 @@ class MatScaleRegisters(
   val releaseCount = RegInit(0.U(scaleCountWidth.W))
   val pendingAckCount = RegInit(0.U(scaleCountWidth.W))
 
-  val cmdStartsWindow = io.cmdIn.bits.scale.windowStart &&
+  val cmdStartsWindow = io.cmdIn.bits.scale.enable &&
+    io.cmdIn.bits.scale.windowStart &&
     io.cmdIn.bits.scale.rowValidMask.orR &&
     io.cmdIn.bits.scale.activeKGroups =/= 0.U
   val canStartWindow = !windowActive && !draining
   val canAcceptScaleCmd = Mux(cmdStartsWindow, canStartWindow, windowActive || !io.cmdIn.bits.scale.enable)
-  io.cmdIn.ready := !io.cmdIn.bits.scale.enable && !cmdStartsWindow || canAcceptScaleCmd
+  io.cmdIn.ready := !io.cmdIn.bits.scale.enable || canAcceptScaleCmd
 
   val rowStep = Mux(batchMode, params.busChannel.U(rowStepWidth.W), 1.U(rowStepWidth.W))
   val batchRowAddrStep = (descRowStride << log2BusChannel)(params.addrWidth - 1, 0)
@@ -231,6 +232,7 @@ class MatScaleRegisters(
   val ackFire = windowReady && pendingAckCount =/= 0.U
   io.localAck := ackFire
 
+  val startWindow = io.cmdIn.fire && cmdStartsWindow
   val acceptScaleCmd = io.cmdIn.fire && io.cmdIn.bits.scale.enable
   val closeWindow = io.cmdIn.fire && io.cmdIn.bits.scale.windowLast
   val releaseFire = io.release && windowActive
@@ -244,7 +246,7 @@ class MatScaleRegisters(
     requestsDone &&
     inflight === 0.U
 
-  when(io.cmdIn.fire && cmdStartsWindow) {
+  when(startWindow) {
     for (slot <- 0 until slotCount) {
       for (lane <- 0 until lanes) {
         rawStorage(slot)(lane) := identityScaleRaw
@@ -265,19 +267,19 @@ class MatScaleRegisters(
     reqRow := 0.U
     reqRowAddr := io.cmdIn.bits.scale.windowBaseAddr
     reqKBeat := false.B
-    acceptedCount := 0.U
+    acceptedCount := 1.U
     releaseCount := 0.U
-    pendingAckCount := 0.U
+    pendingAckCount := 1.U
     inflight := 0.U
   }
 
   when(closeWindow) {
     windowClosed := true.B
   }
-  when(acceptScaleCmd || ackFire) {
+  when(!startWindow && (acceptScaleCmd || ackFire)) {
     pendingAckCount := pendingAckNext
   }
-  when(acceptScaleCmd) {
+  when(!startWindow && acceptScaleCmd) {
     acceptedCount := acceptedNext
   }
   when(releaseFire) {
