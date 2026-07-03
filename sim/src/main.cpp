@@ -86,7 +86,7 @@ void half_cycle() {
   contextp->timeInc(1);
 }
 
-void reset_dut() {
+void initialize_dut_inputs() {
   dut->clock = 0;
   dut->reset = 1;
   dut->instReq_valid = 0;
@@ -111,6 +111,10 @@ void reset_dut() {
   dut->axi4s_w_bits_last = 0;
   dut->axi4s_r_ready = 0;
   dut->axi4s_b_ready = 0;
+}
+
+void reset_dut() {
+  initialize_dut_inputs();
   dut->eval();
   trace_dump();
   contextp->timeInc(1);
@@ -336,10 +340,12 @@ int main(int argc, char** argv) {
 
   contextp = std::make_unique<VerilatedContext>();
   contextp->commandArgs(argc, argv);
-  dut = std::make_unique<VRVTNGTestTop>();
+  dut = std::make_unique<VRVTNGTestTop>(contextp.get());
 
 #if VM_TRACE
-  Verilated::traceEverOn(true);
+  contextp->traceEverOn(true);
+  initialize_dut_inputs();
+  dut->eval();
   fst_writer = std::make_unique<FstHistoryWriter>(dut.get(), 99);
   fst_writer->open(RVTNG_WAVE_FILE ".tmp");
 #endif
