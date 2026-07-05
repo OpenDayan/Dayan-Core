@@ -27,6 +27,7 @@ class MatScaleRegisters(
   private val maxRequestCount = rowCount * 2
   private val log2ScaleTransactionCount = math.max(1, log2Ceil(maxRequestCount))
   private val laneOffsetWidth = math.max(1, log2Ceil(lanes))
+  private val writeCountWidth = math.max(1, log2Ceil(rowCount * params.sK + params.busChannel * params.sK + 1))
   require((1 << log2ChannelBytes) == params.channelWidth,
     "MatScaleRegisters static prefetch requires power-of-two channelWidth.")
   require((1 << log2BusChannel) == params.busChannel,
@@ -74,6 +75,7 @@ class MatScaleRegisters(
     val flush = Input(Bool())
     val release = Input(Bool())
     val localAck = Output(Bool())
+    val idle = Output(Bool())
   })
 
   val identityScaleRaw = 127.U(8.W)
@@ -108,6 +110,8 @@ class MatScaleRegisters(
   val acceptedCount = RegInit(0.U(scaleCountWidth.W))
   val releaseCount = RegInit(0.U(scaleCountWidth.W))
   val pendingAckCount = RegInit(0.U(scaleCountWidth.W))
+  val expectedWriteCount = RegInit(0.U(writeCountWidth.W))
+  val writtenWriteCount = RegInit(0.U(writeCountWidth.W))
 
   val cmdStartsWindow = io.cmdIn.bits.scale.enable &&
     io.cmdIn.bits.scale.windowStart &&
@@ -174,21 +178,19 @@ class MatScaleRegisters(
   }
 
   val respBeatValid = VecInit(io.busResp.map(_.valid)).asUInt.orR
-  val respAccepted = respBeatValid && !draining
+  val respAccepted = respBeatValid && !draining && !io.flush && inflight =/= 0.U
   val inflightDelta = inflight + io.busReq.fire.asUInt - respAccepted.asUInt
-  when(io.busReq.fire || respAccepted) {
+  when(!io.flush && (io.busReq.fire || respAccepted)) {
     inflight := inflightDelta
   }
 
-  when(draining && respBeatValid) {
-    drainCount := drainCount - 1.U
-    when(drainCount === 1.U) {
+  val drainRespAccepted = draining && respBeatValid && drainCount =/= 0.U
+  val drainCountAfterResp = drainCount - drainRespAccepted.asUInt
+  when(!io.flush && drainRespAccepted) {
+    drainCount := drainCountAfterResp
+    when(drainCountAfterResp === 0.U) {
       draining := false.B
     }
-  }
-
-  when(!windowReady && windowActive && requestsDone && inflight === 0.U && !prefetchActive) {
-    windowReady := true.B
   }
 
   val rowOffsetStride = byteOffset(descRowStride)
@@ -198,6 +200,7 @@ class MatScaleRegisters(
   }.take(rowCount)
   val rowOffsetVec = VecInit(rowOffsets)
 
+  val writeHits = Wire(Vec(params.busChannel * params.sK, Bool()))
   for (c <- 0 until params.busChannel) {
     val resp = io.busResp(c)
     val respKBeat = resp.position(0)
@@ -223,14 +226,29 @@ class MatScaleRegisters(
       } else {
         slot := (rowSub.pad(log2CountXTile) << params.log2SK) | k.U(log2CountXTile.W)
       }
-      when(resp.valid && !draining && windowActive && rowValid && inActiveK && (inFirstBeat || inSecondBeat)) {
+      val writeHit = resp.valid && !io.flush && !draining && windowActive && rowValid &&
+        inActiveK && (inFirstBeat || inSecondBeat)
+      writeHits(c * params.sK + k) := writeHit
+      when(writeHit) {
         rawStorage(slot)(lane) := resp.data(byteIndex)
       }
     }
   }
+  val writeInc = PopCount(writeHits)
+  when(!io.flush && writeInc =/= 0.U) {
+    writtenWriteCount := writtenWriteCount + writeInc
+  }
+  val windowDataReady = writtenWriteCount >= expectedWriteCount
+
+  when(!io.flush && !windowReady && windowActive && requestsDone && inflight === 0.U &&
+    !prefetchActive && windowDataReady) {
+    windowReady := true.B
+  }
 
   val ackFire = windowReady && pendingAckCount =/= 0.U
   io.localAck := ackFire
+  io.idle := !windowActive && !prefetchActive && !draining &&
+    inflight === 0.U && pendingAckCount === 0.U
 
   val startWindow = io.cmdIn.fire && cmdStartsWindow
   val acceptScaleCmd = io.cmdIn.fire && io.cmdIn.bits.scale.enable
@@ -239,6 +257,8 @@ class MatScaleRegisters(
   val pendingAckNext = pendingAckCount + acceptScaleCmd.asUInt - ackFire.asUInt
   val acceptedNext = acceptedCount + acceptScaleCmd.asUInt
   val releaseNext = releaseCount + releaseFire.asUInt
+  val startExpectedRows = PopCount(lowerRows(io.cmdIn.bits.scale.rowValidMask))
+  val startExpectedWrites = startExpectedRows * io.cmdIn.bits.scale.activeKGroups
   val windowCanRetire = windowClosed &&
     pendingAckNext === 0.U &&
     releaseNext >= acceptedNext &&
@@ -271,6 +291,8 @@ class MatScaleRegisters(
     releaseCount := 0.U
     pendingAckCount := 1.U
     inflight := 0.U
+    expectedWriteCount := startExpectedWrites.pad(writeCountWidth)(writeCountWidth - 1, 0)
+    writtenWriteCount := 0.U
   }
 
   when(closeWindow) {
@@ -293,6 +315,9 @@ class MatScaleRegisters(
   }
 
   when(io.flush) {
+    val activeDrainRemaining = Mux(respBeatValid && inflight =/= 0.U, inflight - 1.U, inflight)
+    val currentDrainRemaining = drainCountAfterResp
+    val flushDrainRemaining = Mux(draining, currentDrainRemaining, activeDrainRemaining)
     windowActive := false.B
     windowClosed := false.B
     windowReady := false.B
@@ -301,10 +326,10 @@ class MatScaleRegisters(
     acceptedCount := 0.U
     releaseCount := 0.U
     pendingAckCount := 0.U
-    when(inflight =/= 0.U) {
-      draining := true.B
-      drainCount := inflight
-    }
+    expectedWriteCount := 0.U
+    writtenWriteCount := 0.U
+    draining := flushDrainRemaining =/= 0.U
+    drainCount := flushDrainRemaining
     inflight := 0.U
   }
 }
