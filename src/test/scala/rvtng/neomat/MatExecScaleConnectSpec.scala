@@ -40,16 +40,20 @@ class MatExecScaleConnectHarness(params: MatParams) extends Module {
   val dpaModeFP14 = IO(Output(Bool()))
   val dpaModeFP4 = IO(Output(Bool()))
   val dpaModeINT4 = IO(Output(Bool()))
-  val dpaScaleA0 = IO(Output(SInt(9.W)))
-  val dpaScaleB0 = IO(Output(SInt(9.W)))
+  val dpaU4ScaleA0 = IO(Output(SInt(9.W)))
+  val dpaU4ScaleB0 = IO(Output(SInt(9.W)))
+  val dpaU8ScaleA0 = IO(Output(SInt(9.W)))
+  val dpaU8ScaleB0 = IO(Output(SInt(9.W)))
 
   dpaValid := BoringUtils.tapAndRead(inner.dpa.io.in_valid)
   dpaModeTF32 := BoringUtils.tapAndRead(inner.dpa.io.in_mode_tf32)
   dpaModeFP14 := BoringUtils.tapAndRead(inner.dpa.io.in_mode_fp14)
   dpaModeFP4 := BoringUtils.tapAndRead(inner.dpa.io.in_mode_fp4)
   dpaModeINT4 := BoringUtils.tapAndRead(inner.dpa.io.in_mode_int4)
-  dpaScaleA0 := BoringUtils.tapAndRead(inner.dpa.io.in_scale_a(0)(0))
-  dpaScaleB0 := BoringUtils.tapAndRead(inner.dpa.io.in_scale_b(0)(0))
+  dpaU4ScaleA0 := BoringUtils.tapAndRead(inner.dpa.io.in_u4_scale_a(0)(0))
+  dpaU4ScaleB0 := BoringUtils.tapAndRead(inner.dpa.io.in_u4_scale_b(0)(0))
+  dpaU8ScaleA0 := BoringUtils.tapAndRead(inner.dpa.io.in_u8_scale_a(0))
+  dpaU8ScaleB0 := BoringUtils.tapAndRead(inner.dpa.io.in_u8_scale_b(0))
 }
 
 class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
@@ -207,8 +211,14 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
       dut.dpaModeFP14.expect(true.B)
       dut.dpaModeFP4.expect(false.B)
       dut.dpaModeINT4.expect(false.B)
-      dut.dpaScaleA0.expect(0.S)
-      dut.dpaScaleB0.expect(0.S)
+      dut.dpaU4ScaleA0.expect(0.S)
+      dut.dpaU4ScaleB0.expect(0.S)
+      dut.dpaU8ScaleA0.expect(0.S)
+      dut.dpaU8ScaleB0.expect(0.S)
+
+      dut.clock.step(4)
+      dut.dpaU8ScaleA0.expect(0.S)
+      dut.dpaU8ScaleB0.expect((-1).S)
     }
   }
 
@@ -224,8 +234,10 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
       dut.dpaModeFP14.expect(false.B)
       dut.dpaModeFP4.expect(true.B)
       dut.dpaModeINT4.expect(false.B)
-      dut.dpaScaleA0.expect(2.S)
-      dut.dpaScaleB0.expect((-1).S)
+      dut.dpaU4ScaleA0.expect(2.S)
+      dut.dpaU4ScaleB0.expect((-1).S)
+      dut.dpaU8ScaleA0.expect(0.S)
+      dut.dpaU8ScaleB0.expect(0.S)
     }
   }
 
@@ -252,6 +264,10 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
       dut.dpaModeFP14.expect(true.B)
       dut.dpaModeFP4.expect(false.B)
       dut.dpaModeINT4.expect(false.B)
+      dut.dpaU4ScaleA0.expect(0.S)
+      dut.dpaU4ScaleB0.expect(0.S)
+      dut.dpaU8ScaleA0.expect(0.S)
+      dut.dpaU8ScaleB0.expect(0.S)
 
       while (!dut.io.calc.ready.peek().litToBoolean) {
         dut.clock.step()
@@ -263,8 +279,10 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
       dut.dpaModeFP14.expect(false.B)
       dut.dpaModeFP4.expect(true.B)
       dut.dpaModeINT4.expect(false.B)
-      dut.dpaScaleA0.expect(0.S)
-      dut.dpaScaleB0.expect(0.S)
+      dut.dpaU4ScaleA0.expect(0.S)
+      dut.dpaU4ScaleB0.expect(0.S)
+      dut.dpaU8ScaleA0.expect(0.S)
+      dut.dpaU8ScaleB0.expect(0.S)
 
       while (!dut.io.calc.ready.peek().litToBoolean) {
         dut.clock.step()

@@ -352,21 +352,23 @@ class MatExec(params: MatParams) extends Module {
   val calcUsesMXFP4ScaleD1 = NeoMatDataType.isMXFP4(calcDataTypeD1)
   val identityScaleExp = 0.S(9.W)
   for (m <- 0 until params.cM) {
-    val scaleExp = Mux(calcUsesMXFP8ScaleD1, aScaleTile.io.data(m), 0.S(9.W))
-    val fp4ScaleExp = Mux(calcUsesMXFP4ScaleD1, aScaleTile.io.data(m), identityScaleExp)
+    val u8ScaleExp = Mux(calcUsesMXFP8ScaleD1, aScaleTile.io.data(m), identityScaleExp)
+    val u4ScaleExp = Mux(calcUsesMXFP4ScaleD1, aScaleTile.io.data(m), identityScaleExp)
     val tileWords = MatOperandPacker.wordsFromStorageBytes(aTileWideBytes(m), dpPairs)
-    dpa.io.in_a(m) := MatOperandPacker.applyMXFP8Scale(tileWords, scaleExp, calcUsesMXFP8ScaleD1)
+    dpa.io.in_a(m) := tileWords
+    dpa.io.in_u8_scale_a(m) := ShiftRegister(u8ScaleExp, 4)
     for (p <- 0 until dpPairs) {
-      dpa.io.in_scale_a(m)(p) := fp4ScaleExp
+      dpa.io.in_u4_scale_a(m)(p) := u4ScaleExp
     }
   }
   for (n <- 0 until params.cN) {
-    val scaleExp = Mux(calcUsesMXFP8ScaleD1, bScaleTile.io.data(n), 0.S(9.W))
-    val fp4ScaleExp = Mux(calcUsesMXFP4ScaleD1, bScaleTile.io.data(n), identityScaleExp)
+    val u8ScaleExp = Mux(calcUsesMXFP8ScaleD1, bScaleTile.io.data(n), identityScaleExp)
+    val u4ScaleExp = Mux(calcUsesMXFP4ScaleD1, bScaleTile.io.data(n), identityScaleExp)
     val tileWords = MatOperandPacker.wordsFromStorageBytes(bTileWideBytes(n), dpPairs)
-    dpa.io.in_b(n) := MatOperandPacker.applyMXFP8Scale(tileWords, scaleExp, calcUsesMXFP8ScaleD1)
+    dpa.io.in_b(n) := tileWords
+    dpa.io.in_u8_scale_b(n) := ShiftRegister(u8ScaleExp, 4)
     for (p <- 0 until dpPairs) {
-      dpa.io.in_scale_b(n)(p) := fp4ScaleExp
+      dpa.io.in_u4_scale_b(n)(p) := u4ScaleExp
     }
   }
 

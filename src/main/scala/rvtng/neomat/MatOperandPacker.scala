@@ -144,25 +144,4 @@ object MatOperandPacker {
     words
   }
 
-  private def addScaleToFP14Exp(exp: UInt, frac: UInt, scaleExp: SInt): UInt = {
-    val isZero = frac === 0.U
-    val scaled = exp.asSInt + scaleExp
-    Mux(isZero, fp14ExpBits(minFP14Exp), fp14ExpBits(scaled))
-  }
-
-  private def scaleFP14Word(word: UInt, scaleExp: SInt): UInt = {
-    val exp0 = addScaleToFP14Exp(word(21, 16), word(7, 0), scaleExp)
-    val exp1 = addScaleToFP14Exp(word(27, 22), word(15, 8), scaleExp)
-    Cat(word(31), word(30), word(29, 28), exp1, exp0, word(15, 8), word(7, 0))
-  }
-
-  def applyMXFP8Scale(words: Vec[Vec[UInt]], scaleExp: SInt, enable: Bool): Vec[Vec[UInt]] = {
-    val out = Wire(Vec(words.length, Vec(2, UInt(32.W))))
-    for (p <- 0 until words.length) {
-      for (c <- 0 until 2) {
-        out(p)(c) := Mux(enable, scaleFP14Word(words(p)(c), scaleExp), words(p)(c))
-      }
-    }
-    out
-  }
 }
