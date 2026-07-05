@@ -33,6 +33,7 @@ class MatExecScaleConnectHarness(params: MatParams) extends Module {
     val busAScaleAck = Input(Bool())
     val busBScaleAck = Input(Bool())
     val flushScale = Input(Bool())
+    val scaleQuiescent = Output(Bool())
   })
 
   inner.io <> io
@@ -46,6 +47,8 @@ class MatExecScaleConnectHarness(params: MatParams) extends Module {
   val dpaU4ScaleB0 = IO(Output(SInt(9.W)))
   val dpaU8ScaleA0 = IO(Output(SInt(9.W)))
   val dpaU8ScaleB0 = IO(Output(SInt(9.W)))
+  val dpaU8ScaleA = IO(Output(Vec(params.cM, SInt(9.W))))
+  val dpaU8ScaleB = IO(Output(Vec(params.cN, SInt(9.W))))
 
   dpaValid := BoringUtils.tapAndRead(inner.dpa.io.in_valid)
   dpaModeTF32 := BoringUtils.tapAndRead(inner.dpa.io.in_mode_tf32)
@@ -56,6 +59,12 @@ class MatExecScaleConnectHarness(params: MatParams) extends Module {
   dpaU4ScaleB0 := BoringUtils.tapAndRead(inner.dpa.io.in_u4_scale_b(0)(0))
   dpaU8ScaleA0 := BoringUtils.tapAndRead(inner.dpa.io.in_u8_scale_a(0))
   dpaU8ScaleB0 := BoringUtils.tapAndRead(inner.dpa.io.in_u8_scale_b(0))
+  for (i <- 0 until params.cM) {
+    dpaU8ScaleA(i) := BoringUtils.tapAndRead(inner.dpa.io.in_u8_scale_a(i))
+  }
+  for (i <- 0 until params.cN) {
+    dpaU8ScaleB(i) := BoringUtils.tapAndRead(inner.dpa.io.in_u8_scale_b(i))
+  }
 }
 
 class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
@@ -329,6 +338,162 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
       dut.dpaModeFP14.expect(false.B)
       dut.dpaModeFP4.expect(false.B)
       dut.dpaModeINT4.expect(true.B)
+    }
+  }
+
+  it should "forward default A scale tail lanes from slot31 to DPArray" in {
+    val p = MatParams()
+    val rows = p.sM * p.cM
+    val slots = p.sM * p.sK
+    val rowMask = (BigInt(1) << rows) - 1
+
+    def rawFor(row: Int, k: Int): Int = 0x80 + ((row * 17 + k) & 0x7f)
+    def exp(raw: Int): Int = raw - 127
+
+    simulate(new MatExecScaleConnectHarness(p)) { dut =>
+      dut.io.ldA.valid.poke(false.B)
+      dut.io.ldB.valid.poke(false.B)
+      dut.io.calc.valid.poke(false.B)
+      dut.io.result.ready.poke(true.B)
+      dut.io.busAReq.ready.poke(true.B)
+      dut.io.busBReq.ready.poke(true.B)
+      dut.io.busAScaleReq.ready.poke(false.B)
+      dut.io.busBScaleReq.ready.poke(false.B)
+      dut.io.busAAck.poke(false.B)
+      dut.io.busBAck.poke(false.B)
+      dut.io.busAScaleAck.poke(false.B)
+      dut.io.busBScaleAck.poke(false.B)
+      dut.io.flushScale.poke(false.B)
+      dut.io.busAResp.foreach { resp =>
+        resp.valid.poke(false.B)
+        resp.regId.poke(0.U)
+        resp.position.poke(0.U)
+        resp.dataType.poke(NeoMatDataType.mxfp8E4M3)
+        resp.wideK.poke(false.B)
+        resp.zeroPad.hiValid.poke(true.B)
+        resp.zeroPad.wiValidMask.poke(((BigInt(1) << p.cM) - 1).U)
+        resp.last.poke(false.B)
+        resp.data.foreach(_.poke(0.U))
+      }
+      dut.io.busBResp.foreach { resp =>
+        resp.valid.poke(false.B)
+        resp.regId.poke(0.U)
+        resp.position.poke(0.U)
+        resp.dataType.poke(NeoMatDataType.mxfp8E4M3)
+        resp.wideK.poke(false.B)
+        resp.zeroPad.hiValid.poke(true.B)
+        resp.zeroPad.wiValidMask.poke(((BigInt(1) << p.cM) - 1).U)
+        resp.last.poke(false.B)
+        resp.data.foreach(_.poke(0.U))
+      }
+      dut.io.busAScaleResp.foreach { resp =>
+        resp.valid.poke(false.B)
+        resp.regId.poke(0.U)
+        resp.position.poke(0.U)
+        resp.dataType.poke(NeoMatDataType.mxfp8E4M3)
+        resp.wideK.poke(false.B)
+        resp.zeroPad.hiValid.poke(true.B)
+        resp.zeroPad.wiValidMask.poke(((BigInt(1) << p.cM) - 1).U)
+        resp.last.poke(false.B)
+        resp.data.foreach(_.poke(0.U))
+      }
+      dut.io.busBScaleResp.foreach { resp =>
+        resp.valid.poke(false.B)
+        resp.regId.poke(0.U)
+        resp.position.poke(0.U)
+        resp.dataType.poke(NeoMatDataType.mxfp8E4M3)
+        resp.wideK.poke(false.B)
+        resp.zeroPad.hiValid.poke(true.B)
+        resp.zeroPad.wiValidMask.poke(((BigInt(1) << p.cM) - 1).U)
+        resp.last.poke(false.B)
+        resp.data.foreach(_.poke(0.U))
+      }
+      dut.clock.step(4)
+
+      for (slot <- 0 until slots) {
+        dut.io.ldA.bits.regId.poke(slot.U)
+        dut.io.ldA.bits.dataType.poke(NeoMatDataType.mxfp8E4M3)
+        dut.io.ldA.bits.wideK.poke(false.B)
+        dut.io.ldA.bits.addr.poke(0.U)
+        dut.io.ldA.bits.stride.poke(0.U)
+        dut.io.ldA.bits.swizzle.poke(0.U)
+        dut.io.ldA.bits.zeroPad.hiValid.poke(true.B)
+        dut.io.ldA.bits.zeroPad.wiValidMask.poke(((BigInt(1) << p.cM) - 1).U)
+        dut.io.ldA.bits.scale.enable.poke(true.B)
+        dut.io.ldA.bits.scale.addr.poke(0.U)
+        dut.io.ldA.bits.scale.stride.poke(0.U)
+        dut.io.ldA.bits.scale.zeroPad.hiValid.poke(true.B)
+        dut.io.ldA.bits.scale.zeroPad.wiValidMask.poke(((BigInt(1) << p.cM) - 1).U)
+        dut.io.ldA.bits.scale.windowStart.poke((slot == 0).B)
+        dut.io.ldA.bits.scale.windowLast.poke((slot == slots - 1).B)
+        dut.io.ldA.bits.scale.windowBaseAddr.poke(0x1000.U)
+        dut.io.ldA.bits.scale.rowStride.poke(p.channelWidth.U)
+        dut.io.ldA.bits.scale.activeRows.poke(rows.U)
+        dut.io.ldA.bits.scale.activeKGroups.poke(p.sK.U)
+        dut.io.ldA.bits.scale.windowCmdCount.poke(slots.U)
+        dut.io.ldA.bits.scale.rowValidMask.poke(rowMask.U)
+        dut.io.ldA.valid.poke(true.B)
+        while (!dut.io.ldA.ready.peek().litToBoolean) {
+          dut.clock.step()
+        }
+        dut.clock.step()
+      }
+      dut.io.ldA.valid.poke(false.B)
+
+      dut.io.busAScaleReq.ready.poke(true.B)
+      for (_ <- 0 until rows / p.busChannel) {
+        var waitCycles = 0
+        while (!dut.io.busAScaleReq.valid.peek().litToBoolean) {
+          dut.clock.step()
+          waitCycles += 1
+          assert(waitCycles < 80, "timed out waiting for default MatExec A scale prefetch request")
+        }
+        val pos = dut.io.busAScaleReq.bits.position.peek().litValue.toInt
+        val rowBase = pos >> 1
+        dut.clock.step()
+        dut.io.busAScaleReq.ready.poke(false.B)
+
+        for (c <- 0 until p.busChannel) {
+          val row = rowBase + c
+          dut.io.busAScaleResp(c).valid.poke((row < rows).B)
+          dut.io.busAScaleResp(c).position.poke(pos.U)
+          dut.io.busAScaleResp(c).last.poke((rowBase + p.busChannel >= rows).B)
+          for (k <- 0 until p.channelWidth) {
+            val raw = if (k < p.sK) rawFor(row, k) else 0x7f
+            dut.io.busAScaleResp(c).data(k).poke(raw.U)
+          }
+        }
+        dut.clock.step()
+        dut.io.busAScaleResp.foreach { resp =>
+          resp.valid.poke(false.B)
+          resp.last.poke(false.B)
+        }
+        dut.io.busAScaleReq.ready.poke(true.B)
+      }
+      dut.io.busAScaleReq.ready.poke(false.B)
+      dut.clock.step(4)
+
+      dut.io.calc.bits.dataType.poke(NeoMatDataType.mxfp8E4M3)
+      dut.io.calc.bits.bf16.poke(false.B)
+      dut.io.calc.bits.regA.poke(0.U)
+      dut.io.calc.bits.regB.poke(0.U)
+      dut.io.calc.bits.regC.poke(0.U)
+      dut.io.calc.bits.scaleASlot.poke(31.U)
+      dut.io.calc.bits.scaleBSlot.poke(0.U)
+      dut.io.calc.bits.releaseA.poke(false.B)
+      dut.io.calc.bits.releaseB.poke(false.B)
+      dut.io.calc.bits.clear.poke(true.B)
+      dut.io.calc.bits.writeback.poke(false.B)
+      dut.io.calc.valid.poke(true.B)
+      while (!dut.io.calc.ready.peek().litToBoolean) {
+        dut.clock.step()
+      }
+      dut.clock.step()
+      dut.io.calc.valid.poke(false.B)
+
+      dut.dpaValid.expect(true.B)
+      dut.dpaU8ScaleA(14).expect(exp(rawFor(30, 15)).S(9.W))
+      dut.dpaU8ScaleA(15).expect(exp(rawFor(31, 15)).S(9.W))
     }
   }
 }

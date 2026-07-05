@@ -211,6 +211,108 @@ class MatExecScaleAckSpec extends AnyFlatSpec with ChiselSim {
     }
   }
 
+  it should "drop stale A scale ack state across flush" in {
+    simulate(new MatExec(params)) { dut =>
+      initIO(dut)
+      issueA(dut, scaleEnable = true)
+      driveScaleResp(dut.io.busAScaleReq, dut.io.busAScaleResp, dut.clock)
+
+      dut.io.flushScale.poke(true.B)
+      dut.clock.step()
+      dut.io.flushScale.poke(false.B)
+      dut.io.busAScaleReq.ready.poke(false.B)
+      driveARespToTileAck(dut)
+      dut.io.ldAAck.expect(false.B)
+
+      issueA(dut, scaleEnable = true)
+      driveARespToTileAck(dut)
+      dut.io.ldAAck.expect(false.B)
+
+      driveScaleResp(dut.io.busAScaleReq, dut.io.busAScaleResp, dut.clock)
+      waitForAck(dut.io.ldAAck, dut.clock)
+      dut.io.ldAAck.expect(true.B)
+    }
+  }
+
+  it should "drop stale B scale ack state across flush" in {
+    simulate(new MatExec(params)) { dut =>
+      initIO(dut)
+      issueB(dut, scaleEnable = true)
+      driveScaleResp(dut.io.busBScaleReq, dut.io.busBScaleResp, dut.clock)
+
+      dut.io.flushScale.poke(true.B)
+      dut.clock.step()
+      dut.io.flushScale.poke(false.B)
+      dut.io.busBScaleReq.ready.poke(false.B)
+      driveBRespToTileAck(dut)
+      dut.io.ldBAck.expect(false.B)
+
+      issueB(dut, scaleEnable = true)
+      driveBRespToTileAck(dut)
+      dut.io.ldBAck.expect(false.B)
+
+      driveScaleResp(dut.io.busBScaleReq, dut.io.busBScaleResp, dut.clock)
+      waitForAck(dut.io.ldBAck, dut.clock)
+      dut.io.ldBAck.expect(true.B)
+    }
+  }
+
+  it should "block new A loads until stale payload ack drains after flush" in {
+    simulate(new MatExec(params)) { dut =>
+      initIO(dut)
+      issueA(dut, scaleEnable = true)
+
+      dut.io.flushScale.poke(true.B)
+      dut.clock.step()
+      dut.io.flushScale.poke(false.B)
+      dut.io.ldA.valid.poke(true.B)
+      pokeLoad(dut.io.ldA, scaleEnable = true)
+      dut.io.ldA.ready.expect(false.B)
+
+      driveARespToTileAck(dut)
+      dut.io.ldAAck.expect(false.B)
+
+      while (!dut.io.ldA.ready.peek().litToBoolean) {
+        dut.clock.step()
+      }
+      dut.clock.step()
+      dut.io.ldA.valid.poke(false.B)
+
+      driveScaleResp(dut.io.busAScaleReq, dut.io.busAScaleResp, dut.clock)
+      dut.io.ldAAck.expect(false.B)
+      driveARespToTileAck(dut)
+      dut.io.ldAAck.expect(true.B)
+    }
+  }
+
+  it should "block new B loads until stale payload ack drains after flush" in {
+    simulate(new MatExec(params)) { dut =>
+      initIO(dut)
+      issueB(dut, scaleEnable = true)
+
+      dut.io.flushScale.poke(true.B)
+      dut.clock.step()
+      dut.io.flushScale.poke(false.B)
+      dut.io.ldB.valid.poke(true.B)
+      pokeLoad(dut.io.ldB, scaleEnable = true)
+      dut.io.ldB.ready.expect(false.B)
+
+      driveBRespToTileAck(dut)
+      dut.io.ldBAck.expect(false.B)
+
+      while (!dut.io.ldB.ready.peek().litToBoolean) {
+        dut.clock.step()
+      }
+      dut.clock.step()
+      dut.io.ldB.valid.poke(false.B)
+
+      driveScaleResp(dut.io.busBScaleReq, dut.io.busBScaleResp, dut.clock)
+      dut.io.ldBAck.expect(false.B)
+      driveBRespToTileAck(dut)
+      dut.io.ldBAck.expect(true.B)
+    }
+  }
+
   it should "hold B ack until payload ack when scale ack arrives first" in {
     simulate(new MatExec(params)) { dut =>
       initIO(dut)

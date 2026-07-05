@@ -102,6 +102,7 @@ class MatExec(params: MatParams) extends Module {
     val busAScaleAck = Input(Bool())
     val busBScaleAck = Input(Bool())
     val flushScale = Input(Bool())
+    val scaleQuiescent = Output(Bool())
   })
 
   // BUS 2B View
@@ -166,10 +167,16 @@ class MatExec(params: MatParams) extends Module {
   dontTouch(bTileBF16)
 
   // Tile Command Interface
-  val aNeedScaleQ = Module(new Queue(Bool(), params.countATile + 1))
-  val aPayloadDoneCount = RegInit(0.U(log2Ceil(params.countATile + 3).W))
-  val aScaleDoneCount = RegInit(0.U(log2Ceil(params.countATile + 3).W))
-  val aCmdReady = aTile.io.cmdIn.ready && aScaleTile.io.cmdIn.ready && aNeedScaleQ.io.enq.ready
+  val aNeedScaleQ = Module(new Queue(Bool(), params.countATile + 1, hasFlush = true))
+  val aAckCountWidth = log2Ceil(params.countATile + 3)
+  val aPayloadDoneCount = RegInit(0.U(aAckCountWidth.W))
+  val aScaleDoneCount = RegInit(0.U(aAckCountWidth.W))
+  val aPayloadInflightCount = RegInit(0.U(aAckCountWidth.W))
+  val aPayloadDrainCount = RegInit(0.U(aAckCountWidth.W))
+  val aPayloadDraining = aPayloadDrainCount =/= 0.U
+  aNeedScaleQ.io.flush.get := io.flushScale
+  val aCmdReady = !io.flushScale && !aPayloadDraining &&
+    aTile.io.cmdIn.ready && aScaleTile.io.cmdIn.ready && aNeedScaleQ.io.enq.ready
   val aCmdFire = io.ldA.valid && aCmdReady
   io.ldA.ready := aCmdReady
   aTile.io.cmdIn.valid := aCmdFire
@@ -178,16 +185,33 @@ class MatExec(params: MatParams) extends Module {
   aScaleTile.io.cmdIn.bits := io.ldA.bits
   aNeedScaleQ.io.enq.valid := aCmdFire
   aNeedScaleQ.io.enq.bits := io.ldA.bits.scale.enable
-  val aPayloadAvail = aPayloadDoneCount + aTile.io.ack.asUInt
+  val aPayloadAckLive = aTile.io.ack && !io.flushScale && !aPayloadDraining &&
+    aPayloadInflightCount =/= 0.U
+  val aPayloadAvail = aPayloadDoneCount + aPayloadAckLive.asUInt
   val aScaleCompletionCount = aScaleTile.io.localAck.asUInt
   val aScaleAvailWide = aScaleDoneCount +& aScaleCompletionCount
-  val aAckComplete = aNeedScaleQ.io.deq.valid &&
+  val aAckComplete = !io.flushScale &&
+    aNeedScaleQ.io.deq.valid &&
     (aPayloadAvail =/= 0.U) &&
     (!aNeedScaleQ.io.deq.bits || aScaleAvailWide =/= 0.U)
   aNeedScaleQ.io.deq.ready := aAckComplete
-  aPayloadDoneCount := aPayloadAvail - aAckComplete.asUInt
   val aScaleNext = aScaleAvailWide - (aAckComplete && aNeedScaleQ.io.deq.bits).asUInt
-  aScaleDoneCount := aScaleNext(aScaleDoneCount.getWidth - 1, 0)
+  val aPayloadDrainAck = aTile.io.ack && aPayloadDraining
+  val aPayloadDrainNext = aPayloadDrainCount - aPayloadDrainAck.asUInt
+  val aPayloadInflightNext = aPayloadInflightCount + aCmdFire.asUInt - aPayloadAckLive.asUInt
+  when(io.flushScale) {
+    val aPayloadFlushAck = aTile.io.ack && !aPayloadDraining && aPayloadInflightCount =/= 0.U
+    val aPayloadFlushOutstanding = aPayloadInflightCount - aPayloadFlushAck.asUInt
+    aPayloadDoneCount := 0.U
+    aScaleDoneCount := 0.U
+    aPayloadInflightCount := 0.U
+    aPayloadDrainCount := Mux(aPayloadDraining, aPayloadDrainNext, aPayloadFlushOutstanding)
+  }.otherwise {
+    aPayloadDoneCount := aPayloadAvail - aAckComplete.asUInt
+    aScaleDoneCount := aScaleNext(aScaleDoneCount.getWidth - 1, 0)
+    aPayloadInflightCount := Mux(aPayloadDraining, 0.U, aPayloadInflightNext)
+    aPayloadDrainCount := Mux(aPayloadDraining, aPayloadDrainNext, aPayloadDrainCount)
+  }
   io.ldAAck := aAckComplete
 
   val aTileReq = Wire(Decoupled(new MatTileReadReq(params, params.log2CountATile, log2ATransactionCount)))
@@ -223,10 +247,16 @@ class MatExec(params: MatParams) extends Module {
   io.busAScaleReq.bits.last := aScaleTile.io.busReq.bits.last
   aScaleTile.io.busResp := io.busAScaleResp
 
-  val bNeedScaleQ = Module(new Queue(Bool(), params.countBTile + 1))
-  val bPayloadDoneCount = RegInit(0.U(log2Ceil(params.countBTile + 3).W))
-  val bScaleDoneCount = RegInit(0.U(log2Ceil(params.countBTile + 3).W))
-  val bCmdReady = bTile.io.cmdIn.ready && bScaleTile.io.cmdIn.ready && bNeedScaleQ.io.enq.ready
+  val bNeedScaleQ = Module(new Queue(Bool(), params.countBTile + 1, hasFlush = true))
+  val bAckCountWidth = log2Ceil(params.countBTile + 3)
+  val bPayloadDoneCount = RegInit(0.U(bAckCountWidth.W))
+  val bScaleDoneCount = RegInit(0.U(bAckCountWidth.W))
+  val bPayloadInflightCount = RegInit(0.U(bAckCountWidth.W))
+  val bPayloadDrainCount = RegInit(0.U(bAckCountWidth.W))
+  val bPayloadDraining = bPayloadDrainCount =/= 0.U
+  bNeedScaleQ.io.flush.get := io.flushScale
+  val bCmdReady = !io.flushScale && !bPayloadDraining &&
+    bTile.io.cmdIn.ready && bScaleTile.io.cmdIn.ready && bNeedScaleQ.io.enq.ready
   val bCmdFire = io.ldB.valid && bCmdReady
   io.ldB.ready := bCmdReady
   bTile.io.cmdIn.valid := bCmdFire
@@ -235,16 +265,33 @@ class MatExec(params: MatParams) extends Module {
   bScaleTile.io.cmdIn.bits := io.ldB.bits
   bNeedScaleQ.io.enq.valid := bCmdFire
   bNeedScaleQ.io.enq.bits := io.ldB.bits.scale.enable
-  val bPayloadAvail = bPayloadDoneCount + bTile.io.ack.asUInt
+  val bPayloadAckLive = bTile.io.ack && !io.flushScale && !bPayloadDraining &&
+    bPayloadInflightCount =/= 0.U
+  val bPayloadAvail = bPayloadDoneCount + bPayloadAckLive.asUInt
   val bScaleCompletionCount = bScaleTile.io.localAck.asUInt
   val bScaleAvailWide = bScaleDoneCount +& bScaleCompletionCount
-  val bAckComplete = bNeedScaleQ.io.deq.valid &&
+  val bAckComplete = !io.flushScale &&
+    bNeedScaleQ.io.deq.valid &&
     (bPayloadAvail =/= 0.U) &&
     (!bNeedScaleQ.io.deq.bits || bScaleAvailWide =/= 0.U)
   bNeedScaleQ.io.deq.ready := bAckComplete
-  bPayloadDoneCount := bPayloadAvail - bAckComplete.asUInt
   val bScaleNext = bScaleAvailWide - (bAckComplete && bNeedScaleQ.io.deq.bits).asUInt
-  bScaleDoneCount := bScaleNext(bScaleDoneCount.getWidth - 1, 0)
+  val bPayloadDrainAck = bTile.io.ack && bPayloadDraining
+  val bPayloadDrainNext = bPayloadDrainCount - bPayloadDrainAck.asUInt
+  val bPayloadInflightNext = bPayloadInflightCount + bCmdFire.asUInt - bPayloadAckLive.asUInt
+  when(io.flushScale) {
+    val bPayloadFlushAck = bTile.io.ack && !bPayloadDraining && bPayloadInflightCount =/= 0.U
+    val bPayloadFlushOutstanding = bPayloadInflightCount - bPayloadFlushAck.asUInt
+    bPayloadDoneCount := 0.U
+    bScaleDoneCount := 0.U
+    bPayloadInflightCount := 0.U
+    bPayloadDrainCount := Mux(bPayloadDraining, bPayloadDrainNext, bPayloadFlushOutstanding)
+  }.otherwise {
+    bPayloadDoneCount := bPayloadAvail - bAckComplete.asUInt
+    bScaleDoneCount := bScaleNext(bScaleDoneCount.getWidth - 1, 0)
+    bPayloadInflightCount := Mux(bPayloadDraining, 0.U, bPayloadInflightNext)
+    bPayloadDrainCount := Mux(bPayloadDraining, bPayloadDrainNext, bPayloadDrainCount)
+  }
   io.ldBAck := bAckComplete
 
   val bTileReq = Wire(Decoupled(new MatTileReadReq(params, params.log2CountBTile, log2BTransactionCount)))
@@ -304,6 +351,7 @@ class MatExec(params: MatParams) extends Module {
   val calcCmdD1 = RegEnable(io.calc.bits, io.calc.fire)
   val calcFireD1 = RegNext(io.calc.fire, false.B)
   val delayedCmd = genPipe(calcCmdD1, dpLatency)
+  val calcValidPipe = genPipe(calcFireD1, dpLatency)
 
   // Calc Handshake
   class CRegPipeEntry extends Bundle {
@@ -325,6 +373,8 @@ class MatExec(params: MatParams) extends Module {
   io.calc.ready := !VecInit(cRegPipe.map(iter => {
     iter.valid & (iter.regId === io.calc.bits.regC)
   })).reduceTree(_ | _)
+  val calcPipeBusy = calcFireD1 || calcValidPipe.asUInt.orR ||
+    VecInit(cRegPipe.map(_.valid)).asUInt.orR
 
   // Early Release of Tile
   io.ldARelease := io.calc.fire & io.calc.bits.releaseA
@@ -388,10 +438,20 @@ class MatExec(params: MatParams) extends Module {
     }
   }
 
-  io.result.valid := dpa.io.out_valid(0)(0) & delayedCmd(dpLatency).writeback
+  val resultValid = dpa.io.out_valid(0)(0) & delayedCmd(dpLatency).writeback
+  io.result.valid := resultValid
   io.result.bits := dpaOut
 
   chisel3.assert(!(io.result.valid & !io.result.ready))
+
+  val aCmdPathIdle = !io.ldA.valid && !aNeedScaleQ.io.deq.valid &&
+    aPayloadDoneCount === 0.U && aScaleDoneCount === 0.U &&
+    aPayloadInflightCount === 0.U && !aPayloadDraining && aScaleTile.io.idle
+  val bCmdPathIdle = !io.ldB.valid && !bNeedScaleQ.io.deq.valid &&
+    bPayloadDoneCount === 0.U && bScaleDoneCount === 0.U &&
+    bPayloadInflightCount === 0.U && !bPayloadDraining && bScaleTile.io.idle
+  io.scaleQuiescent := aCmdPathIdle && bCmdPathIdle && !io.calc.valid &&
+    !calcPipeBusy && !resultValid
 }
 
 object MatExec extends App {
