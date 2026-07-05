@@ -120,7 +120,8 @@ class MatTop(params: MatParams) extends Module {
   val scaleABasePtrs = RegInit(VecInit(Seq.fill(params.tcsrBanks)(0.U(params.addrWidth.W))))
   val scaleBBasePtrs = RegInit(VecInit(Seq.fill(params.tcsrBanks)(0.U(params.addrWidth.W))))
   private val setptrGroup = io.instReq.bits.instWord(27, 25)
-  private val setptrFire = io.instReq.fire && decodeSetPtr
+  private val setptrReady = exe.scaleQuiescent && ctgen.idle
+  private val setptrFire = io.instReq.valid && decodeSetPtr && setptrReady
   exe.flushScale := setptrFire
   when(setptrFire) {
     scaleABasePtrs(setptrGroup) := io.instReq.bits.rs1Data(params.addrWidth - 1, 0)
@@ -240,7 +241,7 @@ class MatTop(params: MatParams) extends Module {
   us2.uramIfs <> io.uramIfs.slice(2, io.uramIfs.length)
 
   io.instReq.ready := (decodeTaskSplit & taskCmdReady) |
-    decodeSetPtr |
+    (decodeSetPtr & setptrReady) |
     (decodeCsrReq    & csr.instReq.ready) |
     (decodeCompReq   & sb.instReq.ready) | decodeIllegal
 }

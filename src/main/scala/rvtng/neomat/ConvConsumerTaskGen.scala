@@ -19,6 +19,7 @@ class ConvConsumerTaskGen(params: MatParams) extends Module {
     val aAck = Flipped(Decoupled(new MatProducerAck(params, params.log2CountATile)))
     val bAck = Flipped(Decoupled(new MatProducerAck(params, params.log2CountBTile)))
     val ppAlloc = Flipped(Decoupled(Bool()))
+    val idle = Output(Bool())
   })
 
   val valid = RegInit(false.B)
@@ -167,4 +168,5 @@ class ConvConsumerTaskGen(params: MatParams) extends Module {
   when(io.bAck.fire) {
     bScoreBoard(bScoreBoardIdx) := io.bAck.bits.regId
   }
+  io.idle := !valid
 }

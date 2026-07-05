@@ -22,6 +22,7 @@ class ConvBProducerTaskGen(params: MatParams) extends Module {
     val ackIn = Input(Bool())
     val ackOut = Decoupled(new MatProducerAck(params, params.log2CountBTile))
     val releaseIn = Input(Bool())
+    val idle = Output(Bool())
   })
 
   val valid = RegInit(0.B)
@@ -53,6 +54,7 @@ class ConvBProducerTaskGen(params: MatParams) extends Module {
 
   trFreeCount := trFreeCount + io.releaseIn.asUInt - io.cmdOut.fire.asUInt
   trRdyCount := trRdyCount + io.ackIn.asUInt - io.ackOut.fire.asUInt
+  io.idle := !valid && trRdyCount === 0.U && trFreeCount === (1 << params.log2CountBTile).U
 
   val curR = Reg(UInt(params.MNKWidth.W))
   val curS = Reg(UInt(params.MNKWidth.W))

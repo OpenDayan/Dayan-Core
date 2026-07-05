@@ -16,6 +16,7 @@ class ConvTaskGen(params: MatParams) extends Module {
     val calc = Decoupled(new DPACalcCmd(params))
     val pp = Decoupled(new DPAPostProcessCmd(params))
     val ppAlloc = Flipped(Decoupled(Bool()))
+    val idle = Output(Bool())
   })
 
   val pA = Module(new ConvAProducerTaskGen(params))
@@ -23,19 +24,23 @@ class ConvTaskGen(params: MatParams) extends Module {
   val c = Module(new ConvConsumerTaskGen(params))
   val pp = Module(new ConvPostProcessTaskGen(params))
 
-  io.ldA <> Queue(pA.io.cmdOut, 2)
+  val ldAQ = Queue(pA.io.cmdOut, 2)
+  io.ldA <> ldAQ
   pA.io.ackIn := io.ldAAck
   pA.io.releaseIn := io.ldARelease
 
-  io.ldB <> Queue(pB.io.cmdOut, 2)
+  val ldBQ = Queue(pB.io.cmdOut, 2)
+  io.ldB <> ldBQ
   pB.io.ackIn := io.ldBAck
   pB.io.releaseIn := io.ldBRelease
 
   c.io.aAck <> pA.io.ackOut
   c.io.bAck <> pB.io.ackOut
   c.io.ppAlloc <> io.ppAlloc
-  io.calc <> Queue(c.io.cmdOut, 2)
-  io.pp <> Queue(pp.io.cmdOut, 2)
+  val calcQ = Queue(c.io.cmdOut, 2)
+  io.calc <> calcQ
+  val ppOutQ = Queue(pp.io.cmdOut, 2)
+  io.pp <> ppOutQ
 
   val aCmd = Wire(DecoupledIO(new ConvAProducerTaskGenCmd(params)))
   aCmd.valid := io.cmdIn.fire
@@ -110,12 +115,19 @@ class ConvTaskGen(params: MatParams) extends Module {
   ppCmd.bits.taskWo := io.cmdIn.bits.taskWo
   ppCmd.bits.accumulate := io.cmdIn.bits.mma
 
-  pA.io.cmdIn <> Queue(aCmd, 2)
-  pB.io.cmdIn <> Queue(bCmd, 2)
-  c.io.cmdIn <> Queue(cCmd, 2)
-  pp.io.cmdIn <> Queue(ppCmd, 2)
+  val aCmdQ = Queue(aCmd, 2)
+  val bCmdQ = Queue(bCmd, 2)
+  val cCmdQ = Queue(cCmd, 2)
+  val ppCmdQ = Queue(ppCmd, 2)
+  pA.io.cmdIn <> aCmdQ
+  pB.io.cmdIn <> bCmdQ
+  c.io.cmdIn <> cCmdQ
+  pp.io.cmdIn <> ppCmdQ
 
   io.cmdIn.ready := aCmd.ready & bCmd.ready & cCmd.ready & ppCmd.ready
+  io.idle := pA.io.idle && pB.io.idle && c.io.idle && pp.io.idle &&
+    !aCmdQ.valid && !bCmdQ.valid && !cCmdQ.valid && !ppCmdQ.valid &&
+    !ldAQ.valid && !ldBQ.valid && !calcQ.valid && !ppOutQ.valid
 }
 
 object ConvTaskGen extends App {

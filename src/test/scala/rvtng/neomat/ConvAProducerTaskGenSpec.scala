@@ -264,4 +264,28 @@ class ConvAProducerTaskGenSpec extends AnyFlatSpec with ChiselSim {
       expectScale(dut, expectedEnable = true, expectedAddr = 1000, expectedStride = 7, expectedHiValid = true, expectedMask = 0x2)
     }
   }
+
+  it should "keep A scale window enabled when the first padded payload tile is invalid" in {
+    simulate(new ConvAProducerTaskGen(params)) { dut =>
+      pokeCmd(
+        dut,
+        addr = 16,
+        hiStride = 100,
+        wiStride = 10,
+        taskWi = 8,
+        padL = 2,
+        scaleEnable = true,
+        scaleBaseAddr = 1000,
+        scaleWiStride = 7,
+        scaleHiStride = 70
+      )
+      issueCmd(dut)
+
+      dut.io.cmdOut.bits.zeroPad.wiValidMask.expect(0.U)
+      dut.io.cmdOut.bits.scale.enable.expect(true.B)
+      dut.io.cmdOut.bits.scale.windowStart.expect(true.B)
+      dut.io.cmdOut.bits.scale.rowValidMask.expect("b1100".U)
+      dut.io.cmdOut.bits.scale.windowCmdCount.expect(2.U)
+    }
+  }
 }
