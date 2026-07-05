@@ -114,10 +114,10 @@ class MatExec(params: MatParams) extends Module {
   private val dpCtrls = dpPairs * 2
   private val dpFracWidth = 32
   private val dpSumWidth = dpFracWidth + log2Ceil(dpCtrls)
-  private val dpLatency = 8
+  private val dpLatency = 7
   // Protect DPUnit's internal C-bank RAW hazard, not the full result latency.
   // A calc command reaches DPUnit input one cycle after fire, reads acc_reg at
-  // DPUnit s6 and writes it back at s7; with 4 round-robin C banks this must
+  // DPUnit s4 and writes it back at s6; with 4 round-robin C banks this must
   // only block the same regC for the next three accepted calc commands.
   private val cHazardDepth = 3
   require(params.countCTile <= 4, "The new DPUnit accumulator exposes 4 C banks.")
@@ -335,7 +335,7 @@ class MatExec(params: MatParams) extends Module {
   val calcModeFP14D1 = NeoMatDataType.isFP8(calcDataTypeD1) ||
     NeoMatDataType.isMXFP8(calcDataTypeD1) ||
     NeoMatDataType.isINT8(calcDataTypeD1)
-  val calcModeFP4D1 = NeoMatDataType.isFP4(calcDataTypeD1)
+  val calcModeFP4D1 = NeoMatDataType.isFP4Like(calcDataTypeD1)
   val calcModeINT4D1 = NeoMatDataType.isINT4(calcDataTypeD1)
   val calcModeSupportedD1 = calcModeTF32D1 || calcModeFP14D1 || calcModeFP4D1 || calcModeINT4D1
 
@@ -349,21 +349,24 @@ class MatExec(params: MatParams) extends Module {
   RVTPerfPlacer("matExecEvent", dpa.io.in_valid)
 
   val calcUsesMXFP8ScaleD1 = NeoMatDataType.isMXFP8E4M3(calcDataTypeD1)
-  val identityFP11 = "b00000001000".U(11.W)
+  val calcUsesMXFP4ScaleD1 = NeoMatDataType.isMXFP4(calcDataTypeD1)
+  val identityScaleExp = 0.S(9.W)
   for (m <- 0 until params.cM) {
     val scaleExp = Mux(calcUsesMXFP8ScaleD1, aScaleTile.io.data(m), 0.S(9.W))
+    val fp4ScaleExp = Mux(calcUsesMXFP4ScaleD1, aScaleTile.io.data(m), identityScaleExp)
     val tileWords = MatOperandPacker.wordsFromStorageBytes(aTileWideBytes(m), dpPairs)
     dpa.io.in_a(m) := MatOperandPacker.applyMXFP8Scale(tileWords, scaleExp, calcUsesMXFP8ScaleD1)
     for (p <- 0 until dpPairs) {
-      dpa.io.in_scale_a(m)(p) := identityFP11
+      dpa.io.in_scale_a(m)(p) := fp4ScaleExp
     }
   }
   for (n <- 0 until params.cN) {
     val scaleExp = Mux(calcUsesMXFP8ScaleD1, bScaleTile.io.data(n), 0.S(9.W))
+    val fp4ScaleExp = Mux(calcUsesMXFP4ScaleD1, bScaleTile.io.data(n), identityScaleExp)
     val tileWords = MatOperandPacker.wordsFromStorageBytes(bTileWideBytes(n), dpPairs)
     dpa.io.in_b(n) := MatOperandPacker.applyMXFP8Scale(tileWords, scaleExp, calcUsesMXFP8ScaleD1)
     for (p <- 0 until dpPairs) {
-      dpa.io.in_scale_b(n)(p) := identityFP11
+      dpa.io.in_scale_b(n)(p) := fp4ScaleExp
     }
   }
 

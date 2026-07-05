@@ -68,7 +68,10 @@ class ConvAProducerTaskGen(params: MatParams) extends Module {
   loopState.subWTile := curSubWTile
 
   val addrInfo = ConvAddressGen.aLoad(params, cmd, loopState)
-  val ciGroup = (curCiTile + curSubCiTile) >> params.log2CK
+  val ciIndex = curCiTile + curSubCiTile
+  val baseScaleCiGroup = ciIndex >> params.log2CK
+  val fp4ScaleCiGroup = ciIndex >> (params.log2CK + 2)
+  val scaleCiGroup = Mux(NeoMatDataType.isMXFP4(cmd.dataType), fp4ScaleCiGroup, baseScaleCiGroup)
   dontTouch(addrInfo)
 
   val lastR = curR === (cmd.taskHk - 1.U)
@@ -155,7 +158,7 @@ class ConvAProducerTaskGen(params: MatParams) extends Module {
   io.cmdOut.bits.scale.addr := cmd.scaleBaseAddr +
     addrInfo.hi * cmd.scaleHiStride +
     addrInfo.wi * cmd.scaleWiStride +
-    ciGroup
+    scaleCiGroup
   io.cmdOut.bits.scale.stride := cmd.scaleWiStride
   io.cmdOut.bits.scale.zeroPad.hiValid := addrInfo.hiValid
   io.cmdOut.bits.scale.zeroPad.wiValidMask := addrInfo.wiValidMask

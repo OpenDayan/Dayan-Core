@@ -40,12 +40,16 @@ class MatExecScaleConnectHarness(params: MatParams) extends Module {
   val dpaModeFP14 = IO(Output(Bool()))
   val dpaModeFP4 = IO(Output(Bool()))
   val dpaModeINT4 = IO(Output(Bool()))
+  val dpaScaleA0 = IO(Output(SInt(9.W)))
+  val dpaScaleB0 = IO(Output(SInt(9.W)))
 
   dpaValid := BoringUtils.tapAndRead(inner.dpa.io.in_valid)
   dpaModeTF32 := BoringUtils.tapAndRead(inner.dpa.io.in_mode_tf32)
   dpaModeFP14 := BoringUtils.tapAndRead(inner.dpa.io.in_mode_fp14)
   dpaModeFP4 := BoringUtils.tapAndRead(inner.dpa.io.in_mode_fp4)
   dpaModeINT4 := BoringUtils.tapAndRead(inner.dpa.io.in_mode_int4)
+  dpaScaleA0 := BoringUtils.tapAndRead(inner.dpa.io.in_scale_a(0)(0))
+  dpaScaleB0 := BoringUtils.tapAndRead(inner.dpa.io.in_scale_b(0)(0))
 }
 
 class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
@@ -194,7 +198,7 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
   it should "drive MXFP8 calc through the new FP14 DPArray mode" in {
     simulate(new MatExecScaleConnectHarness(params)) { dut =>
       initIO(dut)
-      loadScales(dut, aBytes = Seq(3, 0xff), bBytes = Seq(0x80, 7))
+      loadScales(dut, aBytes = Seq(0x7f, 0x81), bBytes = Seq(0x7e, 0x80))
 
       issueCalc(dut, NeoMatDataType.mxfp8E4M3, bf16 = false)
 
@@ -203,13 +207,32 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
       dut.dpaModeFP14.expect(true.B)
       dut.dpaModeFP4.expect(false.B)
       dut.dpaModeINT4.expect(false.B)
+      dut.dpaScaleA0.expect(0.S)
+      dut.dpaScaleB0.expect(0.S)
+    }
+  }
+
+  it should "drive MXFP4 calc through FP4 mode with E8M0 DPUnit scales" in {
+    simulate(new MatExecScaleConnectHarness(params)) { dut =>
+      initIO(dut)
+      loadScales(dut, aBytes = Seq(0x81, 0x7f), bBytes = Seq(0x7e, 0x80))
+
+      issueCalc(dut, NeoMatDataType.mxfp4, bf16 = false)
+
+      dut.dpaValid.expect(true.B)
+      dut.dpaModeTF32.expect(false.B)
+      dut.dpaModeFP14.expect(false.B)
+      dut.dpaModeFP4.expect(true.B)
+      dut.dpaModeINT4.expect(false.B)
+      dut.dpaScaleA0.expect(2.S)
+      dut.dpaScaleB0.expect((-1).S)
     }
   }
 
   it should "select the expected DPArray mode for BF16 plain FP8 FP4 and SINT4 calc" in {
     simulate(new MatExecScaleConnectHarness(params)) { dut =>
       initIO(dut)
-      loadScales(dut, aBytes = Seq(9, 10), bBytes = Seq(11, 12))
+      loadScales(dut, aBytes = Seq(0x7f, 0x80), bBytes = Seq(0x7e, 0x81))
 
       issueCalc(dut, NeoMatDataType.bf16, bf16 = true)
 
@@ -240,6 +263,8 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
       dut.dpaModeFP14.expect(false.B)
       dut.dpaModeFP4.expect(true.B)
       dut.dpaModeINT4.expect(false.B)
+      dut.dpaScaleA0.expect(0.S)
+      dut.dpaScaleB0.expect(0.S)
 
       while (!dut.io.calc.ready.peek().litToBoolean) {
         dut.clock.step()

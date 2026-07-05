@@ -150,7 +150,8 @@ class MatTop(params: MatParams) extends Module {
   // unified task generator cmdIn generation
   private val curDataType = csr.sel.ctrl.DataType
   private val curIsBF16 = NeoMatDataType.isBF16(curDataType)
-  private val curUsesScale = NeoMatDataType.isMXFP8E4M3(curDataType)
+  private val curUsesScale = NeoMatDataType.isMXFP8E4M3(curDataType) ||
+    NeoMatDataType.isMXFP4(curDataType)
   private val taskIsConv = decodeConvTaskSplit
   private val taskCmdReady = ctgen.cmdIn.ready
   private val matTaskM = csr.sel.ctrl.M + 1.U

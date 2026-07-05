@@ -145,7 +145,11 @@ class ConvBProducerTaskGenSpec extends AnyFlatSpec with ChiselSim {
     }
   }
 
-  Seq(NeoMatDataType.fp4.litValue -> "FP4", NeoMatDataType.sint4.litValue -> "SINT4").foreach {
+  Seq(
+    NeoMatDataType.fp4.litValue -> "FP4",
+    NeoMatDataType.mxfp4.litValue -> "MXFP4",
+    NeoMatDataType.sint4.litValue -> "SINT4"
+  ).foreach {
     case (dataType, name) =>
       it should s"advance $name subCi by four base K groups and mark wideK" in {
         simulate(new ConvBProducerTaskGen(params)) { dut =>
@@ -248,6 +252,36 @@ class ConvBProducerTaskGenSpec extends AnyFlatSpec with ChiselSim {
         dut.clock.step()
       }
       expectScale(dut, expectedEnable = true, expectedAddr = 3000, expectedStride = 11)
+    }
+  }
+
+  it should "use one MXFP4 B scale group per four base K groups" in {
+    simulate(new ConvBProducerTaskGen(params)) { dut =>
+      pokeCmd(
+        dut,
+        addr = 32,
+        coStride = 100,
+        hkStride = 1000,
+        wkStride = 10000,
+        bf16 = false,
+        taskCi = 16,
+        taskCo = 4,
+        taskWo = 1,
+        scaleEnable = true,
+        scaleBaseAddr = 2000,
+        scaleWkStride = 100,
+        scaleHkStride = 1000,
+        scaleCoStride = 11,
+        dataType = Some(NeoMatDataType.mxfp4.litValue)
+      )
+      issueCmd(dut)
+      dut.io.releaseIn.poke(true.B)
+
+      expectScale(dut, expectedEnable = true, expectedAddr = 2000, expectedStride = 11)
+      dut.clock.step()
+      expectScale(dut, expectedEnable = true, expectedAddr = 2022, expectedStride = 11)
+      dut.clock.step()
+      expectScale(dut, expectedEnable = true, expectedAddr = 2001, expectedStride = 11)
     }
   }
 }

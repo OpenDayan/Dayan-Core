@@ -21,6 +21,8 @@ class MatScaleRegistersSpec extends AnyFlatSpec with ChiselSim {
   private val log2CountXTile = 2
   private val fullMask = (BigInt(1) << params.cM) - 1
 
+  private def e8m0Exp(raw: Int): Int = raw - 127
+
   private def initIO(dut: MatScaleRegisters): Unit = {
     dut.io.cmdIn.valid.poke(false.B)
     dut.io.cmdIn.bits.regId.poke(0.U)
@@ -154,7 +156,7 @@ class MatScaleRegistersSpec extends AnyFlatSpec with ChiselSim {
     }
   }
 
-  it should "read back signed 9-bit scales from bus responses" in {
+  it should "read back E8M0 scale bytes as unbiased exponents" in {
     simulate(new MatScaleRegisters(params, log2CountXTile, lanes)) { dut =>
       initIO(dut)
       dut.io.busReq.ready.poke(true.B)
@@ -164,14 +166,14 @@ class MatScaleRegistersSpec extends AnyFlatSpec with ChiselSim {
         dut.clock.step()
       }
 
-      pokeScaleResponses(dut, regId = 1, bytes = Seq(0x01, 0xff, 0x80, 0x7f, 0xfe))
+      pokeScaleResponses(dut, regId = 1, bytes = Seq(0x80, 0x7e, 0x00, 0xff, 0x81))
       readReg(dut, regId = 1)
 
       dut.io.data(0).expect(1.S(9.W))
       dut.io.data(1).expect((-1).S(9.W))
-      dut.io.data(2).expect((-128).S(9.W))
-      dut.io.data(3).expect(127.S(9.W))
-      dut.io.data(4).expect((-2).S(9.W))
+      dut.io.data(2).expect((-127).S(9.W))
+      dut.io.data(3).expect(128.S(9.W))
+      dut.io.data(4).expect(2.S(9.W))
     }
   }
 
@@ -184,13 +186,13 @@ class MatScaleRegistersSpec extends AnyFlatSpec with ChiselSim {
       while (dut.io.busReq.valid.peek().litToBoolean) {
         dut.clock.step()
       }
-      pokeScaleResponses(dut, regId = 0, bytes = Seq(11, 22, 33, 44, 55))
+      pokeScaleResponses(dut, regId = 0, bytes = Seq(0x80, 0x81, 0x82, 0x83, 0x84))
       readReg(dut, regId = 0)
-      dut.io.data(0).expect(11.S(9.W))
+      dut.io.data(0).expect(1.S(9.W))
       dut.io.data(1).expect(0.S(9.W))
-      dut.io.data(2).expect(33.S(9.W))
+      dut.io.data(2).expect(3.S(9.W))
       dut.io.data(3).expect(0.S(9.W))
-      dut.io.data(4).expect(55.S(9.W))
+      dut.io.data(4).expect(5.S(9.W))
 
       issueCmd(dut, regId = 3, scaleEnable = true, scaleAddr = 0x30, scaleStride = 1, hiValid = false)
       while (dut.io.busReq.valid.peek().litToBoolean) {
@@ -247,10 +249,10 @@ class MatScaleRegistersSpec extends AnyFlatSpec with ChiselSim {
       dut.io.re.poke(true.B)
       dut.clock.step()
       dut.io.re.poke(false.B)
-      dut.io.data(0).expect(0x16.S(9.W))
-      dut.io.data(1).expect(0x17.S(9.W))
-      dut.io.data(2).expect(0x20.S(9.W))
-      dut.io.data(3).expect(0x21.S(9.W))
+      dut.io.data(0).expect(e8m0Exp(0x16).S(9.W))
+      dut.io.data(1).expect(e8m0Exp(0x17).S(9.W))
+      dut.io.data(2).expect(e8m0Exp(0x20).S(9.W))
+      dut.io.data(3).expect(e8m0Exp(0x21).S(9.W))
     }
   }
 
@@ -296,10 +298,10 @@ class MatScaleRegistersSpec extends AnyFlatSpec with ChiselSim {
       dut.io.re.poke(true.B)
       dut.clock.step()
       dut.io.re.poke(false.B)
-      dut.io.data(0).expect(0x03.S(9.W))
-      dut.io.data(1).expect(0x23.S(9.W))
-      dut.io.data(2).expect(0x43.S(9.W))
-      dut.io.data(3).expect(0x63.S(9.W))
+      dut.io.data(0).expect(e8m0Exp(0x03).S(9.W))
+      dut.io.data(1).expect(e8m0Exp(0x23).S(9.W))
+      dut.io.data(2).expect(e8m0Exp(0x43).S(9.W))
+      dut.io.data(3).expect(e8m0Exp(0x63).S(9.W))
 
       issueCmd(dut, regId = 1, scaleEnable = true, scaleAddr = 0x04, scaleStride = 8)
       dut.io.localAck.expect(true.B)
@@ -311,10 +313,10 @@ class MatScaleRegistersSpec extends AnyFlatSpec with ChiselSim {
       dut.io.re.poke(true.B)
       dut.clock.step()
       dut.io.re.poke(false.B)
-      dut.io.data(0).expect(0x04.S(9.W))
-      dut.io.data(1).expect(0x24.S(9.W))
-      dut.io.data(2).expect(0x44.S(9.W))
-      dut.io.data(3).expect(0x64.S(9.W))
+      dut.io.data(0).expect(e8m0Exp(0x04).S(9.W))
+      dut.io.data(1).expect(e8m0Exp(0x24).S(9.W))
+      dut.io.data(2).expect(e8m0Exp(0x44).S(9.W))
+      dut.io.data(3).expect(e8m0Exp(0x64).S(9.W))
 
       dut.io.flush.poke(true.B)
       dut.clock.step()
@@ -396,7 +398,7 @@ class MatScaleRegistersSpec extends AnyFlatSpec with ChiselSim {
       dut.clock.step()
       dut.io.re.poke(false.B)
       for (lane <- 0 until stridedLanes) {
-        dut.io.data(lane).expect((1 + 2 * lane).S(9.W))
+        dut.io.data(lane).expect(e8m0Exp(1 + 2 * lane).S(9.W))
       }
     }
   }

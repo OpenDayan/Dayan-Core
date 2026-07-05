@@ -80,7 +80,9 @@ class ConvBProducerTaskGen(params: MatParams) extends Module {
 
   val curCiIndex = curCiTile + curSubCi
   val curCoIndex = curCoTile + curSubCo
-  val ciGroup = curCiIndex >> params.log2CK
+  val baseScaleCiGroup = curCiIndex >> params.log2CK
+  val fp4ScaleCiGroup = curCiIndex >> (params.log2CK + 2)
+  val scaleCiGroup = Mux(NeoMatDataType.isMXFP4(cmd.dataType), fp4ScaleCiGroup, baseScaleCiGroup)
   val ciTileAddrStep = Mux(wideK, (baseCiTileStep * 2).U(params.addrWidth.W),
     Mux(ciByteAddressed, baseCiTileStep.U(params.addrWidth.W), (baseCiTileStep * 4).U(params.addrWidth.W)))
   val subCiAddrStep = Mux(wideK, (baseSubCiStep * 2).U(params.addrWidth.W),
@@ -105,7 +107,7 @@ class ConvBProducerTaskGen(params: MatParams) extends Module {
   val loadAddr = cmd.addr + coTileAddrOffset + subCoAddrOffset +
     rAddrOffset + sAddrOffset + ciTileAddrOffset + subCiAddrOffset
   val scaleAddr = cmd.scaleBaseAddr + scaleCoTileAddrOffset +
-    scaleSubCoAddrOffset + scaleRAddrOffset + scaleSAddrOffset + ciGroup
+    scaleSubCoAddrOffset + scaleRAddrOffset + scaleSAddrOffset + scaleCiGroup
 
   dontTouch(curR)
   dontTouch(curS)

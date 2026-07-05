@@ -120,7 +120,9 @@ class MatTopDataTypeSpec extends AnyFlatSpec with ChiselSim {
     ("BF16", NeoMatDataType.bf16.litValue, true, false, 32),
     ("FP8 E4M3", NeoMatDataType.fp8E4M3.litValue, false, false, 16),
     ("MXFP8 E4M3", NeoMatDataType.mxfp8E4M3.litValue, false, true, 16),
-    ("MXFP8 E5M2 unsupported", NeoMatDataType.mxfp8E5M2.litValue, false, false, 16)
+    ("MXFP8 E5M2 unsupported", NeoMatDataType.mxfp8E5M2.litValue, false, false, 16),
+    ("FP4", NeoMatDataType.fp4.litValue, false, false, 16),
+    ("MXFP4", NeoMatDataType.mxfp4.litValue, false, true, 16)
   ).foreach { case (name, dataType, expectBf16, expectScale, expectedTaskCi) =>
     it should s"pack $name datatype metadata into a conv task" in {
       simulate(new MatTopDataTypeHarness(params)) { dut =>

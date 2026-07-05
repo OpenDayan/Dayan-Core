@@ -224,4 +224,24 @@ class MatTopScaleContextSpec extends AnyFlatSpec with ChiselSim {
       dut.ctgenBScaleBaseAddr.expect(0x70000.U)
     }
   }
+
+  it should "disable scale for plain FP4 and enable it for MXFP4" in {
+    simulate(new MatTopScaleContextHarness(params)) { dut =>
+      initIO(dut)
+      writeCsr(dut, bank = 1, subAddr = 18, data = NeoMatDataType.fp4.litValue)
+      sendSetPtr(dut, bank = 1, aBase = 0x11000, bBase = 0x12000)
+
+      pokeTaskForSnapshot(dut, convTaskInstWord(bank = 1))
+      dut.ctgenScaleEnable.expect(false.B)
+    }
+
+    simulate(new MatTopScaleContextHarness(params)) { dut =>
+      initIO(dut)
+      writeCsr(dut, bank = 1, subAddr = 18, data = NeoMatDataType.mxfp4.litValue)
+      sendSetPtr(dut, bank = 1, aBase = 0x11000, bBase = 0x12000)
+
+      pokeTaskForSnapshot(dut, convTaskInstWord(bank = 1))
+      dut.ctgenScaleEnable.expect(true.B)
+    }
+  }
 }

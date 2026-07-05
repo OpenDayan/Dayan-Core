@@ -56,7 +56,11 @@ class MatScaleRegisters(
     }
   }
 
-  private def scaleFromByte(byte: UInt): SInt = byte.asSInt.pad(9)
+  private def scaleFromByte(byte: UInt): SInt = {
+    val unbiased = Wire(SInt(9.W))
+    unbiased := Cat(0.U(1.W), byte).asSInt - 127.S(9.W)
+    unbiased
+  }
 
   private def cacheIndex(alignedAddr: UInt): UInt = {
     val beatAddr = if (log2ChannelBytes == 0) {
@@ -248,7 +252,7 @@ class MatScaleRegisters(
         } else {
           true.B
         }
-        val scaleByte = resp.data(0).asSInt.pad(9)
+        val scaleByte = scaleFromByte(resp.data(0))
         when(resp.valid && mode === modeByte && resp.position === pos.U) {
           regs(resp.regId)(lane) := Mux(pad.hiValid && laneValid, scaleByte, 0.S(9.W))
         }

@@ -131,7 +131,11 @@ class ConvAProducerTaskGenSpec extends AnyFlatSpec with ChiselSim {
     }
   }
 
-  Seq(NeoMatDataType.fp4.litValue -> "FP4", NeoMatDataType.sint4.litValue -> "SINT4").foreach {
+  Seq(
+    NeoMatDataType.fp4.litValue -> "FP4",
+    NeoMatDataType.mxfp4.litValue -> "MXFP4",
+    NeoMatDataType.sint4.litValue -> "SINT4"
+  ).foreach {
     case (dataType, name) =>
       it should s"advance $name subCi by four base K groups and mark wideK" in {
         simulate(new ConvAProducerTaskGen(params)) { dut =>
@@ -204,6 +208,32 @@ class ConvAProducerTaskGenSpec extends AnyFlatSpec with ChiselSim {
         scaleBaseAddr = 1000,
         scaleWiStride = 7,
         scaleHiStride = 70
+      )
+      issueCmd(dut)
+
+      expectScale(dut, expectedEnable = true, expectedAddr = 1000, expectedStride = 7, expectedHiValid = true, expectedMask = 0x3)
+      dut.clock.step()
+      expectScale(dut, expectedEnable = true, expectedAddr = 1014, expectedStride = 7, expectedHiValid = true, expectedMask = 0x3)
+      dut.clock.step()
+      expectScale(dut, expectedEnable = true, expectedAddr = 1001, expectedStride = 7, expectedHiValid = true, expectedMask = 0x3)
+    }
+  }
+
+  it should "use one MXFP4 A scale group per four base K groups" in {
+    simulate(new ConvAProducerTaskGen(params)) { dut =>
+      pokeCmd(
+        dut,
+        addr = 16,
+        hiStride = 100,
+        wiStride = 10,
+        taskWi = 8,
+        padL = 0,
+        scaleEnable = true,
+        scaleBaseAddr = 1000,
+        scaleWiStride = 7,
+        scaleHiStride = 70,
+        dataType = NeoMatDataType.mxfp4.litValue,
+        taskCi = 16
       )
       issueCmd(dut)
 
