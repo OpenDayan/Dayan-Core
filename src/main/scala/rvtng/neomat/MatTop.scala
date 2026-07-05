@@ -55,9 +55,9 @@ class MatTop(params: MatParams) extends Module {
   private val log2BTransactionCount = log2Ceil(bTransactionCount)
   private val cTransactionCount = (cTileSize + (params.busChannel * params.channelWidth) - 1) / (params.busChannel * params.channelWidth)
   private val log2CTransactionCount = log2Ceil(cTransactionCount)
-  private val aScaleTransactionCount = (params.cM + params.busChannel - 1) / params.busChannel
+  private val aScaleTransactionCount = params.sM * params.cM * 2
   private val log2AScaleTransactionCount = math.max(1, log2Ceil(aScaleTransactionCount))
-  private val bScaleTransactionCount = (params.cN + params.busChannel - 1) / params.busChannel
+  private val bScaleTransactionCount = params.sN * params.cN * 2
   private val log2BScaleTransactionCount = math.max(1, log2Ceil(bScaleTransactionCount))
 
   // URAM Switch-0 (A/C/A-scale Read)

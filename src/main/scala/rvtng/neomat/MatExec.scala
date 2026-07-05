@@ -72,9 +72,9 @@ class MatExec(params: MatParams) extends Module {
   val log2ATransactionCount = log2Ceil(aTransactionCount)
   val bTransactionCount = (bTileSize * 2 + (params.busChannel * params.channelWidth) - 1) / (params.busChannel * params.channelWidth)
   val log2BTransactionCount = log2Ceil(bTransactionCount)
-  val aScaleTransactionCount = (params.cM + params.busChannel - 1) / params.busChannel
+  val aScaleTransactionCount = params.sM * params.cM * 2
   val log2AScaleTransactionCount = math.max(1, log2Ceil(aScaleTransactionCount))
-  val bScaleTransactionCount = (params.cN + params.busChannel - 1) / params.busChannel
+  val bScaleTransactionCount = params.sN * params.cN * 2
   val log2BScaleTransactionCount = math.max(1, log2Ceil(bScaleTransactionCount))
   val io = IO(new Bundle {
     val ldA = Flipped(Decoupled(new DPALoadCmd(params, params.log2CountATile)))
@@ -136,8 +136,8 @@ class MatExec(params: MatParams) extends Module {
   // Tile Register
   val aTile = Module(new MatTileRegisters(params, params.log2CountATile, aTileSize))
   val bTile = Module(new MatTileRegisters(params, params.log2CountBTile, bTileSize))
-  val aScaleTile = Module(new MatScaleRegisters(params, params.log2CountATile, params.cM))
-  val bScaleTile = Module(new MatScaleRegisters(params, params.log2CountBTile, params.cN))
+  val aScaleTile = Module(new MatScaleRegisters(params, params.log2CountATile, params.cM, isA = true))
+  val bScaleTile = Module(new MatScaleRegisters(params, params.log2CountBTile, params.cN, isA = false))
 
   // Tile View
   val aTileBytes = Wire(Vec(params.cM, Vec(params.cK, UInt(8.W))))
@@ -179,13 +179,15 @@ class MatExec(params: MatParams) extends Module {
   aNeedScaleQ.io.enq.valid := aCmdFire
   aNeedScaleQ.io.enq.bits := io.ldA.bits.scale.enable
   val aPayloadAvail = aPayloadDoneCount + aTile.io.ack.asUInt
-  val aScaleAvail = aScaleDoneCount + (io.busAScaleAck || aScaleTile.io.localAck).asUInt
+  val aScaleCompletionCount = aScaleTile.io.localAck.asUInt
+  val aScaleAvailWide = aScaleDoneCount +& aScaleCompletionCount
   val aAckComplete = aNeedScaleQ.io.deq.valid &&
     (aPayloadAvail =/= 0.U) &&
-    (!aNeedScaleQ.io.deq.bits || aScaleAvail =/= 0.U)
+    (!aNeedScaleQ.io.deq.bits || aScaleAvailWide =/= 0.U)
   aNeedScaleQ.io.deq.ready := aAckComplete
   aPayloadDoneCount := aPayloadAvail - aAckComplete.asUInt
-  aScaleDoneCount := aScaleAvail - (aAckComplete && aNeedScaleQ.io.deq.bits).asUInt
+  val aScaleNext = aScaleAvailWide - (aAckComplete && aNeedScaleQ.io.deq.bits).asUInt
+  aScaleDoneCount := aScaleNext(aScaleDoneCount.getWidth - 1, 0)
   io.ldAAck := aAckComplete
 
   val aTileReq = Wire(Decoupled(new MatTileReadReq(params, params.log2CountATile, log2ATransactionCount)))
@@ -205,6 +207,7 @@ class MatExec(params: MatParams) extends Module {
   io.busAReq.bits.last := aTileReq.bits.last
   aTile.io.busResp := io.busAResp
   aScaleTile.io.flush := io.flushScale
+  aScaleTile.io.release := io.calc.fire & io.calc.bits.releaseA
   io.busAScaleReq.valid := aScaleTile.io.busReq.valid
   aScaleTile.io.busReq.ready := io.busAScaleReq.ready
   io.busAScaleReq.bits.regId := aScaleTile.io.busReq.bits.regId
@@ -233,13 +236,15 @@ class MatExec(params: MatParams) extends Module {
   bNeedScaleQ.io.enq.valid := bCmdFire
   bNeedScaleQ.io.enq.bits := io.ldB.bits.scale.enable
   val bPayloadAvail = bPayloadDoneCount + bTile.io.ack.asUInt
-  val bScaleAvail = bScaleDoneCount + (io.busBScaleAck || bScaleTile.io.localAck).asUInt
+  val bScaleCompletionCount = bScaleTile.io.localAck.asUInt
+  val bScaleAvailWide = bScaleDoneCount +& bScaleCompletionCount
   val bAckComplete = bNeedScaleQ.io.deq.valid &&
     (bPayloadAvail =/= 0.U) &&
-    (!bNeedScaleQ.io.deq.bits || bScaleAvail =/= 0.U)
+    (!bNeedScaleQ.io.deq.bits || bScaleAvailWide =/= 0.U)
   bNeedScaleQ.io.deq.ready := bAckComplete
   bPayloadDoneCount := bPayloadAvail - bAckComplete.asUInt
-  bScaleDoneCount := bScaleAvail - (bAckComplete && bNeedScaleQ.io.deq.bits).asUInt
+  val bScaleNext = bScaleAvailWide - (bAckComplete && bNeedScaleQ.io.deq.bits).asUInt
+  bScaleDoneCount := bScaleNext(bScaleDoneCount.getWidth - 1, 0)
   io.ldBAck := bAckComplete
 
   val bTileReq = Wire(Decoupled(new MatTileReadReq(params, params.log2CountBTile, log2BTransactionCount)))
@@ -259,6 +264,7 @@ class MatExec(params: MatParams) extends Module {
   io.busBReq.bits.last := bTileReq.bits.last
   bTile.io.busResp := io.busBResp
   bScaleTile.io.flush := io.flushScale
+  bScaleTile.io.release := io.calc.fire & io.calc.bits.releaseB
   io.busBScaleReq.valid := bScaleTile.io.busReq.valid
   bScaleTile.io.busReq.ready := io.busBScaleReq.ready
   io.busBScaleReq.bits.regId := bScaleTile.io.busReq.bits.regId
@@ -274,9 +280,9 @@ class MatExec(params: MatParams) extends Module {
   io.busBScaleReq.bits.last := bScaleTile.io.busReq.bits.last
   bScaleTile.io.busResp := io.busBScaleResp
   aScaleTile.io.re := io.calc.fire
-  aScaleTile.io.regId := io.calc.bits.regA
+  aScaleTile.io.regId := io.calc.bits.scaleASlot
   bScaleTile.io.re := io.calc.fire
-  bScaleTile.io.regId := io.calc.bits.regB
+  bScaleTile.io.regId := io.calc.bits.scaleBSlot
 
   private def dpOutToMatInner(exp: SInt, frac: SInt): SignedFP = {
     val out = Wire(new SignedFP(params.wE, params.wF))

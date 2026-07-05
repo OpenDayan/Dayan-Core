@@ -16,6 +16,8 @@ class DPACalcCmd(params: MatParams) extends Bundle {
   val regA = UInt(params.log2CountATile.W)
   val regB = UInt(params.log2CountATile.W)
   val regC = UInt(params.log2CountCTile.W)
+  val scaleASlot = UInt(params.log2CountATile.W)
+  val scaleBSlot = UInt(params.log2CountBTile.W)
   val releaseA = Bool() // 读出数据后立即释放一个 A Tile，可以提前释放以掩盖延迟
   val releaseB = Bool() // 读出数据后立即释放一个 B Tile，可以提前释放以掩盖延迟
   val dataType = UInt(NeoMatDataType.width.W)
@@ -148,6 +150,8 @@ class MatConsumerTaskGen(params: MatParams) extends Module {
     bScoreBoard.read((curSubN << params.log2SK).asUInt | curSubK)
   )
   io.cmdOut.bits.regC := (curSubM << params.log2SN).asUInt | curSubN
+  io.cmdOut.bits.scaleASlot := (curSubK << params.log2SM).asUInt | curSubM
+  io.cmdOut.bits.scaleBSlot := (curSubN << params.log2SK).asUInt | curSubK
   io.cmdOut.bits.releaseA := aRelease
   io.cmdOut.bits.releaseB := bRelease
   io.cmdOut.bits.dataType := Mux(cmd.bf16, NeoMatDataType.bf16, NeoMatDataType.fp32)

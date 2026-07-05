@@ -33,6 +33,14 @@ class MatExecScaleAckSpec extends AnyFlatSpec with ChiselSim {
     load.bits.scale.stride.poke(1.U)
     load.bits.scale.zeroPad.hiValid.poke(true.B)
     load.bits.scale.zeroPad.wiValidMask.poke("b11".U)
+    load.bits.scale.windowStart.poke(scaleEnable.B)
+    load.bits.scale.windowLast.poke(scaleEnable.B)
+    load.bits.scale.windowBaseAddr.poke(0x80.U)
+    load.bits.scale.rowStride.poke(params.channelWidth.U)
+    load.bits.scale.activeRows.poke(params.cM.U)
+    load.bits.scale.activeKGroups.poke(1.U)
+    load.bits.scale.windowCmdCount.poke(1.U)
+    load.bits.scale.rowValidMask.poke(((BigInt(1) << params.cM) - 1).U)
   }
 
   private def initResp[T <: MatInnerTileChannelReadResp](resp: Vec[T]): Unit = {
@@ -62,6 +70,8 @@ class MatExecScaleAckSpec extends AnyFlatSpec with ChiselSim {
     dut.io.calc.bits.regA.poke(0.U)
     dut.io.calc.bits.regB.poke(0.U)
     dut.io.calc.bits.regC.poke(0.U)
+    dut.io.calc.bits.scaleASlot.poke(0.U)
+    dut.io.calc.bits.scaleBSlot.poke(0.U)
     dut.io.calc.bits.releaseA.poke(false.B)
     dut.io.calc.bits.releaseB.poke(false.B)
     dut.io.calc.bits.clear.poke(true.B)
@@ -70,8 +80,8 @@ class MatExecScaleAckSpec extends AnyFlatSpec with ChiselSim {
     dut.io.result.ready.poke(true.B)
     dut.io.busAReq.ready.poke(true.B)
     dut.io.busBReq.ready.poke(true.B)
-    dut.io.busAScaleReq.ready.poke(true.B)
-    dut.io.busBScaleReq.ready.poke(true.B)
+    dut.io.busAScaleReq.ready.poke(false.B)
+    dut.io.busBScaleReq.ready.poke(false.B)
     dut.io.busAAck.poke(false.B)
     dut.io.busBAck.poke(false.B)
     dut.io.busAScaleAck.poke(false.B)
@@ -133,6 +143,45 @@ class MatExecScaleAckSpec extends AnyFlatSpec with ChiselSim {
     dut.clock.step()
   }
 
+  private def driveScaleResp[T <: MatInnerTileChannelReadResp](
+    req: DecoupledIO[MatInnerTileReadReq],
+    resp: Vec[T],
+    clock: Clock
+  ): Unit = {
+    req.ready.poke(true.B)
+    var waitCycles = 0
+    while (!req.valid.peek().litToBoolean) {
+      clock.step()
+      waitCycles += 1
+      assert(waitCycles < 40, "timed out waiting for static scale request")
+    }
+    val pos = req.bits.position.peek().litValue
+    clock.step()
+    req.ready.poke(false.B)
+    for (c <- 0 until params.busChannel) {
+      resp(c).valid.poke(true.B)
+      resp(c).position.poke(pos.U)
+      resp(c).last.poke(false.B)
+      resp(c).data.foreach(_.poke(0x7f.U))
+    }
+    clock.step()
+    resp.foreach(_.valid.poke(false.B))
+    req.ready.poke(true.B)
+  }
+
+  private def waitForAck(signal: Bool, clock: Clock): Unit = {
+    var seen = false
+    var cycles = 0
+    while (!seen && cycles < 20) {
+      seen = signal.peek().litToBoolean
+      if (!seen) {
+        clock.step()
+      }
+      cycles += 1
+    }
+    assert(seen, "timed out waiting for MatExec load ack")
+  }
+
   behavior of "MatExec scale ack merge"
 
   it should "ack A loads on payload ack only when scale is disabled" in {
@@ -154,11 +203,10 @@ class MatExecScaleAckSpec extends AnyFlatSpec with ChiselSim {
 
       driveARespToTileAck(dut)
       dut.io.ldAAck.expect(false.B)
-      dut.clock.step()
-      dut.io.busAScaleAck.poke(true.B)
+      driveScaleResp(dut.io.busAScaleReq, dut.io.busAScaleResp, dut.clock)
+      waitForAck(dut.io.ldAAck, dut.clock)
       dut.io.ldAAck.expect(true.B)
       dut.clock.step()
-      dut.io.busAScaleAck.poke(false.B)
       dut.io.ldAAck.expect(false.B)
     }
   }
@@ -168,10 +216,8 @@ class MatExecScaleAckSpec extends AnyFlatSpec with ChiselSim {
       initIO(dut)
       issueB(dut, scaleEnable = true)
 
-      dut.io.busBScaleAck.poke(true.B)
+      driveScaleResp(dut.io.busBScaleReq, dut.io.busBScaleResp, dut.clock)
       dut.io.ldBAck.expect(false.B)
-      dut.clock.step()
-      dut.io.busBScaleAck.poke(false.B)
       driveBRespToTileAck(dut)
       dut.io.ldBAck.expect(true.B)
       dut.clock.step()

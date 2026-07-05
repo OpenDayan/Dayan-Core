@@ -69,6 +69,8 @@ class ConvConsumerTaskGenSpec extends AnyFlatSpec with ChiselSim {
         regA: BigInt,
         regB: BigInt,
         regC: BigInt,
+        scaleASlot: BigInt,
+        scaleBSlot: BigInt,
         releaseA: Boolean,
         releaseB: Boolean,
         clear: Boolean,
@@ -79,6 +81,8 @@ class ConvConsumerTaskGenSpec extends AnyFlatSpec with ChiselSim {
         dut.io.cmdOut.bits.regA.expect(regA.U)
         dut.io.cmdOut.bits.regB.expect(regB.U)
         dut.io.cmdOut.bits.regC.expect(regC.U)
+        dut.io.cmdOut.bits.scaleASlot.expect(scaleASlot.U)
+        dut.io.cmdOut.bits.scaleBSlot.expect(scaleBSlot.U)
         dut.io.cmdOut.bits.releaseA.expect((if (releaseA) 1 else 0).B)
         dut.io.cmdOut.bits.releaseB.expect((if (releaseB) 1 else 0).B)
         dut.io.cmdOut.bits.clear.expect((if (clear) 1 else 0).B)
@@ -95,17 +99,17 @@ class ConvConsumerTaskGenSpec extends AnyFlatSpec with ChiselSim {
         }
       }
 
-      expectCalc(regA = 0, regB = 0, regC = 0, releaseA = false, releaseB = false, clear = true, writeback = false)
-      expectCalc(regA = 0, regB = 1, regC = 1, releaseA = false, releaseB = false, clear = true, writeback = false)
-      expectCalc(regA = 1, regB = 0, regC = 2, releaseA = false, releaseB = true, clear = true, writeback = false)
-      expectCalc(regA = 1, regB = 1, regC = 3, releaseA = false, releaseB = true, clear = true, writeback = false)
-      expectCalc(regA = 2, regB = 2, regC = 0, releaseA = false, releaseB = false, clear = false, writeback = true)
-      expectCalc(regA = 2, regB = 3, regC = 1, releaseA = false, releaseB = false, clear = false, writeback = true)
-      expectCalc(regA = 3, regB = 2, regC = 2, releaseA = false, releaseB = true, clear = false, writeback = true)
-      expectCalc(regA = 3, regB = 3, regC = 3, releaseA = false, releaseB = true, clear = false, writeback = true)
+      expectCalc(regA = 0, regB = 0, regC = 0, scaleASlot = 0, scaleBSlot = 0, releaseA = false, releaseB = false, clear = true, writeback = false)
+      expectCalc(regA = 0, regB = 1, regC = 1, scaleASlot = 0, scaleBSlot = 2, releaseA = false, releaseB = false, clear = true, writeback = false)
+      expectCalc(regA = 1, regB = 0, regC = 2, scaleASlot = 1, scaleBSlot = 0, releaseA = false, releaseB = true, clear = true, writeback = false)
+      expectCalc(regA = 1, regB = 1, regC = 3, scaleASlot = 1, scaleBSlot = 2, releaseA = false, releaseB = true, clear = true, writeback = false)
+      expectCalc(regA = 2, regB = 2, regC = 0, scaleASlot = 2, scaleBSlot = 1, releaseA = false, releaseB = false, clear = false, writeback = true)
+      expectCalc(regA = 2, regB = 3, regC = 1, scaleASlot = 2, scaleBSlot = 3, releaseA = false, releaseB = false, clear = false, writeback = true)
+      expectCalc(regA = 3, regB = 2, regC = 2, scaleASlot = 3, scaleBSlot = 1, releaseA = false, releaseB = true, clear = false, writeback = true)
+      expectCalc(regA = 3, regB = 3, regC = 3, scaleASlot = 3, scaleBSlot = 3, releaseA = false, releaseB = true, clear = false, writeback = true)
 
-      expectCalc(regA = 0, regB = 0, regC = 0, releaseA = false, releaseB = false, clear = true, writeback = false)
-      expectCalc(regA = 0, regB = 1, regC = 1, releaseA = true, releaseB = false, clear = true, writeback = false)
+      expectCalc(regA = 0, regB = 0, regC = 0, scaleASlot = 0, scaleBSlot = 0, releaseA = false, releaseB = false, clear = true, writeback = false)
+      expectCalc(regA = 0, regB = 1, regC = 1, scaleASlot = 0, scaleBSlot = 2, releaseA = true, releaseB = false, clear = true, writeback = false)
     }
   }
 
@@ -174,7 +178,7 @@ class ConvConsumerTaskGenSpec extends AnyFlatSpec with ChiselSim {
     }
   }
 
-  Seq(NeoMatDataType.fp4 -> "FP4", NeoMatDataType.sint4 -> "SINT4").foreach {
+  Seq(NeoMatDataType.fp4 -> "FP4", NeoMatDataType.mxfp4 -> "MXFP4", NeoMatDataType.sint4 -> "SINT4").foreach {
     case (dataType, name) =>
       it should s"advance $name reduction by 128 logical K elements per calc" in {
         simulate(new ConvConsumerTaskGen(realParams)) { dut =>

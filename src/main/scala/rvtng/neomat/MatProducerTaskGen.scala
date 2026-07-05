@@ -16,10 +16,19 @@ class MatProducerTaskGenCmd(params: MatParams) extends Bundle {
 }
 
 class DPAScaleLoadInfo(params: MatParams) extends Bundle {
+  private val maxScaleRows = math.max(params.sM * params.cM, params.sN * params.cN)
   val enable = Bool()
   val addr = UInt(params.addrWidth.W)
   val stride = UInt(params.addrWidth.W)
   val zeroPad = new ConvAZeroPadMask(params)
+  val windowStart = Bool()
+  val windowLast = Bool()
+  val windowBaseAddr = UInt(params.addrWidth.W)
+  val rowStride = UInt(params.addrWidth.W)
+  val activeRows = UInt(log2Ceil(maxScaleRows + 1).W)
+  val activeKGroups = UInt(log2Ceil(params.sK + 1).W)
+  val windowCmdCount = UInt(log2Ceil(math.max(params.countATile, params.countBTile) + 1).W)
+  val rowValidMask = UInt(maxScaleRows.W)
 }
 
 // 原始 DPArray 指令
@@ -199,6 +208,14 @@ class MatProducerTaskGen(params: MatParams, log2CountXTile: Int, sMajor: Int, sM
   io.cmdOut.bits.scale.stride := 0.U
   io.cmdOut.bits.scale.zeroPad.hiValid := true.B
   io.cmdOut.bits.scale.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
+  io.cmdOut.bits.scale.windowStart := false.B
+  io.cmdOut.bits.scale.windowLast := false.B
+  io.cmdOut.bits.scale.windowBaseAddr := 0.U
+  io.cmdOut.bits.scale.rowStride := 0.U
+  io.cmdOut.bits.scale.activeRows := 0.U
+  io.cmdOut.bits.scale.activeKGroups := 0.U
+  io.cmdOut.bits.scale.windowCmdCount := 0.U
+  io.cmdOut.bits.scale.rowValidMask := 0.U
 }
 
 object MatProducerTaskGen extends App {

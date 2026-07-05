@@ -148,6 +148,8 @@ class ConvConsumerTaskGen(params: MatParams) extends Module {
   io.cmdOut.bits.regA := Mux(aFetch, io.aAck.bits.regId, aScoreBoard.read(aScoreBoardIdx))
   io.cmdOut.bits.regB := Mux(bFetch, io.bAck.bits.regId, bScoreBoard.read(bScoreBoardIdx))
   io.cmdOut.bits.regC := (subWIdx << params.log2SN).asUInt | subCoIdx
+  io.cmdOut.bits.scaleASlot := aScoreBoardIdx
+  io.cmdOut.bits.scaleBSlot := bScoreBoardIdx
   io.cmdOut.bits.releaseA := lastCoTile & lastSubCo
   io.cmdOut.bits.releaseB := lastSubW
   io.cmdOut.bits.dataType := cmd.dataType

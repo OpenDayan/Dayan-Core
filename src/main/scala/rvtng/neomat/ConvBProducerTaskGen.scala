@@ -80,6 +80,10 @@ class ConvBProducerTaskGen(params: MatParams) extends Module {
 
   val curCiIndex = curCiTile + curSubCi
   val curCoIndex = curCoTile + curSubCo
+  val baseWindowScaleCiGroup = curCiTile >> params.log2CK
+  val fp4WindowScaleCiGroup = curCiTile >> (params.log2CK + 2)
+  val windowScaleCiGroup = Mux(NeoMatDataType.isMXFP4(cmd.dataType),
+    fp4WindowScaleCiGroup, baseWindowScaleCiGroup)
   val baseScaleCiGroup = curCiIndex >> params.log2CK
   val fp4ScaleCiGroup = curCiIndex >> (params.log2CK + 2)
   val scaleCiGroup = Mux(NeoMatDataType.isMXFP4(cmd.dataType), fp4ScaleCiGroup, baseScaleCiGroup)
@@ -108,6 +112,32 @@ class ConvBProducerTaskGen(params: MatParams) extends Module {
     rAddrOffset + sAddrOffset + ciTileAddrOffset + subCiAddrOffset
   val scaleAddr = cmd.scaleBaseAddr + scaleCoTileAddrOffset +
     scaleSubCoAddrOffset + scaleRAddrOffset + scaleSAddrOffset + scaleCiGroup
+  val windowScaleAddr = cmd.scaleBaseAddr + scaleCoTileAddrOffset +
+    scaleRAddrOffset + scaleSAddrOffset + windowScaleCiGroup
+
+  val windowStart = curSubCi === 0.U && curSubCo === 0.U
+  val windowLast = lastSubCi && lastSubCo
+  val baseActiveKGroups = Mux(activeCiBlock === 0.U, 0.U,
+    ((activeCiBlock - 1.U) >> params.log2CK) + 1.U)
+  val fp4ActiveKGroups = Mux(activeCiBlock === 0.U, 0.U,
+    ((activeCiBlock - 1.U) >> (params.log2CK + 2)) + 1.U)
+  val activeKGroups = Mux(NeoMatDataType.isMXFP4(cmd.dataType), fp4ActiveKGroups, baseActiveKGroups)
+
+  private val maxScaleRows = math.max(params.sM * params.cM, params.sN * params.cN)
+  private val bScaleRows = params.sN * params.cN
+  val rowValidMask = VecInit.tabulate(maxScaleRows) { row =>
+    if (row < bScaleRows) {
+      row.U < activeCoBlock
+    } else {
+      false.B
+    }
+  }.asUInt
+  val activeSubNCount = Mux(activeCoBlock === 0.U, 0.U,
+    ((activeCoBlock - 1.U) >> params.log2CN) + 1.U)
+  val windowCmdCount = activeSubNCount * activeKGroups
+  val scaleActiveKGroups = Mux(cmd.scaleEnable, activeKGroups, 0.U)
+  val scaleRowValidMask = Mux(cmd.scaleEnable, rowValidMask, 0.U)
+  val scaleWindowCmdCount = Mux(cmd.scaleEnable, windowCmdCount, 0.U)
 
   dontTouch(curR)
   dontTouch(curS)
@@ -220,6 +250,14 @@ class ConvBProducerTaskGen(params: MatParams) extends Module {
   io.cmdOut.bits.scale.stride := cmd.scaleCoStride
   io.cmdOut.bits.scale.zeroPad.hiValid := true.B
   io.cmdOut.bits.scale.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
+  io.cmdOut.bits.scale.windowStart := windowStart
+  io.cmdOut.bits.scale.windowLast := windowLast
+  io.cmdOut.bits.scale.windowBaseAddr := windowScaleAddr
+  io.cmdOut.bits.scale.rowStride := cmd.scaleCoStride
+  io.cmdOut.bits.scale.activeRows := activeCoBlock
+  io.cmdOut.bits.scale.activeKGroups := scaleActiveKGroups
+  io.cmdOut.bits.scale.windowCmdCount := scaleWindowCmdCount
+  io.cmdOut.bits.scale.rowValidMask := scaleRowValidMask
 }
 
 object ConvBProducerTaskGen extends App {

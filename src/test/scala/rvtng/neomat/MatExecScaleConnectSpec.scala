@@ -8,6 +8,8 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 class MatExecScaleConnectHarness(params: MatParams) extends Module {
   private val inner = Module(new MatExec(params))
+  private val aScalePosWidth = math.max(1, log2Ceil(params.sM * params.cM * 2))
+  private val bScalePosWidth = math.max(1, log2Ceil(params.sN * params.cN * 2))
 
   val io = IO(new Bundle {
     val ldA = Flipped(Decoupled(new DPALoadCmd(params, params.log2CountATile)))
@@ -20,12 +22,12 @@ class MatExecScaleConnectHarness(params: MatParams) extends Module {
     val result = Decoupled(Vec(params.cM * params.cN, MatInnerSingedFP(params)))
     val busAReq = Decoupled(new MatInnerTileReadReq(params, params.log2CountATile, 1))
     val busBReq = Decoupled(new MatInnerTileReadReq(params, params.log2CountBTile, 1))
-    val busAScaleReq = Decoupled(new MatInnerTileReadReq(params, params.log2CountATile, 1))
-    val busBScaleReq = Decoupled(new MatInnerTileReadReq(params, params.log2CountBTile, 1))
+    val busAScaleReq = Decoupled(new MatInnerTileReadReq(params, params.log2CountATile, aScalePosWidth))
+    val busBScaleReq = Decoupled(new MatInnerTileReadReq(params, params.log2CountBTile, bScalePosWidth))
     val busAResp = Input(Vec(params.busChannel, new MatInnerTileChannelReadResp(params, params.log2CountATile, 1)))
     val busBResp = Input(Vec(params.busChannel, new MatInnerTileChannelReadResp(params, params.log2CountBTile, 1)))
-    val busAScaleResp = Input(Vec(params.busChannel, new MatInnerTileChannelReadResp(params, params.log2CountATile, 1)))
-    val busBScaleResp = Input(Vec(params.busChannel, new MatInnerTileChannelReadResp(params, params.log2CountBTile, 1)))
+    val busAScaleResp = Input(Vec(params.busChannel, new MatInnerTileChannelReadResp(params, params.log2CountATile, aScalePosWidth)))
+    val busBScaleResp = Input(Vec(params.busChannel, new MatInnerTileChannelReadResp(params, params.log2CountBTile, bScalePosWidth)))
     val busAAck = Input(Bool())
     val busBAck = Input(Bool())
     val busAScaleAck = Input(Bool())
@@ -70,7 +72,8 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
     channelWidth = 32
   )
 
-  private def pokeLoad(load: DecoupledIO[DPALoadCmd], scaleEnable: Boolean): Unit = {
+  private def pokeLoad(load: DecoupledIO[DPALoadCmd], scaleEnable: Boolean, isA: Boolean): Unit = {
+    val activeRows = if (isA) params.sM * params.cM else params.sN * params.cN
     load.bits.regId.poke(0.U)
     load.bits.addr.poke(0.U)
     load.bits.stride.poke(1.U)
@@ -82,6 +85,14 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
     load.bits.scale.stride.poke(1.U)
     load.bits.scale.zeroPad.hiValid.poke(true.B)
     load.bits.scale.zeroPad.wiValidMask.poke("b11".U)
+    load.bits.scale.windowStart.poke(scaleEnable.B)
+    load.bits.scale.windowLast.poke(scaleEnable.B)
+    load.bits.scale.windowBaseAddr.poke(0x80.U)
+    load.bits.scale.rowStride.poke(params.channelWidth.U)
+    load.bits.scale.activeRows.poke(activeRows.U)
+    load.bits.scale.activeKGroups.poke(1.U)
+    load.bits.scale.windowCmdCount.poke(1.U)
+    load.bits.scale.rowValidMask.poke(((BigInt(1) << activeRows) - 1).U)
   }
 
   private def initResp[T <: MatInnerTileChannelReadResp](resp: Vec[T]): Unit = {
@@ -101,14 +112,16 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
   private def initIO(dut: MatExecScaleConnectHarness): Unit = {
     dut.io.ldA.valid.poke(false.B)
     dut.io.ldB.valid.poke(false.B)
-    pokeLoad(dut.io.ldA, scaleEnable = false)
-    pokeLoad(dut.io.ldB, scaleEnable = false)
+    pokeLoad(dut.io.ldA, scaleEnable = false, isA = true)
+    pokeLoad(dut.io.ldB, scaleEnable = false, isA = false)
     dut.io.calc.valid.poke(false.B)
     dut.io.calc.bits.dataType.poke(NeoMatDataType.bf16)
     dut.io.calc.bits.bf16.poke(true.B)
     dut.io.calc.bits.regA.poke(0.U)
     dut.io.calc.bits.regB.poke(0.U)
     dut.io.calc.bits.regC.poke(0.U)
+    dut.io.calc.bits.scaleASlot.poke(0.U)
+    dut.io.calc.bits.scaleBSlot.poke(0.U)
     dut.io.calc.bits.releaseA.poke(false.B)
     dut.io.calc.bits.releaseB.poke(false.B)
     dut.io.calc.bits.clear.poke(true.B)
@@ -117,8 +130,8 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
     dut.io.result.ready.poke(true.B)
     dut.io.busAReq.ready.poke(true.B)
     dut.io.busBReq.ready.poke(true.B)
-    dut.io.busAScaleReq.ready.poke(true.B)
-    dut.io.busBScaleReq.ready.poke(true.B)
+    dut.io.busAScaleReq.ready.poke(false.B)
+    dut.io.busBScaleReq.ready.poke(false.B)
     dut.io.busAAck.poke(false.B)
     dut.io.busBAck.poke(false.B)
     dut.io.busAScaleAck.poke(false.B)
@@ -131,8 +144,8 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
     dut.clock.step(4)
   }
 
-  private def issueLoad(load: DecoupledIO[DPALoadCmd], clock: Clock, scaleEnable: Boolean): Unit = {
-    pokeLoad(load, scaleEnable)
+  private def issueLoad(load: DecoupledIO[DPALoadCmd], clock: Clock, scaleEnable: Boolean, isA: Boolean): Unit = {
+    pokeLoad(load, scaleEnable, isA)
     load.valid.poke(true.B)
     while (!load.ready.peek().litToBoolean) {
       clock.step()
@@ -141,50 +154,72 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
     load.valid.poke(false.B)
   }
 
-  private def pokeScaleResponse[T <: MatInnerTileChannelReadResp](resp: Vec[T], bytes: Seq[Int]): Unit = {
-    for (c <- 0 until params.busChannel) {
-      val channelHasData = bytes.indices.exists(i => i / params.channelWidth == c)
-      resp(c).valid.poke(channelHasData.B)
-      resp(c).regId.poke(0.U)
-      resp(c).position.poke(0.U)
-      resp(c).dataType.poke(NeoMatDataType.bf16)
-      resp(c).wideK.poke(false.B)
-      resp(c).zeroPad.hiValid.poke(true.B)
-      resp(c).zeroPad.wiValidMask.poke("b11".U)
-      resp(c).last.poke(channelHasData.B)
-      for (i <- 0 until params.channelWidth) {
-        val idx = c * params.channelWidth + i
-        resp(c).data(i).poke((if (idx < bytes.length) bytes(idx) else 0).U)
-      }
-    }
-  }
-
   private def clearScaleResponse[T <: MatInnerTileChannelReadResp](resp: Vec[T]): Unit = {
     resp.foreach(_.valid.poke(false.B))
   }
 
-  private def loadScales(dut: MatExecScaleConnectHarness, aBytes: Seq[Int], bBytes: Seq[Int]): Unit = {
-    issueLoad(dut.io.ldA, dut.clock, scaleEnable = true)
-    dut.io.busAScaleReq.valid.expect(true.B)
-    dut.clock.step()
-    pokeScaleResponse(dut.io.busAScaleResp, aBytes)
-    dut.clock.step()
-    clearScaleResponse(dut.io.busAScaleResp)
-
-    issueLoad(dut.io.ldB, dut.clock, scaleEnable = true)
-    dut.io.busBScaleReq.valid.expect(true.B)
-    dut.clock.step()
-    pokeScaleResponse(dut.io.busBScaleResp, bBytes)
-    dut.clock.step()
-    clearScaleResponse(dut.io.busBScaleResp)
+  private def serveScaleWindow[T <: MatInnerTileChannelReadResp](
+    req: DecoupledIO[MatInnerTileReadReq],
+    resp: Vec[T],
+    rowBytes: Seq[Int],
+    clock: Clock
+  ): Unit = {
+    val expectedRequests = (rowBytes.length + params.busChannel - 1) / params.busChannel
+    req.ready.poke(true.B)
+    for (_ <- 0 until expectedRequests) {
+      var waitCycles = 0
+      while (!req.valid.peek().litToBoolean) {
+        clock.step()
+        waitCycles += 1
+        assert(waitCycles < 40, "timed out waiting for MatExec static scale request")
+      }
+      val pos = req.bits.position.peek().litValue.toInt
+      val rowBase = pos >> 1
+      clock.step()
+      req.ready.poke(false.B)
+      for (c <- 0 until params.busChannel) {
+        val row = rowBase + c
+        resp(c).valid.poke((row < rowBytes.length).B)
+        resp(c).position.poke(pos.U)
+        resp(c).dataType.poke(NeoMatDataType.bf16)
+        resp(c).wideK.poke(false.B)
+        resp(c).zeroPad.hiValid.poke(true.B)
+        resp(c).zeroPad.wiValidMask.poke("b11".U)
+        resp(c).last.poke(false.B)
+        for (i <- 0 until params.channelWidth) {
+          resp(c).data(i).poke((if (i == 0 && row < rowBytes.length) rowBytes(row) else 0x7f).U)
+        }
+      }
+      clock.step()
+      clearScaleResponse(resp)
+      req.ready.poke(true.B)
+    }
+    req.ready.poke(false.B)
+    clock.step(3)
   }
 
-  private def issueCalc(dut: MatExecScaleConnectHarness, dataType: UInt, bf16: Boolean): Unit = {
+  private def loadScales(dut: MatExecScaleConnectHarness, aRows: Seq[Int], bRows: Seq[Int]): Unit = {
+    issueLoad(dut.io.ldA, dut.clock, scaleEnable = true, isA = true)
+    serveScaleWindow(dut.io.busAScaleReq, dut.io.busAScaleResp, aRows, dut.clock)
+
+    issueLoad(dut.io.ldB, dut.clock, scaleEnable = true, isA = false)
+    serveScaleWindow(dut.io.busBScaleReq, dut.io.busBScaleResp, bRows, dut.clock)
+  }
+
+  private def issueCalc(
+    dut: MatExecScaleConnectHarness,
+    dataType: UInt,
+    bf16: Boolean,
+    scaleASlot: Int = 0,
+    scaleBSlot: Int = 0
+  ): Unit = {
     dut.io.calc.bits.dataType.poke(dataType)
     dut.io.calc.bits.bf16.poke(bf16.B)
     dut.io.calc.bits.regA.poke(0.U)
     dut.io.calc.bits.regB.poke(0.U)
     dut.io.calc.bits.regC.poke(0.U)
+    dut.io.calc.bits.scaleASlot.poke(scaleASlot.U)
+    dut.io.calc.bits.scaleBSlot.poke(scaleBSlot.U)
     dut.io.calc.bits.releaseA.poke(false.B)
     dut.io.calc.bits.releaseB.poke(false.B)
     dut.io.calc.bits.clear.poke(true.B)
@@ -202,9 +237,9 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
   it should "drive MXFP8 calc through the new FP14 DPArray mode" in {
     simulate(new MatExecScaleConnectHarness(params)) { dut =>
       initIO(dut)
-      loadScales(dut, aBytes = Seq(0x7f, 0x81), bBytes = Seq(0x7e, 0x80))
+      loadScales(dut, aRows = Seq(0x7f, 0x7f, 0x81, 0x7f), bRows = Seq(0x7e, 0x80))
 
-      issueCalc(dut, NeoMatDataType.mxfp8E4M3, bf16 = false)
+      issueCalc(dut, NeoMatDataType.mxfp8E4M3, bf16 = false, scaleASlot = 1, scaleBSlot = 0)
 
       dut.dpaValid.expect(true.B)
       dut.dpaModeTF32.expect(false.B)
@@ -217,7 +252,7 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
       dut.dpaU8ScaleB0.expect(0.S)
 
       dut.clock.step(4)
-      dut.dpaU8ScaleA0.expect(0.S)
+      dut.dpaU8ScaleA0.expect(2.S)
       dut.dpaU8ScaleB0.expect((-1).S)
     }
   }
@@ -225,7 +260,7 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
   it should "drive MXFP4 calc through FP4 mode with E8M0 DPUnit scales" in {
     simulate(new MatExecScaleConnectHarness(params)) { dut =>
       initIO(dut)
-      loadScales(dut, aBytes = Seq(0x81, 0x7f), bBytes = Seq(0x7e, 0x80))
+      loadScales(dut, aRows = Seq(0x81, 0x7f, 0x7f, 0x7f), bRows = Seq(0x7e, 0x80))
 
       issueCalc(dut, NeoMatDataType.mxfp4, bf16 = false)
 
@@ -244,7 +279,7 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
   it should "select the expected DPArray mode for BF16 plain FP8 FP4 and SINT4 calc" in {
     simulate(new MatExecScaleConnectHarness(params)) { dut =>
       initIO(dut)
-      loadScales(dut, aBytes = Seq(0x7f, 0x80), bBytes = Seq(0x7e, 0x81))
+      loadScales(dut, aRows = Seq(0x7f, 0x80, 0x7f, 0x7f), bRows = Seq(0x7e, 0x81))
 
       issueCalc(dut, NeoMatDataType.bf16, bf16 = true)
 

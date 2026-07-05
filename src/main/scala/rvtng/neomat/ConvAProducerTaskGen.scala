@@ -69,6 +69,10 @@ class ConvAProducerTaskGen(params: MatParams) extends Module {
 
   val addrInfo = ConvAddressGen.aLoad(params, cmd, loopState)
   val ciIndex = curCiTile + curSubCiTile
+  val baseWindowScaleCiGroup = curCiTile >> params.log2CK
+  val fp4WindowScaleCiGroup = curCiTile >> (params.log2CK + 2)
+  val windowScaleCiGroup = Mux(NeoMatDataType.isMXFP4(cmd.dataType),
+    fp4WindowScaleCiGroup, baseWindowScaleCiGroup)
   val baseScaleCiGroup = ciIndex >> params.log2CK
   val fp4ScaleCiGroup = ciIndex >> (params.log2CK + 2)
   val scaleCiGroup = Mux(NeoMatDataType.isMXFP4(cmd.dataType), fp4ScaleCiGroup, baseScaleCiGroup)
@@ -87,6 +91,56 @@ class ConvAProducerTaskGen(params: MatParams) extends Module {
   val lastWTile = nextWTile >= cmd.taskWo
   val lastSubCiTile = curSubCiTile + ciStep >= activeCiBlock
   val lastSubWTile = curSubWTile + cW.U >= activeWBlock
+  val windowStart = curSubCiTile === 0.U && curSubWTile === 0.U
+  val windowLast = lastSubCiTile && lastSubWTile
+
+  val baseActiveKGroups = Mux(activeCiBlock === 0.U, 0.U,
+    ((activeCiBlock - 1.U) >> params.log2CK) + 1.U)
+  val fp4ActiveKGroups = Mux(activeCiBlock === 0.U, 0.U,
+    ((activeCiBlock - 1.U) >> (params.log2CK + 2)) + 1.U)
+  val activeKGroups = Mux(NeoMatDataType.isMXFP4(cmd.dataType), fp4ActiveKGroups, baseActiveKGroups)
+  val activeRows = activeWBlock
+
+  val windowWiBase = curWTile * cmd.strideW + curS * cmd.dilationW
+  private val maxScaleRows = math.max(params.sM * params.cM, params.sN * params.cN)
+  private val aScaleRows = params.sM * params.cM
+  val rowBaseWidth = windowWiBase.getWidth
+  val rowBaseScan = (0 until maxScaleRows).scanLeft(windowWiBase) { case (prev, _) =>
+    (prev + cmd.strideW)(rowBaseWidth - 1, 0)
+  }.take(maxScaleRows)
+  val rowValidVec = Wire(Vec(maxScaleRows, Bool()))
+  for (row <- 0 until maxScaleRows) {
+    if (row < aScaleRows) {
+      val rowBase = rowBaseScan(row)
+      val rowGePad = rowBase >= cmd.padL
+      val rowOffset = Mux(rowGePad, rowBase - cmd.padL, 0.U(params.MNKWidth.W))
+      rowValidVec(row) := row.U < activeRows && addrInfo.hiValid && rowGePad && rowOffset < cmd.taskWi
+    } else {
+      rowValidVec(row) := false.B
+    }
+  }
+  val rowValidMask = rowValidVec.asUInt
+  val activeSubMVec = Wire(Vec(params.sM, Bool()))
+  for (subM <- 0 until params.sM) {
+    val lo = subM * params.cM
+    val hi = lo + params.cM - 1
+    activeSubMVec(subM) := rowValidMask(hi, lo).orR
+  }
+  val activeSubMCount = PopCount(activeSubMVec)
+  val windowCmdCount = activeSubMCount * activeKGroups
+  val scaleActiveKGroups = Mux(cmd.scaleEnable, activeKGroups, 0.U)
+  val scaleRowValidMask = Mux(cmd.scaleEnable, rowValidMask, 0.U)
+  val scaleWindowCmdCount = Mux(cmd.scaleEnable, windowCmdCount, 0.U)
+
+  val windowWiBeforePad = windowWiBase < cmd.padL
+  val windowWiDelta = Mux(windowWiBeforePad, cmd.padL - windowWiBase, windowWiBase - cmd.padL)
+  val windowBaseNoWi = cmd.scaleBaseAddr +
+    addrInfo.hi * cmd.scaleHiStride +
+    windowScaleCiGroup
+  val windowWiOffset = windowWiDelta * cmd.scaleWiStride
+  val windowBaseAddr = Mux(windowWiBeforePad,
+    windowBaseNoWi - windowWiOffset,
+    windowBaseNoWi + windowWiOffset)
 
   finish := valid & io.cmdOut.fire &
     lastR & lastS & lastH &
@@ -162,4 +216,12 @@ class ConvAProducerTaskGen(params: MatParams) extends Module {
   io.cmdOut.bits.scale.stride := cmd.scaleWiStride
   io.cmdOut.bits.scale.zeroPad.hiValid := addrInfo.hiValid
   io.cmdOut.bits.scale.zeroPad.wiValidMask := addrInfo.wiValidMask
+  io.cmdOut.bits.scale.windowStart := windowStart
+  io.cmdOut.bits.scale.windowLast := windowLast
+  io.cmdOut.bits.scale.windowBaseAddr := windowBaseAddr
+  io.cmdOut.bits.scale.rowStride := cmd.scaleWiStride
+  io.cmdOut.bits.scale.activeRows := activeRows
+  io.cmdOut.bits.scale.activeKGroups := scaleActiveKGroups
+  io.cmdOut.bits.scale.windowCmdCount := scaleWindowCmdCount
+  io.cmdOut.bits.scale.rowValidMask := scaleRowValidMask
 }
