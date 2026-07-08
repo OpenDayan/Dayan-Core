@@ -1,7 +1,7 @@
 package rvtng.flexvec
 
 import chisel3._
-import chisel3.experimental.hierarchy.Instantiate
+import chisel3.experimental.hierarchy.{Definition, Instance}
 import chisel3.util._
 
 class VecGroupCtrl(params: VecParams) extends Module {
@@ -21,8 +21,11 @@ class VecGroupCtrl(params: VecParams) extends Module {
         val scalarIssueResp = Flipped(Valid(new VecGroupScalarIssueResp(params)))
     })
 
+    private val threadDef = Definition(new VecGroupThreadController(params))
     private val threads = Seq.tabulate(params.maxThreadCount) { t =>
-        Instantiate(new VecGroupThreadController(params))
+        val thread = Instance(threadDef)
+        thread.suggestName(s"thread_$t")
+        thread
     }
     private val rfBankCount = params.subRegBankCount
     private val maxFixedLatency = Seq(

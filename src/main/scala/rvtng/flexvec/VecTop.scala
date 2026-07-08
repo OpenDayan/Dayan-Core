@@ -2,7 +2,7 @@ package rvtng.flexvec
 
 import _root_.circt.stage.ChiselStage
 import chisel3._
-import chisel3.experimental.hierarchy.{Instantiate, instantiable, public}
+import chisel3.experimental.hierarchy.{instantiable, public}
 import chisel3.util._
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
 import rvtng.utils.InstScoreboard

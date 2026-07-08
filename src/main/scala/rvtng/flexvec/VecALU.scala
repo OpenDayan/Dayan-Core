@@ -4,7 +4,7 @@ import rvtng.sfu.SpecialFunctionUnit
  import rvtng.neovec.cvt._
 import _root_.circt.stage.ChiselStage
 import chisel3._
-import chisel3.experimental.hierarchy.{Definition, Instantiate, Instance, instantiable, public}
+import chisel3.experimental.hierarchy.{Definition, Instance, instantiable, public}
 import chisel3.util._
 class VecALUCmd(params: VecParams) extends Bundle {
     private val addrWidth =
@@ -958,38 +958,44 @@ class VecALU(params: VecParams) extends Module {
     //再发射间隔：ratio拍
 
     //group0 : 2 + ratio - 1 = 2 拍 MuxMinMaxCompare —— 选择器 最大最小 对比  
-    val muxminmaxcompare = Instantiate(new MuxMinMaxCompareGroup(params)).io
+    private val muxminmaxcompareDef = Definition(new MuxMinMaxCompareGroup(params))
+    val muxminmaxcompare = Instance(muxminmaxcompareDef).io
     muxminmaxcompare.req.bits := io.req.bits
     muxminmaxcompare.req.valid := groupValid(FlexVecALUGroup.MuxMinMaxCompareId)
     io.writeData(FlexVecALUGroup.MuxMinMaxCompareId) := muxminmaxcompare.resp
     io.scalarResult := muxminmaxcompare.scalarResult
 
     //group1:4+ ratio - 1 = 5拍 FPAddSub —— 浮点加减  
-    val fpaddsub = Instantiate(new FPAddSubGroup(params)).io
+    private val fpaddsubDef = Definition(new FPAddSubGroup(params))
+    val fpaddsub = Instance(fpaddsubDef).io
     fpaddsub.req.bits := io.req.bits
     fpaddsub.req.valid := groupValid(FlexVecALUGroup.FPAddSubId)
     io.writeData(FlexVecALUGroup.FPAddSubId) := fpaddsub.resp
 
     //group2：4+ ratio - 1 = 5拍 Multiply —— fp32 int 乘法  
-    val multiply = Instantiate(new MultiplyGroup(params)).io
+    private val multiplyDef = Definition(new MultiplyGroup(params))
+    val multiply = Instance(multiplyDef).io
     multiply.req.bits := io.req.bits
     multiply.req.valid := groupValid(FlexVecALUGroup.MultiplyId)
     io.writeData(FlexVecALUGroup.MultiplyId) := multiply.resp
 
     //group3：3拍 Integer —— 移位 + 整数加减 + bitwise   
-    val integer = Instantiate(new IntegerGroup(params)).io
+    private val integerDef = Definition(new IntegerGroup(params))
+    val integer = Instance(integerDef).io
     integer.req.bits := io.req.bits
     integer.req.valid := groupValid(FlexVecALUGroup.IntegerId)
     io.writeData(FlexVecALUGroup.IntegerId) := integer.resp
 
     //group4：18拍 sfu  需要确认 输出是否需要额外打一拍
-    val sfu = Instantiate(new SFUGroup(params)).io
+    private val sfuDef = Definition(new SFUGroup(params))
+    val sfu = Instance(sfuDef).io
     sfu.req.bits := io.req.bits
     sfu.req.valid := groupValid(FlexVecALUGroup.SFUId)
     io.writeData(FlexVecALUGroup.SFUId) := sfu.resp
 
     // group5: 2拍 Convert
-    val convert = Instantiate(new ConvertGroup(params)).io
+    private val convertDef = Definition(new ConvertGroup(params))
+    val convert = Instance(convertDef).io
     convert.req.bits := io.req.bits
     convert.req.valid := groupValid(FlexVecALUGroup.ConvertId)
     io.writeData(FlexVecALUGroup.ConvertId) := convert.resp

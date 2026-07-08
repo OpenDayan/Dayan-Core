@@ -2,7 +2,7 @@ package rvtng.fpmath.DPArray
 
 import _root_.circt.stage.ChiselStage
 import chisel3._
-import chisel3.experimental.hierarchy.Instantiate
+import chisel3.experimental.hierarchy.{Definition, Instance}
 import chisel3.util._
 import rvtng.fpmath.DPArray.U8m2n2k1U4m2n2k2Mul
 import rvtng.fpmath._
@@ -82,18 +82,30 @@ debugFP32Output: Boolean = false
   val valid = IO(Input(Bool()))  // Clock Enable For First Stage
   val bf16 = IO(Input(Bool()))
 
+  private val mulUnitDef = Definition(new FP8BF16FusedDPUnit(
+    mulGen,
+    tM = tM,
+    tN = tN,
+    tK = tK,
+    wE = wE,
+    wF = wMul,
+    wI = wMul,
+    enableStickBit = enableStickBit,
+    debugFP32Output = true
+  ))
+
   // Compute On Input
   val mulMatrix = (0 until M / tM).map(tm => (0 until N / tN).map(tn => (0 until G).map(
     g => (0 until realSK).map(
       u => {
-    val mulUnitModule = Instantiate(new FP8BF16FusedDPUnit(mulGen, tM = tM, tN = tN, tK = tK,
-      wE = wE, wF = wMul, wI = wMul, enableStickBit = enableStickBit, debugFP32Output = true))
+        val mulUnitModule = Instance(mulUnitDef)
+        mulUnitModule.suggestName(s"mulUnit_${tm}_${tn}_${g}_${u}")
         mulUnitModule.bf16 := bf16
         mulUnitModule.valid := valid
         mulUnitModule.a_in := VecInit.tabulate(tM, tK)((um, uk) => a(tm * tM + um)((g * realSK + u) * tK + uk))
         mulUnitModule.b_in := VecInit.tabulate(tN, tK)((un, uk) => b(tn * tN + un)((g * realSK + u) * tK + uk))
         mulUnitModule
-  }))))
+      }))))
 
   // Align Logic
   // s1: Caculate Max exp and diff per Group
@@ -134,8 +146,15 @@ debugFP32Output: Boolean = false
   // Fraction Reduce Network0
   // wMul -> wShifter+log2Ceil(realK)
   // S1.(wMul-1) -> S(1 + log2Ceil(realK)).(wShifter-1)
+  private val reduceCore0Def = Definition(new FPFracReduceNetwork(
+    n = realK,
+    wF = wMul,
+    wI = wShifter,
+    enableStickBit = enableStickBit
+  ))
   val reduceCore0 = (0 until M).map(m => (0 until N).map(n => {
-    val core = Instantiate(new FPFracReduceNetwork(n = realK, wF = wMul, wI = wShifter, enableStickBit = enableStickBit))
+    val core = Instance(reduceCore0Def)
+    core.suggestName(s"reduceCore0_${m}_${n}")
     core.frac_in := VecInit.tabulate(realK)(k =>  s4_frac(m)(n)(k))
     core.diff := VecInit.tabulate(realK)(k => s4_exp_diff(m)(n)(k))
     core

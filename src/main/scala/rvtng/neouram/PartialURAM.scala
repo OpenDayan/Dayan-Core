@@ -2,7 +2,7 @@ package rvtng.neouram
 
 import _root_.circt.stage.ChiselStage
 import chisel3._
-import chisel3.experimental.hierarchy.Instantiate
+import chisel3.experimental.hierarchy.{Definition, Instance}
 import chisel3.util._
 
 import rvtng.utils.RVTPerfPlacer
@@ -87,13 +87,14 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms])
   // SRAM 实例化
   // URAM (2-Cycle Latency) Generation
   // for(b <- 0 until params.uramBank) {
+  private val arbDef = Definition(new AtomicArbiter(new URAMInternReq(params, srcIdWidth), curSrcId))
   val sramResp = VecInit.tabulate(params.uramBank) { b =>
     {
       // MultiStageArbiter，对有效输入做仲裁
       // val arb = Module(new MultiStageArbiter(new URAMInternReq(params, srcIdWidth), stages, curSrcId)).io
-      val arb = Instantiate(
-        new AtomicArbiter(new URAMInternReq(params, srcIdWidth), curSrcId)
-      ).io
+      val arbInst = Instance(arbDef)
+      arbInst.suggestName(s"arb_$b")
+      val arb = arbInst.io
       arb.inGrantSel := leastPriorityPortId
       arb.in.zip(arb.inQosOH)
         .zip(syncReqDelay)

@@ -1,7 +1,7 @@
 package rvtng.flexvec
 
 import chisel3._
-import chisel3.experimental.hierarchy.{Instantiate, instantiable, public}
+import chisel3.experimental.hierarchy.{Definition, Instance, instantiable, public}
 import chisel3.util._
 import xs.utils.mbist.{MbistBus, MbistPipeline}
 
@@ -23,7 +23,8 @@ class VecSubCore(params: VecParams, groupId: Int) extends Module {
     @public val mbistIO = IO(new MbistBus(mbistPipeline.nodeParams))
     mbistPipeline.mbist <> mbistIO
 
-    private val alu = Instantiate(new VecALU(params))
+    private val aluDef = Definition(new VecALU(params))
+    private val alu = Instance(aluDef)
     private val issuePipe = Module(new Queue(new VecGroupIssueReq(params), issuePipeDepth, pipe = true, flow = false))
     private val issueNeedsRfRead =
         io.issueReq.bits.unit === VecGroupIssueUnit.subCore ||

@@ -2,7 +2,7 @@ package rvtng.fpmath.DPArray
 
 import _root_.circt.stage.ChiselStage
 import chisel3._
-import chisel3.experimental.hierarchy.Instantiate
+import chisel3.experimental.hierarchy.{Definition, Instance}
 import chisel3.util._
 import rvtng.fpmath.DPArray.U8m2n2k1U4m2n2k2Mul
 import rvtng.fpmath._
@@ -82,18 +82,30 @@ debugFP32Output: Boolean = false
   val valid = IO(Input(Bool()))  // Clock Enable For First Stage
   val bf16 = IO(Input(Bool()))
 
+  private val mulUnitDef = Definition(new FP8BF16FusedDPUnit(
+    mulGen,
+    tM = tM,
+    tN = tN,
+    tK = tK,
+    wE = wE,
+    wF = wMul,
+    wI = wMul,
+    enableStickBit = enableStickBit,
+    debugFP32Output = true
+  ))
+
   // Compute On Input
   val mulMatrix = (0 until M / tM).map(tm => (0 until N / tN).map(tn => (0 until G).map(
     g => (0 until realSK).map(
       u => {
-    val mulUnitModule = Instantiate(new FP8BF16FusedDPUnit(mulGen, tM = tM, tN = tN, tK = tK,
-      wE = wE, wF = wMul, wI = wMul, enableStickBit = enableStickBit, debugFP32Output = true))
+        val mulUnitModule = Instance(mulUnitDef)
+        mulUnitModule.suggestName(s"mulUnit_${tm}_${tn}_${g}_${u}")
         mulUnitModule.bf16 := bf16
         mulUnitModule.valid := valid
         mulUnitModule.a_in := VecInit.tabulate(tM, tK)((um, uk) => a(tm * tM + um)((g * realSK + u) * tK + uk))
         mulUnitModule.b_in := VecInit.tabulate(tN, tK)((un, uk) => b(tn * tN + un)((g * realSK + u) * tK + uk))
         mulUnitModule
-  }))))
+      }))))
 
   // Align Logic
   // s2: Caculate Max exp and diff per Group
@@ -125,8 +137,15 @@ debugFP32Output: Boolean = false
   // Fraction Reduce Network0
   // wMul -> wShifter+log2Ceil(realSK)
   // S1.(wMul-1) -> S(1 + log2Ceil(realSK)).(wShifter-1)
+  private val reduceCore0Def = Definition(new FPFracReduceNetwork(
+    n = realSK,
+    wF = wMul,
+    wI = wShifter,
+    enableStickBit = enableStickBit
+  ))
   val reduceCore0 = (0 until M).map(m => (0 until N).map(n => (0 until G).map(g => {
-    val core = Instantiate(new FPFracReduceNetwork(n = realSK, wF = wMul, wI = wShifter, enableStickBit = enableStickBit))
+    val core = Instance(reduceCore0Def)
+    core.suggestName(s"reduceCore0_${m}_${n}_${g}")
     core.frac_in := s4_frac(m)(n)(g)
     core.diff := s4_exp_diff(m)(n)(g)
     core
@@ -163,10 +182,17 @@ debugFP32Output: Boolean = false
   val s6_frac = VecInit.tabulate(M, N, G)((m, n, g) => reduceCore0(m)(n)(g).frac_out)
 
   // S(1 + log2Ceil(realSK)).(wShifter-1) -> S(1 + log2Ceil(realSK) + log2Ceil(G + 1)).(wShifter-1)
-  require(s6_frac(0)(0)(0).getWidth == (wShifter + log2Ceil(realSK)))
+  private val reduceCore1InputWidth = wShifter + log2Ceil(realSK)
+  require(s6_frac(0)(0)(0).getWidth == reduceCore1InputWidth)
+  private val reduceCore1Def = Definition(new FPFracReduceNetwork(
+    n = G + 1,
+    wF = reduceCore1InputWidth,
+    wI = reduceCore1InputWidth,
+    enableStickBit = true
+  ))
   val reduceCore1 = (0 until M).map(m => (0 until N).map(n => {
-    val core = Instantiate(new FPFracReduceNetwork(n = G + 1,
-      wF = s6_frac(0)(0)(0).getWidth, wI = s6_frac(0)(0)(0).getWidth, enableStickBit = true))
+    val core = Instance(reduceCore1Def)
+    core.suggestName(s"reduceCore1_${m}_${n}")
     core.frac_in := VecInit.tabulate(G + 1)(i => {
       var r = SInt()
       if(i == G) {
