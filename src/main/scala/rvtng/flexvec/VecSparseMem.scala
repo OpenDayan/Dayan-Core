@@ -3,6 +3,7 @@ package rvtng.flexvec
 import chisel3._
 import chisel3.util._
 import xs.utils.sram._
+import xs.utils.mbist.MbistPipeline
 
 class SparseMemReq(params: VecParams) extends Bundle {
     val baseAddr = UInt(params.sparsememAddrBits.W)
@@ -52,7 +53,8 @@ class SparseMem (params: VecParams) extends Module{
             useBitmask = false
             ))
     }
-        //确定访问地址
+    MbistPipeline.PlaceMbistPipeline(1, "VecSparseMem", true)
+    //确定访问地址
     val fullAddr = Wire(Vec(params.laneWidth, UInt(params.sparsememAddrBits.W)))
     val wordAddr = Wire(Vec(params.laneWidth, UInt(wordAddrBits.W)))
     val bankIdx = Wire(Vec(params.laneWidth, UInt(bankBits.W)))

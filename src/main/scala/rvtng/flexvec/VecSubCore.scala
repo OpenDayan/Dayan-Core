@@ -3,9 +3,10 @@ package rvtng.flexvec
 import chisel3._
 import chisel3.experimental.hierarchy.{Instantiate, instantiable, public}
 import chisel3.util._
+import xs.utils.mbist.MbistPipeline
 
 @instantiable
-class VecSubCore(params: VecParams) extends Module {
+class VecSubCore(params: VecParams, groupId: Int) extends Module {
     @public val io = IO(new Bundle {
         val issueReq = Flipped(Decoupled(new VecGroupIssueReq(params)))
         //LSU 写 RF：load 返回数据写回 RF
@@ -85,5 +86,6 @@ class VecSubCore(params: VecParams) extends Module {
 
     rf.blockWriteReq <> io.lsuWrite
 
+    MbistPipeline.PlaceMbistPipeline(2, s"G{groupId}_SubCore", true)
 
 }

@@ -4,6 +4,7 @@ import chisel3._
 import chisel3.util._
 import _root_.circt.stage.ChiselStage
 import xs.utils.sram.SRAMTemplate
+import xs.utils.mbist.MbistPipeline
 
 private object MatTileRegistersSramSuffix {
   private var nextId = 0
@@ -149,7 +150,8 @@ class MatTileRegisters(params: MatParams, log2CountXTile: Int, dataWidth: Int) e
         singlePort = false,
         holdRead = true,
         bypassWrite = true,
-        suffix = s"_mtr${sramSuffixId}_p${pos}_c${c}"
+        // suffix = s"_mtr${sramSuffixId}_p${pos}_c${c}",
+        hasMbist = true
       ))
 
       storage.io.r.req.valid := io.re
@@ -167,6 +169,7 @@ class MatTileRegisters(params: MatParams, log2CountXTile: Int, dataWidth: Int) e
       storage.io.w.req.bits(writeData, respRegId(c), 1.U)
     }
   }
+  MbistPipeline.PlaceMbistPipeline(1, "TileRegFile", true)
 
   // Logical read views follow the Tile Register spec:
   //   data(row)     = group0 K bytes

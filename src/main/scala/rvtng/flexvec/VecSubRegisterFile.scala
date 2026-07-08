@@ -3,6 +3,7 @@ package rvtng.flexvec
 import chisel3._
 import chisel3.util._
 import xs.utils.sram._
+import xs.utils.mbist.MbistPipeline
 
 //读请求  一共有三个有效 分别是总体请求有效 与 vrs的独立有效位 
 class SubRegfileReadReq(params: VecParams) extends Bundle {
@@ -55,6 +56,7 @@ class SubRegisterFile(params:VecParams) extends Module{
             useBitmask = false
             ))
     }
+    MbistPipeline.PlaceMbistPipeline(1, "VecRegFile", true)
     private val bankBits = log2Ceil(bankCount)
     // val writeBank = writeReq.bits.addr(bankBits - 1, 0)
     // val writeEntry = writeReq.bits.addr(addrWidth - 1, bankBits)

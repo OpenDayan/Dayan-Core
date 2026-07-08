@@ -4,7 +4,7 @@ import rvtng.sfu.SpecialFunctionUnit
  import rvtng.neovec.cvt._
 import _root_.circt.stage.ChiselStage
 import chisel3._
-import chisel3.experimental.hierarchy.{Instantiate, instantiable, public}
+import chisel3.experimental.hierarchy.{Definition, Instantiate, Instance, instantiable, public}
 import chisel3.util._
 class VecALUCmd(params: VecParams) extends Bundle {
     private val addrWidth =
@@ -744,8 +744,9 @@ class SFUGroup(params: VecParams) extends Module {
     val launchValid = regReq.valid  && opValid
     val launchSlot = slot
     val launchLast = launchValid && lastLaunchSlot
+    val coreDef = Definition(new SpecialFunctionUnit())
     val cores = Seq.fill(unitCount) {
-      Instantiate(new SpecialFunctionUnit())
+      Instance(coreDef)
     }
     val sfuLatency = rvtng.sfu.SFUConfig.totalLatency(singleCycle = false)
     val launchVrs1 = Wire(Vec(unitCount, UInt(32.W)))

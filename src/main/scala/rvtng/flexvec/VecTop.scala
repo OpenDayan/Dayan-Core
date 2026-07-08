@@ -7,6 +7,7 @@ import chisel3.util._
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
 import rvtng.utils.InstScoreboard
 import rvtng.neouram.{URAMChannelParms, URAMIf, URAMParms}
+import xs.utils.mbist.MbistPipeline
 
 case class VecParams(
                     aluGroupCount: Int = 6,
@@ -108,13 +109,15 @@ class FlexVecTop(params: VecParams) extends Module {
 
   private val dispatch = Module(new VecInstDispatch(params))
   private val instQueue = Module(new VecInstQueue(params))
+  MbistPipeline.PlaceMbistPipeline(3, "VecMisc", true)
   private val vfork = Module(new VecVFork(params))
   private val sparseMem = Module(new SparseMem(params))
+  MbistPipeline.PlaceMbistPipeline(3, "VecSparse", true)
   private val scoreboard = Module(new InstScoreboard(params.maxInflightBlock + 1))
-  private val groups = Seq.fill(params.maxVecGroup)(Instantiate(new VecGroup(params)))
-  for (g <- 0 until params.maxVecGroup) {
-    groups(g).io.groupId := g.U
-  }
+  private val groups = Seq.tabulate(params.maxVecGroup)(iter => Module(new VecGroup(params, iter)))
+  // for (g <- 0 until params.maxVecGroup) {
+  //   groups(g).io.groupId := g.U
+  // }
 
   dispatch.io.instReq <> io.instReq
   instQueue.io.instReq <> dispatch.io.instQEnq
@@ -246,4 +249,5 @@ class FlexVecTop(params: VecParams) extends Module {
   sparseResp.ready := Mux1H(
     (0 until params.maxVecGroup).map(g => (sparseRouteQ.io.deq.bits.group === g.U) -> groups(g).io.sparseResp.ready)
   )
+  MbistPipeline.PlaceMbistPipeline(5, "VecTop", true)
 }

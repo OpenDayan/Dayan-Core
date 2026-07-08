@@ -128,7 +128,7 @@ class DMAReorderTransposeBuffer(params: DMAParams) extends Module {
 
   MbistPipeline.PlaceMbistPipeline(1, "RTBuffer", true)
 
-  MbistPipeline.PlaceMbistPipeline(2, "RVT_DMA", true)
+  MbistPipeline.PlaceMbistPipeline(5, "RVT_DMA", true)
 
   // Reorder Counter
   private val scoreboard = Module(new ReorderScoreboard(maxOutStanding, N))

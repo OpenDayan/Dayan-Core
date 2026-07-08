@@ -6,6 +6,7 @@ import _root_.circt.stage.ChiselStage
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
 import rvtng.neouram.{PartialURAM, URAMParms, SwizzleAddr}
 import rvtng.utils.InstScoreboard
+import xs.utils.mbist.MbistPipeline
 
 case class MatParams(
   // 地址位宽
@@ -244,6 +245,7 @@ class MatTop(params: MatParams) extends Module {
     (decodeSetPtr & setptrReady) |
     (decodeCsrReq    & csr.instReq.ready) |
     (decodeCompReq   & sb.instReq.ready) | decodeIllegal
+  MbistPipeline.PlaceMbistPipeline(5, "MatTop", true)
 }
 
 

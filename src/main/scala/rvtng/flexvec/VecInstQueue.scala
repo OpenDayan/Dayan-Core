@@ -3,6 +3,7 @@ package rvtng.flexvec
 import chisel3._
 import chisel3.util._
 import xs.utils.sram._
+import xs.utils.mbist.MbistPipeline
 
 class VecInstFetchReq(params: VecParams) extends Bundle {
     val ptr = UInt(params.log2MaxInstCount.W)
@@ -33,6 +34,7 @@ class VecInstQueueBank(params: VecParams, entries: Int) extends Module {
         hasMbist = true,
         useBitmask = false
     ))
+    MbistPipeline.PlaceMbistPipeline(1, "VecInstQueue", true)
 
     instMem.io.w.req.valid := io.instReq.valid
     instMem.io.w.req.bits(io.instReq.bits.inst, io.instReq.bits.row, 1.U)

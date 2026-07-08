@@ -7,6 +7,7 @@ import rvtng.fpmath.DPArray.DPArray
 import rvtng.fpmath.signedFP.SignedFP
 import rvtng.utils.genPipe
 import rvtng.utils.RVTPerfPlacer
+import xs.utils.mbist.MbistPipeline
 
 // 内部浮点数
 object MatInnerSingedFP {
@@ -136,7 +137,10 @@ class MatExec(params: MatParams) extends Module {
 
   // Tile Register
   val aTile = Module(new MatTileRegisters(params, params.log2CountATile, aTileSize))
+  MbistPipeline.PlaceMbistPipeline(2, "A", true)
   val bTile = Module(new MatTileRegisters(params, params.log2CountBTile, bTileSize))
+  MbistPipeline.PlaceMbistPipeline(2, "B", true)
+  MbistPipeline.PlaceMbistPipeline(3, "Mat", true)
   val aScaleTile = Module(new MatScaleRegisters(params, params.log2CountATile, params.cM, isA = true))
   val bScaleTile = Module(new MatScaleRegisters(params, params.log2CountBTile, params.cN, isA = false))
 

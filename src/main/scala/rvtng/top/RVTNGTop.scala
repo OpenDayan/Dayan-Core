@@ -11,6 +11,7 @@ import rvtng.neouram.{URAMParms, PartialURAM}
 import rvtng.utils.{genPipe, PerformanceCounterUnit, RVTPerfEvent, RVTPerfPlacer}
 import freechips.rocketchip.amba.apb.APBBundleParameters
 import _root_.circt.stage.ChiselStage
+import xs.utils.mbist.MbistPipeline
 
 import freechips.rocketchip.amba.axi4._
 
@@ -135,6 +136,7 @@ class RVTNGTop(
   sb.instResp <> disp.sbResp
 
   perf := genPipe(RVTPerfPlacer.gen(), 4)(4)
+  MbistPipeline.PlaceMbistPipeline(6, "RVTNGTop", true)
 }
 
 object RVTNGTop extends App {

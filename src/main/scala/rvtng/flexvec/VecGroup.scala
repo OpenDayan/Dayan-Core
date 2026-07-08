@@ -1,15 +1,16 @@
 package rvtng.flexvec
 
 import chisel3._
-import chisel3.experimental.hierarchy.{Instantiate, instantiable, public}
+import chisel3.experimental.hierarchy.{Definition, Instance, instantiable, public}
 import chisel3.util._
+import xs.utils.mbist.MbistPipeline
 
-@instantiable
-class VecGroup(params: VecParams) extends Module {
+
+class VecGroup(params: VecParams, groupId: Int) extends Module {
     require(params.maxVecSubCore == 4, "VecGroup currently supports four VecSubCore modules")
 
     @public val io = IO(new Bundle {
-        val groupId = Input(UInt(math.max(1, log2Ceil(params.maxVecGroup)).W))
+        // val groupId = Input(UInt(math.max(1, log2Ceil(params.maxVecGroup)).W))
         val taskIn = Flipped(Decoupled(new VecVForkTaskReq(params)))
         val taskResp = Decoupled(new VecVForkTaskResp(params))
 
@@ -30,7 +31,9 @@ class VecGroup(params: VecParams) extends Module {
     private val lsu = Module(new VecLSU(params))
     private val shuffleParams = rvtng.vec.VecParams(laneWidth = params.laneWidth)
     private val shuffle = Module(new rvtng.network.Shuffle(UInt(32.W), shuffleParams, "FlexVecShuffle"))
-    private val subCores = Seq.fill(params.maxVecSubCore)(Instantiate(new VecSubCore(params)))
+    private val subCoreDef = Definition(new VecSubCore(params, groupId))
+    private val subCores = Seq.fill(params.maxVecSubCore)(Instance(subCoreDef))
+    MbistPipeline.PlaceMbistPipeline(3, "Group", true)
 
     private val ctrlIssueToSubCore = ctrl.io.issueReq.bits.unit === VecGroupIssueUnit.subCore
     private val ctrlIssueToLSU = ctrl.io.issueReq.bits.unit === VecGroupIssueUnit.lsu
@@ -51,7 +54,8 @@ class VecGroup(params: VecParams) extends Module {
         flow = false
     ))
 
-    ctrl.io.groupId := io.groupId
+    // ctrl.io.groupId := io.groupId
+    ctrl.io.groupId := groupId.U
     ctrl.io.taskIn <> io.taskIn
     io.taskResp <> ctrl.io.taskResp
     io.instReq <> ctrl.io.instReq
