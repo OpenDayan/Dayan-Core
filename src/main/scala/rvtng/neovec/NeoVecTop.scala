@@ -8,7 +8,7 @@ import rvtng.utils.InstScoreboard
 import rvtng.neouram.{URAMParms, URAMChannelParms, PartialURAM, URAMIf}
 
 case class VecParams(
-    vecBytes: Int = 128,
+    vecBytes: Int = 32,
     uramParms: URAMParms = URAMParms(),
     tcsrBanks: Int = 8,
     genCounts: Int = 4,
