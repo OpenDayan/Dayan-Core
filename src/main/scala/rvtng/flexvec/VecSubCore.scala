@@ -3,7 +3,7 @@ package rvtng.flexvec
 import chisel3._
 import chisel3.experimental.hierarchy.{Instantiate, instantiable, public}
 import chisel3.util._
-import xs.utils.mbist.MbistPipeline
+import xs.utils.mbist.{MbistBus, MbistPipeline}
 
 @instantiable
 class VecSubCore(params: VecParams, groupId: Int) extends Module {
@@ -18,6 +18,11 @@ class VecSubCore(params: VecParams, groupId: Int) extends Module {
     })
     private val issuePipeDepth = 8
     private val rf = Module(new SubRegisterFile(params))
+    private val mbistPipeline = MbistPipeline.PlaceMbistPipeline(2, s"G${groupId}_SubCore", true, instance = true).get
+    @public val mbistNode = mbistPipeline.myNode
+    @public val mbistIO = IO(new MbistBus(mbistPipeline.nodeParams))
+    mbistPipeline.mbist <> mbistIO
+
     private val alu = Instantiate(new VecALU(params))
     private val issuePipe = Module(new Queue(new VecGroupIssueReq(params), issuePipeDepth, pipe = true, flow = false))
     private val issueNeedsRfRead =
@@ -85,7 +90,5 @@ class VecSubCore(params: VecParams, groupId: Int) extends Module {
     rf.nbWriteReq(params.aluGroupCount) := io.shuffleWrite
 
     rf.blockWriteReq <> io.lsuWrite
-
-    MbistPipeline.PlaceMbistPipeline(2, s"G{groupId}_SubCore", true)
 
 }

@@ -28,7 +28,6 @@ class VecGroupSpec extends AnyFlatSpec with ChiselSim {
     Vector.tabulate(params.laneWidth)(lane => BigInt(base + lane))
 
   private def clearInputs(dut: VecGroup): Unit = {
-    dut.io.groupId.poke(0.U)
     dut.io.taskIn.valid.poke(false.B)
     dut.io.taskIn.bits.poke(0.U.asTypeOf(new VecVForkTaskReq(params)))
     dut.io.taskResp.ready.poke(true.B)
@@ -210,7 +209,7 @@ class VecGroupSpec extends AnyFlatSpec with ChiselSim {
     }
 
   it should "execute LSU, shuffle, and paced multi-task paths through VecGroup" in {
-    simulate(new VecGroup(params)) { dut =>
+    simulate(new VecGroup(params, 0)) { dut =>
       clearInputs(dut)
       enqueueTask(dut, instCount = 2)
 

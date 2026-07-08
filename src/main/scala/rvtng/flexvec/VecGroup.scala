@@ -3,7 +3,7 @@ package rvtng.flexvec
 import chisel3._
 import chisel3.experimental.hierarchy.{Definition, Instance, instantiable, public}
 import chisel3.util._
-import xs.utils.mbist.MbistPipeline
+import xs.utils.mbist.{Mbist, MbistBus, MbistPipeline}
 
 
 class VecGroup(params: VecParams, groupId: Int) extends Module {
@@ -32,7 +32,31 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
     private val shuffleParams = rvtng.vec.VecParams(laneWidth = params.laneWidth)
     private val shuffle = Module(new rvtng.network.Shuffle(UInt(32.W), shuffleParams, "FlexVecShuffle"))
     private val subCoreDef = Definition(new VecSubCore(params, groupId))
-    private val subCores = Seq.fill(params.maxVecSubCore)(Instance(subCoreDef))
+    private val subCores = Seq.tabulate(params.maxVecSubCore) { i =>
+        val subCore = Instance(subCoreDef)
+        subCore.suggestName(s"subCore_$i")
+        subCore
+    }
+    private def connectInstanceMbist(child: MbistBus, parent: MbistBus): Unit = {
+        child.array := parent.array
+        child.all := parent.all
+        child.req := parent.req
+        parent.ack := child.ack
+        child.writeen := parent.writeen
+        child.be := parent.be
+        child.addr := parent.addr
+        child.indata := parent.indata
+        child.readen := parent.readen
+        child.addr_rd := parent.addr_rd
+        parent.outdata := child.outdata
+        child.broadcast := parent.broadcast
+    }
+    private val subCoreMbists = subCores.zipWithIndex.map { case (subCore, i) =>
+        val mbist = Wire(new MbistBus(subCoreDef.mbistNode.bd.params))
+        connectInstanceMbist(subCore.mbistIO, mbist)
+        Mbist.addInstance(mbist, subCoreDef.mbistNode, this, s"subCore_$i")
+        mbist
+    }
     MbistPipeline.PlaceMbistPipeline(3, "Group", true)
 
     private val ctrlIssueToSubCore = ctrl.io.issueReq.bits.unit === VecGroupIssueUnit.subCore
