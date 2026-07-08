@@ -78,6 +78,12 @@ class MatTopSetPtrSpec extends AnyFlatSpec with ChiselSim {
     dut.io.instReq.bits.rs1Data.poke(aBase.U)
     dut.io.instReq.bits.rs2Data.poke(bBase.U)
     dut.io.instReq.bits.rdData.poke(0.U)
+    var waitCycles = 0
+    while (!dut.io.instReq.ready.peek().litToBoolean) {
+      dut.clock.step()
+      waitCycles += 1
+      assert(waitCycles < 20, "timed out waiting for MatTop setptr ready")
+    }
     dut.io.instReq.ready.expect(true.B)
     expectNoVisibleSideEffects(dut)
     dut.clock.step()

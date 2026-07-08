@@ -492,6 +492,7 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
       dut.io.calc.valid.poke(false.B)
 
       dut.dpaValid.expect(true.B)
+      dut.clock.step(4)
       dut.dpaU8ScaleA(14).expect(exp(rawFor(30, 15)).S(9.W))
       dut.dpaU8ScaleA(15).expect(exp(rawFor(31, 15)).S(9.W))
     }

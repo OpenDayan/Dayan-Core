@@ -69,6 +69,22 @@ class MatExecPostProcessPairProbe(params: MatParams) extends Module {
   exe.io.busBScaleResp := 0.U.asTypeOf(exe.io.busBScaleResp)
   exe.io.flushScale := false.B
 
+  private def disableScale(scale: DPAScaleLoadInfo): Unit = {
+    scale.enable := false.B
+    scale.addr := 0.U
+    scale.stride := 0.U
+    scale.zeroPad.hiValid := true.B
+    scale.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
+    scale.windowStart := false.B
+    scale.windowLast := false.B
+    scale.windowBaseAddr := 0.U
+    scale.rowStride := 0.U
+    scale.activeRows := 0.U
+    scale.activeKGroups := 0.U
+    scale.windowCmdCount := 0.U
+    scale.rowValidMask := 0.U
+  }
+
   private def driveBf16PayloadMeta(resp: MatInnerTileChannelReadResp): Unit = {
     resp.dataType := NeoMatDataType.bf16
     resp.wideK := false.B
@@ -86,11 +102,7 @@ class MatExecPostProcessPairProbe(params: MatParams) extends Module {
   exe.io.ldA.bits.swizzle := 0.U
   exe.io.ldA.bits.zeroPad.hiValid := true.B
   exe.io.ldA.bits.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
-  exe.io.ldA.bits.scale.enable := false.B
-  exe.io.ldA.bits.scale.addr := 0.U
-  exe.io.ldA.bits.scale.stride := 0.U
-  exe.io.ldA.bits.scale.zeroPad.hiValid := true.B
-  exe.io.ldA.bits.scale.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
+  disableScale(exe.io.ldA.bits.scale)
 
   exe.io.ldB.valid := state === sLdB0 || state === sLdB1
   exe.io.ldB.bits.regId := Mux(state === sLdB0, 0.U, 1.U)
@@ -101,11 +113,7 @@ class MatExecPostProcessPairProbe(params: MatParams) extends Module {
   exe.io.ldB.bits.swizzle := 0.U
   exe.io.ldB.bits.zeroPad.hiValid := true.B
   exe.io.ldB.bits.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
-  exe.io.ldB.bits.scale.enable := false.B
-  exe.io.ldB.bits.scale.addr := 0.U
-  exe.io.ldB.bits.scale.stride := 0.U
-  exe.io.ldB.bits.scale.zeroPad.hiValid := true.B
-  exe.io.ldB.bits.scale.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
+  disableScale(exe.io.ldB.bits.scale)
 
   val issueCalc = WireDefault(false.B)
   val calcRegA = WireDefault(0.U(params.log2CountATile.W))
@@ -144,6 +152,8 @@ class MatExecPostProcessPairProbe(params: MatParams) extends Module {
   exe.io.calc.bits.regA := calcRegA
   exe.io.calc.bits.regB := calcRegB
   exe.io.calc.bits.regC := calcRegC
+  exe.io.calc.bits.scaleASlot := 0.U
+  exe.io.calc.bits.scaleBSlot := 0.U
   exe.io.calc.bits.releaseA := false.B
   exe.io.calc.bits.releaseB := false.B
   exe.io.calc.bits.dataType := NeoMatDataType.bf16
