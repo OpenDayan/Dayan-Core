@@ -150,7 +150,7 @@ class MatTileRegisters(params: MatParams, log2CountXTile: Int, dataWidth: Int) e
         singlePort = false,
         holdRead = true,
         bypassWrite = true,
-        // suffix = s"_mtr${sramSuffixId}_p${pos}_c${c}",
+        suffix = s"_mtr${sramSuffixId}_p${pos}_c${c}",
         hasMbist = true
       ))
 
