@@ -1,3 +1,9 @@
+/*
+ * NeoMat Chisel test metadata
+ * Tier: Support harness
+ * Covers: scripted MatExec BF16 one-hot stimulus used by targeted execution specs.
+ * Notes: This file should not contain assertions; keep the public probe surface small.
+ */
 package rvtng.neomat
 
 import chisel3._

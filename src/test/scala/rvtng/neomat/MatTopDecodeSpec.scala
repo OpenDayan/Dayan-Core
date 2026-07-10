@@ -1,3 +1,9 @@
+/*
+ * NeoMat Chisel test metadata
+ * Tier: General
+ * Covers: host MAT/CONV/CSR/setptr instruction-family decoding and illegal-task separation.
+ * Notes: The probe mirrors decode equations; keep it limited to public encoding contracts.
+ */
 package rvtng.neomat
 
 import chisel3._
@@ -40,25 +46,6 @@ class MatTopDecodeProbe extends Module {
 }
 
 class MatTopDecodeSpec extends AnyFlatSpec with ChiselSim {
-  private def csrInstWord(bank: Int, subAddr: Int, isRead: Boolean = false, rd: Int = 0): BigInt = {
-    (BigInt(0x2) << 23) | (BigInt(bank) << 18) | (BigInt(subAddr) << 13) |
-      (BigInt(if (isRead) 1 else 0) << 12) | (BigInt(rd) << 7)
-  }
-
-  private def convTaskInstWord(bank: Int, mma: Boolean = false): BigInt = {
-    (BigInt(0x1) << 29) | (BigInt(bank) << 25) |
-      (BigInt(if (mma) 0x3 else 0x2) << 12)
-  }
-
-  private def matTaskInstWord(bank: Int, mma: Boolean = false): BigInt = {
-    (BigInt(0x1) << 29) | (BigInt(bank) << 25) |
-      (BigInt(if (mma) 0x1 else 0x0) << 12)
-  }
-
-  private def setptrInstWord(bank: Int): BigInt = {
-    (BigInt(0x1) << 29) | (BigInt(bank) << 25) | (BigInt(0x4) << 12)
-  }
-
   private def pokeInst(dut: MatTopDecodeProbe, instWord: BigInt): Unit = {
     dut.io.inst.instWord.poke(instWord.U)
     dut.io.inst.rs1Data.poke(0.U)
@@ -71,7 +58,7 @@ class MatTopDecodeSpec extends AnyFlatSpec with ChiselSim {
   it should "treat MAT CSR writes as CSR requests instead of task issues" in {
     simulate(new MatTopDecodeProbe) { dut =>
       // subAddr=13 used to alias inst[14:12]=010 and misfire conv decode
-      pokeInst(dut, csrInstWord(bank = 0, subAddr = 13))
+      pokeInst(dut, NeoMatTestSupport.matCsrInstWord(bank = 0, subAddr = 13))
       dut.io.decodeCsrReq.expect(true.B)
       dut.io.decodeMatTaskSplit.expect(false.B)
       dut.io.decodeConvTaskSplit.expect(false.B)
@@ -83,7 +70,7 @@ class MatTopDecodeSpec extends AnyFlatSpec with ChiselSim {
 
   it should "decode host-encoded conv2d into the conv path" in {
     simulate(new MatTopDecodeProbe) { dut =>
-      pokeInst(dut, convTaskInstWord(bank = 0))
+      pokeInst(dut, NeoMatTestSupport.convTaskInstWord(bank = 0))
       dut.io.decodeCsrReq.expect(false.B)
       dut.io.decodeConvTaskSplit.expect(true.B)
       dut.io.decodeMatTaskSplit.expect(false.B)
@@ -95,14 +82,14 @@ class MatTopDecodeSpec extends AnyFlatSpec with ChiselSim {
 
   it should "decode host-encoded mm and mma into the mat path" in {
     simulate(new MatTopDecodeProbe) { dut =>
-      pokeInst(dut, matTaskInstWord(bank = 0, mma = false))
+      pokeInst(dut, NeoMatTestSupport.matTaskInstWord(bank = 0, mma = false))
       dut.io.decodeMatTaskSplit.expect(true.B)
       dut.io.decodeConvTaskSplit.expect(false.B)
       dut.io.decodeSetPtr.expect(false.B)
       dut.io.tgenCmdFire.expect(true.B)
       dut.io.ctgenCmdFire.expect(false.B)
 
-      pokeInst(dut, matTaskInstWord(bank = 0, mma = true))
+      pokeInst(dut, NeoMatTestSupport.matTaskInstWord(bank = 0, mma = true))
       dut.io.decodeMatTaskSplit.expect(true.B)
       dut.io.decodeConvTaskSplit.expect(false.B)
       dut.io.decodeSetPtr.expect(false.B)
@@ -113,7 +100,7 @@ class MatTopDecodeSpec extends AnyFlatSpec with ChiselSim {
 
   it should "decode mode=100 as setptr instead of task or illegal" in {
     simulate(new MatTopDecodeProbe) { dut =>
-      pokeInst(dut, setptrInstWord(bank = 3))
+      pokeInst(dut, NeoMatTestSupport.setptrInstWord(bank = 3))
       dut.io.decodeSetPtr.expect(true.B)
       dut.io.decodeTaskSplit.expect(false.B)
       dut.io.decodeMatTaskSplit.expect(false.B)

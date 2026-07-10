@@ -1,3 +1,9 @@
+/*
+ * NeoMat Chisel test metadata
+ * Tier: Regression
+ * Covers: MatTop conv command issue, CSR-write isolation, and first PP command preservation.
+ * Notes: Keep CSR misfire checks as regression capsules around host instruction decoding.
+ */
 package rvtng.neomat
 
 import chisel3._

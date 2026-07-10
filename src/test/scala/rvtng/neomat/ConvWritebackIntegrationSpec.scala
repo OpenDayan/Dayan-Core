@@ -1,3 +1,9 @@
+/*
+ * NeoMat Chisel test metadata
+ * Tier: Regression
+ * Covers: conv consumer writeback order through MatPostProcess and C-store address/data alignment.
+ * Notes: Keep representative first-tile checks; larger output correctness remains a cosim concern.
+ */
 package rvtng.neomat
 
 import chisel3._

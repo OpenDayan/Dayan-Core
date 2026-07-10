@@ -1,3 +1,9 @@
+/*
+ * NeoMat Chisel test metadata
+ * Tier: General
+ * Covers: Mat memory issue routing, payload ordering, byte-mode reads, masks, and write channel ordering.
+ * Notes: This file owns memory-interface contracts, not producer-specific address sequencing.
+ */
 package rvtng.neomat
 
 import chisel3._

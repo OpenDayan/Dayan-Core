@@ -1,3 +1,9 @@
+/*
+ * NeoMat Chisel test metadata
+ * Tier: General with regression capsules
+ * Covers: BF16 conv A producer plus tile-register placement for one-hot activation data.
+ * Notes: Keep only representative slot/layout cases; broader numeric coverage belongs in cosim.
+ */
 package rvtng.neomat
 
 import chisel3._

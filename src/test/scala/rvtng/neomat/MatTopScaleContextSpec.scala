@@ -1,3 +1,9 @@
+/*
+ * NeoMat Chisel test metadata
+ * Tier: General
+ * Covers: MatTop scale context snapshots, setptr bank isolation, stride aliases, and scale-enable policy.
+ * Notes: This is the contract between host-visible CSRs/setptr and ConvTaskGen scale fields.
+ */
 package rvtng.neomat
 
 import chisel3._

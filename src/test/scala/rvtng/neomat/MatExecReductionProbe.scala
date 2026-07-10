@@ -1,3 +1,9 @@
+/*
+ * NeoMat Chisel test metadata
+ * Tier: Support harness
+ * Covers: scripted MatExec reduction/writeback stimulus available to targeted regression specs.
+ * Notes: No standalone Spec currently owns this harness; add or remove it when its consumer is clarified.
+ */
 package rvtng.neomat
 
 import chisel3._

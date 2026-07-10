@@ -1,3 +1,9 @@
+/*
+ * NeoMat Chisel test metadata
+ * Tier: General with regression capsules
+ * Covers: tile-register load request sequencing, mask application, FP4 wide-K layout, and BF16 storage expansion.
+ * Notes: Tail/mask cases are regression-sensitive; fold duplicates into layout scenarios.
+ */
 package rvtng.neomat
 
 import chisel3._

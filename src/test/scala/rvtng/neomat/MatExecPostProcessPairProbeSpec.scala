@@ -1,3 +1,9 @@
+/*
+ * NeoMat Chisel test metadata
+ * Tier: Regression
+ * Covers: MatExec writeback pairing with MatPostProcess stores for a four-result script.
+ * Notes: Keep as a minimal integration guard until covered by a broader execution/writeback scenario.
+ */
 package rvtng.neomat
 
 import chisel3._

@@ -1,3 +1,9 @@
+/*
+ * NeoMat Chisel test metadata
+ * Tier: General
+ * Covers: MatTop datatype metadata packing, BF16 conversion, and scale-enable selection for conv tasks.
+ * Notes: Keep the datatype matrix small and tied to supported NeoMatDataType values.
+ */
 package rvtng.neomat
 
 import chisel3._

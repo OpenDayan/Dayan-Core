@@ -1,3 +1,9 @@
+/*
+ * NeoMat Chisel test metadata
+ * Tier: General
+ * Covers: conv output tile address generation, clear/last semantics, tails, and wide-K postprocess grouping.
+ * Notes: Keep expected addresses tied to documented shapes rather than incidental implementation counters.
+ */
 package rvtng.neomat
 
 import chisel3._

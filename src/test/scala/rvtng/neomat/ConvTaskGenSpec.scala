@@ -1,3 +1,9 @@
+/*
+ * NeoMat Chisel test metadata
+ * Tier: General with regression capsules
+ * Covers: ConvTaskGen fanout, stage queue backpressure, padding propagation, and first real BF16 tile command.
+ * Notes: Backpressure cases may be folded once shared flow scenarios cover the same handshakes.
+ */
 package rvtng.neomat
 
 import chisel3._

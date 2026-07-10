@@ -1,3 +1,9 @@
+/*
+ * NeoMat Chisel test metadata
+ * Tier: General with regression capsules
+ * Covers: static scale prefetch windows, slot layout, padding identity scales, flush races, and tail-lane handling.
+ * Notes: Prefer folding new scale bugs into parameterized window scenarios instead of appending one-off scripts.
+ */
 package rvtng.neomat
 
 import chisel3._
@@ -347,6 +353,7 @@ class MatScaleRegistersSpec extends AnyFlatSpec with ChiselSim {
     }
   }
 
+  // Regression: stale responses after flush must not pollute the next scale window.
   it should "drop flushed responses and keep the next window clean" in {
     val rows = params.sM * params.cM
     val slots = params.sM * params.sK
@@ -384,6 +391,7 @@ class MatScaleRegistersSpec extends AnyFlatSpec with ChiselSim {
     }
   }
 
+  // Regression: a flush racing the last in-flight response must leave the window machinery live.
   it should "not wait forever when flush races the last in-flight response" in {
     val rows = params.sM * params.cM
     val slots = params.sM * params.sK
@@ -422,6 +430,7 @@ class MatScaleRegistersSpec extends AnyFlatSpec with ChiselSim {
     }
   }
 
+  // Regression: accepted-lane accounting must reset between back-to-back scale windows.
   it should "retire back-to-back windows without carrying accepted counts across windows" in {
     val rows = params.sM * params.cM
     val slots = params.sM * params.sK
@@ -463,6 +472,7 @@ class MatScaleRegistersSpec extends AnyFlatSpec with ChiselSim {
     }
   }
 
+  // Regression: default-parameter A scale tails are stored in the last slot instead of being dropped.
   it should "preserve default A-window tail lanes in the last scale slot" in {
     val p = MatParams()
     val rows = p.sM * p.cM

@@ -1,3 +1,9 @@
+/*
+ * NeoMat Chisel test metadata
+ * Tier: General
+ * Covers: MatTop setptr side effects, address-width masking, hidden scale pointer storage, and bank isolation.
+ * Notes: Setptr must stay invisible to response, scoreboard, and memory side effects.
+ */
 package rvtng.neomat
 
 import chisel3._
@@ -32,23 +38,7 @@ class MatTopSetPtrHarness(params: MatParams) extends Module {
 }
 
 class MatTopSetPtrSpec extends AnyFlatSpec with ChiselSim {
-  private val params = MatParams(
-    addrWidth = 20,
-    MNKWidth = 16,
-    sM = 2,
-    sN = 2,
-    sK = 2,
-    cM = 2,
-    cN = 2,
-    cK = 32,
-    busChannel = 2,
-    channelWidth = 32,
-    tcsrBanks = 8
-  )
-
-  private def setptrInstWord(bank: Int): BigInt = {
-    (BigInt(0x1) << 29) | (BigInt(bank) << 25) | (BigInt(0x4) << 12)
-  }
+  private val params = NeoMatTestSupport.smallMatTopParams
 
   private def initIO(dut: MatTopSetPtrHarness): Unit = {
     dut.io.instReq.valid.poke(false.B)
@@ -74,7 +64,7 @@ class MatTopSetPtrSpec extends AnyFlatSpec with ChiselSim {
 
   private def sendSetPtr(dut: MatTopSetPtrHarness, bank: Int, aBase: BigInt, bBase: BigInt): Unit = {
     dut.io.instReq.valid.poke(true.B)
-    dut.io.instReq.bits.instWord.poke(setptrInstWord(bank).U)
+    dut.io.instReq.bits.instWord.poke(NeoMatTestSupport.setptrInstWord(bank).U)
     dut.io.instReq.bits.rs1Data.poke(aBase.U)
     dut.io.instReq.bits.rs2Data.poke(bBase.U)
     dut.io.instReq.bits.rdData.poke(0.U)

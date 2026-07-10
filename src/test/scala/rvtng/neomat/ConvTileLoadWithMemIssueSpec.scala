@@ -1,3 +1,9 @@
+/*
+ * NeoMat Chisel test metadata
+ * Tier: Regression
+ * Covers: conv one-hot payloads through producer, memory issue, and tile-register integration.
+ * Notes: Keep as a narrow integration guard; fold into General tile-load scenarios if they cover the same path.
+ */
 package rvtng.neomat
 
 import chisel3._

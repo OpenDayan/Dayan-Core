@@ -1,3 +1,9 @@
+/*
+ * NeoMat Chisel test metadata
+ * Tier: Support harness
+ * Covers: scripted MatExec-to-MatPostProcess pairing stimulus for targeted writeback specs.
+ * Notes: This file should stay a harness; assertions belong in the paired Spec.
+ */
 package rvtng.neomat
 
 import chisel3._

@@ -1,3 +1,9 @@
+/*
+ * NeoMat Chisel test metadata
+ * Tier: General with regression capsules
+ * Covers: MatPostProcess clear/RMW store behavior, same-address hazards, finish timing, and default cM16 tails.
+ * Notes: Keep RMW race cases as regression capsules until scenario helpers cover the same hazards.
+ */
 package rvtng.neomat
 
 import chisel3._
@@ -324,6 +330,7 @@ class MatPostProcessClearSpec extends AnyFlatSpec with ChiselSim with Matchers {
     }
   }
 
+  // Regression: same-address RMW must wait for every pending store channel response.
   it should "keep a same-tile RMW blocked until every write channel retires the store" in {
     simulate(new MatPostProcessClearProbe(params)) { dut =>
       initIO(dut)
@@ -353,6 +360,7 @@ class MatPostProcessClearSpec extends AnyFlatSpec with ChiselSim with Matchers {
     }
   }
 
+  // Regression: writeback finish must not pulse before the final write-channel response returns.
   it should "latch writeback finish until all write channels report the final response" in {
     simulate(new MatPostProcessClearProbe(params)) { dut =>
       initIO(dut)
@@ -483,6 +491,7 @@ class MatPostProcessClearSpec extends AnyFlatSpec with ChiselSim with Matchers {
     }
   }
 
+  // Regression: default cM16 tail rows must survive repeated same-address accumulation.
   it should "preserve default cM16 tail rows across three same-address accumulation passes" in {
     val p = MatParams()
     val baseAddr = BigInt(0)

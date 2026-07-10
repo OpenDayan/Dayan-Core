@@ -1,3 +1,9 @@
+/*
+ * NeoMat Chisel test metadata
+ * Tier: General
+ * Covers: MAT/CONV CSR alias mapping and per-bank CSR isolation.
+ * Notes: Update this file whenever the public CSR spec changes.
+ */
 package rvtng.neomat
 
 import chisel3._

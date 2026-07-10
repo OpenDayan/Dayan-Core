@@ -1,3 +1,9 @@
+/*
+ * NeoMat Chisel test metadata
+ * Tier: General
+ * Covers: conv calc/writeback command scheduling, register reuse, release, clear, and wide-K reduction rules.
+ * Notes: This is the executable contract for consumer-side task ordering.
+ */
 package rvtng.neomat
 
 import chisel3._

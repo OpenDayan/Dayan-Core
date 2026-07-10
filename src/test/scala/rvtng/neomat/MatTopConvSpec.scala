@@ -1,3 +1,9 @@
+/*
+ * NeoMat Chisel test metadata
+ * Tier: General with regression capsules
+ * Covers: MatTop conv routing, command snapshot fields, and shared backend traffic after conv issue.
+ * Notes: This probe partially reconstructs decode state; prefer direct taps or public effects for new cases.
+ */
 package rvtng.neomat
 
 import chisel3._

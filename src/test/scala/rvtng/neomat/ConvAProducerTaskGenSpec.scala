@@ -1,3 +1,9 @@
+/*
+ * NeoMat Chisel test metadata
+ * Tier: General with regression capsules
+ * Covers: conv A/payload load sequencing, A-scale metadata, padding masks, and 4-bit wide-K grouping.
+ * Notes: Fold one-off padding/scale races into table-driven A-producer scenarios when they stabilize.
+ */
 package rvtng.neomat
 
 import chisel3._
@@ -265,6 +271,7 @@ class ConvAProducerTaskGenSpec extends AnyFlatSpec with ChiselSim {
     }
   }
 
+  // Regression: an invalid first payload tile due to padding must still start the scale window.
   it should "keep A scale window enabled when the first padded payload tile is invalid" in {
     simulate(new ConvAProducerTaskGen(params)) { dut =>
       pokeCmd(

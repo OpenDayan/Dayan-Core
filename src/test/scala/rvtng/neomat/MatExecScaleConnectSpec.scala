@@ -1,3 +1,9 @@
+/*
+ * NeoMat Chisel test metadata
+ * Tier: General
+ * Covers: MatExec scale data forwarding into DPArray modes for BF16, FP8, FP4, MXFP, and SINT4 commands.
+ * Notes: BoringUtils taps are allowed here because DPArray mode/scale ports are the contract under test.
+ */
 package rvtng.neomat
 
 import chisel3._
@@ -341,6 +347,7 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
     }
   }
 
+  // Regression: default A-window tail lanes must be forwarded from slot31 into DPArray scale ports.
   it should "forward default A scale tail lanes from slot31 to DPArray" in {
     val p = MatParams()
     val rows = p.sM * p.cM

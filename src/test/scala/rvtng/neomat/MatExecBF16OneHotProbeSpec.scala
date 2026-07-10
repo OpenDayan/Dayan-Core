@@ -1,3 +1,9 @@
+/*
+ * NeoMat Chisel test metadata
+ * Tier: Regression
+ * Covers: BF16 one-hot MatExec datapath behavior and zero preservation outside the active dot product.
+ * Notes: Keep as a compact numeric guard; do not grow into broad GEMM correctness coverage.
+ */
 package rvtng.neomat
 
 import chisel3._

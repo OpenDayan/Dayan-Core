@@ -1,3 +1,9 @@
+/*
+ * NeoMat Chisel test metadata
+ * Tier: General
+ * Covers: MatOperandPacker storage-word encoding for MXFP8 and BF16 operands.
+ * Notes: Add datatype cases here only when the storage format is part of the current spec.
+ */
 package rvtng.neomat
 
 import chisel3._

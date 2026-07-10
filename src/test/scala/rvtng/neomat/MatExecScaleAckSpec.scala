@@ -1,3 +1,9 @@
+/*
+ * NeoMat Chisel test metadata
+ * Tier: Regression
+ * Covers: MatExec payload/scale ack pairing, flush behavior, stale ack draining, and scale quiescence.
+ * Notes: Race-specific cases should stay minimal and fold into scale-ack scenarios once generalized.
+ */
 package rvtng.neomat
 
 import chisel3._

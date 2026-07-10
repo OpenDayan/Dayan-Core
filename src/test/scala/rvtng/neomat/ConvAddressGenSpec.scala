@@ -1,3 +1,9 @@
+/*
+ * NeoMat Chisel test metadata
+ * Tier: General
+ * Covers: conv input coordinate translation, lane addresses, and zero-padding masks.
+ * Notes: Keep as a compact address-generation contract; avoid duplicating producer-level coverage here.
+ */
 package rvtng.neomat
 
 import chisel3._

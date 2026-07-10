@@ -1,3 +1,9 @@
+/*
+ * NeoMat Chisel test metadata
+ * Tier: General with regression capsules
+ * Covers: BF16 conv B producer plus tile-register placement for one-hot kernel data.
+ * Notes: Keep representative local-slot checks; do not expand into full convolution correctness tests.
+ */
 package rvtng.neomat
 
 import chisel3._

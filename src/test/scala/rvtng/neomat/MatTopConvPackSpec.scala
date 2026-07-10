@@ -1,3 +1,9 @@
+/*
+ * NeoMat Chisel test metadata
+ * Tier: General with regression capsules
+ * Covers: MatTop conv operand packing, BF16 taskCi scaling, and CSR-write non-interference.
+ * Notes: Prefer shared MatTop instruction helpers for future pack/decode cases.
+ */
 package rvtng.neomat
 
 import chisel3._
