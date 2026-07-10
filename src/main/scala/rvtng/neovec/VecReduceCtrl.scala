@@ -399,6 +399,7 @@ class VecReduceSliceExec(params: VecParams) extends Module {
     io.cmdOut.bits.ldA.valid := !cmd.is_dummy
     io.cmdOut.bits.ldA.bits.is_alu := false.B
     io.cmdOut.bits.ldA.bits.is_broadcast := false.B
+    io.cmdOut.bits.ldA.bits.is_data_broadcast := false.B
     io.cmdOut.bits.ldA.bits.paddingValue := cmd.paddingValue
     io.cmdOut.bits.ldA.bits.req.addr := ldAAdr
     io.cmdOut.bits.ldA.bits.req.swizzleMBS := cmd.swizzleA
@@ -408,6 +409,7 @@ class VecReduceSliceExec(params: VecParams) extends Module {
     io.cmdOut.bits.ldB.valid := 1.B
     io.cmdOut.bits.ldB.bits.is_alu := true.B
     io.cmdOut.bits.ldB.bits.is_broadcast := false.B
+    io.cmdOut.bits.ldB.bits.is_data_broadcast := false.B
     io.cmdOut.bits.ldB.bits.paddingValue := cmd.paddingValue
     io.cmdOut.bits.ldB.bits.req.addr := 0.U
     io.cmdOut.bits.ldB.bits.req.swizzleMBS := 0.U

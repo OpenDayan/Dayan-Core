@@ -8,7 +8,9 @@ import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
 // 该模块接受指令和 CSR 输入，产生一组 Ldu、ALU、Stu 控制信号
 
 class VecLSUReq(params: VecParams) extends Bundle {
-    val addr = UInt(params.uramAddrBits.W)
+    require(params.uramAddrBits <= 32, "Vec LSU addresses must fit the 32-bit command payload")
+    // Carries either a URAM address or a 32-bit broadcast operand.
+    val addr = UInt(32.W)
     val swizzleMBS = UInt(24.W) // 负责配置执行 Swizzle 的参数
     // 注意，这里的 sz 是实际访存尺寸
     val sz = UInt((log2Ceil(params.vecBytes) + 1).W)
@@ -58,6 +60,9 @@ class VecCtrl(params: VecParams) extends Module {
     val is_reduce = ext === VecExtCode.REDUCE
     val is_pool = ext === VecExtCode.POOL
     val is_invalid = !(is_elemwise || is_convert || is_sfu || is_reduce || is_pool)
+    val broadcast_mode = hiWord(15, 14)
+    val is_addr_broadcast = is_elemwise && broadcast_mode === 1.U
+    val is_data_broadcast = is_elemwise && broadcast_mode === 2.U
 
     // 解码 instReq，生成内部 Request
     // Elementwise 和 Convert 解码部分
@@ -66,12 +71,13 @@ class VecCtrl(params: VecParams) extends Module {
     elemCtl.cmdIn.bits.is_elemwise := is_elemwise
     elemCtl.cmdIn.bits.is_convert := is_convert
     elemCtl.cmdIn.bits.is_sfu := is_sfu
-    elemCtl.cmdIn.bits.is_broadcast := is_elemwise && hiWord(14)
+    elemCtl.cmdIn.bits.is_broadcast := is_addr_broadcast || is_data_broadcast
+    elemCtl.cmdIn.bits.is_data_broadcast := is_data_broadcast
     elemCtl.cmdIn.bits.op := Mux(is_convert, hiWord(15, 8), hiWord(13, 8))
     elemCtl.cmdIn.bits.dt := hiWord(7, 0)
     elemCtl.cmdIn.bits.rm := rm
     elemCtl.cmdIn.bits.csr := io.csrIf.ctrl
-    elemCtl.cmdIn.bits.baseA := io.instReq.bits.rs1Data
+    elemCtl.cmdIn.bits.baseA := io.instReq.bits.rs1Data(31, 0)
     elemCtl.cmdIn.bits.baseB := io.instReq.bits.rs2Data
     elemCtl.cmdIn.bits.baseC := io.instReq.bits.rdData
     // Reduce 解码部分
@@ -98,4 +104,3 @@ class VecCtrl(params: VecParams) extends Module {
                         is_invalid
 
 }
-

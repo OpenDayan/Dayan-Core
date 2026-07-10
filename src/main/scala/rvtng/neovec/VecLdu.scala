@@ -12,6 +12,7 @@ class VecLduCmd(params: VecParams) extends Bundle {
     val is_alu = Bool()
     // 仅在 Elementwise 操作中有效
     val is_broadcast = Bool()
+    val is_data_broadcast = Bool()
     // Padding Value，对于无效请求的位，返回的值
     val paddingValue = PaddingType()
 }
@@ -48,14 +49,16 @@ class VecLdu(params: VecParams) extends Module {
     io.aluOut <> regQ.deq
 
     // 第一部分负责 指令流 -> URAM Req & Resp Info Q
-    // 数据来源有三组，真实 URAM 请求、空请求（Padding）、ALU 环回请求
-    // 因此需要，记录请求源 Sz，是否来自 Alu 以及 Padding Type
+    // 数据来源包括 URAM、Padding、ALU 环回和本地保存的广播数据。
+    // 响应信息随请求排队，以保持数据源和在途响应一一对应。
     class UramRespInfo extends Bundle {
         val sz = UInt((log2Ceil(params.vecBytes + 1)).W)
         // - 表示该 Load 是否来自 ALU 的结果
         val is_alu = Bool()
         // 仅在 Elementwise 操作中有效
         val is_broadcast = Bool()
+        val is_data_broadcast = Bool()
+        val broadcast_data = UInt(32.W)
         // Padding Value，对于无效请求的位，返回的值
         val paddingValue = PaddingType()
     }
@@ -66,6 +69,8 @@ class VecLdu(params: VecParams) extends Module {
     respInfoQ.enq.bits.sz := cmdIn.bits.req.sz
     respInfoQ.enq.bits.is_alu := cmdIn.bits.is_alu
     respInfoQ.enq.bits.is_broadcast := cmdIn.bits.is_broadcast
+    respInfoQ.enq.bits.is_data_broadcast := cmdIn.bits.is_data_broadcast
+    respInfoQ.enq.bits.broadcast_data := cmdIn.bits.req.addr
     respInfoQ.enq.bits.paddingValue := cmdIn.bits.paddingValue
 
     // cmdIn.ready := respInfoQ.enq.ready && (io.uramReq(0).ready || cmdIn.bits.is_alu)
@@ -77,9 +82,11 @@ class VecLdu(params: VecParams) extends Module {
         // io.uramReq(p).bits.address := rawAddr >> 3
         // io.uramReq(p).bits.id := 0.U
         // io.uramReq(p).bits.byteEnable := 255.U
-        io.uramIf.a.bits.port(p).valid := cmdIn.fire && (cmdIn.bits.req.sz > (p * 32).U) && !cmdIn.bits.is_alu
+        // Data broadcasts use an empty request as an ordered response token.
+        io.uramIf.a.bits.port(p).valid := cmdIn.fire && (cmdIn.bits.req.sz > (p * 32).U) &&
+            !cmdIn.bits.is_alu && !cmdIn.bits.is_data_broadcast
         val rawAddr = SwizzleAddr(cmdIn.bits.req.addr + (p * 32).U, cmdIn.bits.req.swizzleMBS)
-        io.uramIf.a.bits.port(p).bits.address := rawAddr
+        io.uramIf.a.bits.port(p).bits.address := rawAddr(params.uramAddrBits - 1, 0)
         io.uramIf.a.bits.port(p).bits.byteEnable := VecInit.tabulate(32)(i => cmdIn.bits.req.sz > (i + p * 32).U).asUInt
     }
     io.uramIf.a.valid := cmdIn.fire && (cmdIn.bits.req.sz =/= 0.U) && !cmdIn.bits.is_alu
@@ -108,7 +115,10 @@ class VecLdu(params: VecParams) extends Module {
         val wId = idx % 8
         val pId = idx / 8
         Mux(respInfoQ.deq.bits.is_broadcast,
-            rawURAMData(0)(31, 0),
+            Mux(respInfoQ.deq.bits.is_data_broadcast,
+                respInfoQ.deq.bits.broadcast_data,
+                rawURAMData(0)(31, 0)
+            ),
             Mux(respInfoQ.deq.bits.sz > (idx * 4).U,
                 Mux(respInfoQ.deq.bits.is_alu, io.aluIn.bits(idx), rawURAMData(pId)(wId * 32 + 31, wId * 32)),
                 padValue

@@ -42,11 +42,12 @@ class VecElemReq(params: VecParams) extends Bundle {
     val is_sfu = Bool()
     val is_convert = Bool()
     val is_broadcast = Bool() // Elem Broadcast
+    val is_data_broadcast = Bool()
     val op = UInt(8.W) // Elem Op, Convert 目标类型
     val dt = UInt(8.W) // Sfu Op, Convert 及 Elem 原始类型
     val rm = UInt(3.W)
     val csr = new VecCSRStorage
-    val baseA = UInt(params.uramAddrBits.W)
+    val baseA = UInt(32.W) // 也用于传递数据广播的 32-bit rs1
     val baseB = UInt(params.uramAddrBits.W) // 也用于 BF16 -> MXFP8 转换中的额外 Scale 存储
     val baseC = UInt(params.uramAddrBits.W)
 }
@@ -379,6 +380,7 @@ class VecElemCtrl(params: VecParams) extends Module {
     io.cmdOut.bits.ldA.valid := true.B
     io.cmdOut.bits.ldA.bits.is_alu := false.B
     io.cmdOut.bits.ldA.bits.is_broadcast := cmd.is_broadcast
+    io.cmdOut.bits.ldA.bits.is_data_broadcast := cmd.is_data_broadcast
     io.cmdOut.bits.ldA.bits.paddingValue := PaddingType.Zero
     io.cmdOut.bits.ldA.bits.req.addr := ldAAdr
     io.cmdOut.bits.ldA.bits.req.sz := Mux(cmd.is_broadcast, 4.U, params.vecBytes.U) // TODO: Optimize me
@@ -387,6 +389,7 @@ class VecElemCtrl(params: VecParams) extends Module {
     io.cmdOut.bits.ldB.valid := decode.loopInMode =/= 1.U
     io.cmdOut.bits.ldB.bits.is_alu := false.B
     io.cmdOut.bits.ldB.bits.is_broadcast := false.B
+    io.cmdOut.bits.ldB.bits.is_data_broadcast := false.B
     io.cmdOut.bits.ldB.bits.paddingValue := PaddingType.Zero
     io.cmdOut.bits.ldB.bits.req.addr := ldBAdr
     io.cmdOut.bits.ldB.bits.req.sz := params.vecBytes.U // TODO: Optimize me
