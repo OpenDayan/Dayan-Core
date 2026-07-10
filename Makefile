@@ -61,10 +61,9 @@ sim-verilog:
 	./mill $(JAVA_OPTS) -D top=$(SIM_TOP_PACKAGE).$(SIM_TOP) gen
 
 sim-config: sim-verilog
-	@$(MAKE) -s sim-clean
 	cmake -S sim -B $(SIM_BUILD_DIR) -DTOP_NAME=$(SIM_TOP) -DTOP_PACKAGE=$(SIM_TOP_PACKAGE) -DNPU_QEMU_BIN=$(abspath $(NPU_QEMU_BIN)) -DNPU_FIRMWARE_ELF=$(abspath $(NPU_FIRMWARE_ELF)) $(SIM_CMAKE_ARGS)
 
-sim-build: qemu firmware
+sim-build: sim-config qemu firmware
 	@build_jobs="$(SIM_BUILD_JOBS)"; \
 	if [ -z "$$build_jobs" ]; then \
 		build_jobs=$$(printf '%s\n' "$$MAKEFLAGS" | sed -nE 's/(^|.*[[:space:]])-j([0-9]+)($$|[[:space:]].*)/\2/p'); \

@@ -1,8 +1,9 @@
 `verilator_config
 
 // Large simulation subtrees. Keep this outside generated RTL so the same RTL
-// can be used for flat and hierarchical Verilator builds.
-hier_block -module "PartialURAM"
+// can be used for flat and hierarchical Verilator builds. PartialURAM stays
+// flat because its ready/valid ports form the central interconnect; a protected
+// hierarchical wrapper conservatively makes every output depend on every input.
 hier_block -module "MatTop"
 hier_block -module "NeoVecTop"
 hier_block -module "FlexVecTop"
@@ -12,7 +13,6 @@ hier_block -module "FP8BF16FusedDPUnit"
 hier_block -module "FPFracReduceNetwork"
 
 // Let Verilator schedule selected large blocks internally when --threads > 1.
-hier_workers -module "PartialURAM" -workers 2
 hier_workers -module "MatTop" -workers 2
 hier_workers -module "NeoVecTop" -workers 2
 hier_workers -module "FlexVecTop" -workers 2

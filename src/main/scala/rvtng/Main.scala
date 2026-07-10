@@ -1,7 +1,5 @@
 package rvtng
 
-import scala.io.Source
-
 import chisel3._
 import _root_.circt.stage.ChiselStage
 
@@ -10,7 +8,7 @@ import mainargs._
 import org.chipsalliance.cde.config.{Config, Parameters}
 import freechips.rocketchip.diplomacy.LazyModule
 import xs.utils._
-import java.io.File
+import java.nio.file.Files
 
 object Main {
   @main def _main(
@@ -23,41 +21,56 @@ object Main {
         doc = "replace sequential memory"
       ) replSeqMem: String = "false"
   ) = {
-    val output_path = os.pwd / "generated" / top
-    println()
-    val filelist_path = output_path / "filelist.f"
-    val includelist_path = output_path / "includelist.f"
-
-    os.remove.all(output_path)
-    ChiselStage.emitSystemVerilog(
-      Class
-        .forName("rvtng." + top)
-        .getConstructor()
-        .newInstance() match {
-        case m: RawModule   => m
-        case lm: LazyModule => LazyModule(lm).module
-      },
-      firtoolOpts = Array(
-        "--disable-annotation-unknown",
-        "--strip-debug-info",
-        "--preserve-aggregate=vec",
-        "--split-verilog",
-        "--preserve-values=named",
-        s"-o=${output_path.toString()}"
-      ) ++ (if (replSeqMem.toBoolean)
-              Array("--repl-seq-mem", s"--repl-seq-mem-file=${top}.mem.conf")
-            else Array())
+    val generatedRoot = os.pwd / "generated"
+    val outputPath = generatedRoot / top
+    os.makeDir.all(generatedRoot)
+    val stagingNio = Files.createTempDirectory(
+      generatedRoot.toNIO,
+      s".${top.replaceAll("[^A-Za-z0-9._-]", "_")}-"
     )
-    freechips.rocketchip.util.ElaborationArtefacts.files.foreach {
-      case (ext, contents) =>
-        os.write.over(
-          output_path / s"${top}.${ext}",
-          contents()
-        )
+    val stagingPath = os.Path(stagingNio.toAbsolutePath.toString)
+
+    println()
+    try {
+      ChiselStage.emitSystemVerilog(
+        Class
+          .forName("rvtng." + top)
+          .getConstructor()
+          .newInstance() match {
+          case m: RawModule   => m
+          case lm: LazyModule => LazyModule(lm).module
+        },
+        firtoolOpts = Array(
+          "--disable-annotation-unknown",
+          "--strip-debug-info",
+          "--preserve-aggregate=vec",
+          "--split-verilog",
+          "--preserve-values=named",
+          s"-o=${stagingPath.toString()}"
+        ) ++ (if (replSeqMem.toBoolean)
+                Array(
+                  "--repl-seq-mem",
+                  s"--repl-seq-mem-file=${(stagingPath / s"${top}.mem.conf").toString()}"
+                )
+              else Array())
+      )
+      freechips.rocketchip.util.ElaborationArtefacts.files.foreach {
+        case (ext, contents) =>
+          os.write.over(
+            stagingPath / s"${top}.${ext}",
+            contents()
+          )
+      }
+
+      FileRegisters.write(stagingPath.toString())
+      val result = GeneratedTree.sync(stagingNio, outputPath.toNIO)
+      println(
+        s"Generated RTL sync: ${result.updated} updated, " +
+          s"${result.unchanged} unchanged, ${result.removed} removed"
+      )
+    } finally {
+      os.remove.all(stagingPath)
     }
-    
-    // Generated XS Files
-    FileRegisters.write(output_path.toString())
   }
 
   def main(args: Array[String]): Unit = ParserForMethods(this).runOrExit(args)
