@@ -65,7 +65,7 @@ class DMAAXIReader(params: DMAParams) extends Module {
   private val drainLeft = Reg(UInt(params.burstLenBits.W))
   private val firstReq = Reg(new DMAReadReq(params))
   private val burstBeats = Reg(UInt(params.burstLenBits.W))
-  private val readBeatCounters = RegInit(VecInit(Seq.fill(DMAAXI.CounterEntries)(0.U(DMAAXI.BeatCounterBits.W))))
+  private val readIdOffsets = RegInit(VecInit(Seq.fill(DMAAXI.CounterEntries)(0.U(DMAAXI.BeatCounterBits.W))))
 
   private val beatsToPage = if (beatOffsetBits >= pageOffsetBits) {
     1.U(params.burstLenBits.W)
@@ -82,10 +82,19 @@ class DMAAXIReader(params: DMAParams) extends Module {
   private val arIssueBeats = Mux(state === sIdle, arBurstBeats, burstBeats)
   private val arIssueReq = Wire(new DMAReadReq(params))
   arIssueReq := Mux(state === sIdle, readReq.bits, firstReq)
+  // Key an AXI burst by its last DMA transaction ID. The last ID cannot be
+  // released and reused before RLAST, unlike the first ID of the burst.
+  private val arIssueId = readReq.bits.id
+  private val arIssueIdIndex = DMAAXI.counterIndexFromDmaId(arIssueId, params)
+  // Bias the per-ID offset so the last AXI ID reconstructs the first DMA ID.
+  // Incrementing the offset for each R beat then yields the original DMA ID
+  // sequence without a separate first-ID table.
+  private val initialIdOffset =
+    (1.U((DMAAXI.BeatCounterBits + 1).W) - arIssueBeats)(DMAAXI.BeatCounterBits - 1, 0)
 
   axi.ar.valid := readReq.valid && (issueSingleBeat || issueCollectedBurst)
   axi.ar.bits.addr := arIssueReq.addr
-  axi.ar.bits.id := arIssueReq.id
+  axi.ar.bits.id := arIssueId
   axi.ar.bits.size := log2Ceil(beatBytes).U
   axi.ar.bits.len := arIssueBeats - 1.U
   axi.ar.bits.burst := DMAAXI.BurstIncr
@@ -94,37 +103,37 @@ class DMAAXIReader(params: DMAParams) extends Module {
   axi.ar.bits.prot := DontCare
   axi.ar.bits.qos := DontCare
 
+  when(axi.ar.fire) {
+    readIdOffsets(arIssueIdIndex) := initialIdOffset
+  }
+
   readReq.ready := Mux(state === sIdle,
     Mux(arBurstBeats === 1.U, axi.ar.ready, true.B),
     Mux(drainLeft === 1.U, axi.ar.ready, true.B)
   )
-  when(state === sIdle && readReq.fire) {
-    when(arBurstBeats === 1.U) {
-      readBeatCounters(DMAAXI.counterIndexFromDmaId(readReq.bits.id, params)) := 0.U
-    }.otherwise {
-      firstReq := readReq.bits
-      burstBeats := arBurstBeats
-      drainLeft := arBurstBeats - 1.U
-      state := sCollectReqs
-    }
+  when(state === sIdle && readReq.fire && arBurstBeats =/= 1.U) {
+    firstReq := readReq.bits
+    burstBeats := arBurstBeats
+    drainLeft := arBurstBeats - 1.U
+    state := sCollectReqs
   }.elsewhen(state === sCollectReqs && readReq.fire) {
     when(drainLeft === 1.U) {
-      readBeatCounters(DMAAXI.counterIndexFromDmaId(firstReq.id, params)) := 0.U
       state := sIdle
     }.otherwise {
       drainLeft := drainLeft - 1.U
     }
   }
 
+  private val rCounterIndex = DMAAXI.counterIndex(axi.r.bits.id, params)
+  private val rIdOffset = readIdOffsets(rCounterIndex)
   private val rLowerId = DMAAXI.lowerId(axi.r.bits.id, params)
-  private val rBeatCount = readBeatCounters(DMAAXI.counterIndex(axi.r.bits.id, params))
   readResp.valid := axi.r.valid
   readResp.bits.data := axi.r.bits.data.asTypeOf(readResp.bits.data)
-  readResp.bits.tid := DMAAXI.addBeatToId(rLowerId, rBeatCount, params)
+  readResp.bits.tid := DMAAXI.addBeatToId(rLowerId, rIdOffset, params)
   axi.r.ready := readResp.ready
 
   when(readResp.fire) {
-    readBeatCounters(DMAAXI.counterIndex(axi.r.bits.id, params)) := rBeatCount + 1.U
+    readIdOffsets(rCounterIndex) := rIdOffset + 1.U
   }
 }
 

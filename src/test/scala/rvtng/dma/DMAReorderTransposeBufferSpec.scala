@@ -10,6 +10,24 @@ import scala.util.Random
 class DMAReorderTransposeBufferSpec extends AnyFlatSpec with ChiselSim {
   behavior of "DMAReorderTransposeBuffer chiselsim test"
 
+  private def pokeGroup(dut: DMAReorderTransposeBuffer, groupSize: Int): Unit = {
+    dut.groupReq.valid.poke(true.B)
+    dut.groupReq.bits.keepInfo.addr.poke(0.U)
+    dut.groupReq.bits.keepInfo.block.poke((groupSize - 1).U)
+    dut.groupReq.bits.keepInfo.stride.poke(0.U)
+    dut.groupReq.bits.keepInfo.burstBeats.poke(1.U)
+    dut.groupReq.bits.keepInfo.isDRAM.poke(true.B)
+    dut.groupReq.bits.keepInfo.isLastInst.poke(false.B)
+    dut.groupReq.bits.keepInfo.UramSwizzleS.poke(0.U)
+    dut.groupReq.bits.keepInfo.UramSwizzleB.poke(0.U)
+    dut.groupReq.bits.keepInfo.UramSwizzleM.poke(0.U)
+    dut.groupReq.bits.groupSz.poke((groupSize - 1).U)
+    dut.groupReq.bits.groupPad.poke((groupSize - 1).U)
+    dut.groupReq.bits.reqPad.poke(0.U)
+    dut.groupReq.bits.padValue.foreach(_.poke(0.U))
+    dut.groupReq.bits.transpose.poke(0.U)
+  }
+
   it should "allocate transactions and tolerate randomized completions" in {
     val params = DMAParams(
       dataBits = 2048,
@@ -82,6 +100,112 @@ class DMAReorderTransposeBufferSpec extends AnyFlatSpec with ChiselSim {
       assert(allocations > 0, "DMAReorderTransposeBuffer did not allocate any transaction id")
       assert(completions > 0, "DMAReorderTransposeBuffer did not receive any randomized completion")
       assert(outputs > 0, "DMAReorderTransposeBuffer did not produce any output stream beat")
+    }
+  }
+
+  it should "return all ID credits after draining a maximum-sized group" in {
+    val params = DMAParams(
+      dataBits = 128,
+      sourceBits = 5,
+      transposeLog2CNSize = 3,
+      byteType = UInt(8.W)
+    )
+
+    simulate(new DMAReorderTransposeBuffer(params)) { dut =>
+      dut.groupReq.valid.poke(false.B)
+      dut.transactionAlloc.ready.poke(true.B)
+      dut.transactionComp.valid.poke(false.B)
+      dut.outStream.ready.poke(true.B)
+      dut.clock.step(4)
+
+      pokeGroup(dut, groupSize = 16)
+      while (!dut.groupReq.ready.peek().litToBoolean) {
+        dut.clock.step()
+      }
+      dut.clock.step()
+      dut.groupReq.valid.poke(false.B)
+
+      var firstGroupAllocations = 0
+      while (firstGroupAllocations < 16) {
+        if (dut.transactionAlloc.valid.peek().litToBoolean) {
+          dut.transactionAlloc.bits.expect(firstGroupAllocations.U)
+          firstGroupAllocations += 1
+        }
+        dut.clock.step()
+      }
+
+      for (id <- 0 until 16) {
+        dut.transactionComp.valid.poke(true.B)
+        dut.transactionComp.bits.tid.poke(id.U)
+        dut.transactionComp.bits.data.foreach(_.poke(0.U))
+        dut.clock.step()
+      }
+      dut.transactionComp.valid.poke(false.B)
+      dut.clock.step(32)
+
+      pokeGroup(dut, groupSize = 16)
+      while (!dut.groupReq.ready.peek().litToBoolean) {
+        dut.clock.step()
+      }
+      dut.clock.step()
+      dut.groupReq.valid.poke(false.B)
+
+      var secondGroupAllocations = 0
+      for (_ <- 0 until 32) {
+        if (dut.transactionAlloc.valid.peek().litToBoolean) {
+          secondGroupAllocations += 1
+        }
+        dut.clock.step()
+      }
+      assert(
+        secondGroupAllocations == 16,
+        s"expected all 16 ID credits to return, got $secondGroupAllocations allocations"
+      )
+    }
+  }
+
+  it should "reserve a complete group before allocating its first transaction" in {
+    val params = DMAParams(
+      dataBits = 64,
+      sourceBits = 4,
+      transposeLog2CNSize = 3,
+      byteType = UInt(8.W)
+    )
+
+    simulate(new DMAReorderTransposeBuffer(params)) { dut =>
+      dut.groupReq.valid.poke(false.B)
+      dut.transactionAlloc.ready.poke(true.B)
+      dut.transactionComp.valid.poke(false.B)
+      dut.outStream.ready.poke(false.B)
+      dut.clock.step(4)
+
+      pokeGroup(dut, groupSize = 6)
+      while (!dut.groupReq.ready.peek().litToBoolean) {
+        dut.clock.step()
+      }
+      dut.clock.step()
+      dut.groupReq.valid.poke(false.B)
+
+      var firstGroupAllocations = 0
+      while (firstGroupAllocations < 6) {
+        if (dut.transactionAlloc.valid.peek().litToBoolean) {
+          dut.transactionAlloc.bits.expect(firstGroupAllocations.U)
+          firstGroupAllocations += 1
+        }
+        dut.clock.step()
+      }
+
+      pokeGroup(dut, groupSize = 4)
+      while (!dut.groupReq.ready.peek().litToBoolean) {
+        dut.clock.step()
+      }
+      dut.clock.step()
+      dut.groupReq.valid.poke(false.B)
+
+      for (_ <- 0 until 8) {
+        dut.transactionAlloc.valid.expect(false.B)
+        dut.clock.step()
+      }
     }
   }
 }

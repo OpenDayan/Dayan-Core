@@ -89,7 +89,7 @@ class DMAReorderTransposeBuffer(params: DMAParams) extends Module {
   private val inCurAllocateHead = RegInit(0.U(log2MaxOutStanding.W))
   private val inCurUseableEntry = RegInit(maxOutStanding.U((log2MaxOutStanding + 1).W))
   private val inCurIsFirst      = inCurGroupHead === inCurAllocateHead
-  private val outFreeEntryCount = Wire(UInt(log2N.W))
+  private val outFreeEntryCount = Wire(UInt((log2N + 1).W))
   outFreeEntryCount := 0.U // Default: No Release
 
   // Padding FIFO
@@ -136,12 +136,16 @@ class DMAReorderTransposeBuffer(params: DMAParams) extends Module {
   // Input Allocate Stream Controlling Logic
   private val inCurIdx = RegInit(0.U(log2N.W))
   private val inCurIsPad = inCurIdx > blockReqQ.bits.groupPad
+  private val groupEntryCount = blockReqQ.bits.groupSz +& 1.U
+  private val canAllocateGroup = !inCurIsFirst || inCurUseableEntry >= groupEntryCount
   transactionAlloc.bits := inCurAllocateHead
-  transactionAlloc.valid := inCurUseableEntry =/= 0.U & blockReqQ.valid & !inCurIsPad
+  transactionAlloc.valid := inCurUseableEntry =/= 0.U & blockReqQ.valid &
+    !inCurIsPad & canAllocateGroup
   inCurAllocateHead := inCurAllocateHead + transactionIssued.asUInt
   inCurUseableEntry := inCurUseableEntry - transactionIssued.asUInt + outFreeEntryCount
   padFIFO.enq.bits := inCurAllocateHead
-  padFIFO.enq.valid := inCurUseableEntry =/= 0.U & blockReqQ.valid & inCurIsPad
+  padFIFO.enq.valid := inCurUseableEntry =/= 0.U & blockReqQ.valid &
+    inCurIsPad & canAllocateGroup
   private val nextCurIdx = inCurIdx +& 1.U
   blockReqQ.ready := 0.B
   when(transactionIssued) {
@@ -230,7 +234,7 @@ class DMAReorderTransposeBuffer(params: DMAParams) extends Module {
   * */
   private val t0OutRor = (Cat(t0OutCurIdx, 0.U(log2BANK.W)) >> t0Outlog2BlockSz)(log2BANK - 1, 0).asUInt
   private val t0Outlog2CNCycle = log2CN.U - Mux(t0OutInfo.transpose >= log2CN.U, log2CN.U, t0OutInfo.transpose(log2Ceil(log2CN) - 1, 0))
-  private val t0OutCurIdxP1 = t0OutCurIdx + 1.U
+  private val t0OutCurIdxP1 = t0OutCurIdx +& 1.U
   private val t0OutCurCIdxP1 = t0OutCurCIdx + 1.U
   when(t0OutCurBlockValid & trInReady) {
     when(t0OutCurLast) {
