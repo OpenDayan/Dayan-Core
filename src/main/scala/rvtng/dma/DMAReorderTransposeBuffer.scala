@@ -136,16 +136,16 @@ class DMAReorderTransposeBuffer(params: DMAParams) extends Module {
   // Input Allocate Stream Controlling Logic
   private val inCurIdx = RegInit(0.U(log2N.W))
   private val inCurIsPad = inCurIdx > blockReqQ.bits.groupPad
-  private val groupEntryCount = blockReqQ.bits.groupSz +& 1.U
-  private val canAllocateGroup = !inCurIsFirst || inCurUseableEntry >= groupEntryCount
+  // private val groupEntryCount = blockReqQ.bits.groupSz +& 1.U
+  // private val canAllocateGroup = !inCurIsFirst || inCurUseableEntry >= groupEntryCount
   transactionAlloc.bits := inCurAllocateHead
   transactionAlloc.valid := inCurUseableEntry =/= 0.U & blockReqQ.valid &
-    !inCurIsPad & canAllocateGroup
+    !inCurIsPad // & canAllocateGroup
   inCurAllocateHead := inCurAllocateHead + transactionIssued.asUInt
   inCurUseableEntry := inCurUseableEntry - transactionIssued.asUInt + outFreeEntryCount
   padFIFO.enq.bits := inCurAllocateHead
   padFIFO.enq.valid := inCurUseableEntry =/= 0.U & blockReqQ.valid &
-    inCurIsPad & canAllocateGroup
+    inCurIsPad // & canAllocateGroup
   private val nextCurIdx = inCurIdx +& 1.U
   blockReqQ.ready := 0.B
   when(transactionIssued) {

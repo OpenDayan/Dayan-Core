@@ -64,7 +64,7 @@ class Transposer[T <: Data](S: Int, N: Int, gen: T) extends Module{
   val s1Ror = RegEnable(s0Ror, !s1Deny)
   // TODO: Refractor handshake
   val s0Valid = ctrlOut.valid & s0Base =/= inBase
-  val s1Valid = RegEnable(s0Valid, !s1Deny)
+  val s1Valid = RegEnable(s0Valid, 0.B, !s1Deny)
   when(!s1Deny & s0Valid) {
     when(s0Last) {
       s0Round := 0.U
