@@ -35,6 +35,13 @@ cd /home/kruzz/workspace/RVTNG
 make deps
 ```
 
+创建目录:
+
+```bash
+mkdir /tmp/virtual_npu 
+```
+
+
 然后构建并启动：
 
 ```bash
@@ -182,6 +189,12 @@ fusermount3 -uz /tmp/virtual_npu
 ```
 
 然后再重新起一轮仿真。
+
+也可能是没有创建该目录：
+
+```bash
+mkdir /tmp/virtual_npu 
+```
 
 ### 5. 波形建议只在前期短开
 
