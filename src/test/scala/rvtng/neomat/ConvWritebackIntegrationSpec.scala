@@ -60,7 +60,7 @@ class ConvWritebackIntegrationProbe(params: MatParams) extends Module {
   consumer.io.cmdOut.ready := true.B
 }
 
-class ConvWritebackIntegrationSpec extends AnyFlatSpec with ChiselSim with Matchers {
+class ConvWritebackIntegrationSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matchers {
   private val params = MatParams(
     addrWidth = 20,
     MNKWidth = 16,

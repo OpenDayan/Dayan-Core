@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class VecInstMergeArbiterSpec extends AnyFlatSpec with ChiselSim {
+class VecInstMergeArbiterSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "VecInstMergeArbiter"
 
   private val portCount = 4

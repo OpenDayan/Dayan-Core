@@ -53,7 +53,7 @@ class MatTopConvPackProbe(params: MatParams) extends Module {
   io.ctgenHoStride := csr.sel.ctrl.hoStride
 }
 
-class MatTopConvPackSpec extends AnyFlatSpec with ChiselSim {
+class MatTopConvPackSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatParams(
     addrWidth = 20,
     MNKWidth = 16,

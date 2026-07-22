@@ -1,7 +1,7 @@
 /*
  * NeoMat Chisel test metadata
  * Tier: Regression
- * Covers: MatExec payload/scale ack pairing, flush behavior, stale ack draining, and scale quiescence.
+ * Covers: MatExec payload/scale ack pairing, flush behavior, stale-ack draining, and scale quiescence.
  * Notes: Race-specific cases should stay minimal and fold into scale-ack scenarios once generalized.
  */
 package rvtng.neomat
@@ -11,7 +11,9 @@ import chisel3.util.DecoupledIO
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class MatExecScaleAckSpec extends AnyFlatSpec with ChiselSim {
+import scala.collection.mutable.ArrayBuffer
+
+class MatExecScaleAckSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatParams(
     addrWidth = 12,
     MNKWidth = 8,
@@ -25,10 +27,25 @@ class MatExecScaleAckSpec extends AnyFlatSpec with ChiselSim {
     channelWidth = 32
   )
 
-  private def pokeLoad(load: DecoupledIO[DPALoadCmd], scaleEnable: Boolean): Unit = {
-    load.bits.regId.poke(0.U)
-    load.bits.dataType.poke(NeoMatDataType.bf16)
-    load.bits.wideK.poke(false.B)
+  private case class ScaleRequest(
+    regId: BigInt,
+    position: BigInt,
+    portMask: BigInt,
+    dataType: BigInt,
+    wideK: Boolean,
+    last: Boolean
+  )
+
+  private def pokeLoad(
+    load: DecoupledIO[DPALoadCmd],
+    regId: Int,
+    dataType: UInt,
+    wideK: Boolean,
+    scaleEnable: Boolean
+  ): Unit = {
+    load.bits.regId.poke(regId.U)
+    load.bits.dataType.poke(dataType)
+    load.bits.wideK.poke(wideK.B)
     load.bits.addr.poke(0.U)
     load.bits.stride.poke(1.U)
     load.bits.swizzle.poke(0.U)
@@ -39,14 +56,6 @@ class MatExecScaleAckSpec extends AnyFlatSpec with ChiselSim {
     load.bits.scale.stride.poke(1.U)
     load.bits.scale.zeroPad.hiValid.poke(true.B)
     load.bits.scale.zeroPad.wiValidMask.poke("b11".U)
-    load.bits.scale.windowStart.poke(scaleEnable.B)
-    load.bits.scale.windowLast.poke(scaleEnable.B)
-    load.bits.scale.windowBaseAddr.poke(0x80.U)
-    load.bits.scale.rowStride.poke(params.channelWidth.U)
-    load.bits.scale.activeRows.poke(params.cM.U)
-    load.bits.scale.activeKGroups.poke(1.U)
-    load.bits.scale.windowCmdCount.poke(1.U)
-    load.bits.scale.rowValidMask.poke(((BigInt(1) << params.cM) - 1).U)
   }
 
   private def initResp[T <: MatInnerTileChannelReadResp](resp: Vec[T]): Unit = {
@@ -68,16 +77,14 @@ class MatExecScaleAckSpec extends AnyFlatSpec with ChiselSim {
   private def initIO(dut: MatExec): Unit = {
     dut.io.ldA.valid.poke(false.B)
     dut.io.ldB.valid.poke(false.B)
-    pokeLoad(dut.io.ldA, scaleEnable = false)
-    pokeLoad(dut.io.ldB, scaleEnable = false)
+    pokeLoad(dut.io.ldA, 0, NeoMatDataType.bf16, wideK = false, scaleEnable = false)
+    pokeLoad(dut.io.ldB, 0, NeoMatDataType.bf16, wideK = false, scaleEnable = false)
     dut.io.calc.valid.poke(false.B)
     dut.io.calc.bits.dataType.poke(NeoMatDataType.bf16)
     dut.io.calc.bits.bf16.poke(true.B)
     dut.io.calc.bits.regA.poke(0.U)
     dut.io.calc.bits.regB.poke(0.U)
     dut.io.calc.bits.regC.poke(0.U)
-    dut.io.calc.bits.scaleASlot.poke(0.U)
-    dut.io.calc.bits.scaleBSlot.poke(0.U)
     dut.io.calc.bits.releaseA.poke(false.B)
     dut.io.calc.bits.releaseB.poke(false.B)
     dut.io.calc.bits.clear.poke(true.B)
@@ -92,244 +99,236 @@ class MatExecScaleAckSpec extends AnyFlatSpec with ChiselSim {
     dut.io.busBAck.poke(false.B)
     dut.io.busAScaleAck.poke(false.B)
     dut.io.busBScaleAck.poke(false.B)
-    dut.io.flushScale.poke(false.B)
     initResp(dut.io.busAResp)
     initResp(dut.io.busBResp)
     initResp(dut.io.busAScaleResp)
     initResp(dut.io.busBScaleResp)
+    dut.clock.step(2)
   }
 
-  private def issueA(dut: MatExec, scaleEnable: Boolean): Unit = {
-    pokeLoad(dut.io.ldA, scaleEnable)
-    dut.io.ldA.valid.poke(true.B)
-    while (!dut.io.ldA.ready.peek().litToBoolean) {
-      dut.clock.step()
+  private def issueLoad(
+    load: DecoupledIO[DPALoadCmd],
+    clock: Clock,
+    regId: Int,
+    dataType: UInt,
+    wideK: Boolean,
+    scaleEnable: Boolean
+  ): Unit = {
+    pokeLoad(load, regId, dataType, wideK, scaleEnable)
+    load.valid.poke(true.B)
+    var guard = 0
+    while (!load.ready.peek().litToBoolean && guard < 100) {
+      clock.step()
+      guard += 1
     }
-    dut.clock.step()
-    dut.io.ldA.valid.poke(false.B)
+    assert(guard < 100, s"load regId=$regId did not become ready")
+    clock.step()
+    load.valid.poke(false.B)
   }
 
-  private def issueB(dut: MatExec, scaleEnable: Boolean): Unit = {
-    pokeLoad(dut.io.ldB, scaleEnable)
-    dut.io.ldB.valid.poke(true.B)
-    while (!dut.io.ldB.ready.peek().litToBoolean) {
-      dut.clock.step()
+  private def collectScaleRequests(
+    req: DecoupledIO[MatInnerTileReadReq],
+    clock: Clock
+  ): Seq[ScaleRequest] = {
+    req.ready.poke(false.B)
+    val requests = ArrayBuffer.empty[ScaleRequest]
+    var complete = false
+    var guard = 0
+    while (!complete && guard < 200) {
+      while (!req.valid.peek().litToBoolean && guard < 200) {
+        clock.step()
+        guard += 1
+      }
+      assert(guard < 200, "timed out waiting for a scale request")
+      val captured = ScaleRequest(
+        regId = req.bits.regId.peek().litValue,
+        position = req.bits.position.peek().litValue,
+        portMask = req.bits.portMask.peek().litValue,
+        dataType = req.bits.dataType.peek().litValue,
+        wideK = req.bits.wideK.peek().litToBoolean,
+        last = req.bits.last.peek().litToBoolean
+      )
+      requests += captured
+      complete = captured.last
+      req.ready.poke(true.B)
+      clock.step()
+      req.ready.poke(false.B)
+      guard += 1
     }
-    dut.clock.step()
-    dut.io.ldB.valid.poke(false.B)
+    assert(complete, "scale request sequence did not produce a last request")
+    requests.toSeq
   }
 
-  private def pokePayloadResp[T <: MatInnerTileChannelReadResp](resp: Vec[T]): Unit = {
+  private def driveScaleResponse[T <: MatInnerTileChannelReadResp](
+    resp: Vec[T],
+    req: ScaleRequest,
+    bytes: Seq[Int],
+    clock: Clock
+  ): Unit = {
+    val activePorts = (0 until params.busChannel).filter(req.portMask.testBit)
+    assert(bytes.length == activePorts.length,
+      s"need ${activePorts.length} response bytes for portMask 0x${req.portMask.toString(16)}")
+    initResp(resp)
+    activePorts.zip(bytes).foreach { case (port, byte) =>
+      val r = resp(port)
+      r.valid.poke(true.B)
+      r.regId.poke(req.regId.U)
+      r.position.poke(req.position.U)
+      r.dataType.poke(req.dataType.U)
+      r.wideK.poke(req.wideK.B)
+      r.zeroPad.hiValid.poke(true.B)
+      r.zeroPad.wiValidMask.poke("b11".U)
+      r.last.poke(req.last.B)
+      r.data(0).poke(byte.U)
+    }
+    clock.step()
+    initResp(resp)
+  }
+
+  private def drivePayloadCompletion[T <: MatInnerTileChannelReadResp](
+    resp: Vec[T],
+    regId: Int,
+    dataType: UInt,
+    wideK: Boolean,
+    clock: Clock
+  ): Unit = {
+    initResp(resp)
     resp.foreach { r =>
       r.valid.poke(true.B)
-      r.regId.poke(0.U)
-      if (r.position.getWidth > 0) {
-        r.position.poke(0.U)
-      }
-      r.dataType.poke(NeoMatDataType.bf16)
-      r.wideK.poke(false.B)
+      r.regId.poke(regId.U)
+      r.position.poke(0.U)
+      r.dataType.poke(dataType)
+      r.wideK.poke(wideK.B)
       r.zeroPad.hiValid.poke(true.B)
       r.zeroPad.wiValidMask.poke("b11".U)
       r.last.poke(true.B)
-      r.data.foreach(_.poke(0.U))
     }
+    clock.step()
+    initResp(resp)
   }
 
-  private def driveARespToTileAck(dut: MatExec): Unit = {
-    pokePayloadResp(dut.io.busAResp)
-    dut.clock.step()
-    initResp(dut.io.busAResp)
-    dut.clock.step()
-  }
-
-  private def driveBRespToTileAck(dut: MatExec): Unit = {
-    pokePayloadResp(dut.io.busBResp)
-    dut.clock.step()
-    initResp(dut.io.busBResp)
-    dut.clock.step()
-  }
-
-  private def driveScaleResp[T <: MatInnerTileChannelReadResp](
-    req: DecoupledIO[MatInnerTileReadReq],
-    resp: Vec[T],
-    clock: Clock
-  ): Unit = {
-    req.ready.poke(true.B)
-    var waitCycles = 0
-    while (!req.valid.peek().litToBoolean) {
+  private def expectNoAckFor(ack: Bool, clock: Clock, cycles: Int): Unit = {
+    for (_ <- 0 until cycles) {
+      ack.expect(false.B)
       clock.step()
-      waitCycles += 1
-      assert(waitCycles < 40, "timed out waiting for static scale request")
     }
-    val pos = req.bits.position.peek().litValue
-    clock.step()
-    req.ready.poke(false.B)
-    for (c <- 0 until params.busChannel) {
-      resp(c).valid.poke(true.B)
-      resp(c).position.poke(pos.U)
-      resp(c).last.poke(false.B)
-      resp(c).data.foreach(_.poke(0x7f.U))
-    }
-    clock.step()
-    resp.foreach(_.valid.poke(false.B))
-    req.ready.poke(true.B)
+    ack.expect(false.B)
   }
 
-  private def waitForAck(signal: Bool, clock: Clock): Unit = {
-    var seen = false
-    var cycles = 0
-    while (!seen && cycles < 20) {
-      seen = signal.peek().litToBoolean
-      if (!seen) {
-        clock.step()
-      }
-      cycles += 1
+  private def waitForAck(ack: Bool, clock: Clock): Unit = {
+    var guard = 0
+    while (!ack.peek().litToBoolean && guard < 50) {
+      clock.step()
+      guard += 1
     }
-    assert(seen, "timed out waiting for MatExec load ack")
+    assert(guard < 50, "timed out waiting for joined load ack")
+    ack.expect(true.B)
   }
 
   behavior of "MatExec scale ack merge"
 
-  it should "ack A loads on payload ack only when scale is disabled" in {
+  it should "ack A loads on payload completion only when scale is disabled" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatExec(params)) { dut =>
       initIO(dut)
-      issueA(dut, scaleEnable = false)
+      issueLoad(dut.io.ldA, dut.clock, 0, NeoMatDataType.bf16,
+        wideK = false, scaleEnable = false)
 
-      driveARespToTileAck(dut)
-      dut.io.ldAAck.expect(true.B)
-      dut.clock.step()
-      dut.io.ldAAck.expect(false.B)
-    }
-  }
-
-  it should "hold A ack until scale ack when payload ack arrives first" in {
-    simulate(new MatExec(params)) { dut =>
-      initIO(dut)
-      issueA(dut, scaleEnable = true)
-
-      driveARespToTileAck(dut)
-      dut.io.ldAAck.expect(false.B)
-      driveScaleResp(dut.io.busAScaleReq, dut.io.busAScaleResp, dut.clock)
+      drivePayloadCompletion(dut.io.busAResp, 0, NeoMatDataType.bf16,
+        wideK = false, clock = dut.clock)
       waitForAck(dut.io.ldAAck, dut.clock)
-      dut.io.ldAAck.expect(true.B)
       dut.clock.step()
       dut.io.ldAAck.expect(false.B)
+      dut.io.busAScaleReq.valid.expect(false.B)
     }
   }
 
-  it should "drop stale A scale ack state across flush" in {
+  it should "hold A ack until the matching tagged scale completion arrives" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatExec(params)) { dut =>
       initIO(dut)
-      issueA(dut, scaleEnable = true)
-      driveScaleResp(dut.io.busAScaleReq, dut.io.busAScaleResp, dut.clock)
+      issueLoad(dut.io.ldA, dut.clock, 1, NeoMatDataType.mxfp8E4M3,
+        wideK = false, scaleEnable = true)
+      val scaleReqs = collectScaleRequests(dut.io.busAScaleReq, dut.clock)
+      assert(scaleReqs.length == 1)
+      assert(scaleReqs.head.regId == 1)
+      assert(scaleReqs.head.dataType == NeoMatDataType.mxfp8E4M3.litValue)
+      assert(scaleReqs.head.portMask == 3)
 
-      dut.io.flushScale.poke(true.B)
-      dut.clock.step()
-      dut.io.flushScale.poke(false.B)
-      dut.io.busAScaleReq.ready.poke(false.B)
-      driveARespToTileAck(dut)
-      dut.io.ldAAck.expect(false.B)
-
-      issueA(dut, scaleEnable = true)
-      driveARespToTileAck(dut)
-      dut.io.ldAAck.expect(false.B)
-
-      driveScaleResp(dut.io.busAScaleReq, dut.io.busAScaleResp, dut.clock)
+      drivePayloadCompletion(dut.io.busAResp, 1, NeoMatDataType.mxfp8E4M3,
+        wideK = false, clock = dut.clock)
+      expectNoAckFor(dut.io.ldAAck, dut.clock, cycles = 4)
+      driveScaleResponse(dut.io.busAScaleResp, scaleReqs.head,
+        bytes = Seq(0x7f, 0x80), clock = dut.clock)
       waitForAck(dut.io.ldAAck, dut.clock)
-      dut.io.ldAAck.expect(true.B)
+      dut.clock.step()
+      dut.io.ldAAck.expect(false.B)
     }
   }
 
-  it should "drop stale B scale ack state across flush" in {
+  it should "hold B ack until payload completion when tagged scale completion arrives first" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatExec(params)) { dut =>
       initIO(dut)
-      issueB(dut, scaleEnable = true)
-      driveScaleResp(dut.io.busBScaleReq, dut.io.busBScaleResp, dut.clock)
+      issueLoad(dut.io.ldB, dut.clock, 1, NeoMatDataType.mxfp8E4M3,
+        wideK = false, scaleEnable = true)
+      val scaleReqs = collectScaleRequests(dut.io.busBScaleReq, dut.clock)
+      assert(scaleReqs.length == 1)
+      assert(scaleReqs.head.regId == 1)
+      assert(scaleReqs.head.dataType == NeoMatDataType.mxfp8E4M3.litValue)
 
-      dut.io.flushScale.poke(true.B)
-      dut.clock.step()
-      dut.io.flushScale.poke(false.B)
-      dut.io.busBScaleReq.ready.poke(false.B)
-      driveBRespToTileAck(dut)
-      dut.io.ldBAck.expect(false.B)
-
-      issueB(dut, scaleEnable = true)
-      driveBRespToTileAck(dut)
-      dut.io.ldBAck.expect(false.B)
-
-      driveScaleResp(dut.io.busBScaleReq, dut.io.busBScaleResp, dut.clock)
+      driveScaleResponse(dut.io.busBScaleResp, scaleReqs.head,
+        bytes = Seq(0x7f, 0x80), clock = dut.clock)
+      expectNoAckFor(dut.io.ldBAck, dut.clock, cycles = 4)
+      drivePayloadCompletion(dut.io.busBResp, 1, NeoMatDataType.mxfp8E4M3,
+        wideK = false, clock = dut.clock)
       waitForAck(dut.io.ldBAck, dut.clock)
-      dut.io.ldBAck.expect(true.B)
+      dut.clock.step()
+      dut.io.ldBAck.expect(false.B)
     }
   }
 
-  it should "block new A loads until stale payload ack drains after flush" in {
+  it should "not join payload and scale completions belonging to different regIds" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatExec(params)) { dut =>
       initIO(dut)
-      issueA(dut, scaleEnable = true)
+      issueLoad(dut.io.ldA, dut.clock, 0, NeoMatDataType.mxfp8E4M3,
+        wideK = false, scaleEnable = true)
+      issueLoad(dut.io.ldA, dut.clock, 1, NeoMatDataType.mxfp8E4M3,
+        wideK = false, scaleEnable = true)
 
-      dut.io.flushScale.poke(true.B)
+      val firstReqs = collectScaleRequests(dut.io.busAScaleReq, dut.clock)
+      val secondReqs = collectScaleRequests(dut.io.busAScaleReq, dut.clock)
+      assert(firstReqs.length == 1 && secondReqs.length == 1)
+      assert(firstReqs.head.regId == 0)
+      assert(secondReqs.head.regId == 1)
+      // Generation is per physical slot, so two first allocations may have the
+      // same position. The response owner is the (regId, position) tuple.
+      assert((firstReqs.head.regId, firstReqs.head.position) !=
+        (secondReqs.head.regId, secondReqs.head.position))
+
+      // The queue head is regId 0. Completing its payload and regId 1's scale
+      // must not be mistaken for one completed load.
+      drivePayloadCompletion(dut.io.busAResp, 0, NeoMatDataType.mxfp8E4M3,
+        wideK = false, clock = dut.clock)
+      expectNoAckFor(dut.io.ldAAck, dut.clock, cycles = 4)
+      driveScaleResponse(dut.io.busAScaleResp, secondReqs.head,
+        bytes = Seq(0x81, 0x82), clock = dut.clock)
+      expectNoAckFor(dut.io.ldAAck, dut.clock, cycles = 4)
+
+      driveScaleResponse(dut.io.busAScaleResp, firstReqs.head,
+        bytes = Seq(0x7f, 0x80), clock = dut.clock)
+      waitForAck(dut.io.ldAAck, dut.clock)
       dut.clock.step()
-      dut.io.flushScale.poke(false.B)
-      dut.io.ldA.valid.poke(true.B)
-      pokeLoad(dut.io.ldA, scaleEnable = true)
-      dut.io.ldA.ready.expect(false.B)
-
-      driveARespToTileAck(dut)
       dut.io.ldAAck.expect(false.B)
 
-      while (!dut.io.ldA.ready.peek().litToBoolean) {
-        dut.clock.step()
-      }
+      // regId 1's early scale completion remains tagged and is joined only
+      // after regId 1's own payload completes.
+      drivePayloadCompletion(dut.io.busAResp, 1, NeoMatDataType.mxfp8E4M3,
+        wideK = false, clock = dut.clock)
+      waitForAck(dut.io.ldAAck, dut.clock)
       dut.clock.step()
-      dut.io.ldA.valid.poke(false.B)
-
-      driveScaleResp(dut.io.busAScaleReq, dut.io.busAScaleResp, dut.clock)
       dut.io.ldAAck.expect(false.B)
-      driveARespToTileAck(dut)
-      dut.io.ldAAck.expect(true.B)
-    }
-  }
-
-  it should "block new B loads until stale payload ack drains after flush" in {
-    simulate(new MatExec(params)) { dut =>
-      initIO(dut)
-      issueB(dut, scaleEnable = true)
-
-      dut.io.flushScale.poke(true.B)
-      dut.clock.step()
-      dut.io.flushScale.poke(false.B)
-      dut.io.ldB.valid.poke(true.B)
-      pokeLoad(dut.io.ldB, scaleEnable = true)
-      dut.io.ldB.ready.expect(false.B)
-
-      driveBRespToTileAck(dut)
-      dut.io.ldBAck.expect(false.B)
-
-      while (!dut.io.ldB.ready.peek().litToBoolean) {
-        dut.clock.step()
-      }
-      dut.clock.step()
-      dut.io.ldB.valid.poke(false.B)
-
-      driveScaleResp(dut.io.busBScaleReq, dut.io.busBScaleResp, dut.clock)
-      dut.io.ldBAck.expect(false.B)
-      driveBRespToTileAck(dut)
-      dut.io.ldBAck.expect(true.B)
-    }
-  }
-
-  it should "hold B ack until payload ack when scale ack arrives first" in {
-    simulate(new MatExec(params)) { dut =>
-      initIO(dut)
-      issueB(dut, scaleEnable = true)
-
-      driveScaleResp(dut.io.busBScaleReq, dut.io.busBScaleResp, dut.clock)
-      dut.io.ldBAck.expect(false.B)
-      driveBRespToTileAck(dut)
-      dut.io.ldBAck.expect(true.B)
-      dut.clock.step()
-      dut.io.ldBAck.expect(false.B)
     }
   }
 }

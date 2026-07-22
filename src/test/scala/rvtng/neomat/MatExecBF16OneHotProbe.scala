@@ -37,22 +37,6 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
   val targetExpReg = RegInit(0.S(params.wE.W))
   val targetFracReg = RegInit(0.S(params.wF.W))
 
-  private def disableScale(scale: DPAScaleLoadInfo): Unit = {
-    scale.enable := false.B
-    scale.addr := 0.U
-    scale.stride := 0.U
-    scale.zeroPad.hiValid := true.B
-    scale.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
-    scale.windowStart := false.B
-    scale.windowLast := false.B
-    scale.windowBaseAddr := 0.U
-    scale.rowStride := 0.U
-    scale.activeRows := 0.U
-    scale.activeKGroups := 0.U
-    scale.windowCmdCount := 0.U
-    scale.rowValidMask := 0.U
-  }
-
   exe.io.ldA.valid := state === sLoadA
   exe.io.ldA.bits.regId := 0.U
   exe.io.ldA.bits.dataType := NeoMatDataType.bf16
@@ -62,7 +46,11 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
   exe.io.ldA.bits.swizzle := 0.U
   exe.io.ldA.bits.zeroPad.hiValid := true.B
   exe.io.ldA.bits.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
-  disableScale(exe.io.ldA.bits.scale)
+  exe.io.ldA.bits.scale.enable := false.B
+  exe.io.ldA.bits.scale.addr := 0.U
+  exe.io.ldA.bits.scale.stride := 0.U
+  exe.io.ldA.bits.scale.zeroPad.hiValid := true.B
+  exe.io.ldA.bits.scale.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
 
   exe.io.ldB.valid := state === sLoadB
   exe.io.ldB.bits.regId := 0.U
@@ -73,14 +61,16 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
   exe.io.ldB.bits.swizzle := 0.U
   exe.io.ldB.bits.zeroPad.hiValid := true.B
   exe.io.ldB.bits.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
-  disableScale(exe.io.ldB.bits.scale)
+  exe.io.ldB.bits.scale.enable := false.B
+  exe.io.ldB.bits.scale.addr := 0.U
+  exe.io.ldB.bits.scale.stride := 0.U
+  exe.io.ldB.bits.scale.zeroPad.hiValid := true.B
+  exe.io.ldB.bits.scale.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
 
   exe.io.calc.valid := state === sCalc
   exe.io.calc.bits.regA := 0.U
   exe.io.calc.bits.regB := 0.U
   exe.io.calc.bits.regC := io.regC
-  exe.io.calc.bits.scaleASlot := 0.U
-  exe.io.calc.bits.scaleBSlot := 0.U
   exe.io.calc.bits.releaseA := false.B
   exe.io.calc.bits.releaseB := false.B
   exe.io.calc.bits.dataType := NeoMatDataType.bf16
@@ -97,7 +87,6 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
   exe.io.busBAck := false.B
   exe.io.busAScaleAck := false.B
   exe.io.busBScaleAck := false.B
-  exe.io.flushScale := false.B
 
   val zeroAResp = 0.U.asTypeOf(Vec(params.busChannel, aRespT))
   val zeroBResp = 0.U.asTypeOf(Vec(params.busChannel, bRespT))

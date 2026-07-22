@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class VecGroupDecoderSpec extends AnyFlatSpec with ChiselSim {
+class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "VecGroupDecoder"
 
   private val params = VecParams(

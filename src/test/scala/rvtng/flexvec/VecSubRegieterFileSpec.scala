@@ -6,7 +6,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 import scala.collection.mutable
 
-class VecSubRegieterFileSpec extends AnyFlatSpec with ChiselSim {
+class VecSubRegieterFileSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "SubRegisterFile"
 
   private val params = VecParams(

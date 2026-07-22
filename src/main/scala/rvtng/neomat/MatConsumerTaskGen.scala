@@ -14,10 +14,8 @@ class MatConsumerTaskGenCmd(params: MatParams) extends Bundle {
 // 原始 DPArray 指令
 class DPACalcCmd(params: MatParams) extends Bundle {
   val regA = UInt(params.log2CountATile.W)
-  val regB = UInt(params.log2CountATile.W)
+  val regB = UInt(params.log2CountBTile.W)
   val regC = UInt(params.log2CountCTile.W)
-  val scaleASlot = UInt(params.log2CountATile.W)
-  val scaleBSlot = UInt(params.log2CountBTile.W)
   val releaseA = Bool() // 读出数据后立即释放一个 A Tile，可以提前释放以掩盖延迟
   val releaseB = Bool() // 读出数据后立即释放一个 B Tile，可以提前释放以掩盖延迟
   val dataType = UInt(NeoMatDataType.width.W)
@@ -52,7 +50,7 @@ class MatConsumerTaskGen(params: MatParams) extends Module {
   //  val bScoreBoard = Reg(Vec(params.sN, Vec(params.sK, UInt(params.log2CountBTile.W))))
 
   val aScoreBoard = Mem(params.countATile, UInt(params.log2CountATile.W))
-  val bScoreBoard = Mem(params.countATile, UInt(params.log2CountATile.W))
+  val bScoreBoard = Mem(params.countBTile, UInt(params.log2CountBTile.W))
 
   // 主要循环状态机
   val curBaseM = Reg(UInt(params.MNKWidth.W))
@@ -141,17 +139,17 @@ class MatConsumerTaskGen(params: MatParams) extends Module {
   val aRelease = lastN
   val bRelease = lastM | lastSubM
   io.cmdOut.valid := valid & (!aFetch | io.aAck.valid) & (!bFetch | io.bAck.valid) & (!cWriteback | io.ppAlloc.valid)
-  io.cmdOut.bits.regA := Mux(aFetch, io.aAck.bits.regId,
+  val selectedRegA = Mux(aFetch, io.aAck.bits.regId,
   //  aScoreBoard(curSubM)(curSubK)
     aScoreBoard.read((curSubM << params.log2SK).asUInt | curSubK)
   )
-  io.cmdOut.bits.regB := Mux(bFetch, io.bAck.bits.regId,
+  val selectedRegB = Mux(bFetch, io.bAck.bits.regId,
   //  bScoreBoard(curSubN)(curSubK)
     bScoreBoard.read((curSubN << params.log2SK).asUInt | curSubK)
   )
+  io.cmdOut.bits.regA := selectedRegA
+  io.cmdOut.bits.regB := selectedRegB
   io.cmdOut.bits.regC := (curSubM << params.log2SN).asUInt | curSubN
-  io.cmdOut.bits.scaleASlot := (curSubK << params.log2SM).asUInt | curSubM
-  io.cmdOut.bits.scaleBSlot := (curSubN << params.log2SK).asUInt | curSubK
   io.cmdOut.bits.releaseA := aRelease
   io.cmdOut.bits.releaseB := bRelease
   io.cmdOut.bits.dataType := Mux(cmd.bf16, NeoMatDataType.bf16, NeoMatDataType.fp32)

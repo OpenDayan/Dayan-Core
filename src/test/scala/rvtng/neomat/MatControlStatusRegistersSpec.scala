@@ -10,7 +10,7 @@ import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class MatControlStatusRegistersSpec extends AnyFlatSpec with ChiselSim {
+class MatControlStatusRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatParams(
     addrWidth = 20,
     MNKWidth = 16,

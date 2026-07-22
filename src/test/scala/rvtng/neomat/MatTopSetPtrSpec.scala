@@ -1,7 +1,7 @@
 /*
  * NeoMat Chisel test metadata
  * Tier: General
- * Covers: MatTop setptr side effects, address-width masking, hidden scale pointer storage, and bank isolation.
+ * Covers: MatTop setptr side effects, address-width masking, hidden scale pointers, and bank isolation.
  * Notes: Setptr must stay invisible to response, scoreboard, and memory side effects.
  */
 package rvtng.neomat
@@ -37,7 +37,7 @@ class MatTopSetPtrHarness(params: MatParams) extends Module {
   scaleBBasePtrs := BoringUtils.tapAndRead(inner.scaleBBasePtrs)
 }
 
-class MatTopSetPtrSpec extends AnyFlatSpec with ChiselSim {
+class MatTopSetPtrSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = NeoMatTestSupport.smallMatTopParams
 
   private def initIO(dut: MatTopSetPtrHarness): Unit = {
@@ -68,12 +68,6 @@ class MatTopSetPtrSpec extends AnyFlatSpec with ChiselSim {
     dut.io.instReq.bits.rs1Data.poke(aBase.U)
     dut.io.instReq.bits.rs2Data.poke(bBase.U)
     dut.io.instReq.bits.rdData.poke(0.U)
-    var waitCycles = 0
-    while (!dut.io.instReq.ready.peek().litToBoolean) {
-      dut.clock.step()
-      waitCycles += 1
-      assert(waitCycles < 20, "timed out waiting for MatTop setptr ready")
-    }
     dut.io.instReq.ready.expect(true.B)
     expectNoVisibleSideEffects(dut)
     dut.clock.step()
@@ -84,6 +78,7 @@ class MatTopSetPtrSpec extends AnyFlatSpec with ChiselSim {
   behavior of "MatTop setptr support"
 
   it should "accept setptr without response, scoreboard completion, or memory traffic" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatTopSetPtrHarness(params)) { dut =>
       initIO(dut)
       sendSetPtr(dut, bank = 2, aBase = 0xabcde12345L, bBase = 0x777654321L)
@@ -95,6 +90,7 @@ class MatTopSetPtrSpec extends AnyFlatSpec with ChiselSim {
   }
 
   it should "save and overwrite hidden A/B scale pointers independently per group" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatTopSetPtrHarness(params)) { dut =>
       initIO(dut)
       sendSetPtr(dut, bank = 2, aBase = 0x11111, bBase = 0x22222)

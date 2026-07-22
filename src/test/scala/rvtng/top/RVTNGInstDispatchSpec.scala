@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class RVTNGInstDispatchSpec extends AnyFlatSpec with ChiselSim {
+class RVTNGInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "RVTNGInstDispatch"
 
   private def tcsrInst(unit: Int, addr: Int = 0, read: Boolean = false): BigInt =

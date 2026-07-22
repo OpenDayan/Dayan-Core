@@ -1,7 +1,7 @@
 /*
  * NeoMat Chisel test metadata
  * Tier: General
- * Covers: MatTaskRouteState task ownership, valid instruction routing, ack hold, and ownership release.
+ * Covers: task ownership, valid instruction routing, ack hold, and ownership release.
  * Notes: Keep this as the small state-machine contract for shared MAT/CONV routing.
  */
 package rvtng.neomat
@@ -10,7 +10,7 @@ import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class MatTaskRouteStateSpec extends AnyFlatSpec with ChiselSim {
+class MatTaskRouteStateSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "MatTaskRouteState"
 
   private def clearInputs(dut: MatTaskRouteState): Unit = {

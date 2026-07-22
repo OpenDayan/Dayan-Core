@@ -7,7 +7,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable
 import scala.util.Random
 
-class SramQueueV3Spec extends AnyFlatSpec with ChiselSim {
+class SramQueueV3Spec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "SramQueueV3"
 
   private val DataWidth = 16

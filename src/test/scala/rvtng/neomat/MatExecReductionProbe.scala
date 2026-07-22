@@ -2,7 +2,7 @@
  * NeoMat Chisel test metadata
  * Tier: Support harness
  * Covers: scripted MatExec reduction/writeback stimulus available to targeted regression specs.
- * Notes: No standalone Spec currently owns this harness; add or remove it when its consumer is clarified.
+ * Notes: No standalone Spec owns this harness; add or remove it when its consumer is clarified.
  */
 package rvtng.neomat
 
@@ -58,7 +58,6 @@ class MatExecReductionProbe(params: MatParams) extends Module {
   exe.io.busBScaleAck := false.B
   exe.io.busAScaleResp := 0.U.asTypeOf(exe.io.busAScaleResp)
   exe.io.busBScaleResp := 0.U.asTypeOf(exe.io.busBScaleResp)
-  exe.io.flushScale := false.B
 
   private def driveBf16PayloadMeta(resp: MatInnerTileChannelReadResp): Unit = {
     resp.dataType := NeoMatDataType.bf16

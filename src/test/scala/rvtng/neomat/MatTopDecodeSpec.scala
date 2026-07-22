@@ -45,7 +45,7 @@ class MatTopDecodeProbe extends Module {
   io.ctgenCmdFire := decodeConvTaskSplit
 }
 
-class MatTopDecodeSpec extends AnyFlatSpec with ChiselSim {
+class MatTopDecodeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private def pokeInst(dut: MatTopDecodeProbe, instWord: BigInt): Unit = {
     dut.io.inst.instWord.poke(instWord.U)
     dut.io.inst.rs1Data.poke(0.U)

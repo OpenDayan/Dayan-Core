@@ -7,7 +7,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable
 import scala.util.Random
 
-class VecALUSpec extends AnyFlatSpec with ChiselSim {
+class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "VecALU"
 
   private val params = VecParams(

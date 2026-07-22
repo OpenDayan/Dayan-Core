@@ -8,7 +8,7 @@ import rvtng.fpmath.DPArray._
 import scala.collection.mutable
 import scala.util.Random
 
-trait U8U4MulChecks extends ChiselSim { this: AnyFlatSpec =>
+trait U8U4MulChecks extends rvtng.IsolatedChiselSim { this: AnyFlatSpec =>
   private sealed trait MulMode
   private case class U8Expected(out: Vector[Vector[Int]]) extends MulMode
   private case class U4Expected(out: Vector[Vector[Vector[Int]]]) extends MulMode

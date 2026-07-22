@@ -1,8 +1,8 @@
 /*
  * NeoMat Chisel test metadata
  * Tier: General
- * Covers: MatTop GEMM/MMA CSR aliases are packed into the shared task generator command.
- * Notes: This protects the non-conv MAT path while ConvTaskGen remains the unified backend.
+ * Covers: MatTop GEMM/MMA CSR aliases packed into the unified ConvTaskGen command.
+ * Notes: This protects the non-conv MAT path while ConvTaskGen remains the shared backend.
  */
 package rvtng.neomat
 
@@ -87,7 +87,7 @@ class MatTopMatCommandHarness(params: MatParams) extends Module {
   ctgenPadL := BoringUtils.tapAndRead(inner.ctgen.cmdIn.bits.padL)
 }
 
-class MatTopMatCommandSpec extends AnyFlatSpec with ChiselSim {
+class MatTopMatCommandSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = NeoMatTestSupport.smallMatTopParams
 
   private def initIO(dut: MatTopMatCommandHarness): Unit = {

@@ -6,7 +6,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 import scala.util.Random
 
-class TestFPUnpackPackSpec extends AnyFlatSpec with ChiselSim {
+class TestFPUnpackPackSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "TestFPUnpackPack"
 
   it should "round-trip normal FP32 values" in {

@@ -150,7 +150,7 @@ class MatTopConvProbe(params: MatParams) extends Module {
   io.ppCmdLast := ctgen.pp.bits.last
 }
 
-class MatTopConvSpec extends AnyFlatSpec with ChiselSim {
+class MatTopConvSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatParams(
     addrWidth = 20,
     MNKWidth = 16,
@@ -239,6 +239,7 @@ class MatTopConvSpec extends AnyFlatSpec with ChiselSim {
   behavior of "MatTop conv integration"
 
   it should "decode func3=010 into ctgen and route the shared backend to conv" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatTopConvProbe(params)) { dut =>
       initIO(dut)
       programConvBank(dut, bank = 0)
@@ -269,6 +270,7 @@ class MatTopConvSpec extends AnyFlatSpec with ChiselSim {
   }
 
   it should "scale BF16 taskCi from CSR elements into internal byte count" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatTopConvProbe(params)) { dut =>
       initIO(dut)
       programConvBank(dut, bank = 0)
@@ -290,6 +292,7 @@ class MatTopConvSpec extends AnyFlatSpec with ChiselSim {
   }
 
   it should "preserve conv C base and strides into the first pp command under host encoding" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatTopConvProbe(params)) { dut =>
       initIO(dut)
       programConvBank(dut, bank = 0)
@@ -314,6 +317,7 @@ class MatTopConvSpec extends AnyFlatSpec with ChiselSim {
   }
 
   it should "drive conv ldA/ldB/pp traffic onto the shared backend after a conv issue" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatTopConvProbe(params)) { dut =>
       initIO(dut)
       programConvBank(dut, bank = 0)

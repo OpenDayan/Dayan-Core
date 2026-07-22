@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class VecInstDispatchSpec extends AnyFlatSpec with ChiselSim {
+class VecInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "VecInstDispatch"
 
   private val params = VecParams(

@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class DMAAXIWriterSpec extends AnyFlatSpec with ChiselSim {
+class DMAAXIWriterSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "DMAAXIWriter"
 
   private val params = DMAParams(

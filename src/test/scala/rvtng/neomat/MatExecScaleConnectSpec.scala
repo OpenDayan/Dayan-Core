@@ -1,8 +1,8 @@
 /*
  * NeoMat Chisel test metadata
  * Tier: General
- * Covers: MatExec scale data forwarding into DPArray modes for BF16, FP8, FP4, MXFP, and SINT4 commands.
- * Notes: BoringUtils taps are allowed here because DPArray mode/scale ports are the contract under test.
+ * Covers: datatype modes, slot-scale selection, MXFP4 group mapping, and MXFP8 Stage-4 scale alignment into DPArray.
+ * Notes: BoringUtils taps are allowed because DPArray mode/scale ports are the contract under test.
  */
 package rvtng.neomat
 
@@ -12,10 +12,12 @@ import chisel3.util.experimental.BoringUtils
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
+import scala.collection.mutable.ArrayBuffer
+
 class MatExecScaleConnectHarness(params: MatParams) extends Module {
   private val inner = Module(new MatExec(params))
-  private val aScalePosWidth = math.max(1, log2Ceil(params.sM * params.cM * 2))
-  private val bScalePosWidth = math.max(1, log2Ceil(params.sN * params.cN * 2))
+  private val aScalePositionWidth = MatScaleRegisters.positionWidth(params.cM, params.busChannel)
+  private val bScalePositionWidth = MatScaleRegisters.positionWidth(params.cN, params.busChannel)
 
   val io = IO(new Bundle {
     val ldA = Flipped(Decoupled(new DPALoadCmd(params, params.log2CountATile)))
@@ -28,18 +30,22 @@ class MatExecScaleConnectHarness(params: MatParams) extends Module {
     val result = Decoupled(Vec(params.cM * params.cN, MatInnerSingedFP(params)))
     val busAReq = Decoupled(new MatInnerTileReadReq(params, params.log2CountATile, 1))
     val busBReq = Decoupled(new MatInnerTileReadReq(params, params.log2CountBTile, 1))
-    val busAScaleReq = Decoupled(new MatInnerTileReadReq(params, params.log2CountATile, aScalePosWidth))
-    val busBScaleReq = Decoupled(new MatInnerTileReadReq(params, params.log2CountBTile, bScalePosWidth))
-    val busAResp = Input(Vec(params.busChannel, new MatInnerTileChannelReadResp(params, params.log2CountATile, 1)))
-    val busBResp = Input(Vec(params.busChannel, new MatInnerTileChannelReadResp(params, params.log2CountBTile, 1)))
-    val busAScaleResp = Input(Vec(params.busChannel, new MatInnerTileChannelReadResp(params, params.log2CountATile, aScalePosWidth)))
-    val busBScaleResp = Input(Vec(params.busChannel, new MatInnerTileChannelReadResp(params, params.log2CountBTile, bScalePosWidth)))
+    val busAScaleReq = Decoupled(new MatInnerTileReadReq(
+      params, params.log2CountATile, aScalePositionWidth))
+    val busBScaleReq = Decoupled(new MatInnerTileReadReq(
+      params, params.log2CountBTile, bScalePositionWidth))
+    val busAResp = Input(Vec(params.busChannel,
+      new MatInnerTileChannelReadResp(params, params.log2CountATile, 1)))
+    val busBResp = Input(Vec(params.busChannel,
+      new MatInnerTileChannelReadResp(params, params.log2CountBTile, 1)))
+    val busAScaleResp = Input(Vec(params.busChannel,
+      new MatInnerTileChannelReadResp(params, params.log2CountATile, aScalePositionWidth)))
+    val busBScaleResp = Input(Vec(params.busChannel,
+      new MatInnerTileChannelReadResp(params, params.log2CountBTile, bScalePositionWidth)))
     val busAAck = Input(Bool())
     val busBAck = Input(Bool())
     val busAScaleAck = Input(Bool())
     val busBScaleAck = Input(Bool())
-    val flushScale = Input(Bool())
-    val scaleQuiescent = Output(Bool())
   })
 
   inner.io <> io
@@ -49,31 +55,26 @@ class MatExecScaleConnectHarness(params: MatParams) extends Module {
   val dpaModeFP14 = IO(Output(Bool()))
   val dpaModeFP4 = IO(Output(Bool()))
   val dpaModeINT4 = IO(Output(Bool()))
-  val dpaU4ScaleA0 = IO(Output(SInt(9.W)))
-  val dpaU4ScaleB0 = IO(Output(SInt(9.W)))
+  val dpaU4ScaleA = IO(Output(Vec(MatScaleRegisters.Mxfp4GroupsPerCalc, SInt(9.W))))
+  val dpaU4ScaleB = IO(Output(Vec(MatScaleRegisters.Mxfp4GroupsPerCalc, SInt(9.W))))
   val dpaU8ScaleA0 = IO(Output(SInt(9.W)))
   val dpaU8ScaleB0 = IO(Output(SInt(9.W)))
-  val dpaU8ScaleA = IO(Output(Vec(params.cM, SInt(9.W))))
-  val dpaU8ScaleB = IO(Output(Vec(params.cN, SInt(9.W))))
 
   dpaValid := BoringUtils.tapAndRead(inner.dpa.io.in_valid)
   dpaModeTF32 := BoringUtils.tapAndRead(inner.dpa.io.in_mode_tf32)
   dpaModeFP14 := BoringUtils.tapAndRead(inner.dpa.io.in_mode_fp14)
   dpaModeFP4 := BoringUtils.tapAndRead(inner.dpa.io.in_mode_fp4)
   dpaModeINT4 := BoringUtils.tapAndRead(inner.dpa.io.in_mode_int4)
-  dpaU4ScaleA0 := BoringUtils.tapAndRead(inner.dpa.io.in_u4_scale_a(0)(0))
-  dpaU4ScaleB0 := BoringUtils.tapAndRead(inner.dpa.io.in_u4_scale_b(0)(0))
+  for (group <- 0 until MatScaleRegisters.Mxfp4GroupsPerCalc) {
+    // Pair 0/2/4/6 are the first pair consuming each K32 scale group.
+    dpaU4ScaleA(group) := BoringUtils.tapAndRead(inner.dpa.io.in_u4_scale_a(0)(group * 2))
+    dpaU4ScaleB(group) := BoringUtils.tapAndRead(inner.dpa.io.in_u4_scale_b(0)(group * 2))
+  }
   dpaU8ScaleA0 := BoringUtils.tapAndRead(inner.dpa.io.in_u8_scale_a(0))
   dpaU8ScaleB0 := BoringUtils.tapAndRead(inner.dpa.io.in_u8_scale_b(0))
-  for (i <- 0 until params.cM) {
-    dpaU8ScaleA(i) := BoringUtils.tapAndRead(inner.dpa.io.in_u8_scale_a(i))
-  }
-  for (i <- 0 until params.cN) {
-    dpaU8ScaleB(i) := BoringUtils.tapAndRead(inner.dpa.io.in_u8_scale_b(i))
-  }
 }
 
-class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
+class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatParams(
     addrWidth = 12,
     MNKWidth = 8,
@@ -87,9 +88,25 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
     channelWidth = 32
   )
 
-  private def pokeLoad(load: DecoupledIO[DPALoadCmd], scaleEnable: Boolean, isA: Boolean): Unit = {
-    val activeRows = if (isA) params.sM * params.cM else params.sN * params.cN
-    load.bits.regId.poke(0.U)
+  private case class ScaleRequest(
+    regId: BigInt,
+    position: BigInt,
+    portMask: BigInt,
+    dataType: BigInt,
+    wideK: Boolean,
+    last: Boolean
+  )
+
+  private def pokeLoad(
+    load: DecoupledIO[DPALoadCmd],
+    regId: Int,
+    dataType: UInt,
+    wideK: Boolean,
+    scaleEnable: Boolean
+  ): Unit = {
+    load.bits.regId.poke(regId.U)
+    load.bits.dataType.poke(dataType)
+    load.bits.wideK.poke(wideK.B)
     load.bits.addr.poke(0.U)
     load.bits.stride.poke(1.U)
     load.bits.swizzle.poke(0.U)
@@ -100,14 +117,6 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
     load.bits.scale.stride.poke(1.U)
     load.bits.scale.zeroPad.hiValid.poke(true.B)
     load.bits.scale.zeroPad.wiValidMask.poke("b11".U)
-    load.bits.scale.windowStart.poke(scaleEnable.B)
-    load.bits.scale.windowLast.poke(scaleEnable.B)
-    load.bits.scale.windowBaseAddr.poke(0x80.U)
-    load.bits.scale.rowStride.poke(params.channelWidth.U)
-    load.bits.scale.activeRows.poke(activeRows.U)
-    load.bits.scale.activeKGroups.poke(1.U)
-    load.bits.scale.windowCmdCount.poke(1.U)
-    load.bits.scale.rowValidMask.poke(((BigInt(1) << activeRows) - 1).U)
   }
 
   private def initResp[T <: MatInnerTileChannelReadResp](resp: Vec[T]): Unit = {
@@ -127,16 +136,14 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
   private def initIO(dut: MatExecScaleConnectHarness): Unit = {
     dut.io.ldA.valid.poke(false.B)
     dut.io.ldB.valid.poke(false.B)
-    pokeLoad(dut.io.ldA, scaleEnable = false, isA = true)
-    pokeLoad(dut.io.ldB, scaleEnable = false, isA = false)
+    pokeLoad(dut.io.ldA, 0, NeoMatDataType.bf16, wideK = false, scaleEnable = false)
+    pokeLoad(dut.io.ldB, 0, NeoMatDataType.bf16, wideK = false, scaleEnable = false)
     dut.io.calc.valid.poke(false.B)
     dut.io.calc.bits.dataType.poke(NeoMatDataType.bf16)
     dut.io.calc.bits.bf16.poke(true.B)
     dut.io.calc.bits.regA.poke(0.U)
     dut.io.calc.bits.regB.poke(0.U)
     dut.io.calc.bits.regC.poke(0.U)
-    dut.io.calc.bits.scaleASlot.poke(0.U)
-    dut.io.calc.bits.scaleBSlot.poke(0.U)
     dut.io.calc.bits.releaseA.poke(false.B)
     dut.io.calc.bits.releaseB.poke(false.B)
     dut.io.calc.bits.clear.poke(true.B)
@@ -151,7 +158,6 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
     dut.io.busBAck.poke(false.B)
     dut.io.busAScaleAck.poke(false.B)
     dut.io.busBScaleAck.poke(false.B)
-    dut.io.flushScale.poke(false.B)
     initResp(dut.io.busAResp)
     initResp(dut.io.busBResp)
     initResp(dut.io.busAScaleResp)
@@ -159,349 +165,312 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with ChiselSim {
     dut.clock.step(4)
   }
 
-  private def issueLoad(load: DecoupledIO[DPALoadCmd], clock: Clock, scaleEnable: Boolean, isA: Boolean): Unit = {
-    pokeLoad(load, scaleEnable, isA)
+  private def issueLoad(
+    load: DecoupledIO[DPALoadCmd],
+    clock: Clock,
+    regId: Int,
+    dataType: UInt,
+    wideK: Boolean
+  ): Unit = {
+    pokeLoad(load, regId, dataType, wideK, scaleEnable = true)
     load.valid.poke(true.B)
-    while (!load.ready.peek().litToBoolean) {
+    var guard = 0
+    while (!load.ready.peek().litToBoolean && guard < 100) {
       clock.step()
+      guard += 1
     }
+    assert(guard < 100, s"load regId=$regId did not become ready")
     clock.step()
     load.valid.poke(false.B)
   }
 
-  private def clearScaleResponse[T <: MatInnerTileChannelReadResp](resp: Vec[T]): Unit = {
-    resp.foreach(_.valid.poke(false.B))
-  }
-
-  private def serveScaleWindow[T <: MatInnerTileChannelReadResp](
+  private def collectScaleRequests(
     req: DecoupledIO[MatInnerTileReadReq],
-    resp: Vec[T],
-    rowBytes: Seq[Int],
     clock: Clock
-  ): Unit = {
-    val expectedRequests = (rowBytes.length + params.busChannel - 1) / params.busChannel
-    req.ready.poke(true.B)
-    for (_ <- 0 until expectedRequests) {
-      var waitCycles = 0
-      while (!req.valid.peek().litToBoolean) {
+  ): Seq[ScaleRequest] = {
+    req.ready.poke(false.B)
+    val requests = ArrayBuffer.empty[ScaleRequest]
+    var complete = false
+    var guard = 0
+    while (!complete && guard < 200) {
+      while (!req.valid.peek().litToBoolean && guard < 200) {
         clock.step()
-        waitCycles += 1
-        assert(waitCycles < 40, "timed out waiting for MatExec static scale request")
+        guard += 1
       }
-      val pos = req.bits.position.peek().litValue.toInt
-      val rowBase = pos >> 1
+      assert(guard < 200, "timed out waiting for a scale request")
+      val captured = ScaleRequest(
+        regId = req.bits.regId.peek().litValue,
+        position = req.bits.position.peek().litValue,
+        portMask = req.bits.portMask.peek().litValue,
+        dataType = req.bits.dataType.peek().litValue,
+        wideK = req.bits.wideK.peek().litToBoolean,
+        last = req.bits.last.peek().litToBoolean
+      )
+      requests += captured
+      complete = captured.last
+      req.ready.poke(true.B)
       clock.step()
       req.ready.poke(false.B)
-      for (c <- 0 until params.busChannel) {
-        val row = rowBase + c
-        resp(c).valid.poke((row < rowBytes.length).B)
-        resp(c).position.poke(pos.U)
-        resp(c).dataType.poke(NeoMatDataType.bf16)
-        resp(c).wideK.poke(false.B)
-        resp(c).zeroPad.hiValid.poke(true.B)
-        resp(c).zeroPad.wiValidMask.poke("b11".U)
-        resp(c).last.poke(false.B)
-        for (i <- 0 until params.channelWidth) {
-          resp(c).data(i).poke((if (i == 0 && row < rowBytes.length) rowBytes(row) else 0x7f).U)
-        }
-      }
-      clock.step()
-      clearScaleResponse(resp)
-      req.ready.poke(true.B)
+      guard += 1
     }
-    req.ready.poke(false.B)
-    clock.step(3)
+    assert(complete, "scale request sequence did not produce a last request")
+    requests.toSeq
   }
 
-  private def loadScales(dut: MatExecScaleConnectHarness, aRows: Seq[Int], bRows: Seq[Int]): Unit = {
-    issueLoad(dut.io.ldA, dut.clock, scaleEnable = true, isA = true)
-    serveScaleWindow(dut.io.busAScaleReq, dut.io.busAScaleResp, aRows, dut.clock)
+  private def driveScaleResponse[T <: MatInnerTileChannelReadResp](
+    resp: Vec[T],
+    req: ScaleRequest,
+    bytes: Seq[Int],
+    clock: Clock
+  ): Unit = {
+    val activePorts = (0 until params.busChannel).filter(req.portMask.testBit)
+    assert(bytes.length == activePorts.length,
+      s"need ${activePorts.length} response bytes for portMask 0x${req.portMask.toString(16)}")
+    initResp(resp)
+    activePorts.zip(bytes).foreach { case (port, byte) =>
+      val r = resp(port)
+      r.valid.poke(true.B)
+      r.regId.poke(req.regId.U)
+      r.position.poke(req.position.U)
+      r.dataType.poke(req.dataType.U)
+      r.wideK.poke(req.wideK.B)
+      r.zeroPad.hiValid.poke(true.B)
+      r.zeroPad.wiValidMask.poke("b11".U)
+      r.last.poke(req.last.B)
+      r.data(0).poke(byte.U)
+    }
+    clock.step()
+    initResp(resp)
+  }
 
-    issueLoad(dut.io.ldB, dut.clock, scaleEnable = true, isA = false)
-    serveScaleWindow(dut.io.busBScaleReq, dut.io.busBScaleResp, bRows, dut.clock)
+  private def assertRequestSequence(
+    requests: Seq[ScaleRequest],
+    regId: Int,
+    dataType: UInt,
+    wideK: Boolean,
+    expectedGroups: Int
+  ): Unit = {
+    assert(requests.length == expectedGroups)
+    assert(requests.forall(_.regId == regId))
+    assert(requests.forall(_.portMask == 3))
+    assert(requests.forall(_.dataType == dataType.litValue))
+    assert(requests.forall(_.wideK == wideK))
+    assert(requests.dropRight(1).forall(req => !req.last) && requests.last.last)
+    assert(requests.map(_.position).distinct.length == expectedGroups)
+  }
+
+  private def loadScaleSlot[T <: MatInnerTileChannelReadResp](
+    load: DecoupledIO[DPALoadCmd],
+    req: DecoupledIO[MatInnerTileReadReq],
+    resp: Vec[T],
+    clock: Clock,
+    dataType: UInt,
+    wideK: Boolean,
+    regId: Int,
+    groupBytes: Seq[Seq[Int]]
+  ): Seq[ScaleRequest] = {
+    issueLoad(load, clock, regId, dataType, wideK)
+    val requests = collectScaleRequests(req, clock)
+    assertRequestSequence(requests, regId, dataType, wideK, groupBytes.length)
+    requests.zip(groupBytes).foreach { case (captured, bytes) =>
+      driveScaleResponse(resp, captured, bytes, clock)
+    }
+    clock.step(2)
+    requests
   }
 
   private def issueCalc(
     dut: MatExecScaleConnectHarness,
     dataType: UInt,
     bf16: Boolean,
-    scaleASlot: Int = 0,
-    scaleBSlot: Int = 0
+    regA: Int,
+    regB: Int
   ): Unit = {
     dut.io.calc.bits.dataType.poke(dataType)
     dut.io.calc.bits.bf16.poke(bf16.B)
-    dut.io.calc.bits.regA.poke(0.U)
-    dut.io.calc.bits.regB.poke(0.U)
+    dut.io.calc.bits.regA.poke(regA.U)
+    dut.io.calc.bits.regB.poke(regB.U)
     dut.io.calc.bits.regC.poke(0.U)
-    dut.io.calc.bits.scaleASlot.poke(scaleASlot.U)
-    dut.io.calc.bits.scaleBSlot.poke(scaleBSlot.U)
     dut.io.calc.bits.releaseA.poke(false.B)
     dut.io.calc.bits.releaseB.poke(false.B)
     dut.io.calc.bits.clear.poke(true.B)
     dut.io.calc.bits.writeback.poke(false.B)
     dut.io.calc.valid.poke(true.B)
-    while (!dut.io.calc.ready.peek().litToBoolean) {
+    var guard = 0
+    while (!dut.io.calc.ready.peek().litToBoolean && guard < 100) {
       dut.clock.step()
+      guard += 1
     }
+    assert(guard < 100, "calc did not become ready")
     dut.clock.step()
     dut.io.calc.valid.poke(false.B)
   }
 
+  private def expectModes(
+    dut: MatExecScaleConnectHarness,
+    tf32: Boolean,
+    fp14: Boolean,
+    fp4: Boolean,
+    int4: Boolean
+  ): Unit = {
+    dut.dpaValid.expect(true.B)
+    dut.dpaModeTF32.expect(tf32.B)
+    dut.dpaModeFP14.expect(fp14.B)
+    dut.dpaModeFP4.expect(fp4.B)
+    dut.dpaModeINT4.expect(int4.B)
+  }
+
   behavior of "MatExec scale connection"
 
-  it should "drive MXFP8 calc through the new FP14 DPArray mode" in {
+  it should "select MXFP8 scale storage by payload regId" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatExecScaleConnectHarness(params)) { dut =>
       initIO(dut)
-      loadScales(dut, aRows = Seq(0x7f, 0x7f, 0x81, 0x7f), bRows = Seq(0x7e, 0x80))
+      loadScaleSlot(
+        dut.io.ldA, dut.io.busAScaleReq, dut.io.busAScaleResp, dut.clock,
+        dataType = NeoMatDataType.mxfp8E4M3,
+        wideK = false,
+        regId = 0,
+        groupBytes = Seq(Seq(0x90, 0x91))
+      )
+      val selectedA = loadScaleSlot(
+        dut.io.ldA, dut.io.busAScaleReq, dut.io.busAScaleResp, dut.clock,
+        dataType = NeoMatDataType.mxfp8E4M3,
+        wideK = false,
+        regId = 1,
+        groupBytes = Seq(Seq(0x7f, 0x81))
+      )
+      loadScaleSlot(
+        dut.io.ldB, dut.io.busBScaleReq, dut.io.busBScaleResp, dut.clock,
+        dataType = NeoMatDataType.mxfp8E4M3,
+        wideK = false,
+        regId = 0,
+        groupBytes = Seq(Seq(0x91, 0x92))
+      )
+      val selectedB = loadScaleSlot(
+        dut.io.ldB, dut.io.busBScaleReq, dut.io.busBScaleResp, dut.clock,
+        dataType = NeoMatDataType.mxfp8E4M3,
+        wideK = false,
+        regId = 1,
+        groupBytes = Seq(Seq(0x7e, 0x80))
+      )
+      assert(selectedA.length == 1 && selectedB.length == 1)
 
-      issueCalc(dut, NeoMatDataType.mxfp8E4M3, bf16 = false, scaleASlot = 1, scaleBSlot = 0)
+      issueCalc(dut, NeoMatDataType.mxfp8E4M3, bf16 = false,
+        regA = 1, regB = 1)
 
-      dut.dpaValid.expect(true.B)
-      dut.dpaModeTF32.expect(false.B)
-      dut.dpaModeFP14.expect(true.B)
-      dut.dpaModeFP4.expect(false.B)
-      dut.dpaModeINT4.expect(false.B)
-      dut.dpaU4ScaleA0.expect(0.S)
-      dut.dpaU4ScaleB0.expect(0.S)
-      dut.dpaU8ScaleA0.expect(0.S)
-      dut.dpaU8ScaleB0.expect(0.S)
-
+      expectModes(dut, tf32 = false, fp14 = true, fp4 = false, int4 = false)
+      dut.dpaU4ScaleA.foreach(_.expect(0.S))
+      dut.dpaU4ScaleB.foreach(_.expect(0.S))
+      // MXFP8 scale is presented on the DPArray Stage-4 interface.
       dut.clock.step(4)
-      dut.dpaU8ScaleA0.expect(2.S)
+      dut.dpaU8ScaleA0.expect(0.S)
       dut.dpaU8ScaleB0.expect((-1).S)
     }
   }
 
-  it should "drive MXFP4 calc through FP4 mode with E8M0 DPUnit scales" in {
+  it should "load all four MXFP4 groups and map them to DP pairs 0 2 4 and 6" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatExecScaleConnectHarness(params)) { dut =>
       initIO(dut)
-      loadScales(dut, aRows = Seq(0x81, 0x7f, 0x7f, 0x7f), bRows = Seq(0x7e, 0x80))
+      val decoyGroupsA = Seq(
+        Seq(0x90, 0x94),
+        Seq(0x91, 0x95),
+        Seq(0x92, 0x96),
+        Seq(0x93, 0x97)
+      )
+      val decoyGroupsB = Seq(
+        Seq(0x98, 0x9c),
+        Seq(0x99, 0x9d),
+        Seq(0x9a, 0x9e),
+        Seq(0x9b, 0x9f)
+      )
+      val selectedGroupsA = Seq(
+        Seq(0x80, 0x70),
+        Seq(0x81, 0x71),
+        Seq(0x82, 0x72),
+        Seq(0x83, 0x73)
+      )
+      val selectedGroupsB = Seq(
+        Seq(0x7e, 0x90),
+        Seq(0x7d, 0x91),
+        Seq(0x7c, 0x92),
+        Seq(0x7b, 0x93)
+      )
 
-      issueCalc(dut, NeoMatDataType.mxfp4, bf16 = false)
+      loadScaleSlot(
+        dut.io.ldA, dut.io.busAScaleReq, dut.io.busAScaleResp, dut.clock,
+        dataType = NeoMatDataType.mxfp4,
+        wideK = true,
+        regId = 0,
+        groupBytes = decoyGroupsA
+      )
+      val selectedA = loadScaleSlot(
+        dut.io.ldA, dut.io.busAScaleReq, dut.io.busAScaleResp, dut.clock,
+        dataType = NeoMatDataType.mxfp4,
+        wideK = true,
+        regId = 1,
+        groupBytes = selectedGroupsA
+      )
+      loadScaleSlot(
+        dut.io.ldB, dut.io.busBScaleReq, dut.io.busBScaleResp, dut.clock,
+        dataType = NeoMatDataType.mxfp4,
+        wideK = true,
+        regId = 0,
+        groupBytes = decoyGroupsB
+      )
+      val selectedB = loadScaleSlot(
+        dut.io.ldB, dut.io.busBScaleReq, dut.io.busBScaleResp, dut.clock,
+        dataType = NeoMatDataType.mxfp4,
+        wideK = true,
+        regId = 1,
+        groupBytes = selectedGroupsB
+      )
+      assert(selectedA.length == 4 && selectedB.length == 4)
 
-      dut.dpaValid.expect(true.B)
-      dut.dpaModeTF32.expect(false.B)
-      dut.dpaModeFP14.expect(false.B)
-      dut.dpaModeFP4.expect(true.B)
-      dut.dpaModeINT4.expect(false.B)
-      dut.dpaU4ScaleA0.expect(2.S)
-      dut.dpaU4ScaleB0.expect((-1).S)
+      issueCalc(dut, NeoMatDataType.mxfp4, bf16 = false,
+        regA = 1, regB = 1)
+
+      expectModes(dut, tf32 = false, fp14 = false, fp4 = true, int4 = false)
+      Seq(1, 2, 3, 4).zipWithIndex.foreach { case (expected, group) =>
+        dut.dpaU4ScaleA(group).expect(expected.S)
+      }
+      Seq(-1, -2, -3, -4).zipWithIndex.foreach { case (expected, group) =>
+        dut.dpaU4ScaleB(group).expect(expected.S)
+      }
       dut.dpaU8ScaleA0.expect(0.S)
       dut.dpaU8ScaleB0.expect(0.S)
     }
   }
 
-  it should "select the expected DPArray mode for BF16 plain FP8 FP4 and SINT4 calc" in {
+  it should "select the expected DPArray mode for unscaled BF16 FP8 FP4 and SINT4 calc" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatExecScaleConnectHarness(params)) { dut =>
       initIO(dut)
-      loadScales(dut, aRows = Seq(0x7f, 0x80, 0x7f, 0x7f), bRows = Seq(0x7e, 0x81))
 
-      issueCalc(dut, NeoMatDataType.bf16, bf16 = true)
+      issueCalc(dut, NeoMatDataType.bf16, bf16 = true,
+        regA = 0, regB = 0)
+      expectModes(dut, tf32 = true, fp14 = false, fp4 = false, int4 = false)
 
-      dut.dpaValid.expect(true.B)
-      dut.dpaModeTF32.expect(true.B)
-      dut.dpaModeFP14.expect(false.B)
-      dut.dpaModeFP4.expect(false.B)
-      dut.dpaModeINT4.expect(false.B)
-
-      while (!dut.io.calc.ready.peek().litToBoolean) {
-        dut.clock.step()
-      }
-      issueCalc(dut, NeoMatDataType.fp8E4M3, bf16 = false)
-
-      dut.dpaValid.expect(true.B)
-      dut.dpaModeTF32.expect(false.B)
-      dut.dpaModeFP14.expect(true.B)
-      dut.dpaModeFP4.expect(false.B)
-      dut.dpaModeINT4.expect(false.B)
-      dut.dpaU4ScaleA0.expect(0.S)
-      dut.dpaU4ScaleB0.expect(0.S)
+      issueCalc(dut, NeoMatDataType.fp8E4M3, bf16 = false,
+        regA = 0, regB = 0)
+      expectModes(dut, tf32 = false, fp14 = true, fp4 = false, int4 = false)
+      dut.dpaU4ScaleA.foreach(_.expect(0.S))
+      dut.dpaU4ScaleB.foreach(_.expect(0.S))
       dut.dpaU8ScaleA0.expect(0.S)
       dut.dpaU8ScaleB0.expect(0.S)
 
-      while (!dut.io.calc.ready.peek().litToBoolean) {
-        dut.clock.step()
-      }
-      issueCalc(dut, NeoMatDataType.fp4, bf16 = false)
-
-      dut.dpaValid.expect(true.B)
-      dut.dpaModeTF32.expect(false.B)
-      dut.dpaModeFP14.expect(false.B)
-      dut.dpaModeFP4.expect(true.B)
-      dut.dpaModeINT4.expect(false.B)
-      dut.dpaU4ScaleA0.expect(0.S)
-      dut.dpaU4ScaleB0.expect(0.S)
+      issueCalc(dut, NeoMatDataType.fp4, bf16 = false,
+        regA = 0, regB = 0)
+      expectModes(dut, tf32 = false, fp14 = false, fp4 = true, int4 = false)
+      dut.dpaU4ScaleA.foreach(_.expect(0.S))
+      dut.dpaU4ScaleB.foreach(_.expect(0.S))
       dut.dpaU8ScaleA0.expect(0.S)
       dut.dpaU8ScaleB0.expect(0.S)
 
-      while (!dut.io.calc.ready.peek().litToBoolean) {
-        dut.clock.step()
-      }
-      issueCalc(dut, NeoMatDataType.sint4, bf16 = false)
-
-      dut.dpaValid.expect(true.B)
-      dut.dpaModeTF32.expect(false.B)
-      dut.dpaModeFP14.expect(false.B)
-      dut.dpaModeFP4.expect(false.B)
-      dut.dpaModeINT4.expect(true.B)
-    }
-  }
-
-  // Regression: default A-window tail lanes must be forwarded from slot31 into DPArray scale ports.
-  it should "forward default A scale tail lanes from slot31 to DPArray" in {
-    val p = MatParams()
-    val rows = p.sM * p.cM
-    val slots = p.sM * p.sK
-    val rowMask = (BigInt(1) << rows) - 1
-
-    def rawFor(row: Int, k: Int): Int = 0x80 + ((row * 17 + k) & 0x7f)
-    def exp(raw: Int): Int = raw - 127
-
-    simulate(new MatExecScaleConnectHarness(p)) { dut =>
-      dut.io.ldA.valid.poke(false.B)
-      dut.io.ldB.valid.poke(false.B)
-      dut.io.calc.valid.poke(false.B)
-      dut.io.result.ready.poke(true.B)
-      dut.io.busAReq.ready.poke(true.B)
-      dut.io.busBReq.ready.poke(true.B)
-      dut.io.busAScaleReq.ready.poke(false.B)
-      dut.io.busBScaleReq.ready.poke(false.B)
-      dut.io.busAAck.poke(false.B)
-      dut.io.busBAck.poke(false.B)
-      dut.io.busAScaleAck.poke(false.B)
-      dut.io.busBScaleAck.poke(false.B)
-      dut.io.flushScale.poke(false.B)
-      dut.io.busAResp.foreach { resp =>
-        resp.valid.poke(false.B)
-        resp.regId.poke(0.U)
-        resp.position.poke(0.U)
-        resp.dataType.poke(NeoMatDataType.mxfp8E4M3)
-        resp.wideK.poke(false.B)
-        resp.zeroPad.hiValid.poke(true.B)
-        resp.zeroPad.wiValidMask.poke(((BigInt(1) << p.cM) - 1).U)
-        resp.last.poke(false.B)
-        resp.data.foreach(_.poke(0.U))
-      }
-      dut.io.busBResp.foreach { resp =>
-        resp.valid.poke(false.B)
-        resp.regId.poke(0.U)
-        resp.position.poke(0.U)
-        resp.dataType.poke(NeoMatDataType.mxfp8E4M3)
-        resp.wideK.poke(false.B)
-        resp.zeroPad.hiValid.poke(true.B)
-        resp.zeroPad.wiValidMask.poke(((BigInt(1) << p.cM) - 1).U)
-        resp.last.poke(false.B)
-        resp.data.foreach(_.poke(0.U))
-      }
-      dut.io.busAScaleResp.foreach { resp =>
-        resp.valid.poke(false.B)
-        resp.regId.poke(0.U)
-        resp.position.poke(0.U)
-        resp.dataType.poke(NeoMatDataType.mxfp8E4M3)
-        resp.wideK.poke(false.B)
-        resp.zeroPad.hiValid.poke(true.B)
-        resp.zeroPad.wiValidMask.poke(((BigInt(1) << p.cM) - 1).U)
-        resp.last.poke(false.B)
-        resp.data.foreach(_.poke(0.U))
-      }
-      dut.io.busBScaleResp.foreach { resp =>
-        resp.valid.poke(false.B)
-        resp.regId.poke(0.U)
-        resp.position.poke(0.U)
-        resp.dataType.poke(NeoMatDataType.mxfp8E4M3)
-        resp.wideK.poke(false.B)
-        resp.zeroPad.hiValid.poke(true.B)
-        resp.zeroPad.wiValidMask.poke(((BigInt(1) << p.cM) - 1).U)
-        resp.last.poke(false.B)
-        resp.data.foreach(_.poke(0.U))
-      }
-      dut.clock.step(4)
-
-      for (slot <- 0 until slots) {
-        dut.io.ldA.bits.regId.poke(slot.U)
-        dut.io.ldA.bits.dataType.poke(NeoMatDataType.mxfp8E4M3)
-        dut.io.ldA.bits.wideK.poke(false.B)
-        dut.io.ldA.bits.addr.poke(0.U)
-        dut.io.ldA.bits.stride.poke(0.U)
-        dut.io.ldA.bits.swizzle.poke(0.U)
-        dut.io.ldA.bits.zeroPad.hiValid.poke(true.B)
-        dut.io.ldA.bits.zeroPad.wiValidMask.poke(((BigInt(1) << p.cM) - 1).U)
-        dut.io.ldA.bits.scale.enable.poke(true.B)
-        dut.io.ldA.bits.scale.addr.poke(0.U)
-        dut.io.ldA.bits.scale.stride.poke(0.U)
-        dut.io.ldA.bits.scale.zeroPad.hiValid.poke(true.B)
-        dut.io.ldA.bits.scale.zeroPad.wiValidMask.poke(((BigInt(1) << p.cM) - 1).U)
-        dut.io.ldA.bits.scale.windowStart.poke((slot == 0).B)
-        dut.io.ldA.bits.scale.windowLast.poke((slot == slots - 1).B)
-        dut.io.ldA.bits.scale.windowBaseAddr.poke(0x1000.U)
-        dut.io.ldA.bits.scale.rowStride.poke(p.channelWidth.U)
-        dut.io.ldA.bits.scale.activeRows.poke(rows.U)
-        dut.io.ldA.bits.scale.activeKGroups.poke(p.sK.U)
-        dut.io.ldA.bits.scale.windowCmdCount.poke(slots.U)
-        dut.io.ldA.bits.scale.rowValidMask.poke(rowMask.U)
-        dut.io.ldA.valid.poke(true.B)
-        while (!dut.io.ldA.ready.peek().litToBoolean) {
-          dut.clock.step()
-        }
-        dut.clock.step()
-      }
-      dut.io.ldA.valid.poke(false.B)
-
-      dut.io.busAScaleReq.ready.poke(true.B)
-      for (_ <- 0 until rows / p.busChannel) {
-        var waitCycles = 0
-        while (!dut.io.busAScaleReq.valid.peek().litToBoolean) {
-          dut.clock.step()
-          waitCycles += 1
-          assert(waitCycles < 80, "timed out waiting for default MatExec A scale prefetch request")
-        }
-        val pos = dut.io.busAScaleReq.bits.position.peek().litValue.toInt
-        val rowBase = pos >> 1
-        dut.clock.step()
-        dut.io.busAScaleReq.ready.poke(false.B)
-
-        for (c <- 0 until p.busChannel) {
-          val row = rowBase + c
-          dut.io.busAScaleResp(c).valid.poke((row < rows).B)
-          dut.io.busAScaleResp(c).position.poke(pos.U)
-          dut.io.busAScaleResp(c).last.poke((rowBase + p.busChannel >= rows).B)
-          for (k <- 0 until p.channelWidth) {
-            val raw = if (k < p.sK) rawFor(row, k) else 0x7f
-            dut.io.busAScaleResp(c).data(k).poke(raw.U)
-          }
-        }
-        dut.clock.step()
-        dut.io.busAScaleResp.foreach { resp =>
-          resp.valid.poke(false.B)
-          resp.last.poke(false.B)
-        }
-        dut.io.busAScaleReq.ready.poke(true.B)
-      }
-      dut.io.busAScaleReq.ready.poke(false.B)
-      dut.clock.step(4)
-
-      dut.io.calc.bits.dataType.poke(NeoMatDataType.mxfp8E4M3)
-      dut.io.calc.bits.bf16.poke(false.B)
-      dut.io.calc.bits.regA.poke(0.U)
-      dut.io.calc.bits.regB.poke(0.U)
-      dut.io.calc.bits.regC.poke(0.U)
-      dut.io.calc.bits.scaleASlot.poke(31.U)
-      dut.io.calc.bits.scaleBSlot.poke(0.U)
-      dut.io.calc.bits.releaseA.poke(false.B)
-      dut.io.calc.bits.releaseB.poke(false.B)
-      dut.io.calc.bits.clear.poke(true.B)
-      dut.io.calc.bits.writeback.poke(false.B)
-      dut.io.calc.valid.poke(true.B)
-      while (!dut.io.calc.ready.peek().litToBoolean) {
-        dut.clock.step()
-      }
-      dut.clock.step()
-      dut.io.calc.valid.poke(false.B)
-
-      dut.dpaValid.expect(true.B)
-      dut.clock.step(4)
-      dut.dpaU8ScaleA(14).expect(exp(rawFor(30, 15)).S(9.W))
-      dut.dpaU8ScaleA(15).expect(exp(rawFor(31, 15)).S(9.W))
+      issueCalc(dut, NeoMatDataType.sint4, bf16 = false,
+        regA = 0, regB = 0)
+      expectModes(dut, tf32 = false, fp14 = false, fp4 = false, int4 = true)
     }
   }
 }

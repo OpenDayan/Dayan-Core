@@ -1,7 +1,7 @@
 /*
  * NeoMat Chisel test metadata
  * Tier: General with regression capsules
- * Covers: ConvTaskGen fanout, stage queue backpressure, padding propagation, and first real BF16 tile command.
+ * Covers: ConvTaskGen fanout, stage-queue backpressure, padding propagation, and first real BF16 tile command.
  * Notes: Backpressure cases may be folded once shared flow scenarios cover the same handshakes.
  */
 package rvtng.neomat
@@ -10,7 +10,7 @@ import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class ConvTaskGenSpec extends AnyFlatSpec with ChiselSim {
+class ConvTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatParams(
     addrWidth = 20,
     MNKWidth = 16,
@@ -101,6 +101,13 @@ class ConvTaskGenSpec extends AnyFlatSpec with ChiselSim {
   it should "fan out one conv task into A/B/calc/pp activity" in {
     simulate(new ConvTaskGen(params)) { dut =>
       initIO(dut)
+      // Hold the externally visible queues so the checks below observe the
+      // first command from each producer rather than a later command that has
+      // already advanced through an always-ready interface.
+      dut.io.ldA.ready.poke(false.B)
+      dut.io.ldB.ready.poke(false.B)
+      dut.io.calc.ready.poke(false.B)
+      dut.io.pp.ready.poke(false.B)
       pokeCmd(dut, dataType = 4)
       issueCmd(dut)
 
@@ -199,10 +206,11 @@ class ConvTaskGenSpec extends AnyFlatSpec with ChiselSim {
 
     simulate(new ConvTaskGen(realParams)) { dut =>
       dut.io.cmdIn.valid.poke(false.B)
-      dut.io.ldA.ready.poke(true.B)
-      dut.io.ldB.ready.poke(true.B)
+      // Retain the first generated commands until they have all been checked.
+      dut.io.ldA.ready.poke(false.B)
+      dut.io.ldB.ready.poke(false.B)
       dut.io.calc.ready.poke(true.B)
-      dut.io.pp.ready.poke(true.B)
+      dut.io.pp.ready.poke(false.B)
       dut.io.ldAAck.poke(false.B)
       dut.io.ldARelease.poke(false.B)
       dut.io.ldBAck.poke(false.B)

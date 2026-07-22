@@ -8,7 +8,7 @@ package rvtng.network
   import scala.collection.mutable
   import scala.util.Random
 
-  class ShuffleSpec extends AnyFlatSpec with ChiselSim {
+  class ShuffleSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     behavior of "Shuffle"
 
     private def expected(opcode: Int, amount: Int, input: Vector[BigInt]): Vector[BigInt] = {

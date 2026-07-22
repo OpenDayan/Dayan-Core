@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class VecCtrlBroadcastSpec extends AnyFlatSpec with ChiselSim {
+class VecCtrlBroadcastSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "VecCtrl broadcast decode"
 
   private val params = VecParams()

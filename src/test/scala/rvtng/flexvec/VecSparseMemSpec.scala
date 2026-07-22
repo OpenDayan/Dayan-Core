@@ -5,7 +5,7 @@ import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 import scala.util.Random
 
-class SparseMemSpec extends AnyFlatSpec with ChiselSim {
+class SparseMemSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "SparseMem"
 
   private val laneCount = 64

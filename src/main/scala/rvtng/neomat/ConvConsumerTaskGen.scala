@@ -19,7 +19,6 @@ class ConvConsumerTaskGen(params: MatParams) extends Module {
     val aAck = Flipped(Decoupled(new MatProducerAck(params, params.log2CountATile)))
     val bAck = Flipped(Decoupled(new MatProducerAck(params, params.log2CountBTile)))
     val ppAlloc = Flipped(Decoupled(Bool()))
-    val idle = Output(Bool())
   })
 
   val valid = RegInit(false.B)
@@ -146,11 +145,11 @@ class ConvConsumerTaskGen(params: MatParams) extends Module {
     (!bFetch || io.bAck.valid) &
     (!cWriteback || io.ppAlloc.valid)
 
-  io.cmdOut.bits.regA := Mux(aFetch, io.aAck.bits.regId, aScoreBoard.read(aScoreBoardIdx))
-  io.cmdOut.bits.regB := Mux(bFetch, io.bAck.bits.regId, bScoreBoard.read(bScoreBoardIdx))
+  val selectedRegA = Mux(aFetch, io.aAck.bits.regId, aScoreBoard.read(aScoreBoardIdx))
+  val selectedRegB = Mux(bFetch, io.bAck.bits.regId, bScoreBoard.read(bScoreBoardIdx))
+  io.cmdOut.bits.regA := selectedRegA
+  io.cmdOut.bits.regB := selectedRegB
   io.cmdOut.bits.regC := (subWIdx << params.log2SN).asUInt | subCoIdx
-  io.cmdOut.bits.scaleASlot := aScoreBoardIdx
-  io.cmdOut.bits.scaleBSlot := bScoreBoardIdx
   io.cmdOut.bits.releaseA := lastCoTile & lastSubCo
   io.cmdOut.bits.releaseB := lastSubW
   io.cmdOut.bits.dataType := cmd.dataType
@@ -168,5 +167,4 @@ class ConvConsumerTaskGen(params: MatParams) extends Module {
   when(io.bAck.fire) {
     bScoreBoard(bScoreBoardIdx) := io.bAck.bits.regId
   }
-  io.idle := !valid
 }

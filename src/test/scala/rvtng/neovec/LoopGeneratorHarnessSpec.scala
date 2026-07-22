@@ -6,7 +6,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 import scala.collection.mutable
 
-class LoopGeneratorHarnessSpec extends AnyFlatSpec with ChiselSim {
+class LoopGeneratorHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "LoopGeneratorHarness chiselsim test"
 
   it should "walk all four dimensions and generate strided iterators" in {

@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class VecVForkSpec extends AnyFlatSpec with ChiselSim {
+class VecVForkSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "VecVFork"
 
   private val params = VecParams(

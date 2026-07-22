@@ -7,7 +7,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable
 import scala.util.Random
 
-class PrefixALUSpec extends AnyFlatSpec with ChiselSim {
+class PrefixALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "PrefixALU"
 
   it should "generate inclusive prefix sums" in {

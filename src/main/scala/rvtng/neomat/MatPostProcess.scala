@@ -140,19 +140,18 @@ class MatPostProcess(params: MatParams) extends Module {
   private val pendingStoreDepth = 8
   private val pendingStorePtrWidth = log2Ceil(pendingStoreDepth)
   private val pendingStoreCountWidth = log2Ceil(pendingStoreDepth + 1)
-  private val writeRespCreditWidth = log2Ceil(pendingStoreDepth * cWriteTransactionCount + params.busWriteChannel + 1)
+  private val writeResponsesPerCmd = cWriteTransactionCount * params.busWriteChannel
+  private val writeRespCountWidth = log2Ceil(writeResponsesPerCmd + params.busWriteChannel + 1)
   val pendingStoreAddrs = Reg(Vec(pendingStoreDepth, UInt(params.addrWidth.W)))
   val pendingStoreValid = RegInit(VecInit(Seq.fill(pendingStoreDepth)(false.B)))
   val pendingStoreHead = RegInit(0.U(pendingStorePtrWidth.W))
   val pendingStoreTail = RegInit(0.U(pendingStorePtrWidth.W))
   val pendingStoreCount = RegInit(0.U(pendingStoreCountWidth.W))
-  val writeRespCredits = RegInit(VecInit(Seq.fill(params.busWriteChannel)(0.U(writeRespCreditWidth.W))))
+  val writeRespCountInCmd = RegInit(0.U(writeRespCountWidth.W))
 
-  val writeRespCreditsNext = VecInit(writeRespCredits.zip(io.busWResp).map { case (credit, resp) =>
-    credit + resp.valid.asUInt
-  })
-  val storeCmdCompleted = pendingStoreCount =/= 0.U &&
-    VecInit(writeRespCreditsNext.map(_ >= cWriteTransactionCount.U)).reduceTree(_ & _)
+  val writeRespCount = PopCount(VecInit(io.busWResp.map(_.valid)))
+  val writeRespCountNext = writeRespCountInCmd +& writeRespCount
+  val storeCmdCompleted = writeRespCount =/= 0.U && writeRespCountNext >= writeResponsesPerCmd.U
 
   val pendingStoreConflict = VecInit.tabulate(pendingStoreDepth) { idx =>
     pendingStoreValid(idx) && pendingStoreAddrs(idx) === io.cmdIn.bits.addr
@@ -174,13 +173,11 @@ class MatPostProcess(params: MatParams) extends Module {
   when(io.cmdIn.fire =/= storeCmdCompleted) {
     pendingStoreCount := pendingStoreCount + io.cmdIn.fire.asUInt - storeCmdCompleted.asUInt
   }
-  when(storeCmdCompleted) {
-    writeRespCredits.zip(writeRespCreditsNext).foreach { case (credit, next) =>
-      credit := next - cWriteTransactionCount.U
-    }
-  }.otherwise {
-    writeRespCredits.zip(writeRespCreditsNext).foreach { case (credit, next) =>
-      credit := next
+  when(writeRespCount =/= 0.U) {
+    when(storeCmdCompleted) {
+      writeRespCountInCmd := writeRespCountNext - writeResponsesPerCmd.U
+    }.otherwise {
+      writeRespCountInCmd := writeRespCountNext
     }
   }
 
@@ -253,28 +250,22 @@ class MatPostProcess(params: MatParams) extends Module {
   io.busRReq.bits.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
   io.busRReq.bits.last := 0.B
 
+  // bus 完成请求队列
+  val busFinishQ = VecInit.tabulate(params.busWriteChannel)(i => {
+      Module(new Queue(Bool(), 2)).io
+    }
+  )
+
   // URAM 接线逻辑
 
-  val busFinishSeen = RegInit(VecInit(Seq.fill(params.busWriteChannel)(false.B)))
-  val busFinishSeenNext = VecInit(busFinishSeen.zip(io.busWResp).map { case (seen, resp) =>
-    seen || (resp.valid && resp.last)
+  val busFinishAll = VecInit(busFinishQ.map(i => i.deq.valid & i.deq.bits)).reduceTree(_ & _)
+  busFinishQ.zipWithIndex.foreach(iter => {
+    val (busFinishIO, idx) = iter
+    busFinishIO.enq.valid := io.busWResp(idx).valid
+    busFinishIO.enq.bits := io.busWResp(idx).last
+    busFinishIO.deq.ready := !busFinishIO.deq.bits || busFinishAll
   })
-  val busFinishAllRaw = busFinishSeenNext.reduceTree(_ & _)
-  val finalStoreSeen = RegInit(false.B)
-  val finalStoreSeenNext = finalStoreSeen || busFinishAllRaw
-  val pendingStoreWillBeEmpty = storeCmdCompleted && pendingStoreCount === 1.U && !io.cmdIn.fire
-  val finishNow = finalStoreSeenNext && pendingStoreWillBeEmpty
-  when(busFinishAllRaw) {
-    busFinishSeen.foreach(_ := false.B)
-  }.otherwise {
-    busFinishSeen.zip(busFinishSeenNext).foreach { case (seen, next) => seen := next }
-  }
-  when(finishNow) {
-    finalStoreSeen := false.B
-  }.otherwise {
-    finalStoreSeen := finalStoreSeenNext
-  }
-  io.finish := finishNow
+  io.finish := busFinishAll
 
   // 计算流水线
   // 获取 resultQ, busWriteAddrQ 压入 busWriteQ

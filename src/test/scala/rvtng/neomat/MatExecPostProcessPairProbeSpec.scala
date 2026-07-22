@@ -2,7 +2,7 @@
  * NeoMat Chisel test metadata
  * Tier: Regression
  * Covers: MatExec writeback pairing with MatPostProcess stores for a four-result script.
- * Notes: Keep as a minimal integration guard until covered by a broader execution/writeback scenario.
+ * Notes: Keep as a minimal integration guard until a broader execution/writeback scenario owns this path.
  */
 package rvtng.neomat
 
@@ -11,7 +11,7 @@ import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-class MatExecPostProcessPairProbeSpec extends AnyFlatSpec with ChiselSim with Matchers {
+class MatExecPostProcessPairProbeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matchers {
   private val params = MatParams(
     addrWidth = 20,
     MNKWidth = 16,
@@ -44,6 +44,7 @@ class MatExecPostProcessPairProbeSpec extends AnyFlatSpec with ChiselSim with Ma
   behavior of "MatExecPostProcessPairProbe"
 
   it should "pair four MatExec writebacks with four postprocess stores" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatExecPostProcessPairProbe(params)) { dut =>
       dut.io.start.poke(false.B)
       dut.clock.step(2)

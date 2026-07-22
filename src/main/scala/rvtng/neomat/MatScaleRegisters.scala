@@ -3,342 +3,369 @@ package rvtng.neomat
 import chisel3._
 import chisel3.util._
 import _root_.circt.stage.ChiselStage
+import xs.utils.sram.SRAMTemplate
 
+object MatScaleRegisters {
+  final val GenerationBits = 8
+  final val Mxfp4GroupsPerCalc = 4
+
+  def laneChunkCount(lanes: Int, busChannel: Int): Int =
+    (lanes + busChannel - 1) / busChannel
+
+  def transactionCount(lanes: Int, busChannel: Int): Int =
+    Mxfp4GroupsPerCalc * laneChunkCount(lanes, busChannel)
+
+  def transactionBits(lanes: Int, busChannel: Int): Int =
+    math.max(1, log2Ceil(transactionCount(lanes, busChannel)))
+
+  def positionWidth(lanes: Int, busChannel: Int): Int =
+    GenerationBits + transactionBits(lanes, busChannel)
+}
+
+/** Per-payload-regId companion scale storage.
+  *
+  * The request side intentionally has no raw-line cache. One MXFP8 load issues
+  * one byte-mode transaction per 8-lane chunk. MXFP4 issues the same lane
+  * chunks for each of its four K32 scale groups. Responses write one 8-byte
+  * SRAM bank word, so the 3 KiB worst-case resident data remains SRAM-shaped
+  * rather than becoming thousands of individual flops.
+  */
 class MatScaleRegisters(
   params: MatParams,
   log2CountXTile: Int,
-  lanes: Int,
-  isA: Boolean = true
+  lanes: Int
 ) extends Module {
+  import MatScaleRegisters._
+
   require(lanes > 0)
-  require(lanes == (if (isA) params.cM else params.cN),
-    "MatScaleRegisters lanes must match the operand row width.")
-  require(params.sK <= params.channelWidth,
-    "Static scale prefetch expects one K scale window to fit in at most two URAM beats.")
-  private val log2ChannelBytes = log2Ceil(params.channelWidth)
-  private val log2BusChannel = log2Ceil(params.busChannel)
-  private val offsetWidth = math.max(1, log2ChannelBytes)
-  private val slotCount = 1 << log2CountXTile
-  private val rowCount = if (isA) params.sM * params.cM else params.sN * params.cN
-  private val rowStepWidth = math.max(1, log2Ceil(rowCount + params.busChannel + 1))
-  private val rowIndexWidth = math.max(1, log2Ceil(rowCount))
-  private val scaleCountWidth = math.max(1, log2Ceil(slotCount + 2))
-  private val inflightWidth = math.max(1, log2Ceil(rowCount * 2 + 2))
-  private val maxRequestCount = rowCount * 2
-  private val log2ScaleTransactionCount = math.max(1, log2Ceil(maxRequestCount))
-  private val laneOffsetWidth = math.max(1, log2Ceil(lanes))
-  private val writeCountWidth = math.max(1, log2Ceil(rowCount * params.sK + params.busChannel * params.sK + 1))
-  require((1 << log2ChannelBytes) == params.channelWidth,
-    "MatScaleRegisters static prefetch requires power-of-two channelWidth.")
-  require((1 << log2BusChannel) == params.busChannel,
-    "MatScaleRegisters static prefetch requires power-of-two busChannel.")
-  require((1 << laneOffsetWidth) == lanes,
-    "MatScaleRegisters static row mapping requires power-of-two lanes.")
+  require(params.busChannel > 0)
+  private val slotIdWidth = math.max(1, log2CountXTile)
+  private val regCount = 1 << log2CountXTile
+  private val laneChunks = laneChunkCount(lanes, params.busChannel)
+  private val txnCount = transactionCount(lanes, params.busChannel)
+  private val txnIdWidth = transactionBits(lanes, params.busChannel)
+  private val posWidth = positionWidth(lanes, params.busChannel)
+  private val groupCountWidth = log2Ceil(Mxfp4GroupsPerCalc + 1)
 
-  private def byteOffset(addr: UInt): UInt = {
-    if (log2ChannelBytes == 0) {
-      0.U(offsetWidth.W)
-    } else {
-      addr(log2ChannelBytes - 1, 0)
-    }
+  private def lanePadValid(pad: ConvAZeroPadMask, lane: Int): Bool =
+    if (lane < params.cM) pad.wiValidMask(lane) else true.B
+
+  private def scaleFromRaw(byte: UInt): SInt = {
+    val unbiased = Wire(SInt(9.W))
+    unbiased := Cat(0.U(1.W), byte).asSInt - 127.S(9.W)
+    unbiased
   }
 
-  private def alignDown(addr: UInt): UInt = {
-    if (log2ChannelBytes == 0) {
-      addr
-    } else {
-      Cat(addr(params.addrWidth - 1, log2ChannelBytes), 0.U(log2ChannelBytes.W))
-    }
-  }
-
-  private def scaleFromByte(byte: UInt): SInt = {
-    Cat(0.U(1.W), byte).asSInt - 127.S(9.W)
-  }
-
-  private def lowerRows(mask: UInt): UInt = {
-    if (rowCount == mask.getWidth) {
-      mask
-    } else {
-      mask(rowCount - 1, 0)
-    }
-  }
+  private def lowPortMask(count: UInt): UInt =
+    ((1.U((params.busChannel + 1).W) << count) - 1.U)(params.busChannel - 1, 0)
 
   val io = IO(new Bundle {
     val cmdIn = Flipped(Decoupled(new DPALoadCmd(params, log2CountXTile)))
-    val busReq = Decoupled(new MatInnerTileReadReq(params, log2CountXTile, log2ScaleTransactionCount))
+    val busReq = Decoupled(new MatInnerTileReadReq(params, log2CountXTile, posWidth))
     val busResp = Input(Vec(params.busChannel,
-      new MatInnerTileChannelReadResp(params, log2CountXTile, log2ScaleTransactionCount)))
+      new MatInnerTileChannelReadResp(params, log2CountXTile, posWidth)))
 
     val re = Input(Bool())
-    val regId = Input(UInt(log2CountXTile.W))
-    val data = Output(Vec(lanes, SInt(9.W)))
+    val readSlot = Input(UInt(slotIdWidth.W))
+    val data = Output(Vec(lanes, Vec(Mxfp4GroupsPerCalc, SInt(9.W))))
+    val readReady = Output(Bool())
+
+    // Explicit cancellation only. MatTop setptr does not flush live owners.
     val flush = Input(Bool())
-    val release = Input(Bool())
-    val localAck = Output(Bool())
-    val idle = Output(Bool())
+    val release = Flipped(Valid(UInt(slotIdWidth.W)))
+    val ack = Output(Bool())
+    val ackRegId = Output(UInt(slotIdWidth.W))
+    val staleResponseDrop = Output(Bool())
   })
 
-  val identityScaleRaw = 127.U(8.W)
-  val rawStorage = RegInit(VecInit(Seq.fill(slotCount)(
-    VecInit(Seq.fill(lanes)(identityScaleRaw)))))
-  val readRaw = RegInit(VecInit(Seq.fill(lanes)(0.U(8.W))))
-  when(io.re) {
-    readRaw := rawStorage(io.regId)
+  val slotLive = RegInit(VecInit(Seq.fill(regCount)(false.B)))
+  val slotReady = RegInit(VecInit(Seq.fill(regCount)(false.B)))
+  val slotGeneration = RegInit(VecInit(Seq.fill(regCount)(0.U(GenerationBits.W))))
+  val slotLaneValid = RegInit(VecInit(Seq.fill(regCount)(0.U(lanes.W))))
+  val slotGroupCount = RegInit(VecInit(Seq.fill(regCount)(0.U(groupCountWidth.W))))
+  val expectedTxnMask = RegInit(VecInit(Seq.fill(regCount)(0.U(txnCount.W))))
+  val receivedTxnMask = RegInit(VecInit(Seq.fill(regCount)(0.U(txnCount.W))))
+
+  val issueValid = RegInit(false.B)
+  val issueCmd = Reg(new DPALoadCmd(params, log2CountXTile))
+  val issueGeneration = Reg(UInt(GenerationBits.W))
+  val issueTxn = RegInit(0.U(txnIdWidth.W))
+
+  val ackPulse = RegInit(false.B)
+  val ackRegId = RegInit(0.U(slotIdWidth.W))
+  ackPulse := false.B
+  io.ack := ackPulse
+  io.ackRegId := ackRegId
+
+  private def laneMaskFor(pad: ConvAZeroPadMask): UInt =
+    VecInit((0 until lanes).map(lane => pad.hiValid && lanePadValid(pad, lane))).asUInt
+
+  private def txnRequiredMask(laneMask: UInt, groupCount: UInt): UInt = {
+    VecInit((0 until txnCount).map { txn =>
+      val group = txn / laneChunks
+      val chunk = txn % laneChunks
+      val chunkMask = VecInit((0 until params.busChannel).map { offset =>
+        val lane = chunk * params.busChannel + offset
+        if (lane < lanes) laneMask(lane) else false.B
+      }).asUInt
+      group.U < groupCount && chunkMask.orR
+    }).asUInt
   }
-  io.data := VecInit(readRaw.map(scaleFromByte))
 
-  val windowActive = RegInit(false.B)
-  val windowClosed = RegInit(false.B)
-  val windowReady = RegInit(false.B)
-  val requestsDone = RegInit(false.B)
-  val prefetchActive = RegInit(false.B)
-  val batchMode = RegInit(false.B)
-  val descBaseAddr = RegInit(0.U(params.addrWidth.W))
-  val descRowStride = RegInit(0.U(params.addrWidth.W))
-  val descDataType = RegInit(NeoMatDataType.bf16)
-  val descActiveRows = RegInit(0.U(rowStepWidth.W))
-  val descActiveKGroups = RegInit(0.U(math.max(1, log2Ceil(params.sK + 1)).W))
-  val descRowValidMask = RegInit(0.U(rowCount.W))
+  val cmdSlot = io.cmdIn.bits.regId
+  val cmdIsMxfp4 = NeoMatDataType.isMXFP4(io.cmdIn.bits.dataType)
+  val cmdGroupCount = Mux(cmdIsMxfp4, Mxfp4GroupsPerCalc.U, 1.U)
+  val cmdLaneMask = laneMaskFor(io.cmdIn.bits.scale.zeroPad)
+  val cmdExpectedTxnMask = txnRequiredMask(cmdLaneMask, cmdGroupCount)
+  val cmdNextGeneration = slotGeneration(cmdSlot) + 1.U
 
-  val reqRow = RegInit(0.U(rowStepWidth.W))
-  val reqRowAddr = RegInit(0.U(params.addrWidth.W))
-  val reqKBeat = RegInit(false.B)
-  val inflight = RegInit(0.U(inflightWidth.W))
-  val draining = RegInit(false.B)
-  val drainCount = RegInit(0.U(inflightWidth.W))
+  val cmdMayOwnSlot = !io.cmdIn.valid || !io.cmdIn.bits.scale.enable ||
+    !slotLive(cmdSlot) || (io.release.valid && io.release.bits === cmdSlot)
+  // A normal response and an all-padding command can each complete a different
+  // slot in one cycle.  The external completion interface is one tagged pulse,
+  // so hold the command for one cycle instead of dropping either completion.
+  val immediateCompletionConflict = WireDefault(false.B)
+  io.cmdIn.ready := !io.flush && !issueValid && cmdMayOwnSlot &&
+    !immediateCompletionConflict
+  val cmdFire = io.cmdIn.fire
+  val scaleCmdFire = cmdFire && io.cmdIn.bits.scale.enable
 
-  val acceptedCount = RegInit(0.U(scaleCountWidth.W))
-  val releaseCount = RegInit(0.U(scaleCountWidth.W))
-  val pendingAckCount = RegInit(0.U(scaleCountWidth.W))
-  val expectedWriteCount = RegInit(0.U(writeCountWidth.W))
-  val writtenWriteCount = RegInit(0.U(writeCountWidth.W))
+  val issueIsMxfp4 = NeoMatDataType.isMXFP4(issueCmd.dataType)
+  val issueGroupCount = Mux(issueIsMxfp4, Mxfp4GroupsPerCalc.U, 1.U)
+  val issueLaneMask = laneMaskFor(issueCmd.scale.zeroPad)
+  val issueTxnPortMasks = Wire(Vec(txnCount, UInt(params.busChannel.W)))
+  val issueTxnAddrs = Wire(Vec(txnCount, UInt(params.addrWidth.W)))
+  val issueTxnRequiredVec = Wire(Vec(txnCount, Bool()))
+  for (txn <- 0 until txnCount) {
+    val group = txn / laneChunks
+    val chunk = txn % laneChunks
+    val chunkMask = VecInit((0 until params.busChannel).map { offset =>
+      val lane = chunk * params.busChannel + offset
+      if (lane < lanes) issueLaneMask(lane) else false.B
+    }).asUInt
+    val chunkFirstOffset = PriorityEncoder(chunkMask)
+    val chunkValidCount = PopCount(chunkMask)
+    val physicalFirstLane = (chunk * params.busChannel).U + chunkFirstOffset
+    val groupActive = group.U < issueGroupCount
 
-  val cmdStartsWindow = io.cmdIn.bits.scale.enable &&
-    io.cmdIn.bits.scale.windowStart &&
-    io.cmdIn.bits.scale.rowValidMask.orR &&
-    io.cmdIn.bits.scale.activeKGroups =/= 0.U
-  val canStartWindow = !windowActive && !draining
-  val canAcceptScaleCmd = Mux(cmdStartsWindow, canStartWindow, windowActive || !io.cmdIn.bits.scale.enable)
-  io.cmdIn.ready := !io.cmdIn.bits.scale.enable || canAcceptScaleCmd
-
-  val rowStep = Mux(batchMode, params.busChannel.U(rowStepWidth.W), 1.U(rowStepWidth.W))
-  val batchRowAddrStep = (descRowStride << log2BusChannel)(params.addrWidth - 1, 0)
-  val rowAddrStep = Mux(batchMode, batchRowAddrStep, descRowStride)
-  val curRowAddr = reqRowAddr
-  val curOffset = byteOffset(curRowAddr)
-  val curNeedsSecondBeat = (curOffset +& descActiveKGroups) > params.channelWidth.U
-  val stayOnRowForSecondBeat = !reqKBeat && curNeedsSecondBeat
-  val curLastRequest = !stayOnRowForSecondBeat && (reqRow + rowStep >= descActiveRows)
-
-  val curPortValid = Wire(Vec(params.busChannel, Bool()))
-  for (c <- 0 until params.busChannel) {
-    val row = reqRow + Mux(batchMode, c.U(rowStepWidth.W), 0.U(rowStepWidth.W))
-    val rowMaskIdx = row(rowIndexWidth - 1, 0)
-    val inRange = row < descActiveRows && row < rowCount.U
-    curPortValid(c) := inRange && descRowValidMask(rowMaskIdx) && (batchMode || c.U === 0.U)
+    issueTxnRequiredVec(txn) := groupActive && chunkMask.orR
+    issueTxnPortMasks(txn) := Mux(groupActive, lowPortMask(chunkValidCount), 0.U)
+    // scale.addr is the modulo-affine address of physical lane zero.  Valid
+    // lanes are compacted onto low URAM ports, but their source address remains
+    // indexed by the physical lane named in the zero-padding mask.
+    issueTxnAddrs(txn) := issueCmd.scale.addr +
+      physicalFirstLane * issueCmd.scale.stride + group.U
   }
-  val curPortMask = curPortValid.asUInt
-  val curHasPorts = curPortMask.orR
 
-  io.busReq.valid := prefetchActive && curHasPorts && !io.flush
-  io.busReq.bits.regId := 0.U
-  val reqPosition = Wire(UInt(log2ScaleTransactionCount.W))
-  if (log2ScaleTransactionCount == 1) {
-    reqPosition := reqKBeat
-  } else {
-    reqPosition := Cat(reqRow(log2ScaleTransactionCount - 2, 0), reqKBeat)
-  }
-  io.busReq.bits.position := reqPosition
-  io.busReq.bits.addr := alignDown(curRowAddr) + Mux(reqKBeat,
-    params.channelWidth.U(params.addrWidth.W), 0.U(params.addrWidth.W))
-  io.busReq.bits.stride := Mux(batchMode, descRowStride, 0.U)
+  val issuePortMask = issueTxnPortMasks(issueTxn)
+  val issueTxnRequired = issueTxnRequiredVec(issueTxn)
+  val issueLaterRequiredVec = VecInit((0 until txnCount).map { txn =>
+    if (txn + 1 >= txnCount) false.B
+    else VecInit((txn + 1 until txnCount).map(issueTxnRequiredVec(_))).asUInt.orR
+  })
+  val issueLastRequiredTxn = issueTxnRequired && !issueLaterRequiredVec(issueTxn)
+
+  io.busReq.valid := issueValid && issueTxnRequired && !io.flush
+  io.busReq.bits.regId := issueCmd.regId
+  io.busReq.bits.position := Cat(issueGeneration, issueTxn)
+  io.busReq.bits.addr := issueTxnAddrs(issueTxn)
+  io.busReq.bits.stride := issueCmd.scale.stride
   io.busReq.bits.swizzle := 0.U
-  io.busReq.bits.portMask := curPortMask
-  io.busReq.bits.byteMode := false.B
-  io.busReq.bits.dataType := descDataType
-  io.busReq.bits.wideK := false.B
-  io.busReq.bits.zeroPad.hiValid := true.B
-  io.busReq.bits.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
-  io.busReq.bits.last := curLastRequest
+  io.busReq.bits.portMask := issuePortMask
+  io.busReq.bits.byteMode := true.B
+  io.busReq.bits.dataType := issueCmd.dataType
+  io.busReq.bits.wideK := issueCmd.wideK
+  io.busReq.bits.zeroPad := issueCmd.scale.zeroPad
+  io.busReq.bits.last := issueLastRequiredTxn
 
-  val skipEmptyRequest = prefetchActive && !curHasPorts && !io.flush
-  val advanceRequest = io.busReq.fire || skipEmptyRequest
-  when(advanceRequest) {
-    when(stayOnRowForSecondBeat) {
-      reqKBeat := true.B
-    }.otherwise {
-      reqKBeat := false.B
-      reqRow := reqRow + rowStep
-      reqRowAddr := reqRowAddr + rowAddrStep
-    }
-    when(curLastRequest) {
-      prefetchActive := false.B
-      requestsDone := true.B
-    }
-  }
+  val issueAdvance = issueValid && (!issueTxnRequired || io.busReq.fire)
 
-  val respBeatValid = VecInit(io.busResp.map(_.valid)).asUInt.orR
-  val respAccepted = respBeatValid && !draining && !io.flush && inflight =/= 0.U
-  val inflightDelta = inflight + io.busReq.fire.asUInt - respAccepted.asUInt
-  when(!io.flush && (io.busReq.fire || respAccepted)) {
-    inflight := inflightDelta
-  }
+  val respValidVec = VecInit(io.busResp.map(_.valid)).asUInt
+  val respAny = respValidVec.orR
+  val respPort = PriorityEncoder(respValidVec)
+  val resp = io.busResp(respPort)
+  val respSlot = resp.regId
+  val respGeneration = resp.position(posWidth - 1, txnIdWidth)
+  val respTxn = resp.position(txnIdWidth - 1, 0)
+  val respTxnInRange = respTxn < txnCount.U
+  val respOwnerMatches = respAny && respTxnInRange && slotLive(respSlot) &&
+    slotGeneration(respSlot) === respGeneration
+  val respExpected = respOwnerMatches && expectedTxnMask(respSlot)(respTxn) &&
+    !receivedTxnMask(respSlot)(respTxn)
+  val respTxnOH = UIntToOH(respTxn, txnCount)
+  val respReceivedNext = receivedTxnMask(respSlot) | respTxnOH
+  val respCompletesSlot = respExpected && !slotReady(respSlot) &&
+    ((respReceivedNext & expectedTxnMask(respSlot)) === expectedTxnMask(respSlot))
+  immediateCompletionConflict := respCompletesSlot && io.cmdIn.valid &&
+    io.cmdIn.bits.scale.enable && !cmdExpectedTxnMask.orR
+  io.staleResponseDrop := respAny && !respExpected
 
-  val drainRespAccepted = draining && respBeatValid && drainCount =/= 0.U
-  val drainCountAfterResp = drainCount - drainRespAccepted.asUInt
-  when(!io.flush && drainRespAccepted) {
-    drainCount := drainCountAfterResp
-    when(drainCountAfterResp === 0.U) {
-      draining := false.B
-    }
-  }
-
-  val rowOffsetStride = byteOffset(descRowStride)
-  val rowOffsets = (0 until rowCount).scanLeft(byteOffset(descBaseAddr)) { case (prev, _) =>
-    val nextOffset = prev +& rowOffsetStride
-    nextOffset(offsetWidth - 1, 0)
-  }.take(rowCount)
-  val rowOffsetVec = VecInit(rowOffsets)
-
-  val writeHits = Wire(Vec(params.busChannel * params.sK, Bool()))
-  for (c <- 0 until params.busChannel) {
-    val resp = io.busResp(c)
-    val respKBeat = resp.position(0)
-    val respRow = resp.position >> 1
-    val row = respRow + Mux(batchMode, c.U(rowStepWidth.W), 0.U(rowStepWidth.W))
-    val rowMaskIdx = row(rowIndexWidth - 1, 0)
-    val rowInRange = row < descActiveRows && row < rowCount.U
-    val rowValid = rowInRange && descRowValidMask(rowMaskIdx)
-    val rowOffset = rowOffsetVec(rowMaskIdx)
-    val secondBeatFirstK = params.channelWidth.U - rowOffset
-    val rowSub = row >> laneOffsetWidth
-    val lane = row(laneOffsetWidth - 1, 0)
-    for (k <- 0 until params.sK) {
-      val kValue = k.U(math.max(1, log2Ceil(params.sK + 1)).W)
-      val inActiveK = kValue < descActiveKGroups
-      val inFirstBeat = !respKBeat && rowOffset + kValue < params.channelWidth.U
-      val inSecondBeat = respKBeat && kValue >= secondBeatFirstK
-      val byteIndexWide = Mux(respKBeat, kValue - secondBeatFirstK, rowOffset + kValue)
-      val byteIndex = byteIndexWide(offsetWidth - 1, 0)
-      val slot = Wire(UInt(log2CountXTile.W))
-      if (isA) {
-        slot := (k.U(log2CountXTile.W) << params.log2SM) | rowSub.pad(log2CountXTile)
-      } else {
-        slot := (rowSub.pad(log2CountXTile) << params.log2SK) | k.U(log2CountXTile.W)
-      }
-      val writeHit = resp.valid && !io.flush && !draining && windowActive && rowValid &&
-        inActiveK && (inFirstBeat || inSecondBeat)
-      writeHits(c * params.sK + k) := writeHit
-      when(writeHit) {
-        rawStorage(slot)(lane) := resp.data(byteIndex)
+  when(respAny) {
+    for (port <- 0 until params.busChannel) {
+      when(io.busResp(port).valid) {
+        assert(io.busResp(port).regId === resp.regId &&
+          io.busResp(port).position === resp.position,
+          "MatScaleRegisters composite response ports must share one owner token.")
       }
     }
   }
-  val writeInc = PopCount(writeHits)
-  when(!io.flush && writeInc =/= 0.U) {
-    writtenWriteCount := writtenWriteCount + writeInc
-  }
-  val windowDataReady = writtenWriteCount >= expectedWriteCount
 
-  when(!io.flush && !windowReady && windowActive && requestsDone && inflight === 0.U &&
-    !prefetchActive && windowDataReady) {
-    windowReady := true.B
-  }
+  // One SRAM bank per (K32 group, 8-lane chunk). A transaction response writes
+  // one complete bank word, avoiding RMW for padding and partial final chunks.
+  val bankReadData = Wire(Vec(txnCount,
+    Vec(params.busChannel, UInt(8.W))))
+  for (txn <- 0 until txnCount) {
+    val chunk = txn % laneChunks
+    val storage = Module(new SRAMTemplate(
+      gen = Vec(params.busChannel, UInt(8.W)),
+      set = regCount,
+      way = 1,
+      singlePort = false,
+      holdRead = true,
+      bypassWrite = true
+    ))
 
-  val ackFire = windowReady && pendingAckCount =/= 0.U
-  io.localAck := ackFire
-  io.idle := !windowActive && !prefetchActive && !draining &&
-    inflight === 0.U && pendingAckCount === 0.U
+    storage.io.r.req.valid := io.re
+    storage.io.r.req.bits(io.readSlot)
+    bankReadData(txn) := storage.io.r.resp.data(0)
 
-  val startWindow = io.cmdIn.fire && cmdStartsWindow
-  val acceptScaleCmd = io.cmdIn.fire && io.cmdIn.bits.scale.enable
-  val closeWindow = io.cmdIn.fire && io.cmdIn.bits.scale.windowLast
-  val releaseFire = io.release && windowActive
-  val pendingAckNext = pendingAckCount + acceptScaleCmd.asUInt - ackFire.asUInt
-  val acceptedNext = acceptedCount + acceptScaleCmd.asUInt
-  val releaseNext = releaseCount + releaseFire.asUInt
-  val startExpectedRows = PopCount(lowerRows(io.cmdIn.bits.scale.rowValidMask))
-  val startExpectedWrites = startExpectedRows * io.cmdIn.bits.scale.activeKGroups
-  val windowCanRetire = windowClosed &&
-    pendingAckNext === 0.U &&
-    releaseNext >= acceptedNext &&
-    !prefetchActive &&
-    requestsDone &&
-    inflight === 0.U
-
-  when(startWindow) {
-    for (slot <- 0 until slotCount) {
-      for (lane <- 0 until lanes) {
-        rawStorage(slot)(lane) := identityScaleRaw
+    val responseLaneMask = slotLaneValid(respSlot)
+    val chunkMask = VecInit((0 until params.busChannel).map { offset =>
+      val lane = chunk * params.busChannel + offset
+      if (lane < lanes) responseLaneMask(lane) else false.B
+    }).asUInt
+    val writeData = Wire(Vec(params.busChannel, UInt(8.W)))
+    writeData := VecInit(Seq.fill(params.busChannel)(127.U(8.W)))
+    for (target <- 0 until params.busChannel) {
+      val sourcePort = Wire(UInt(math.max(1, log2Ceil(params.busChannel)).W))
+      sourcePort := 0.U
+      if (target > 0) {
+        sourcePort := PopCount(chunkMask(target - 1, 0))
+      }
+      when(chunkMask(target)) {
+        // Conv boundary padding produces one contiguous valid range.  Those
+        // lanes are compacted onto low URAM ports; rank the target bit to
+        // scatter each byte back without a line-wide scan or raw buffer.
+        writeData(target) := VecInit(io.busResp.map(_.data(0)))(sourcePort)
       }
     }
-    windowActive := true.B
-    windowClosed := false.B
-    windowReady := false.B
-    requestsDone := false.B
-    prefetchActive := true.B
-    descBaseAddr := io.cmdIn.bits.scale.windowBaseAddr
-    descRowStride := io.cmdIn.bits.scale.rowStride
-    descDataType := io.cmdIn.bits.dataType
-    descActiveRows := io.cmdIn.bits.scale.activeRows
-    descActiveKGroups := io.cmdIn.bits.scale.activeKGroups
-    descRowValidMask := lowerRows(io.cmdIn.bits.scale.rowValidMask)
-    batchMode := byteOffset(io.cmdIn.bits.scale.rowStride) === 0.U
-    reqRow := 0.U
-    reqRowAddr := io.cmdIn.bits.scale.windowBaseAddr
-    reqKBeat := false.B
-    acceptedCount := 1.U
-    releaseCount := 0.U
-    pendingAckCount := 1.U
-    inflight := 0.U
-    expectedWriteCount := startExpectedWrites.pad(writeCountWidth)(writeCountWidth - 1, 0)
-    writtenWriteCount := 0.U
+
+    storage.io.w.req.valid := respExpected && respTxn === txn.U
+    storage.io.w.req.bits(writeData, respSlot, 1.U)
   }
 
-  when(closeWindow) {
-    windowClosed := true.B
+  val readLaneMask = RegEnable(slotLaneValid(io.readSlot), io.re)
+  val readGroupCount = RegEnable(slotGroupCount(io.readSlot), io.re)
+  val readReady = RegEnable(slotReady(io.readSlot), false.B, io.re)
+  for (lane <- 0 until lanes) {
+    val chunk = lane / params.busChannel
+    val offset = lane % params.busChannel
+    for (group <- 0 until Mxfp4GroupsPerCalc) {
+      val bank = group * laneChunks + chunk
+      val raw = Mux(readLaneMask(lane) && group.U < readGroupCount,
+        bankReadData(bank)(offset), 127.U)
+      io.data(lane)(group) := scaleFromRaw(raw)
+    }
   }
-  when(!startWindow && (acceptScaleCmd || ackFire)) {
-    pendingAckCount := pendingAckNext
-  }
-  when(!startWindow && acceptScaleCmd) {
-    acceptedCount := acceptedNext
-  }
-  when(releaseFire) {
-    releaseCount := releaseNext
-  }
-  when(windowCanRetire) {
-    windowActive := false.B
-    windowClosed := false.B
-    windowReady := false.B
-    requestsDone := false.B
+  io.readReady := readReady
+
+  when(io.re) {
+    assert(slotLive(io.readSlot) && slotReady(io.readSlot),
+      "MatScaleRegisters read a scale slot before its matching payload regId was ready.")
   }
 
   when(io.flush) {
-    val activeDrainRemaining = Mux(respBeatValid && inflight =/= 0.U, inflight - 1.U, inflight)
-    val currentDrainRemaining = drainCountAfterResp
-    val flushDrainRemaining = Mux(draining, currentDrainRemaining, activeDrainRemaining)
-    windowActive := false.B
-    windowClosed := false.B
-    windowReady := false.B
-    requestsDone := false.B
-    prefetchActive := false.B
-    acceptedCount := 0.U
-    releaseCount := 0.U
-    pendingAckCount := 0.U
-    expectedWriteCount := 0.U
-    writtenWriteCount := 0.U
-    draining := flushDrainRemaining =/= 0.U
-    drainCount := flushDrainRemaining
-    inflight := 0.U
+    issueValid := false.B
+    issueTxn := 0.U
+    for (slot <- 0 until regCount) {
+      slotLive(slot) := false.B
+      slotReady(slot) := false.B
+      slotLaneValid(slot) := 0.U
+      slotGroupCount(slot) := 0.U
+      expectedTxnMask(slot) := 0.U
+      receivedTxnMask(slot) := 0.U
+    }
+  }.otherwise {
+    when(cmdFire && !io.cmdIn.bits.scale.enable) {
+      issueValid := false.B
+    }
+
+    // Release is ordered before allocation so a producer may recycle the same
+    // physical regId on the release cycle without the clear winning over the
+    // new owner metadata.
+    when(io.release.valid) {
+      assert(slotLive(io.release.bits) && slotReady(io.release.bits),
+        "MatScaleRegisters released a slot which was not ready and live.")
+      slotLive(io.release.bits) := false.B
+      slotReady(io.release.bits) := false.B
+      slotLaneValid(io.release.bits) := 0.U
+      slotGroupCount(io.release.bits) := 0.U
+      expectedTxnMask(io.release.bits) := 0.U
+      receivedTxnMask(io.release.bits) := 0.U
+    }
+
+    when(scaleCmdFire) {
+      assert(NeoMatDataType.isMXFP8E4M3(io.cmdIn.bits.dataType) ||
+        NeoMatDataType.isMXFP4(io.cmdIn.bits.dataType),
+        "MatScaleRegisters only accepts MXFP8-E4M3 or MXFP4 scale commands.")
+      assert(!NeoMatDataType.isMXFP4(io.cmdIn.bits.dataType) || io.cmdIn.bits.wideK,
+        "MXFP4 ScaleRegister loads require the matching K128 wide payload tile.")
+      assert(!slotLive(cmdSlot) ||
+        (io.release.valid && io.release.bits === cmdSlot),
+        "MatScaleRegisters reallocated a live payload regId before release.")
+      for (chunk <- 0 until laneChunks) {
+        val chunkMask = VecInit((0 until params.busChannel).map { offset =>
+          val lane = chunk * params.busChannel + offset
+          if (lane < lanes) cmdLaneMask(lane) else false.B
+        }).asUInt
+        val shiftedMask = chunkMask >> PriorityEncoder(chunkMask)
+        assert(!chunkMask.orR || ((shiftedMask & (shiftedMask + 1.U)) === 0.U),
+          "MatScaleRegisters compact/scatter requires a contiguous valid-lane run in each chunk.")
+      }
+      slotLive(cmdSlot) := true.B
+      slotReady(cmdSlot) := !cmdExpectedTxnMask.orR
+      slotGeneration(cmdSlot) := cmdNextGeneration
+      slotLaneValid(cmdSlot) := cmdLaneMask
+      slotGroupCount(cmdSlot) := cmdGroupCount
+      expectedTxnMask(cmdSlot) := cmdExpectedTxnMask
+      receivedTxnMask(cmdSlot) := 0.U
+
+      when(cmdExpectedTxnMask.orR) {
+        issueValid := true.B
+        issueCmd := io.cmdIn.bits
+        issueGeneration := cmdNextGeneration
+        issueTxn := 0.U
+      }.otherwise {
+        issueValid := false.B
+        ackPulse := true.B
+        ackRegId := cmdSlot
+      }
+    }
+
+    when(issueAdvance) {
+      when(issueLastRequiredTxn) {
+        issueValid := false.B
+        issueTxn := 0.U
+      }.otherwise {
+        issueTxn := issueTxn + 1.U
+      }
+    }
+
+    when(respExpected) {
+      receivedTxnMask(respSlot) := respReceivedNext
+      when(respCompletesSlot) {
+        slotReady(respSlot) := true.B
+        ackPulse := true.B
+        ackRegId := respSlot
+      }
+    }
+
   }
 }
 
-object MatScaleRegisters extends App {
+object MatScaleRegistersMain extends App {
   ChiselStage.emitSystemVerilog(
-    new MatScaleRegisters(MatParams(
-      sM = 2, sN = 2, sK = 16
-    ), 5, 8, isA = false),
+    new MatScaleRegisters(MatParams(sM = 2, sN = 2, sK = 16), 5, 8),
     firtoolOpts = Array(
       "-disable-all-randomization",
       "-strip-debug-info",

@@ -10,7 +10,7 @@ import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class MatExecBF16OneHotProbeSpec extends AnyFlatSpec with ChiselSim {
+class MatExecBF16OneHotProbeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "MatExecBF16OneHotProbe"
 
   private val params = MatParams(
@@ -25,6 +25,7 @@ class MatExecBF16OneHotProbeSpec extends AnyFlatSpec with ChiselSim {
   )
 
   it should "produce true zeroes outside the BF16 one-hot dot product" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatExecBF16OneHotProbe(params)) { dut =>
       dut.io.start.poke(false.B)
       dut.io.regC.poke(0.U)
@@ -50,6 +51,7 @@ class MatExecBF16OneHotProbeSpec extends AnyFlatSpec with ChiselSim {
   it should "preserve BF16 bit values through a one-hot identity multiply" in {
     val cases = Seq(0x0001, 0x0010, 0x001f, 0x0020, 0x0040, 0x007f, 0x0080, 0x0100, 0x7dff)
 
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatExecBF16OneHotProbe(params)) { dut =>
       cases.foreach { raw =>
         dut.io.start.poke(false.B)

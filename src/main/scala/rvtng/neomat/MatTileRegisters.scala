@@ -6,23 +6,18 @@ import _root_.circt.stage.ChiselStage
 import xs.utils.sram.SRAMTemplate
 import xs.utils.mbist.MbistPipeline
 
-private object MatTileRegistersSramSuffix {
-  private var nextId = 0
-  def alloc(): Int = synchronized {
-    val id = nextId
-    nextId += 1
-    id
-  }
-}
-
 // 这个模块是 Tile Register 的实现，注意， Tile Register 的数据是单周期读出的 SRAM 组织。
 // 接口包含：
 //  - 用于控制的指令接口 + 简化 URAM 接口
 //  - 用于运算器读出的读接口（RegID + 单周期后返回查询结果）
-class MatTileRegisters(params: MatParams, log2CountXTile: Int, dataWidth: Int) extends Module {
+class MatTileRegisters(
+  params: MatParams,
+  log2CountXTile: Int,
+  dataWidth: Int,
+  enableLaneMask: Boolean = true
+) extends Module {
   require(dataWidth % params.cK == 0,
     "MatTileRegisters dataWidth must be an integer number of K groups.")
-  private val sramSuffixId = MatTileRegistersSramSuffix.alloc()
   private val logicalRows = dataWidth / params.cK
   // 计算需要进行的请求数目
   val transactionCount = (dataWidth + (params.busChannel * params.channelWidth) - 1) / (params.busChannel * params.channelWidth)
@@ -42,6 +37,7 @@ class MatTileRegisters(params: MatParams, log2CountXTile: Int, dataWidth: Int) e
     val data = Output(Vec(dataWidth, UInt(8.W)))
     val wideData = Output(Vec(dataWidth * 2, UInt(8.W)))
     val ack = Output(Bool())
+    val ackRegId = Output(UInt(log2CountXTile.W))
   })
 
   // 当前正在处理任务的信号
@@ -75,8 +71,50 @@ class MatTileRegisters(params: MatParams, log2CountXTile: Int, dataWidth: Int) e
   io.busReq.bits.regId := cmd.regId
   val reqBasePos = Mux(cmd.wideK, curPos >> 1, curPos)
   val reqGroupOffset = Mux(cmd.wideK && curPos(0), params.channelWidth.U(params.addrWidth.W), 0.U(params.addrWidth.W))
-  // TODO: Make sure the multiplier here compiled to Mux.
-  io.busReq.bits.addr := cmd.addr + reqBasePos * cmd.stride * params.busChannel.U + reqGroupOffset
+  val allPorts = Fill(params.busChannel, 1.U(1.W))
+  if (enableLaneMask) {
+    // cmd.addr is the modulo-affine address of physical lane zero. Preserve
+    // physical lane numbers in portMask and advance it by each chunk's physical
+    // lane base. MatMemLoadTaskIssue's `base + port * stride` then lands on the
+    // real spatial coordinate without selecting one of cM complete addresses.
+    val fullLaneMask = Mux(cmd.zeroPad.hiValid,
+      cmd.zeroPad.wiValidMask, 0.U(params.cM.W))
+    val tileHasData = fullLaneMask.orR
+    val firstValidLane =
+      if (params.cM == 1) 0.U else Mux(tileHasData,
+        PriorityEncoder(fullLaneMask), 0.U)
+    val chunkShift = reqBasePos * params.busChannel.U
+    val chunkMask = Wire(UInt(params.busChannel.W))
+    chunkMask := (fullLaneMask >> chunkShift)(params.busChannel - 1, 0)
+    val chunkHasData = chunkMask.orR
+    val chunkLaneBase = reqBasePos * params.busChannel.U
+    val maskedBase = cmd.addr + chunkLaneBase * cmd.stride + reqGroupOffset
+    val validDummyBase = cmd.addr + firstValidLane * cmd.stride + reqGroupOffset
+
+    // Even an empty chunk emits one safe, discarded read.  Keeping one
+    // response per logical transaction preserves the legacy completion/ack
+    // protocol while the write side deterministically clears every invalid
+    // destination lane. If another chunk is valid, reuse its first valid lane
+    // as the dummy; for an all-padding tile cmd.addr is already the producer's
+    // safe in-footprint address.
+    io.busReq.bits.addr := Mux(chunkHasData, maskedBase,
+      Mux(tileHasData, validDummyBase, cmd.addr + reqGroupOffset))
+    io.busReq.bits.portMask := Mux(chunkHasData, chunkMask, 1.U)
+
+    // A normal Conv affine mapping can only create one contiguous valid
+    // interval.  Catch unsupported sparse masks before they silently map data
+    // to a different spatial coordinate.
+    when(valid && chunkHasData) {
+      val normalizedMask = chunkMask >> PriorityEncoder(chunkMask)
+      chisel3.assert((normalizedMask & (normalizedMask + 1.U)) === 0.U,
+        "MatTileRegisters only supports a contiguous valid-lane interval per chunk.")
+    }
+  } else {
+    // B tiles have no spatial padding.  Keep their original, smaller address
+    // path and full-port requests.
+    io.busReq.bits.addr := cmd.addr + reqBasePos * cmd.stride * params.busChannel.U + reqGroupOffset
+    io.busReq.bits.portMask := allPorts
+  }
   io.busReq.bits.stride := cmd.stride
   io.busReq.bits.swizzle := cmd.swizzle
   io.busReq.bits.position := curPos
@@ -93,12 +131,44 @@ class MatTileRegisters(params: MatParams, log2CountXTile: Int, dataWidth: Int) e
   val respZeroPad = RegNext(VecInit(io.busResp.map(_.zeroPad)))
   val respLast = RegNext(VecInit(io.busResp.map(_.last)))
   val respData = RegNext(VecInit(io.busResp.map(_.data)))
+  val respAny = respValid.asUInt.orR
+  // A masked URAM transaction still returns all of its active ports together.
+  // Select its sideband once so clearing an inactive destination never relies
+  // on don't-care metadata carried by an invalid response channel.
+  val respTxnRegId = PriorityMux(respValid.zip(respRegId).map {
+    case (v, value) => v -> value
+  })
+  val respTxnPosition = PriorityMux(respValid.zip(respPosition).map {
+    case (v, value) => v -> value
+  })
+  val respTxnDataType = PriorityMux(respValid.zip(respDataType).map {
+    case (v, value) => v -> value
+  })
+  val respTxnWideK = PriorityMux(respValid.zip(respWideK).map {
+    case (v, value) => v -> value
+  })
+  val respTxnZeroPad = PriorityMux(respValid.zip(respZeroPad).map {
+    case (v, value) => v -> value
+  })
 
   val writeLast = Wire(Vec(params.busChannel, Bool()))
   for(c <- 0 until params.busChannel) {
     writeLast(c) := respValid(c) && respLast(c)
   }
-  io.ack := RegNext(writeLast.asUInt.orR, false.B)
+  val writeLastAny = writeLast.asUInt.orR
+  val writeLastRegId = PriorityMux(writeLast.zip(respRegId).map {
+    case (valid, regId) => valid -> regId
+  })
+  io.ack := RegNext(writeLastAny, false.B)
+  io.ackRegId := RegEnable(writeLastRegId, 0.U(log2CountXTile.W), writeLastAny)
+  when(PopCount(writeLast) > 1.U) {
+    for (channel <- 1 until params.busChannel) {
+      when(writeLast(channel)) {
+        chisel3.assert(respRegId(channel) === writeLastRegId,
+          "MatTileRegisters last responses in one cycle must belong to one regId.")
+      }
+    }
+  }
 
   // zeroPad all-valid 对原 GEMM/B-tile 无影响。
   val zeroChannel = 0.U.asTypeOf(Vec(params.channelWidth, UInt(8.W)))
@@ -110,9 +180,12 @@ class MatTileRegisters(params: MatParams, log2CountXTile: Int, dataWidth: Int) e
   val processedRespData = Wire(Vec(params.busChannel, Vec(2, Vec(params.channelWidth, UInt(8.W)))))
   val logicalLaneSlots = transactionCount * params.busChannel
   for(c <- 0 until params.busChannel) {
-    val pad = respZeroPad(c)
+    val pad = if (enableLaneMask) respTxnZeroPad else respZeroPad(c)
+    val position = if (enableLaneMask) respTxnPosition else respPosition(c)
+    val wideK = if (enableLaneMask) respTxnWideK else respWideK(c)
+    val dataType = if (enableLaneMask) respTxnDataType else respDataType(c)
     val zeroPadActive = !(pad.hiValid && pad.wiValidMask.andR)
-    val rowGroup = Mux(respWideK(c), respPosition(c) >> 1, respPosition(c))
+    val rowGroup = Mux(wideK, position >> 1, position)
     val laneIdx = rowGroup * params.busChannel.U + c.U
     val laneValidTable = VecInit((0 until transactionCount * params.busChannel).map { idx =>
       if (idx < params.cM) pad.wiValidMask(idx) else true.B
@@ -123,12 +196,12 @@ class MatTileRegisters(params: MatParams, log2CountXTile: Int, dataWidth: Int) e
 
     paddedRespData(c) := Mux(
       zeroPadActive,
-      Mux(pad.hiValid && laneValid, respData(c), zeroChannel),
-      respData(c)
+      Mux(pad.hiValid && laneValid && respValid(c), respData(c), zeroChannel),
+      Mux(respValid(c), respData(c), zeroChannel)
     )
 
     if (params.channelWidth == 32) {
-      val packedBytes = MatOperandPacker.packStorageBytes(paddedRespData(c), respDataType(c))
+      val packedBytes = MatOperandPacker.packStorageBytes(paddedRespData(c), dataType)
       for (k <- 0 until params.channelWidth) {
         processedRespData(c)(0)(k) := packedBytes(k)
         processedRespData(c)(1)(k) := packedBytes(params.channelWidth + k)
@@ -150,7 +223,6 @@ class MatTileRegisters(params: MatParams, log2CountXTile: Int, dataWidth: Int) e
         singlePort = false,
         holdRead = true,
         bypassWrite = true,
-        // suffix = s"_mtr${sramSuffixId}_p${pos}_c${c}",
         hasMbist = true
       ))
 
@@ -158,15 +230,19 @@ class MatTileRegisters(params: MatParams, log2CountXTile: Int, dataWidth: Int) e
       storage.io.r.req.bits(io.regId)
       rawData(pos)(c) := storage.io.r.resp.data(0)
 
-      val wideStoragePos = respPosition(c)
+      val responseRegId = if (enableLaneMask) respTxnRegId else respRegId(c)
+      val responsePosition = if (enableLaneMask) respTxnPosition else respPosition(c)
+      val responseWideK = if (enableLaneMask) respTxnWideK else respWideK(c)
+      val wideStoragePos = responsePosition
       val nonWideStoragePos = Wire(UInt(log2TransactionCount.W))
-      nonWideStoragePos := (respPosition(c) << 1) | (pos & 1).U
-      val storagePos = Mux(respWideK(c), wideStoragePos, nonWideStoragePos)
-      val writeData = Mux(respWideK(c), paddedRespData(c),
+      nonWideStoragePos := (responsePosition << 1) | (pos & 1).U
+      val storagePos = Mux(responseWideK, wideStoragePos, nonWideStoragePos)
+      val writeData = Mux(responseWideK, paddedRespData(c),
         if (pos % 2 == 0) processedRespData(c)(0) else processedRespData(c)(1))
 
-      storage.io.w.req.valid := respValid(c) && storagePos === pos.U
-      storage.io.w.req.bits(writeData, respRegId(c), 1.U)
+      storage.io.w.req.valid :=
+        (if (enableLaneMask) respAny else respValid(c)) && storagePos === pos.U
+      storage.io.w.req.bits(writeData, responseRegId, 1.U)
     }
   }
   MbistPipeline.PlaceMbistPipeline(1, "TileRegFile", true)

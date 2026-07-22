@@ -45,7 +45,7 @@ class MatTopDataTypeHarness(params: MatParams) extends Module {
   ctgenTaskCi := BoringUtils.tapAndRead(inner.ctgen.cmdIn.bits.taskCi)
 }
 
-class MatTopDataTypeSpec extends AnyFlatSpec with ChiselSim {
+class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatParams(
     addrWidth = 20,
     MNKWidth = 16,
@@ -131,6 +131,7 @@ class MatTopDataTypeSpec extends AnyFlatSpec with ChiselSim {
     ("MXFP4", NeoMatDataType.mxfp4.litValue, false, true, 16)
   ).foreach { case (name, dataType, expectBf16, expectScale, expectedTaskCi) =>
     it should s"pack $name datatype metadata into a conv task" in {
+      NeomatSramTestUtils.resetSramProtoDefinitions()
       simulate(new MatTopDataTypeHarness(params)) { dut =>
         initIO(dut)
         writeConvCsr(dut, bank = 2, subAddr = 0, data = 16)

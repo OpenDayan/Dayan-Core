@@ -56,18 +56,18 @@ class MatTop(params: MatParams) extends Module {
   private val log2BTransactionCount = log2Ceil(bTransactionCount)
   private val cTransactionCount = (cTileSize + (params.busChannel * params.channelWidth) - 1) / (params.busChannel * params.channelWidth)
   private val log2CTransactionCount = log2Ceil(cTransactionCount)
-  private val aScaleTransactionCount = params.sM * params.cM * 2
-  private val log2AScaleTransactionCount = math.max(1, log2Ceil(aScaleTransactionCount))
-  private val bScaleTransactionCount = params.sN * params.cN * 2
-  private val log2BScaleTransactionCount = math.max(1, log2Ceil(bScaleTransactionCount))
+  private val aScalePositionWidth =
+    MatScaleRegisters.positionWidth(params.cM, params.busChannel)
+  private val bScalePositionWidth =
+    MatScaleRegisters.positionWidth(params.cN, params.busChannel)
 
   // URAM Switch-0 (A/C/A-scale Read)
   private val us0 = Module(new MatMemLoadTaskIssue(params, 3, params.log2CountATile,
-    Seq(log2ATransactionCount, log2CTransactionCount, log2AScaleTransactionCount).max)).io
+    Seq(log2ATransactionCount, log2CTransactionCount, aScalePositionWidth).max)).io
 
   // URAM Switch-1 (B/B-scale Read)
   private val us1 = Module(new MatMemLoadTaskIssue(params, 2, params.log2CountBTile,
-    math.max(log2BTransactionCount, log2BScaleTransactionCount))).io
+    math.max(log2BTransactionCount, bScalePositionWidth))).io
 
   // URAM Switch-2 (C Write)
   private val us2 = Module(new MatMemStoreTaskIssue(params)).io
@@ -121,9 +121,10 @@ class MatTop(params: MatParams) extends Module {
   val scaleABasePtrs = RegInit(VecInit(Seq.fill(params.tcsrBanks)(0.U(params.addrWidth.W))))
   val scaleBBasePtrs = RegInit(VecInit(Seq.fill(params.tcsrBanks)(0.U(params.addrWidth.W))))
   private val setptrGroup = io.instReq.bits.instWord(27, 25)
-  private val setptrReady = exe.scaleQuiescent && ctgen.idle
-  private val setptrFire = io.instReq.valid && decodeSetPtr && setptrReady
-  exe.flushScale := setptrFire
+  private val setptrFire = io.instReq.fire && decodeSetPtr
+  // setptr publishes a pointer value for future task admissions.  Every
+  // admitted task already carries an absolute scale address snapshot, so it
+  // must not cancel or flush scale requests belonging to the live task.
   when(setptrFire) {
     scaleABasePtrs(setptrGroup) := io.instReq.bits.rs1Data(params.addrWidth - 1, 0)
     scaleBBasePtrs(setptrGroup) := io.instReq.bits.rs2Data(params.addrWidth - 1, 0)
@@ -242,7 +243,7 @@ class MatTop(params: MatParams) extends Module {
   us2.uramIfs <> io.uramIfs.slice(2, io.uramIfs.length)
 
   io.instReq.ready := (decodeTaskSplit & taskCmdReady) |
-    (decodeSetPtr & setptrReady) |
+    decodeSetPtr |
     (decodeCsrReq    & csr.instReq.ready) |
     (decodeCompReq   & sb.instReq.ready) | decodeIllegal
   MbistPipeline.PlaceMbistPipeline(5, "MatTopMbistPipeline", true)

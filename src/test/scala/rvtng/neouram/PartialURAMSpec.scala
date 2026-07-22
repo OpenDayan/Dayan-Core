@@ -33,7 +33,7 @@ private object PartialURAMSpecFixture {
     base.indices.map(idx => if (byteEnable.testBit(idx)) update(idx) else base(idx))
 }
 
-class PartialURAMSpec extends AnyFlatSpec with ChiselSim {
+class PartialURAMSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   import PartialURAMSpecFixture._
 
   private case class WritePort(address: BigInt, byteEnable: BigInt, data: BigInt)

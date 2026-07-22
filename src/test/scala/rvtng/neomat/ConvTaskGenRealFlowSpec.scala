@@ -2,7 +2,7 @@
  * NeoMat Chisel test metadata
  * Tier: Regression
  * Covers: integrated ConvTaskGen real-shape flow, PP/writeback ordering, backpressure, and tail completion.
- * Notes: Keep this file focused on end-to-end command contracts inside Chisel, not kernel-level correctness.
+ * Notes: Keep this focused on end-to-end command contracts inside Chisel, not kernel-level correctness.
  */
 package rvtng.neomat
 
@@ -11,7 +11,7 @@ import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-class ConvTaskGenRealFlowSpec extends AnyFlatSpec with ChiselSim with Matchers {
+class ConvTaskGenRealFlowSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matchers {
   private val params = MatParams(
     addrWidth = 20,
     MNKWidth = 16,
@@ -121,7 +121,6 @@ class ConvTaskGenRealFlowSpec extends AnyFlatSpec with ChiselSim with Matchers {
     }
   }
 
-  // Regression: the final PP command must remain stable while the downstream sink is stalled.
   it should "hold the fourth pp command under sink backpressure until it fires" in {
     simulate(new ConvTaskGen(params)) { dut =>
       initIO(dut)
@@ -219,7 +218,6 @@ class ConvTaskGenRealFlowSpec extends AnyFlatSpec with ChiselSim with Matchers {
     }
   }
 
-  // Regression: real 3x3 tail shapes must complete without extra PP/writeback traffic.
   it should "complete a real 3x3 tail shape without extra pp or writeback traffic" in {
     simulate(new ConvTaskGen(params)) { dut =>
       initIO(dut)

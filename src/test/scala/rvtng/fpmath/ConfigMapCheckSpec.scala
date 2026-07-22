@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class ConfigMapCheckSpec extends AnyFlatSpec with ChiselSim {
+class ConfigMapCheckSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "ConfigMapCheck"
 
   it should "show what's in configMap" in {

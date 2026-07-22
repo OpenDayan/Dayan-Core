@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class VecLduBroadcastSpec extends AnyFlatSpec with ChiselSim {
+class VecLduBroadcastSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "VecLdu broadcast paths"
 
   private val params = VecParams()

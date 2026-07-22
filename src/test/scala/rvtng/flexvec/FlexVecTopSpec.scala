@@ -5,7 +5,7 @@ import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 import rvtng.top.TensorInst
 
-class FlexVecTopSpec extends AnyFlatSpec with ChiselSim {
+class FlexVecTopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "FlexVecTop"
 
   private val params = VecParams(

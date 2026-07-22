@@ -1,7 +1,7 @@
 /*
  * NeoMat Chisel test metadata
  * Tier: General
- * Covers: MatTop scale context snapshots, setptr bank isolation, stride aliases, and scale-enable policy.
+ * Covers: scale-context snapshots, setptr bank isolation, stride aliases, and scale-enable policy.
  * Notes: This is the contract between host-visible CSRs/setptr and ConvTaskGen scale fields.
  */
 package rvtng.neomat
@@ -53,7 +53,7 @@ class MatTopScaleContextHarness(params: MatParams) extends Module {
   ctgenScaleCoStride := BoringUtils.tapAndRead(inner.ctgen.cmdIn.bits.scaleCoStride)
 }
 
-class MatTopScaleContextSpec extends AnyFlatSpec with ChiselSim {
+class MatTopScaleContextSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatParams(
     addrWidth = 20,
     MNKWidth = 16,
@@ -144,6 +144,7 @@ class MatTopScaleContextSpec extends AnyFlatSpec with ChiselSim {
   behavior of "MatTop scale context snapshot"
 
   it should "snapshot same-group setptr bases into an MXFP8 conv task" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatTopScaleContextHarness(params)) { dut =>
       initIO(dut)
       writeCsr(dut, bank = 2, subAddr = 18, data = 6)
@@ -157,6 +158,7 @@ class MatTopScaleContextSpec extends AnyFlatSpec with ChiselSim {
   }
 
   it should "keep setptr bases independent per group" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatTopScaleContextHarness(params)) { dut =>
       initIO(dut)
       writeCsr(dut, bank = 1, subAddr = 18, data = 6)
@@ -175,6 +177,7 @@ class MatTopScaleContextSpec extends AnyFlatSpec with ChiselSim {
   }
 
   it should "snapshot conv scale strides from CSR offsets 19 through 23" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatTopScaleContextHarness(params)) { dut =>
       initIO(dut)
       writeCsr(dut, bank = 3, subAddr = 18, data = 6)
@@ -196,6 +199,7 @@ class MatTopScaleContextSpec extends AnyFlatSpec with ChiselSim {
   }
 
   it should "snapshot MAT scale strides with GEMM aliases and zero conv-only scale strides" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatTopScaleContextHarness(params)) { dut =>
       initIO(dut)
       writeCsr(dut, bank = 4, subAddr = 18, data = 6)
@@ -219,6 +223,7 @@ class MatTopScaleContextSpec extends AnyFlatSpec with ChiselSim {
   }
 
   it should "disable scale context for BF16 tasks" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatTopScaleContextHarness(params)) { dut =>
       initIO(dut)
       writeCsr(dut, bank = 6, subAddr = 18, data = 2)
@@ -232,6 +237,7 @@ class MatTopScaleContextSpec extends AnyFlatSpec with ChiselSim {
   }
 
   it should "disable scale for plain FP4 and enable it for MXFP4" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatTopScaleContextHarness(params)) { dut =>
       initIO(dut)
       writeCsr(dut, bank = 1, subAddr = 18, data = NeoMatDataType.fp4.litValue)
@@ -241,6 +247,7 @@ class MatTopScaleContextSpec extends AnyFlatSpec with ChiselSim {
       dut.ctgenScaleEnable.expect(false.B)
     }
 
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatTopScaleContextHarness(params)) { dut =>
       initIO(dut)
       writeCsr(dut, bank = 1, subAddr = 18, data = NeoMatDataType.mxfp4.litValue)

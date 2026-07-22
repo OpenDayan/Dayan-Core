@@ -6,7 +6,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 import scala.util.Random
 
-class AtomicArbiterSpec extends AnyFlatSpec with ChiselSim {
+class AtomicArbiterSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "AtomicArbiter"
 
   private val DataWidth = 16

@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class VecGroupThreadControllerSpec extends AnyFlatSpec with ChiselSim {
+class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "VecGroupThreadController"
 
   private val params = VecParams(

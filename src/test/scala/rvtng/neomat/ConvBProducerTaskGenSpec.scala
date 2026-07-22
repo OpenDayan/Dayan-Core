@@ -1,7 +1,7 @@
 /*
  * NeoMat Chisel test metadata
  * Tier: General with regression capsules
- * Covers: conv B/kernel load sequencing, B-scale metadata, BF16 tails, and 4-bit wide-K grouping.
+ * Covers: conv/GEMM B load sequencing, slot-scale metadata, BF16 tails, and 4-bit wide-K grouping.
  * Notes: Preserve tail and scale-window cases as regressions until covered by shared producer scenarios.
  */
 package rvtng.neomat
@@ -10,7 +10,7 @@ import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class ConvBProducerTaskGenSpec extends AnyFlatSpec with ChiselSim {
+class ConvBProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatParams(
     addrWidth = 20,
     MNKWidth = 16,
@@ -186,7 +186,6 @@ class ConvBProducerTaskGenSpec extends AnyFlatSpec with ChiselSim {
       }
     }
 
-  // Regression: BF16 tail Ci must cap subCi expansion without dropping later Co tiles.
   it should "stop subCi expansion at the active BF16 ci tail" in {
     simulate(new ConvBProducerTaskGen(params)) { dut =>
       pokeCmd(dut, addr = 64, coStride = 80, hkStride = 800, wkStride = 8000, bf16 = true, taskCi = 2, taskCo = 8, taskWo = 4)
@@ -223,7 +222,6 @@ class ConvBProducerTaskGenSpec extends AnyFlatSpec with ChiselSim {
     }
   }
 
-  // Regression: B-scale address loops must advance across subCo, subCi, Wk, and Hk.
   it should "emit B scale addresses across subCo subCi wk and hk iterations" in {
     simulate(new ConvBProducerTaskGen(params)) { dut =>
       pokeCmd(
@@ -263,7 +261,7 @@ class ConvBProducerTaskGenSpec extends AnyFlatSpec with ChiselSim {
     }
   }
 
-  it should "use one MXFP4 B scale group per four base K groups" in {
+  it should "point MXFP4 B scale metadata at the first K32 group of K128" in {
     simulate(new ConvBProducerTaskGen(params)) { dut =>
       pokeCmd(
         dut,
@@ -289,7 +287,7 @@ class ConvBProducerTaskGenSpec extends AnyFlatSpec with ChiselSim {
       dut.clock.step()
       expectScale(dut, expectedEnable = true, expectedAddr = 2022, expectedStride = 11)
       dut.clock.step()
-      expectScale(dut, expectedEnable = true, expectedAddr = 2001, expectedStride = 11)
+      expectScale(dut, expectedEnable = true, expectedAddr = 2004, expectedStride = 11)
     }
   }
 }

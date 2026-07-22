@@ -1,7 +1,7 @@
 /*
  * NeoMat Chisel test metadata
  * Tier: General
- * Covers: Mat memory issue routing, payload ordering, byte-mode reads, masks, and write channel ordering.
+ * Covers: Mat memory issue routing, payload ordering, byte-mode reads, masks, and write-channel ordering.
  * Notes: This file owns memory-interface contracts, not producer-specific address sequencing.
  */
 package rvtng.neomat
@@ -12,7 +12,7 @@ import rvtng.neouram.URAMParms
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-class MatMemIssueSpec extends AnyFlatSpec with ChiselSim with Matchers {
+class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matchers {
   private val loadParams = MatParams(
     addrWidth = 20,
     MNKWidth = 16,

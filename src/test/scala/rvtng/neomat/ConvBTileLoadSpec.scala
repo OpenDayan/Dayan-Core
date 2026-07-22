@@ -39,7 +39,7 @@ class ConvBTileLoadProbe(params: MatParams) extends Module {
   io.tileBytes := tile.io.data.asTypeOf(Vec(params.cN, Vec(params.cK, UInt(8.W))))
 }
 
-class ConvBTileLoadSpec extends AnyFlatSpec with ChiselSim {
+class ConvBTileLoadSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatParams(
     addrWidth = 20,
     MNKWidth = 16,
@@ -95,22 +95,28 @@ class ConvBTileLoadSpec extends AnyFlatSpec with ChiselSim {
   }
 
   private def driveOneHotRow(dut: ConvBTileLoadProbe, regId: Int, channel: Int, elemK: Int): Unit = {
-    dut.io.busResp(channel).valid.poke(true.B)
-    dut.io.busResp(channel).regId.poke(regId.U)
-    dut.io.busResp(channel).position.poke(0.U)
-    pokeRespMeta(dut.io.busResp(channel), last = true)
-    dut.io.busResp(channel).data.zipWithIndex.foreach { case (byte, idx) =>
-      val value =
-        if (idx == elemK * 2) (bf16One & 0xff).U
-        else if (idx == elemK * 2 + 1) ((bf16One >> 8) & 0xff).U
-        else 0.U
-      byte.poke(value)
+    // A full, unmasked B-tile transaction returns all bus channels together.
+    // Drive the complete transaction so every SRAM row checked below has been
+    // initialized, with a one-hot BF16 payload only on the selected channel.
+    dut.io.busResp.zipWithIndex.foreach { case (resp, channelIdx) =>
+      resp.valid.poke(true.B)
+      resp.regId.poke(regId.U)
+      resp.position.poke(0.U)
+      pokeRespMeta(resp, last = true)
+      resp.data.zipWithIndex.foreach { case (byte, idx) =>
+        val value =
+          if (channelIdx == channel && idx == elemK * 2) (bf16One & 0xff).U
+          else if (channelIdx == channel && idx == elemK * 2 + 1) ((bf16One >> 8) & 0xff).U
+          else 0.U
+        byte.poke(value)
+      }
     }
   }
 
   behavior of "ConvBProducerTaskGen + MatTileRegisters"
 
   it should "place a BF16 onehot weight on the expected local co/k slot of the first B tile" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new ConvBTileLoadProbe(params)) { dut =>
       initIO(dut)
       pokeFullTileCmd(dut)
@@ -144,8 +150,7 @@ class ConvBTileLoadSpec extends AnyFlatSpec with ChiselSim {
         val wordByte = k % 4
         val expected =
           if (co == 7 && wordIdx == 5) packedBf16OneBytes(wordByte)
-          else if (co == 7) packedBf16ZeroBytes(wordByte)
-          else 0
+          else packedBf16ZeroBytes(wordByte)
         val observed = dut.io.tileBytes(co)(k).peek().litValue
         assert(observed == expected,
           s"B tile0 packed byte co=$co k=$k observed=0x${observed.toString(16)} expected=0x${Integer.toHexString(expected)}")
@@ -154,6 +159,7 @@ class ConvBTileLoadSpec extends AnyFlatSpec with ChiselSim {
   }
 
   it should "place a BF16 onehot weight on the expected local co/k slot of the second B tile" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new ConvBTileLoadProbe(params)) { dut =>
       initIO(dut)
       pokeFullTileCmd(dut)
@@ -196,8 +202,7 @@ class ConvBTileLoadSpec extends AnyFlatSpec with ChiselSim {
         val wordByte = k % 4
         val expected =
           if (co == 7 && wordIdx == 5) packedBf16OneBytes(wordByte)
-          else if (co == 7) packedBf16ZeroBytes(wordByte)
-          else 0
+          else packedBf16ZeroBytes(wordByte)
         val observed = dut.io.tileBytes(co)(k).peek().litValue
         assert(observed == expected,
           s"B tile1 packed byte co=$co k=$k observed=0x${observed.toString(16)} expected=0x${Integer.toHexString(expected)}")

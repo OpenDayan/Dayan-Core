@@ -2,7 +2,7 @@
  * NeoMat Chisel test metadata
  * Tier: General
  * Covers: MatOperandPacker storage-word encoding for MXFP8 and BF16 operands.
- * Notes: Add datatype cases here only when the storage format is part of the current spec.
+ * Notes: Add datatype cases only when the storage format is part of the current specification.
  */
 package rvtng.neomat
 
@@ -23,7 +23,7 @@ class MatOperandPackerHarness extends Module {
   io.storageWord0 := storageWords(0)(0)
 }
 
-class MatOperandPackerSpec extends AnyFlatSpec with ChiselSim {
+class MatOperandPackerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "MatOperandPacker"
 
   private def clearRaw(dut: MatOperandPackerHarness): Unit = {

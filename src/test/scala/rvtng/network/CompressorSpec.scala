@@ -7,7 +7,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable
 import scala.util.Random
 
-class CompressorSpec extends AnyFlatSpec with ChiselSim {
+class CompressorSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private def uint32(x: Int): BigInt = BigInt(x & 0xffffffffL)
 
   behavior of "Compressor"

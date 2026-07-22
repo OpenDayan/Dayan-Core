@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class VecInstQueueSpec extends AnyFlatSpec with ChiselSim {
+class VecInstQueueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "VecInstQueue"
 
   private val threadCount = 4

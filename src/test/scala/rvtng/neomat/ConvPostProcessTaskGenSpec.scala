@@ -1,7 +1,7 @@
 /*
  * NeoMat Chisel test metadata
  * Tier: General
- * Covers: conv output tile address generation, clear/last semantics, tails, and wide-K postprocess grouping.
+ * Covers: conv output address generation, clear/last semantics, tails, and wide-K postprocess grouping.
  * Notes: Keep expected addresses tied to documented shapes rather than incidental implementation counters.
  */
 package rvtng.neomat
@@ -10,7 +10,7 @@ import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class ConvPostProcessTaskGenSpec extends AnyFlatSpec with ChiselSim {
+class ConvPostProcessTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatParams(
     addrWidth = 32,
     MNKWidth = 8,

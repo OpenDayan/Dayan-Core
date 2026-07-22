@@ -1,7 +1,7 @@
 /*
  * NeoMat Chisel test metadata
  * Tier: Regression
- * Covers: MatTop conv command issue, CSR-write isolation, and first PP command preservation.
+ * Covers: MatTop conv command issue, CSR-write isolation, and first PP-command preservation.
  * Notes: Keep CSR misfire checks as regression capsules around host instruction decoding.
  */
 package rvtng.neomat
@@ -11,7 +11,7 @@ import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
 
-class MatTopConvCommandSpec extends AnyFlatSpec with ChiselSim {
+class MatTopConvCommandSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatParams(
     addrWidth = 20,
     MNKWidth = 16,
@@ -100,6 +100,7 @@ class MatTopConvCommandSpec extends AnyFlatSpec with ChiselSim {
   behavior of "MatTop conv command path"
 
   it should "not misfire ctgen on MAT CSR writes" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatTopConvProbe(params)) { dut =>
       initIO(dut)
 
@@ -121,6 +122,7 @@ class MatTopConvCommandSpec extends AnyFlatSpec with ChiselSim {
   }
 
   it should "preserve host-encoded conv operands into ctgen and the first pp command" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatTopConvProbe(params)) { dut =>
       initIO(dut)
       programConvBank(dut, bank = 0)

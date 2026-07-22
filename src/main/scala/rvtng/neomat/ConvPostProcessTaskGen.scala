@@ -17,7 +17,6 @@ class ConvPostProcessTaskGen(params: MatParams) extends Module {
   val io = IO(new Bundle {
     val cmdIn = Flipped(Decoupled(new ConvPostProcessTaskGenCmd(params)))
     val cmdOut = Decoupled(new DPAPostProcessCmd(params))
-    val idle = Output(Bool())
   })
 
   val valid = RegInit(false.B)
@@ -146,6 +145,5 @@ class ConvPostProcessTaskGen(params: MatParams) extends Module {
   io.cmdOut.bits.swizzle := cmd.swizzle
   io.cmdOut.bits.clear := !cmd.accumulate && firstReduction
   io.cmdOut.bits.last := lastCmd
-  io.idle := !valid
 
 }

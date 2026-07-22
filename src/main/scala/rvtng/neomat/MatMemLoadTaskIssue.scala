@@ -62,7 +62,12 @@ class MatMemLoadTaskIssue(params: MatParams, srcCount: Int, regIdWidth: Int, pos
   // Req -> A
   io.uramIf.a.bits.id := inInfo.asUInt
   io.uramIf.a.bits.port.zipWithIndex.foreach{case(port, c) => {
-    val rawAddr = arb.out.bits.addr + arb.out.bits.stride * c.U
+    // MatTileRegisters may deliberately bias a masked request base below lane
+    // zero so that an enabled higher-numbered port lands on address zero.  Do
+    // address-width wrapping before swizzle; otherwise the temporary carry bit
+    // could participate in the XOR and corrupt an otherwise valid address.
+    val rawAddrWide = arb.out.bits.addr + arb.out.bits.stride * c.U
+    val rawAddr = rawAddrWide(params.addrWidth - 1, 0)
     val byteOffset = rawAddr(log2ChannelBytes - 1, 0)
     val alignedAddr = Cat(rawAddr(params.addrWidth - 1, log2ChannelBytes), 0.U(log2ChannelBytes.W))
     val byteMask = (1.U(params.channelWidth.W) << byteOffset)(params.channelWidth - 1, 0)

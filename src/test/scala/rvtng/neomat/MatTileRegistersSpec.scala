@@ -1,7 +1,7 @@
 /*
  * NeoMat Chisel test metadata
  * Tier: General with regression capsules
- * Covers: tile-register load request sequencing, mask application, FP4 wide-K layout, and BF16 storage expansion.
+ * Covers: tile-register load sequencing, masks, FP4 wide-K layout, and BF16 storage expansion.
  * Notes: Tail/mask cases are regression-sensitive; fold duplicates into layout scenarios.
  */
 package rvtng.neomat
@@ -10,7 +10,7 @@ import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class MatTileRegistersSpec extends AnyFlatSpec with ChiselSim {
+class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatParams(
     addrWidth = 8,
     MNKWidth = 8,
@@ -53,6 +53,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with ChiselSim {
   behavior of "MatTileRegisters"
 
   it should "apply wiValidMask to the upper transaction lanes as well" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatTileRegisters(params, log2CountXTile = 1, dataWidth = 16)) { dut =>
       dut.io.re.poke(false.B)
       dut.io.regId.poke(0.U)
@@ -115,7 +116,105 @@ class MatTileRegistersSpec extends AnyFlatSpec with ChiselSim {
     }
   }
 
+  it should "clear stale invalid lanes when a physical slot is reused by a masked load" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
+    simulate(new MatTileRegisters(params, log2CountXTile = 1, dataWidth = 16)) { dut =>
+      dut.io.re.poke(false.B)
+      dut.io.regId.poke(0.U)
+      dut.io.cmdIn.valid.poke(false.B)
+      dut.io.busReq.ready.poke(true.B)
+      dut.io.busResp.foreach { resp =>
+        resp.valid.poke(false.B)
+        resp.regId.poke(0.U)
+        resp.position.poke(0.U)
+        pokeRespMeta(resp, NeoMatDataType.fp8E4M3, wideK = false,
+          padMask = 0xffff, last = false)
+        resp.data.foreach(_.poke(0.U))
+      }
+
+      def issue(mask: BigInt, addr: BigInt): Unit = {
+        dut.io.cmdIn.bits.regId.poke(0.U)
+        dut.io.cmdIn.bits.dataType.poke(NeoMatDataType.fp8E4M3)
+        dut.io.cmdIn.bits.wideK.poke(false.B)
+        dut.io.cmdIn.bits.addr.poke(addr.U)
+        dut.io.cmdIn.bits.stride.poke(1.U)
+        dut.io.cmdIn.bits.swizzle.poke(0.U)
+        dut.io.cmdIn.bits.zeroPad.hiValid.poke(true.B)
+        dut.io.cmdIn.bits.zeroPad.wiValidMask.poke(mask.U)
+        dut.io.cmdIn.bits.scale.enable.poke(false.B)
+        dut.io.cmdIn.bits.scale.addr.poke(0.U)
+        dut.io.cmdIn.bits.scale.stride.poke(0.U)
+        dut.io.cmdIn.bits.scale.zeroPad.hiValid.poke(true.B)
+        dut.io.cmdIn.bits.scale.zeroPad.wiValidMask.poke(mask.U)
+        dut.io.cmdIn.valid.poke(true.B)
+        var guard = 0
+        while (!dut.io.cmdIn.ready.peek().litToBoolean && guard < 100) {
+          dut.clock.step()
+          guard += 1
+        }
+        assert(guard < 100, "tile command did not become ready")
+        dut.clock.step()
+        dut.io.cmdIn.valid.poke(false.B)
+      }
+
+      def respondTwoChunks(mask: BigInt, valueBase: Int): Unit = {
+        for (chunk <- 0 until 2) {
+          var guard = 0
+          while (!dut.io.busReq.valid.peek().litToBoolean && guard < 100) {
+            dut.clock.step()
+            guard += 1
+          }
+          assert(guard < 100, s"tile chunk $chunk request did not appear")
+          dut.io.busReq.bits.position.expect(chunk.U)
+          val localMask = (mask >> (chunk * params.busChannel)) & 0xff
+          dut.io.busReq.bits.portMask.expect(localMask.U)
+          val last = dut.io.busReq.bits.last.peek().litToBoolean
+
+          for (port <- 0 until params.busChannel) {
+            val active = localMask.testBit(port)
+            val resp = dut.io.busResp(port)
+            resp.valid.poke(active.B)
+            resp.regId.poke(0.U)
+            resp.position.poke(chunk.U)
+            pokeRespMeta(resp, NeoMatDataType.fp8E4M3, wideK = false,
+              padMask = mask, last = last)
+            // Invalid response channels carry poison even though valid is low.
+            resp.data(0).poke((if (active) valueBase + chunk * 8 + port else 0xee).U)
+          }
+          dut.clock.step()
+          dut.io.busResp.foreach(_.valid.poke(false.B))
+        }
+
+        var guard = 0
+        while (!dut.io.ack.peek().litToBoolean && guard < 100) {
+          dut.clock.step()
+          guard += 1
+        }
+        assert(guard < 100, "tile load did not acknowledge")
+      }
+
+      issue(mask = 0xffff, addr = 0x10)
+      respondTwoChunks(mask = 0xffff, valueBase = 1)
+
+      // Reuse the same physical slot with lanes 6..10 valid. Every other lane
+      // held non-zero data from the previous owner and must become zero.
+      val partialMask = BigInt(0x07c0)
+      issue(mask = partialMask, addr = 0x40)
+      respondTwoChunks(mask = partialMask, valueBase = 0x40)
+
+      dut.io.re.poke(true.B)
+      dut.io.regId.poke(0.U)
+      dut.clock.step()
+      dut.io.re.poke(false.B)
+      for (lane <- 0 until params.cM) {
+        val expected = if (partialMask.testBit(lane)) 0x40 + lane else 0
+        dut.io.data(lane).expect(expected.U)
+      }
+    }
+  }
+
   it should "issue two continuous K groups for FP4 wide-K loads" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatTileRegisters(params, log2CountXTile = 1, dataWidth = 16)) { dut =>
       dut.io.re.poke(false.B)
       dut.io.regId.poke(0.U)
@@ -129,7 +228,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with ChiselSim {
         resp.data.foreach(_.poke(0.U))
       }
 
-      dut.io.cmdIn.bits.regId.poke(0.U)
+      dut.io.cmdIn.bits.regId.poke(1.U)
       dut.io.cmdIn.bits.dataType.poke(NeoMatDataType.fp4)
       dut.io.cmdIn.bits.wideK.poke(true.B)
       dut.io.cmdIn.bits.addr.poke(10.U)
@@ -158,7 +257,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with ChiselSim {
         val base = if (pos % 2 == 0) (pos / 2) * 16 else 100 + pos * 16
         for (c <- 0 until params.busChannel) {
           dut.io.busResp(c).valid.poke(true.B)
-          dut.io.busResp(c).regId.poke(0.U)
+          dut.io.busResp(c).regId.poke(1.U)
           dut.io.busResp(c).position.poke(pos.U)
           pokeRespMeta(dut.io.busResp(c), NeoMatDataType.fp4, wideK = true,
             padMask = 0xffff, last = pos == expectedAddrs.length - 1)
@@ -170,9 +269,10 @@ class MatTileRegistersSpec extends AnyFlatSpec with ChiselSim {
       dut.io.ack.expect(false.B)
       dut.clock.step()
       dut.io.ack.expect(true.B)
+      dut.io.ackRegId.expect(1.U)
 
       dut.io.re.poke(true.B)
-      dut.io.regId.poke(0.U)
+      dut.io.regId.poke(1.U)
       dut.clock.step()
 
       for (idx <- 0 until 8) {
@@ -193,6 +293,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with ChiselSim {
   }
 
   it should "preserve group0 then group1 order in a 32-byte FP4 row" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatTileRegisters(row32Params, log2CountXTile = 1, dataWidth = 32)) { dut =>
       dut.io.re.poke(false.B)
       dut.io.regId.poke(0.U)
@@ -256,6 +357,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with ChiselSim {
       dut.io.ack.expect(false.B)
       dut.clock.step()
       dut.io.ack.expect(true.B)
+      dut.io.ackRegId.expect(0.U)
 
       dut.io.re.poke(true.B)
       dut.io.regId.poke(0.U)
@@ -270,6 +372,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with ChiselSim {
   }
 
   it should "store BF16 rows as internal TF32 words before calc reads" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatTileRegisters(row32Params, log2CountXTile = 1, dataWidth = 32)) { dut =>
       dut.io.re.poke(false.B)
       dut.io.regId.poke(0.U)
@@ -319,6 +422,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with ChiselSim {
       dut.io.ack.expect(false.B)
       dut.clock.step()
       dut.io.ack.expect(true.B)
+      dut.io.ackRegId.expect(0.U)
 
       dut.io.re.poke(true.B)
       dut.io.regId.poke(0.U)

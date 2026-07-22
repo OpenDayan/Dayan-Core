@@ -25,7 +25,7 @@ class KulischAddTwoFP32 extends Module {
   io.out := FNFromSignedFP(acc.io.out)
 }
 
-class KulischAccumulatorSpec extends AnyFlatSpec with ChiselSim {
+class KulischAccumulatorSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "KulischAccumulator"
 
   it should "preserve BF16-aligned small FP32 values when adding zero" in {

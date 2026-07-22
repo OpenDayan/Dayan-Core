@@ -7,7 +7,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable
 import scala.util.Random
 
-class DMAReorderTransposeBufferSpec extends AnyFlatSpec with ChiselSim {
+class DMAReorderTransposeBufferSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "DMAReorderTransposeBuffer chiselsim test"
 
   private def pokeGroup(dut: DMAReorderTransposeBuffer, groupSize: Int): Unit = {
@@ -164,7 +164,7 @@ class DMAReorderTransposeBufferSpec extends AnyFlatSpec with ChiselSim {
     }
   }
 
-  it should "reserve a complete group before allocating its first transaction" in {
+  it should "allocate remaining credits without reserving a complete group" in {
     val params = DMAParams(
       dataBits = 64,
       sourceBits = 4,
@@ -195,12 +195,30 @@ class DMAReorderTransposeBufferSpec extends AnyFlatSpec with ChiselSim {
         dut.clock.step()
       }
 
+      // Prevent the remaining credits from being consumed while the second
+      // group request is still propagating through the request splitter.
+      dut.transactionAlloc.ready.poke(false.B)
       pokeGroup(dut, groupSize = 4)
       while (!dut.groupReq.ready.peek().litToBoolean) {
         dut.clock.step()
       }
       dut.clock.step()
       dut.groupReq.valid.poke(false.B)
+      dut.transactionAlloc.ready.poke(true.B)
+
+      var allocationWait = 0
+      while (!dut.transactionAlloc.valid.peek().litToBoolean && allocationWait < 8) {
+        dut.clock.step()
+        allocationWait += 1
+      }
+      assert(dut.transactionAlloc.valid.peek().litToBoolean,
+        "the second group did not consume the remaining ID credits")
+
+      for (id <- 6 until 8) {
+        dut.transactionAlloc.valid.expect(true.B)
+        dut.transactionAlloc.bits.expect(id.U)
+        dut.clock.step()
+      }
 
       for (_ <- 0 until 8) {
         dut.transactionAlloc.valid.expect(false.B)
