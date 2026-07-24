@@ -196,7 +196,9 @@ class DMATaskGen(params: DMAParams) extends Module {
   private def burstBeatsFor(blockStride: UInt, dim0Stride: UInt, isDRAM: Bool): UInt = {
     val blockRemaining = (curInfo.csr.Block - curBlock) +& 1.U
     val dim0Remaining = (curInfo.csr.Dim0 - curDim0) +& 1.U
-    val useDim0Burst = curInfo.csr.Block === 0.U && dim0Stride === params.beatBytes.U
+    val singleBeatGroup = curInfo.csr.Block === 0.U && curInfo.csr.BlockPadding === 0.U &&
+      curInfo.csr.BlockTranspose === log2N.U
+    val useDim0Burst = singleBeatGroup && dim0Stride === params.beatBytes.U
     val remaining = Mux(useDim0Burst, dim0Remaining, blockRemaining)
     val maxBurst = params.maxBurstLen.U(remaining.getWidth.W)
     val capped = Mux(remaining < maxBurst, remaining, maxBurst)

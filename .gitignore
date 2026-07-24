@@ -1,4 +1,5 @@
 ### Project Specific stuff
+.vscode/
 test_run_dir/*
 ### XilinxISE template
 # intermediate build files
