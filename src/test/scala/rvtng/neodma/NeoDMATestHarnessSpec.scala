@@ -799,6 +799,86 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
+  it should "preserve unaligned rows with non-64-byte input and output strides" in {
+    val rows = 12
+    val sourceStride = 96
+    val destinationStride = 80
+    val sourceOffset = 13
+    val destinationOffset = 7
+    val sourceBase = BigInt(0x480000)
+    val destinationBase = BigInt(0x580800)
+    val sourceAddress = sourceBase + sourceOffset
+    val destinationAddress = destinationBase + destinationOffset
+    val sourceImage = Array.fill(sourceOffset + (rows - 1) * sourceStride + 128)(0xa5)
+    val destinationImage = Array.fill(destinationOffset + (rows - 1) * destinationStride + 128)(0x5a)
+    val expectedDestination = destinationImage.clone()
+    val rowData = Seq.tabulate(rows) { row =>
+      Seq.tabulate(params.beatBytes)(lane => (row * 41 + lane * 13 + 7) & 0xff)
+    }
+    rowData.zipWithIndex.foreach { case (data, row) =>
+      data.zipWithIndex.foreach { case (byte, lane) =>
+        sourceImage(sourceOffset + row * sourceStride + lane) = byte
+        expectedDestination(destinationOffset + row * destinationStride + lane) = byte
+      }
+    }
+
+    val config = NeoDMAAXIMemoryModel.Config(
+      seed = 0x535452494445L,
+      arReadyPercent = 100,
+      awReadyPercent = 73,
+      wReadyPercent = 67,
+      minReadLatency = 1,
+      maxReadLatency = 15,
+      maxReadBeatGap = 3,
+      minWriteResponseLatency = 1,
+      maxWriteResponseLatency = 12,
+      readReleaseAfterBursts = rows,
+      writeReleaseAfterBursts = rows,
+      forceReadInterleaving = true
+    )
+
+    simulate(new NeoDMATestHarness(params)) { dut =>
+      val memory = new NeoDMAAXIMemoryModel(dut.axi, dut.clock, params.beatBytes, config)
+      initialize(dut, memory)
+      memory.load(sourceBase, sourceImage.toSeq)
+      memory.load(destinationBase, destinationImage.toSeq)
+
+      programControl(
+        dut,
+        memory,
+        rows = rows,
+        inputStride = sourceStride,
+        outputStride = destinationStride
+      )
+      pushTask(
+        dut,
+        memory,
+        sourceAddress,
+        destinationAddress,
+        sourceIsDram = true,
+        destinationIsDram = true
+      )
+      waitForTaskDone(dut, memory, limit = 5000)
+
+      assert(memory.readAddresses.size == rows)
+      assert(memory.readAddresses.forall(_.beats == 2))
+      assert(memory.readAddresses.map(_.address).toSeq == (0 until rows).map { row =>
+        val address = sourceAddress + row * sourceStride
+        address - address % params.beatBytes
+      })
+      val readIssueCycles = memory.readAddresses.map(_.cycle).toSeq
+      assert(readIssueCycles.zip(readIssueCycles.drop(1)).forall {
+        case (left, right) => right == left + 2L
+      })
+      assert(memory.readData.size == rows * 2)
+
+      assert(memory.writeAddresses.size == rows)
+      assert(memory.writeAddresses.forall(_.beats == 2))
+      assert(memory.writeData.size == rows * 2)
+      assert(memory.bytes(destinationBase, expectedDestination.length) == expectedDestination.toSeq)
+    }
+  }
+
   it should "generate padding at one row per cycle and sustain continuous writes" in {
     val realRows = 1
     val paddedRows = 32

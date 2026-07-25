@@ -23,7 +23,13 @@ class NeoDMATaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     outBlockStride: Int = 64,
     inDim0Stride: Int = 64,
     outDim0Stride: Int = 64,
-    notify: Boolean = true
+    notify: Boolean = true,
+    dim1: Int = 0,
+    dim2: Int = 0,
+    inDim1Stride: Int = 0,
+    inDim2Stride: Int = 0,
+    outDim1Stride: Int = 0,
+    outDim2Stride: Int = 0
   ): Unit = {
     dut.taskIn.bits.src.poke(src.U)
     dut.taskIn.bits.dst.poke(dst.U)
@@ -33,16 +39,16 @@ class NeoDMATaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     val control = dut.taskIn.bits.control
     control.block.poke(block.U)
     control.dim0.poke(dim0.U)
-    control.dim1.poke(0.U)
-    control.dim2.poke(0.U)
+    control.dim1.poke(dim1.U)
+    control.dim2.poke(dim2.U)
     control.inBlockStride.poke(inBlockStride.U)
     control.inDim0Stride.poke(inDim0Stride.U)
-    control.inDim1Stride.poke(0.U)
-    control.inDim2Stride.poke(0.U)
+    control.inDim1Stride.poke(inDim1Stride.U)
+    control.inDim2Stride.poke(inDim2Stride.U)
     control.outBlockStride.poke(outBlockStride.U)
     control.outDim0Stride.poke(outDim0Stride.U)
-    control.outDim1Stride.poke(0.U)
-    control.outDim2Stride.poke(0.U)
+    control.outDim1Stride.poke(outDim1Stride.U)
+    control.outDim2Stride.poke(outDim2Stride.U)
     control.transpose.poke(transpose.U)
     control.blockPadding.poke(blockPadding.U)
     control.requestReadSize.poke(63.U)
@@ -64,7 +70,13 @@ class NeoDMATaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     outBlockStride: Int = 64,
     inDim0Stride: Int = 64,
     outDim0Stride: Int = 64,
-    notify: Boolean = true
+    notify: Boolean = true,
+    dim1: Int = 0,
+    dim2: Int = 0,
+    inDim1Stride: Int = 0,
+    inDim2Stride: Int = 0,
+    outDim1Stride: Int = 0,
+    outDim2Stride: Int = 0
   ): Unit = {
     pokeTaskBits(
       dut,
@@ -78,7 +90,13 @@ class NeoDMATaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       outBlockStride,
       inDim0Stride,
       outDim0Stride,
-      notify
+      notify,
+      dim1,
+      dim2,
+      inDim1Stride,
+      inDim2Stride,
+      outDim1Stride,
+      outDim2Stride
     )
     dut.taskIn.valid.poke(true.B)
     while (!dut.taskIn.ready.peek().litToBoolean) dut.clock.step()
@@ -174,6 +192,106 @@ class NeoDMATaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         }
       }
       assert(requests.toSeq == Seq((BigInt(0), 2), (BigInt(128), 2)))
+    }
+  }
+
+  it should "recompute alignment for every row of a non-64-byte stride" in {
+    simulate(new NeoDMATaskGen(params)) { dut =>
+      initialize(dut)
+      pokeTask(
+        dut,
+        transpose = 6,
+        block = 3,
+        blockPadding = 3,
+        src = 0,
+        dst = 3,
+        inBlockStride = 96,
+        outBlockStride = 80
+      )
+
+      val squares = ArrayBuffer.empty[(Int, Int, BigInt)]
+      val requests = ArrayBuffer.empty[(BigInt, Int, Int, Int)]
+      runUntil(dut, 100)(squares.size == 4 && requests.size == 4) {
+        if (dut.squareOut.valid.peek().litToBoolean) {
+          squares += ((
+            dut.squareOut.bits.firstId.peek().litValue.toInt,
+            dut.squareOut.bits.transactionCount.peek().litValue.toInt,
+            dut.squareOut.bits.dstBase.peek().litValue
+          ))
+        }
+        if (dut.readOut.valid.peek().litToBoolean) {
+          requests += ((
+            dut.readOut.bits.addr.peek().litValue,
+            decodedReadBeats(dut),
+            dut.readOut.bits.firstTransactionId.peek().litValue.toInt,
+            dut.readOut.bits.meta.offset.peek().litValue.toInt
+          ))
+        }
+      }
+
+      assert(squares.toSeq == Seq(
+        (0, 1, BigInt(3)),
+        (1, 2, BigInt(83)),
+        (3, 1, BigInt(163)),
+        (4, 2, BigInt(243))
+      ))
+      assert(requests.toSeq == Seq(
+        (BigInt(0), 1, 0, 0),
+        (BigInt(64), 2, 1, 32),
+        (BigInt(192), 1, 3, 0),
+        (BigInt(256), 2, 4, 32)
+      ))
+    }
+  }
+
+  it should "iterate all dimensions with additive source and destination addresses" in {
+    simulate(new NeoDMATaskGen(params)) { dut =>
+      initialize(dut)
+      pokeTask(
+        dut,
+        transpose = 6,
+        block = 0,
+        blockPadding = 1,
+        dim0 = 1,
+        dim1 = 1,
+        dim2 = 1,
+        src = 0x1000,
+        dst = 0x8000,
+        inDim0Stride = 0x80,
+        outDim0Stride = 0x100,
+        inDim1Stride = 0x400,
+        outDim1Stride = 0x800,
+        inDim2Stride = 0x2000,
+        outDim2Stride = 0x4000
+      )
+
+      val sourceAddresses = ArrayBuffer.empty[BigInt]
+      val destinationAddresses = ArrayBuffer.empty[BigInt]
+      val squareLast = ArrayBuffer.empty[Boolean]
+      runUntil(dut, 200)(sourceAddresses.size == 8 && destinationAddresses.size == 8) {
+        if (dut.squareOut.valid.peek().litToBoolean) {
+          destinationAddresses += dut.squareOut.bits.dstBase.peek().litValue
+          squareLast += dut.squareOut.bits.last.peek().litToBoolean
+        }
+        if (dut.readOut.valid.peek().litToBoolean &&
+          dut.readOut.bits.source.peek().litValue != NeoDMAReadSource.padding.litValue) {
+          sourceAddresses += dut.readOut.bits.addr.peek().litValue
+        }
+      }
+
+      val coordinates = for {
+        dim2 <- 0 to 1
+        dim1 <- 0 to 1
+        dim0 <- 0 to 1
+      } yield (dim0, dim1, dim2)
+      assert(sourceAddresses.toSeq == coordinates.map { case (dim0, dim1, dim2) =>
+        BigInt(0x1000 + dim0 * 0x80 + dim1 * 0x400 + dim2 * 0x2000)
+      })
+      assert(destinationAddresses.toSeq == coordinates.map { case (dim0, dim1, dim2) =>
+        BigInt(0x8000 + dim0 * 0x100 + dim1 * 0x800 + dim2 * 0x4000)
+      })
+      assert(squareLast.dropRight(1).forall(!_))
+      assert(squareLast.last)
     }
   }
 

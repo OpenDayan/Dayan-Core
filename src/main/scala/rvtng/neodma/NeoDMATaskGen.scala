@@ -2,6 +2,7 @@ package rvtng.neodma
 
 import chisel3._
 import chisel3.util._
+import rvtng.neovec.LoopGenerator
 
 class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   val taskIn = IO(Flipped(Decoupled(new NeoDMATask(params))))
@@ -30,9 +31,25 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   private val taskValid = RegInit(false.B)
   private val task = Reg(new NeoDMATask(params))
   private val dim0 = Reg(UInt(24.W))
-  private val dim1 = Reg(UInt(24.W))
-  private val dim2 = Reg(UInt(24.W))
+  private val dim0SrcOffset = Reg(UInt(params.addressBits.W))
+  private val dim0DstOffset = Reg(UInt(params.addressBits.W))
   private val squareOffset = Reg(UInt(params.rowCountBits.W))
+  private val blockSrcOffset = Reg(UInt(params.addressBits.W))
+  private val blockDstOffset = Reg(UInt(params.addressBits.W))
+
+  private val outerAdvance = Wire(Bool())
+  private val outerLoop = LoopGenerator(
+    taskQueue.deq.fire,
+    outerAdvance,
+    Seq(task.control.dim1, task.control.dim2),
+    Seq(taskQueue.deq.bits.src, taskQueue.deq.bits.dst),
+    Seq(
+      Seq(task.control.inDim1Stride, task.control.outDim1Stride),
+      Seq(task.control.inDim2Stride, task.control.outDim2Stride)
+    )
+  )
+  private val outerBases = outerLoop._2
+  private val outerLast = outerLoop._3
 
   private val allocateHead = RegInit(0.U(params.log2MaxOutStanding.W))
   private val freeTransactions = RegInit(params.maxOutStanding.U(params.rowCountBits.W))
@@ -46,10 +63,8 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   private val sideShift = params.maxTranspose.U - task.control.transpose
   private val roundedRows = (((minimumRows + side - 1.U) >> sideShift) << sideShift)(params.rowCountBits - 1, 0)
 
-  private val srcDimBase = task.src +
-    dim0 * task.control.inDim0Stride + dim1 * task.control.inDim1Stride + dim2 * task.control.inDim2Stride
-  private val dstDimBase = task.dst +
-    dim0 * task.control.outDim0Stride + dim1 * task.control.outDim1Stride + dim2 * task.control.outDim2Stride
+  private val srcDimBase = outerBases(0) + dim0SrcOffset
+  private val dstDimBase = outerBases(1) + dim0DstOffset
 
   // 单行方阵允许把连续的零维请求合并为一个批次。
   private val useDim0Batch = task.control.transpose === params.maxTranspose.U &&
@@ -59,10 +74,8 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   private val maxBatchRows = params.maxOutStanding.U(params.rowCountBits.W)
   private val candidateSrcStride = Mux(useDim0Batch, task.control.inDim0Stride, task.control.inBlockStride)
   private val candidateDstStride = Mux(useDim0Batch, task.control.outDim0Stride, task.control.outBlockStride)
-  private val candidateSrcBase = Mux(useDim0Batch, srcDimBase,
-    srcDimBase + squareOffset * task.control.inBlockStride)
-  private val candidateDstBase = Mux(useDim0Batch, dstDimBase,
-    dstDimBase + squareOffset * task.control.outBlockStride)
+  private val candidateSrcBase = srcDimBase + Mux(useDim0Batch, 0.U, blockSrcOffset)
+  private val candidateDstBase = dstDimBase + Mux(useDim0Batch, 0.U, blockDstOffset)
 
   private val realRemaining = Mux(realRows > squareOffset, realRows - squareOffset, 0.U)
   private val candidateHasReal = useDim0Batch || realRemaining =/= 0.U
@@ -85,7 +98,12 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   private val canGroupRows = Mux(candidateOffset.orR,
     candidateSrcStride === params.beatBytes.U,
     !strideOffset.orR)
-  private val forceSingleRow = task.control.transpose === params.maxTranspose.U && candidateHasReal && !canGroupRows
+  private val splitsRealFromPadding = candidateUnaligned && !useDim0Batch && logicalLimit > realRemaining
+  // 动态 realRows 跳转仅在输入输出均连续时合并；其它 stride 逐行推进地址。
+  private val canAdvanceSplit = candidateSrcStride === params.beatBytes.U &&
+    candidateDstStride === params.beatBytes.U
+  private val forceSingleRow = task.control.transpose === params.maxTranspose.U && candidateHasReal &&
+    (!canGroupRows || (splitsRealFromPadding && !canAdvanceSplit))
   private val blockBatchRows = Mux(forceSingleRow, 1.U, capacityLimited)
   private val candidateRows = Mux(
     task.control.transpose === params.maxTranspose.U,
@@ -98,8 +116,8 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
 
   private val blockEnds = squareOffset + candidateRows === roundedRows
   private val dim0Ends = dim0 + candidateRows === task.control.dim0 +& 1.U
-  private val candidateLast = Mux(useDim0Batch, dim0Ends, blockEnds && dim0 === task.control.dim0) &&
-    dim1 === task.control.dim1 && dim2 === task.control.dim2
+  private val finishesDim0 = Mux(useDim0Batch, dim0Ends, blockEnds && dim0 === task.control.dim0)
+  private val candidateLast = finishesDim0 && outerLast
 
   private val paddingBytes = VecInit.tabulate(8) { i =>
     task.control.paddingValue(8 * i + 7, 8 * i)
@@ -144,14 +162,80 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   private val squareIssue = squareOut.fire
   private val taskFinishes = squareIssue && candidateLast
   taskQueue.deq.ready := !taskValid || taskFinishes
+  outerAdvance := squareIssue && finishesDim0
+
+  private val srcBlockStride = Wire(UInt(params.addressBits.W))
+  private val dstBlockStride = Wire(UInt(params.addressBits.W))
+  private val srcDim0Stride = Wire(UInt(params.addressBits.W))
+  private val dstDim0Stride = Wire(UInt(params.addressBits.W))
+  srcBlockStride := candidateSrcStride
+  dstBlockStride := candidateDstStride
+  srcDim0Stride := task.control.inDim0Stride
+  dstDim0Stride := task.control.outDim0Stride
+
+  // 非末批只有 maxOutStanding 或 maxOutStanding-1 两种长度，用移位/减法跳过整批。
+  private val srcFullBatchAdvance = Wire(UInt(params.addressBits.W))
+  private val dstFullBatchAdvance = Wire(UInt(params.addressBits.W))
+  private val srcDim0FullBatchAdvance = Wire(UInt(params.addressBits.W))
+  private val dstDim0FullBatchAdvance = Wire(UInt(params.addressBits.W))
+  srcFullBatchAdvance := srcBlockStride << params.log2MaxOutStanding
+  dstFullBatchAdvance := dstBlockStride << params.log2MaxOutStanding
+  srcDim0FullBatchAdvance := srcDim0Stride << params.log2MaxOutStanding
+  dstDim0FullBatchAdvance := dstDim0Stride << params.log2MaxOutStanding
+
+  private val srcSideAdvance = Wire(UInt(params.addressBits.W))
+  private val dstSideAdvance = Wire(UInt(params.addressBits.W))
+  private val contiguousSplitAdvance = Wire(UInt(params.addressBits.W))
+  srcSideAdvance := srcBlockStride << sideShift
+  dstSideAdvance := dstBlockStride << sideShift
+  contiguousSplitAdvance := candidateRows << params.byteOffsetBits
+
+  private val blockSrcAdvance = Mux(
+    task.control.transpose =/= params.maxTranspose.U,
+    srcSideAdvance,
+    Mux(
+      forceSingleRow,
+      srcBlockStride,
+      Mux(
+        splitsRealFromPadding,
+        contiguousSplitAdvance,
+        Mux(candidateUnaligned, srcFullBatchAdvance - srcBlockStride, srcFullBatchAdvance)
+      )
+    )
+  )
+  private val blockDstAdvance = Mux(
+    task.control.transpose =/= params.maxTranspose.U,
+    dstSideAdvance,
+    Mux(
+      forceSingleRow,
+      dstBlockStride,
+      Mux(
+        splitsRealFromPadding,
+        contiguousSplitAdvance,
+        Mux(candidateUnaligned, dstFullBatchAdvance - dstBlockStride, dstFullBatchAdvance)
+      )
+    )
+  )
+  private val dim0SrcAdvance = Mux(
+    forceSingleRow,
+    srcDim0Stride,
+    Mux(candidateUnaligned, srcDim0FullBatchAdvance - srcDim0Stride, srcDim0FullBatchAdvance)
+  )
+  private val dim0DstAdvance = Mux(
+    forceSingleRow,
+    dstDim0Stride,
+    Mux(candidateUnaligned, dstDim0FullBatchAdvance - dstDim0Stride, dstDim0FullBatchAdvance)
+  )
 
   when(taskQueue.deq.fire) {
     taskValid := true.B
     task := taskQueue.deq.bits
     dim0 := 0.U
-    dim1 := 0.U
-    dim2 := 0.U
+    dim0SrcOffset := 0.U
+    dim0DstOffset := 0.U
     squareOffset := 0.U
+    blockSrcOffset := 0.U
+    blockDstOffset := 0.U
     assert(taskQueue.deq.bits.control.transpose <= params.maxTranspose.U)
   }.elsewhen(squareIssue) {
     when(candidateLast) {
@@ -159,35 +243,54 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
     }.elsewhen(useDim0Batch) {
       when(dim0Ends) {
         dim0 := 0.U
-        when(dim1 === task.control.dim1) {
-          dim1 := 0.U
-          dim2 := dim2 + 1.U
-        }.otherwise {
-          dim1 := dim1 + 1.U
-        }
+        dim0SrcOffset := 0.U
+        dim0DstOffset := 0.U
       }.otherwise {
         dim0 := dim0 + candidateRows
+        dim0SrcOffset := dim0SrcOffset + dim0SrcAdvance
+        dim0DstOffset := dim0DstOffset + dim0DstAdvance
       }
     }.elsewhen(blockEnds) {
       squareOffset := 0.U
+      blockSrcOffset := 0.U
+      blockDstOffset := 0.U
       when(dim0 === task.control.dim0) {
         dim0 := 0.U
-        when(dim1 === task.control.dim1) {
-          dim1 := 0.U
-          dim2 := dim2 + 1.U
-        }.otherwise {
-          dim1 := dim1 + 1.U
-        }
+        dim0SrcOffset := 0.U
+        dim0DstOffset := 0.U
       }.otherwise {
         dim0 := dim0 + 1.U
+        dim0SrcOffset := dim0SrcOffset + srcDim0Stride
+        dim0DstOffset := dim0DstOffset + dstDim0Stride
       }
     }.otherwise {
       squareOffset := squareOffset + candidateRows
+      blockSrcOffset := blockSrcOffset + blockSrcAdvance
+      blockDstOffset := blockDstOffset + blockDstAdvance
     }
   }
 
   when(squareIssue) {
     allocateHead := allocateHead + candidateTransactionCount
+
+    when(useDim0Batch && !dim0Ends && !forceSingleRow) {
+      assert(candidateRows === Mux(
+        candidateUnaligned,
+        (params.maxOutStanding - 1).U,
+        params.maxOutStanding.U
+      ))
+    }
+    when(!useDim0Batch && !blockEnds && task.control.transpose === params.maxTranspose.U && !forceSingleRow) {
+      when(splitsRealFromPadding) {
+        assert(canAdvanceSplit)
+      }.otherwise {
+        assert(candidateRows === Mux(
+          candidateUnaligned,
+          (params.maxOutStanding - 1).U,
+          params.maxOutStanding.U
+        ))
+      }
+    }
 
     when(task.control.transpose =/= params.maxTranspose.U) {
       assert(candidateSrcBase(params.byteOffsetBits - 1, 0) === 0.U)
@@ -200,11 +303,11 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   private val context = readContextQueue.deq
   private val issueRow = Reg(UInt(params.rowCountBits.W))
   private val issuePhysical = Reg(UInt(params.rowCountBits.W))
+  private val issueAddress = Reg(UInt(params.addressBits.W))
 
   // 连续地址合并为长请求，非连续地址仍保证单行的非对齐访问成组发出。
   private val sourceContiguous = context.bits.srcStride === params.beatBytes.U
-  private val rowAddress = context.bits.srcBase + issueRow * context.bits.srcStride
-  private val runAddress = Mux(sourceContiguous, context.bits.srcBase, rowAddress)
+  private val runAddress = Mux(sourceContiguous || issueRow === 0.U, context.bits.srcBase, issueAddress)
   private val runOffset = runAddress(params.byteOffsetBits - 1, 0)
   private val runRows = Mux(sourceContiguous, context.bits.realRows, 1.U)
   private val runPhysicalBeats = runRows + runOffset.orR
@@ -269,6 +372,9 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
       when(finishesRun) {
         issueRow := nextMemoryRow
         issuePhysical := 0.U
+        when(!sourceContiguous) {
+          issueAddress := runAddress + context.bits.srcStride
+        }
       }.otherwise {
         issuePhysical := nextPhysical
       }
