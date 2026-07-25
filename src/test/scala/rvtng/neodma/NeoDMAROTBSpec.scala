@@ -26,10 +26,11 @@ class NeoDMAROTBSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dstStride: Int = 64,
     transactionCount: Int = -1,
     dstIsDram: Boolean = true,
-    requestWriteSize: Int = 63
+    requestWriteSize: Int = 63,
+    firstId: Int = 0
   ): Unit = {
     dut.squareIn.valid.poke(true.B)
-    dut.squareIn.bits.firstId.poke(0.U)
+    dut.squareIn.bits.firstId.poke(firstId.U)
     dut.squareIn.bits.rows.poke(rows.U)
     dut.squareIn.bits.transactionCount.poke((if (transactionCount < 0) rows else transactionCount).U)
     dut.squareIn.bits.transpose.poke(transpose.U)
@@ -54,12 +55,13 @@ class NeoDMAROTBSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     transpose: Int,
     validBytes: Int = 64,
     paddingValue: Seq[Int] = Seq.fill(8)(0),
-    isPadding: Boolean = false
+    isPadding: Boolean = false,
+    firstId: Int = 0
   ): Unit = {
     dut.transactionIn.valid.poke(true.B)
     dut.transactionIn.bits.data.zip(data).foreach { case (port, value) => port.poke(value.U) }
     dut.transactionIn.bits.id.poke(id.U)
-    dut.transactionIn.bits.meta.firstId.poke(0.U)
+    dut.transactionIn.bits.meta.firstId.poke(firstId.U)
     dut.transactionIn.bits.meta.offset.poke(offset.U)
     dut.transactionIn.bits.meta.transpose.poke(transpose.U)
     dut.transactionIn.bits.meta.requestReadSize.poke((validBytes - 1).U)
@@ -169,6 +171,26 @@ class NeoDMAROTBSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       val output = collect(dut, 1)
       assert(output.head._2 == (1 to 64))
       assert(output.head._3 == (BigInt(1) << 64) - 1)
+    }
+  }
+
+  it should "only release a completed square from the queue head" in {
+    simulate(new NeoDMAROTB(params)) { dut =>
+      initialize(dut)
+      pushSquare(dut, rows = 1, transpose = 6, transactionCount = 2)
+      pushSquare(dut, rows = 1, transpose = 6, dstBase = 64, firstId = 2)
+
+      val secondSquareData = 128 until 192
+      pushTransaction(dut, secondSquareData, id = 2, offset = 0, transpose = 6, firstId = 2)
+      pushTransaction(dut, 64 until 128, id = 1, offset = 1, transpose = 6)
+      dut.clock.step(3)
+      dut.writeOut.valid.expect(false.B)
+
+      pushTransaction(dut, 0 until 64, id = 0, offset = 1, transpose = 6)
+      val output = collect(dut, 2)
+      assert(output.map(_._1) == Seq(0, 64))
+      assert(output.head._2 == (1 to 64))
+      assert(output(1)._2 == secondSquareData)
     }
   }
 

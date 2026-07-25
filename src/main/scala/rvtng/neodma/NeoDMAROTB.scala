@@ -33,14 +33,11 @@ class NeoDMAROTB(params: NeoDMAParams) extends Module {
   )).io
   squareQueue.enq <> squareIn
 
-  private val completedTransactions = Reg(Vec(params.maxOutStanding, UInt(params.rowCountBits.W)))
-  private val expectedTransactions = Reg(Vec(params.maxOutStanding, UInt(params.rowCountBits.W)))
-  private val squareReady = Reg(Vec(params.maxOutStanding, Bool()))
+  private val leftTransactions = Reg(Vec(params.maxOutStanding, UInt(params.rowCountBits.W)))
 
   when(squareIn.fire) {
-    completedTransactions(squareIn.bits.firstId) := 0.U
-    expectedTransactions(squareIn.bits.firstId) := squareIn.bits.transactionCount
-    squareReady(squareIn.bits.firstId) := false.B
+    leftTransactions(squareIn.bits.firstId) := squareIn.bits.transactionCount
+    assert(squareIn.bits.transactionCount =/= 0.U)
   }
 
   // 输入旋转把同一列元素分散到不同存储体，读出时再做逆向旋转。
@@ -94,8 +91,8 @@ class NeoDMAROTB(params: NeoDMAParams) extends Module {
   for (bank <- 0 until params.bankCount) {
     val lowPart = bank.U < splitPoint
     val firstPhysical = physicalIndex === 0.U
-    val lastPhysical = physicalRow + 1.U === expectedTransactions(inputControl.firstId)
-    val unalignedValid = Mux(lowPart, !lastPhysical, !firstPhysical)
+    // 末拍的 low part 落入本 square 已预留但不会读出的尾行，无需额外保存总拍数。
+    val unalignedValid = lowPart || !firstPhysical
     val unalignedRow = Mux(
       lowPart,
       physicalRow,
@@ -135,12 +132,9 @@ class NeoDMAROTB(params: NeoDMAParams) extends Module {
       assert(inputControl.transpose === params.maxTranspose.U)
     }
 
-    val nextCompleted = completedTransactions(inputControl.firstId) + 1.U
-    completedTransactions(inputControl.firstId) := nextCompleted
-    when(nextCompleted === expectedTransactions(inputControl.firstId)) {
-      squareReady(inputControl.firstId) := true.B
-    }
-    assert(nextCompleted <= expectedTransactions(inputControl.firstId))
+    val left = leftTransactions(inputControl.firstId)
+    leftTransactions(inputControl.firstId) := left - 1.U
+    assert(left =/= 0.U)
   }
 
   private val sWait :: sSend :: Nil = Enum(2)
@@ -154,6 +148,8 @@ class NeoDMAROTB(params: NeoDMAParams) extends Module {
   private val runPhysicalIndex = RegInit(0.U(params.rowCountBits.W))
 
   private val currentSquare = squareQueue.deq.bits
+  private val currentSquareReady = squareQueue.deq.valid &&
+    leftTransactions(currentSquare.firstId) === 0.U
   private val planningRow = Mux(outputState === sWait, outputRow, outputRow + runRows)
   private val rowsRemaining = currentSquare.rows - planningRow
   private val currentAddress = currentSquare.dstBase + planningRow * currentSquare.dstStride
@@ -180,7 +176,7 @@ class NeoDMAROTB(params: NeoDMAParams) extends Module {
   )
 
   // 每次先确定一个不跨页的输出突发，再逐数据拍读取存储体。
-  when(outputState === sWait && squareQueue.deq.valid && squareReady(currentSquare.firstId)) {
+  when(outputState === sWait && currentSquareReady) {
     when(currentSquare.transpose =/= params.maxTranspose.U) {
       assert(currentOffset === 0.U)
     }
@@ -317,7 +313,6 @@ class NeoDMAROTB(params: NeoDMAParams) extends Module {
         outputRow := 0.U
         outputState := sWait
         squareQueue.deq.ready := true.B
-        squareReady(currentSquare.firstId) := false.B
         release.valid := true.B
       }.otherwise {
         when(currentSquare.transpose =/= params.maxTranspose.U) {
