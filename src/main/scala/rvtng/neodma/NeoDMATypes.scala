@@ -80,7 +80,7 @@ class NeoDMAInputMeta(params: NeoDMAParams) extends Bundle {
 
 class NeoDMAReadRequest(params: NeoDMAParams) extends Bundle {
   val addr = UInt(params.addressBits.W)
-  val beats = UInt(params.burstCountBits.W)
+  val beatsMinusOne = UInt(params.burstLenBits.W)
   val firstTransactionId = UInt(params.log2MaxOutStanding.W)
   val meta = new NeoDMAInputMeta(params)
   val source = UInt(2.W)
@@ -89,7 +89,7 @@ class NeoDMAReadRequest(params: NeoDMAParams) extends Bundle {
 
 class NeoDMAPhysicalReadRequest(params: NeoDMAParams) extends Bundle {
   val addr = UInt(params.addressBits.W)
-  val beats = UInt(params.burstCountBits.W)
+  val beatsMinusOne = UInt(params.burstLenBits.W)
   val firstTransactionId = UInt(params.log2MaxOutStanding.W)
   val swizzle = new NeoDMASwizzle
 }

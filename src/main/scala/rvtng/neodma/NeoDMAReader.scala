@@ -22,12 +22,12 @@ class NeoDMAReader(params: NeoDMAParams) extends Module {
   private val requestQueue = Module(new Queue(new NeoDMAReadRequest(params), 1, pipe = true, flow = true)).io
   requestQueue.enq <> readReq
   private val request = requestQueue.deq
-  private val metaIndex = RegInit(0.U(params.burstCountBits.W))
-  private val lastMeta = metaIndex + 1.U === request.bits.beats
+  private val metaIndex = RegInit(0.U(params.burstLenBits.W))
+  private val lastMeta = metaIndex === request.bits.beatsMinusOne
 
   private val physicalRequest = Wire(new NeoDMAPhysicalReadRequest(params))
   physicalRequest.addr := request.bits.addr
-  physicalRequest.beats := request.bits.beats
+  physicalRequest.beatsMinusOne := request.bits.beatsMinusOne
   physicalRequest.firstTransactionId := request.bits.firstTransactionId
   physicalRequest.swizzle := request.bits.swizzle
 
@@ -70,7 +70,6 @@ class NeoDMAReader(params: NeoDMAParams) extends Module {
     assert(metadata.io.w.req.ready)
   }
   when(request.valid) {
-    assert(request.bits.beats =/= 0.U)
     assert(request.bits.source =/= 3.U)
   }
   when(request.fire) {
@@ -83,7 +82,7 @@ class NeoDMAReader(params: NeoDMAParams) extends Module {
   private val latestIssuedId = Reg(UInt(params.log2MaxOutStanding.W))
   private val hasIssued = RegInit(false.B)
   when(request.fire) {
-    latestIssuedId := (request.bits.firstTransactionId + request.bits.beats - 1.U)(
+    latestIssuedId := (request.bits.firstTransactionId + request.bits.beatsMinusOne)(
       params.log2MaxOutStanding - 1,
       0
     )

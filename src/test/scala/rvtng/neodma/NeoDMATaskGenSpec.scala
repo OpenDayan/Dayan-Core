@@ -65,6 +65,9 @@ class NeoDMATaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.clock.step(2)
   }
 
+  private def decodedReadBeats(dut: NeoDMATaskGen): Int =
+    dut.readOut.bits.beatsMinusOne.peek().litValue.toInt + 1
+
   it should "expand transpose zero to a complete square" in {
     simulate(new NeoDMATaskGen(params)) { dut =>
       initialize(dut)
@@ -80,7 +83,7 @@ class NeoDMATaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         }
         if (dut.readOut.valid.peek().litToBoolean) {
           if (dut.readOut.bits.source.peek().litValue == NeoDMAReadSource.padding.litValue) paddingCount += 1
-          else readBeats += dut.readOut.bits.beats.peek().litValue.toInt
+          else readBeats += decodedReadBeats(dut)
         }
         dut.clock.step()
         guard += 1
@@ -102,7 +105,7 @@ class NeoDMATaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       while (!dut.taskIn.ready.peek().litToBoolean && guard < 100) {
         if (dut.squareOut.valid.peek().litToBoolean) squareRows = dut.squareOut.bits.rows.peek().litValue.toInt
         if (dut.readOut.valid.peek().litToBoolean) {
-          requests += ((dut.readOut.bits.addr.peek().litValue, dut.readOut.bits.beats.peek().litValue.toInt))
+          requests += ((dut.readOut.bits.addr.peek().litValue, decodedReadBeats(dut)))
         }
         dut.clock.step()
         guard += 1
@@ -128,7 +131,7 @@ class NeoDMATaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       var guard = 0
       while (!dut.taskIn.ready.peek().litToBoolean && guard < 100) {
         if (dut.readOut.valid.peek().litToBoolean) {
-          requests += ((dut.readOut.bits.addr.peek().litValue, dut.readOut.bits.beats.peek().litValue.toInt))
+          requests += ((dut.readOut.bits.addr.peek().litValue, decodedReadBeats(dut)))
         }
         dut.clock.step()
         guard += 1
@@ -148,7 +151,7 @@ class NeoDMATaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       while (!dut.taskIn.ready.peek().litToBoolean && guard < 100) {
         if (dut.squareOut.valid.peek().litToBoolean) squareRows = dut.squareOut.bits.rows.peek().litValue.toInt
         if (dut.readOut.valid.peek().litToBoolean) {
-          requests += ((dut.readOut.bits.addr.peek().litValue, dut.readOut.bits.beats.peek().litValue.toInt))
+          requests += ((dut.readOut.bits.addr.peek().litValue, decodedReadBeats(dut)))
         }
         dut.clock.step()
         guard += 1
@@ -232,7 +235,7 @@ class NeoDMATaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
           requests += ((
             dut.readOut.bits.source.peek().litValue,
             dut.readOut.bits.firstTransactionId.peek().litValue.toInt,
-            dut.readOut.bits.beats.peek().litValue.toInt
+            decodedReadBeats(dut)
           ))
         }
         dut.clock.step()
@@ -257,7 +260,7 @@ class NeoDMATaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         if (dut.readOut.valid.peek().litToBoolean) {
           requests += ((
             dut.readOut.bits.addr.peek().litValue,
-            dut.readOut.bits.beats.peek().litValue.toInt,
+            decodedReadBeats(dut),
             dut.readOut.bits.firstTransactionId.peek().litValue.toInt
           ))
         }

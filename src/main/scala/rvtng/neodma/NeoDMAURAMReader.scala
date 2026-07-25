@@ -28,8 +28,8 @@ class NeoDMAURAMReader(params: NeoDMAParams) extends Module {
   ).io
   requestQueue.enq <> readReq
   private val request = requestQueue.deq
-  private val beatIndex = Reg(UInt(params.burstCountBits.W))
-  private val lastBeat = beatIndex + 1.U === request.bits.beats
+  private val beatIndex = Reg(UInt(params.burstLenBits.W))
+  private val lastBeat = beatIndex === request.bits.beatsMinusOne
 
   uram.a.valid := request.valid
   uram.a.bits.id := (request.bits.firstTransactionId + beatIndex)(params.log2MaxOutStanding - 1, 0)
@@ -45,7 +45,6 @@ class NeoDMAURAMReader(params: NeoDMAParams) extends Module {
   }
   request.ready := uram.a.ready && lastBeat
   when(uram.a.fire) {
-    assert(request.bits.beats =/= 0.U)
     when(!lastBeat) {
       beatIndex := beatIndex + 1.U
     }

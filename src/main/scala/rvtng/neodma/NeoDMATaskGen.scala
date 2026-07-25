@@ -203,7 +203,7 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   private val hasPaddingRead = state === sPadding && issueRow < activeRows
   readOut.valid := hasMemoryRead || hasPaddingRead
   readOut.bits.addr := physicalAddress
-  readOut.bits.beats := requestBeats
+  readOut.bits.beatsMinusOne := requestBeats - 1.U
   readOut.bits.firstTransactionId := activeFirstId + Mux(
     sourceContiguous,
     issuePhysical,
@@ -219,7 +219,7 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
 
   when(state === sPadding) {
     readOut.bits.addr := 0.U
-    readOut.bits.beats := 1.U
+    readOut.bits.beatsMinusOne := 0.U
     readOut.bits.firstTransactionId := activeFirstId + issueRow
     readOut.bits.meta.offset := 0.U
     readOut.bits.source := NeoDMAReadSource.padding

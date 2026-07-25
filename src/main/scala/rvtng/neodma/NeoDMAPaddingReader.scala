@@ -14,7 +14,7 @@ class NeoDMAPaddingReader(params: NeoDMAParams) extends Module {
   when(readReq.fire) {
     valid := true.B
     id := readReq.bits.firstTransactionId
-    assert(readReq.bits.beats === 1.U)
+    assert(readReq.bits.beatsMinusOne === 0.U)
   }.elsewhen(readOut.fire) {
     valid := false.B
   }

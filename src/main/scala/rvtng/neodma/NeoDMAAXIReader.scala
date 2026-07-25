@@ -20,14 +20,13 @@ class NeoDMAAXIReader(params: NeoDMAParams) extends Module {
   axi.ar.valid := readReq.valid
   readReq.ready := axi.ar.ready
   axi.ar.bits.addr := readReq.bits.addr
-  private val beatsMinusOne = readReq.bits.beats - 1.U
-  private val lastTransactionId = (readReq.bits.firstTransactionId + beatsMinusOne)(
+  private val lastTransactionId = (readReq.bits.firstTransactionId + readReq.bits.beatsMinusOne)(
     params.log2MaxOutStanding - 1,
     0
   )
   axi.ar.bits.id := lastTransactionId
   axi.ar.bits.size := params.byteOffsetBits.U
-  axi.ar.bits.len := beatsMinusOne
+  axi.ar.bits.len := readReq.bits.beatsMinusOne
   axi.ar.bits.burst := 1.U
   axi.ar.bits.lock := 0.U
   axi.ar.bits.cache := 0.U
@@ -35,10 +34,9 @@ class NeoDMAAXIReader(params: NeoDMAParams) extends Module {
   axi.ar.bits.qos := 0.U
 
   // 这里只保存总线突发请求的协议进度，不保存任何方阵或事务元信息。
-  private val firstBeatDistance = Reg(Vec(params.maxOutStanding, UInt(params.burstCountBits.W)))
+  private val firstBeatDistance = Reg(Vec(params.maxOutStanding, UInt(params.burstLenBits.W)))
   when(axi.ar.fire) {
-    firstBeatDistance(lastTransactionId) := beatsMinusOne
-    assert(readReq.bits.beats =/= 0.U)
+    firstBeatDistance(lastTransactionId) := readReq.bits.beatsMinusOne
   }
 
   private val responseDistance = firstBeatDistance(axi.r.bits.id)

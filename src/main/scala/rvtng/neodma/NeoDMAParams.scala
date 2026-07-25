@@ -18,6 +18,7 @@ case class NeoDMAParams(
   val maxOutStanding: Int = 1 << log2MaxOutStanding
   val rowCountBits: Int = log2MaxOutStanding + 1
   val burstCountBits: Int = log2Ceil(maxBurstLen + 1)
+  val burstLenBits: Int = math.max(1, log2Ceil(maxBurstLen))
   val byteOffsetBits: Int = log2Ceil(beatBytes)
   val tcsrBankBits: Int = log2Ceil(tcsrBanks)
   val inputMetaPayloadBits: Int = 6 + 64 + 3 + log2MaxOutStanding + byteOffsetBits
