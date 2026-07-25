@@ -9,42 +9,33 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   val readOut = IO(Decoupled(new NeoDMAReadRequest(params)))
   val release = IO(Flipped(Valid(UInt(params.rowCountBits.W))))
 
-  private val sIdle :: sSquare :: sRead :: sPadding :: sFinish :: Nil = Enum(5)
-  private val state = RegInit(sIdle)
-  private val task = Reg(new NeoDMATask(params))
+  private class SquareReadContext extends Bundle {
+    val firstId = UInt(params.log2MaxOutStanding.W)
+    val rows = UInt(params.rowCountBits.W)
+    val realRows = UInt(params.rowCountBits.W)
+    val transpose = UInt(3.W)
+    val requestReadSize = UInt(6.W)
+    val paddingValue = Vec(8, UInt(8.W))
+    val srcBase = UInt(params.addressBits.W)
+    val srcStride = UInt(28.W)
+    val srcIsDram = Bool()
+    val srcSwizzle = new NeoDMASwizzle
+  }
 
-  private val dim0 = RegInit(0.U(24.W))
-  private val dim1 = RegInit(0.U(24.W))
-  private val dim2 = RegInit(0.U(24.W))
-  private val squareOffset = RegInit(0.U(params.rowCountBits.W))
+  private val taskQueue = Module(
+    new Queue(new NeoDMATask(params), entries = 2, pipe = true, flow = true)
+  ).io
+  taskQueue.enq <> taskIn
+
+  private val taskValid = RegInit(false.B)
+  private val task = Reg(new NeoDMATask(params))
+  private val dim0 = Reg(UInt(24.W))
+  private val dim1 = Reg(UInt(24.W))
+  private val dim2 = Reg(UInt(24.W))
+  private val squareOffset = Reg(UInt(params.rowCountBits.W))
 
   private val allocateHead = RegInit(0.U(params.log2MaxOutStanding.W))
   private val freeTransactions = RegInit(params.maxOutStanding.U(params.rowCountBits.W))
-  private val activeFirstId = Reg(UInt(params.log2MaxOutStanding.W))
-  private val activeRows = Reg(UInt(params.rowCountBits.W))
-  private val activeRealRows = Reg(UInt(params.rowCountBits.W))
-  private val activeTranspose = Reg(UInt(3.W))
-  private val activeRequestReadSize = Reg(UInt(6.W))
-  private val activePaddingValue = Reg(Vec(8, UInt(8.W)))
-  private val activeSrcBase = Reg(UInt(params.addressBits.W))
-  private val activeSrcStride = Reg(UInt(28.W))
-  private val activeSrcIsDram = Reg(Bool())
-  private val activeSrcSwizzle = Reg(new NeoDMASwizzle)
-  private val batchIsLast = Reg(Bool())
-
-  private val issueRow = RegInit(0.U(params.rowCountBits.W))
-  private val issuePhysical = RegInit(0.U(params.rowCountBits.W))
-
-  taskIn.ready := state === sIdle
-  when(taskIn.fire) {
-    task := taskIn.bits
-    dim0 := 0.U
-    dim1 := 0.U
-    dim2 := 0.U
-    squareOffset := 0.U
-    state := sSquare
-    assert(taskIn.bits.control.transpose <= params.maxTranspose.U)
-  }
 
   // 方阵边长和元素宽度均为二的幂。
   private val side = (params.beatBytes.U(7.W) >> task.control.transpose)(6, 0)
@@ -114,7 +105,15 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
     task.control.paddingValue(8 * i + 7, 8 * i)
   }
 
-  squareOut.valid := state === sSquare && freeTransactions >= candidateTransactionCount
+  private val readContextQueue = Module(
+    new Queue(new SquareReadContext, entries = 2, pipe = true, flow = false)
+  ).io
+  private val releasedTransactions = Mux(release.valid, release.bits, 0.U)
+  private val availableTransactions = freeTransactions +& releasedTransactions
+  private val hasTransactionSpace = availableTransactions >= candidateTransactionCount
+
+  // Square 描述符和读上下文原子提交，避免两条流水的顺序发生偏离。
+  squareOut.valid := taskValid && hasTransactionSpace && readContextQueue.enq.ready
   squareOut.bits.firstId := allocateHead
   squareOut.bits.rows := candidateRows
   squareOut.bits.transactionCount := candidateTransactionCount
@@ -128,33 +127,36 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   squareOut.bits.dstSwizzle.m := task.control.uramWriteSwizzle(23, 16)
   squareOut.bits.last := candidateLast && task.notifyCompletion
 
-  when(squareOut.fire) {
-    activeFirstId := squareOut.bits.firstId
-    activeRows := candidateRows
-    activeRealRows := candidateRealRows
-    activeTranspose := task.control.transpose
-    activeRequestReadSize := task.control.requestReadSize
-    activePaddingValue := paddingBytes
-    activeSrcBase := candidateSrcBase
-    activeSrcStride := candidateSrcStride
-    activeSrcIsDram := task.srcIsDram
-    activeSrcSwizzle.s := task.control.uramReadSwizzle(7, 0)
-    activeSrcSwizzle.b := task.control.uramReadSwizzle(15, 8)
-    activeSrcSwizzle.m := task.control.uramReadSwizzle(23, 16)
-    batchIsLast := candidateLast
-    issueRow := 0.U
-    issuePhysical := 0.U
-    allocateHead := allocateHead + candidateTransactionCount
-    state := sRead
+  readContextQueue.enq.valid := squareOut.fire
+  readContextQueue.enq.bits.firstId := squareOut.bits.firstId
+  readContextQueue.enq.bits.rows := candidateRows
+  readContextQueue.enq.bits.realRows := candidateRealRows
+  readContextQueue.enq.bits.transpose := task.control.transpose
+  readContextQueue.enq.bits.requestReadSize := task.control.requestReadSize
+  readContextQueue.enq.bits.paddingValue := paddingBytes
+  readContextQueue.enq.bits.srcBase := candidateSrcBase
+  readContextQueue.enq.bits.srcStride := candidateSrcStride
+  readContextQueue.enq.bits.srcIsDram := task.srcIsDram
+  readContextQueue.enq.bits.srcSwizzle.s := task.control.uramReadSwizzle(7, 0)
+  readContextQueue.enq.bits.srcSwizzle.b := task.control.uramReadSwizzle(15, 8)
+  readContextQueue.enq.bits.srcSwizzle.m := task.control.uramReadSwizzle(23, 16)
 
-    when(task.control.transpose =/= params.maxTranspose.U) {
-      assert(candidateSrcBase(params.byteOffsetBits - 1, 0) === 0.U)
-      assert(candidateDstBase(params.byteOffsetBits - 1, 0) === 0.U)
-      assert(candidateSrcStride(params.byteOffsetBits - 1, 0) === 0.U)
-      assert(candidateDstStride(params.byteOffsetBits - 1, 0) === 0.U)
-    }
+  private val squareIssue = squareOut.fire
+  private val taskFinishes = squareIssue && candidateLast
+  taskQueue.deq.ready := !taskValid || taskFinishes
 
-    when(useDim0Batch) {
+  when(taskQueue.deq.fire) {
+    taskValid := true.B
+    task := taskQueue.deq.bits
+    dim0 := 0.U
+    dim1 := 0.U
+    dim2 := 0.U
+    squareOffset := 0.U
+    assert(taskQueue.deq.bits.control.transpose <= params.maxTranspose.U)
+  }.elsewhen(squareIssue) {
+    when(candidateLast) {
+      taskValid := false.B
+    }.elsewhen(useDim0Batch) {
       when(dim0Ends) {
         dim0 := 0.U
         when(dim1 === task.control.dim1) {
@@ -184,82 +186,105 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
     }
   }
 
+  when(squareIssue) {
+    allocateHead := allocateHead + candidateTransactionCount
+
+    when(task.control.transpose =/= params.maxTranspose.U) {
+      assert(candidateSrcBase(params.byteOffsetBits - 1, 0) === 0.U)
+      assert(candidateDstBase(params.byteOffsetBits - 1, 0) === 0.U)
+      assert(candidateSrcStride(params.byteOffsetBits - 1, 0) === 0.U)
+      assert(candidateDstStride(params.byteOffsetBits - 1, 0) === 0.U)
+    }
+  }
+
+  private val context = readContextQueue.deq
+  private val issueRow = Reg(UInt(params.rowCountBits.W))
+  private val issuePhysical = Reg(UInt(params.rowCountBits.W))
+
   // 连续地址合并为长请求，非连续地址仍保证单行的非对齐访问成组发出。
-  private val sourceContiguous = activeSrcStride === params.beatBytes.U
-  private val rowAddress = activeSrcBase + issueRow * activeSrcStride
-  private val runAddress = Mux(sourceContiguous, activeSrcBase, rowAddress)
+  private val sourceContiguous = context.bits.srcStride === params.beatBytes.U
+  private val rowAddress = context.bits.srcBase + issueRow * context.bits.srcStride
+  private val runAddress = Mux(sourceContiguous, context.bits.srcBase, rowAddress)
   private val runOffset = runAddress(params.byteOffsetBits - 1, 0)
-  private val runRows = Mux(sourceContiguous, activeRealRows, 1.U)
+  private val runRows = Mux(sourceContiguous, context.bits.realRows, 1.U)
   private val runPhysicalBeats = runRows + runOffset.orR
-  private val alignedRunAddress = Cat(runAddress(params.addressBits - 1, params.byteOffsetBits), 0.U(params.byteOffsetBits.W))
+  private val alignedRunAddress = Cat(
+    runAddress(params.addressBits - 1, params.byteOffsetBits),
+    0.U(params.byteOffsetBits.W)
+  )
   private val physicalAddress = alignedRunAddress + (issuePhysical << params.byteOffsetBits)
   private val physicalRemaining = runPhysicalBeats - issuePhysical
   private val beatsToPage = 64.U(7.W) - physicalAddress(11, params.byteOffsetBits)
   private val burstLimit = params.maxBurstLen.U(params.burstCountBits.W)
   private val pageLimited = Mux(physicalRemaining < beatsToPage, physicalRemaining, beatsToPage)
   private val requestBeats = Mux(pageLimited < burstLimit, pageLimited, burstLimit)
-  private val paddingRemaining = activeRows - issueRow
+  private val paddingRemaining = context.bits.rows - issueRow
   private val paddingBeats = Mux(paddingRemaining < burstLimit, paddingRemaining, burstLimit)
 
-  private val hasMemoryRead = state === sRead && issueRow < activeRealRows
-  private val hasPaddingRead = state === sPadding && issueRow < activeRows
+  private val hasMemoryRead = context.valid && issueRow < context.bits.realRows
+  private val hasPaddingRead = context.valid && !hasMemoryRead && issueRow < context.bits.rows
   readOut.valid := hasMemoryRead || hasPaddingRead
   readOut.bits.addr := physicalAddress
   readOut.bits.beatsMinusOne := requestBeats - 1.U
-  readOut.bits.firstTransactionId := activeFirstId + Mux(
+  readOut.bits.firstTransactionId := context.bits.firstId + Mux(
     sourceContiguous,
     issuePhysical,
     issueRow + issuePhysical
   )
-  readOut.bits.meta.requestReadSize := activeRequestReadSize
-  readOut.bits.meta.paddingValue := activePaddingValue
-  readOut.bits.meta.transpose := activeTranspose
-  readOut.bits.meta.firstId := activeFirstId
+  readOut.bits.meta.requestReadSize := context.bits.requestReadSize
+  readOut.bits.meta.paddingValue := context.bits.paddingValue
+  readOut.bits.meta.transpose := context.bits.transpose
+  readOut.bits.meta.firstId := context.bits.firstId
   readOut.bits.meta.offset := runOffset
-  readOut.bits.source := Mux(activeSrcIsDram, NeoDMAReadSource.dram, NeoDMAReadSource.uram)
-  readOut.bits.swizzle := activeSrcSwizzle
+  readOut.bits.source := Mux(context.bits.srcIsDram, NeoDMAReadSource.dram, NeoDMAReadSource.uram)
+  readOut.bits.swizzle := context.bits.srcSwizzle
 
-  when(state === sPadding) {
+  when(hasPaddingRead) {
     readOut.bits.addr := 0.U
     readOut.bits.beatsMinusOne := paddingBeats - 1.U
-    readOut.bits.firstTransactionId := activeFirstId + issueRow
+    readOut.bits.firstTransactionId := context.bits.firstId + issueRow
     readOut.bits.meta.offset := 0.U
     readOut.bits.source := NeoDMAReadSource.padding
     readOut.bits.swizzle := 0.U.asTypeOf(readOut.bits.swizzle)
   }
 
-  when(state === sRead && issueRow === activeRealRows) {
-    issueRow := activeRealRows
-    issuePhysical := 0.U
-    state := sPadding
-  }
+  private val nextPhysical = issuePhysical + requestBeats
+  private val finishesRun = nextPhysical === runPhysicalBeats
+  private val nextMemoryRow = Mux(sourceContiguous, context.bits.realRows, issueRow + 1.U)
+  private val finishesMemoryContext = finishesRun && nextMemoryRow === context.bits.rows
+  private val nextPaddingRow = issueRow + paddingBeats
+  private val finishesPaddingContext = nextPaddingRow === context.bits.rows
+  private val finishesContext = Mux(
+    hasMemoryRead,
+    finishesMemoryContext,
+    hasPaddingRead && finishesPaddingContext
+  )
+  context.ready := readOut.ready && finishesContext
 
-  when(readOut.fire && state === sRead) {
-    val nextPhysical = issuePhysical + requestBeats
-    when(nextPhysical === runPhysicalBeats) {
-      issuePhysical := 0.U
-      when(sourceContiguous) {
-        issueRow := activeRealRows
+  when(!context.valid || context.fire) {
+    issueRow := 0.U
+    issuePhysical := 0.U
+  }.elsewhen(readOut.fire) {
+    when(hasMemoryRead) {
+      when(finishesRun) {
+        issueRow := nextMemoryRow
+        issuePhysical := 0.U
       }.otherwise {
-        issueRow := issueRow + 1.U
+        issuePhysical := nextPhysical
       }
     }.otherwise {
-      issuePhysical := nextPhysical
+      issueRow := nextPaddingRow
+      issuePhysical := 0.U
     }
   }
 
-  when(state === sPadding && issueRow === activeRows) {
-    state := sFinish
+  when(context.valid) {
+    assert(hasMemoryRead || hasPaddingRead)
   }
-  when(readOut.fire && state === sPadding) {
-    issueRow := issueRow + paddingBeats
-  }
-
-  when(state === sFinish) {
-    state := Mux(batchIsLast, sIdle, sSquare)
+  when(squareIssue) {
+    assert(readContextQueue.enq.fire)
   }
 
-  private val allocatedTransactions = Mux(squareOut.fire, candidateTransactionCount, 0.U)
-  private val releasedTransactions = Mux(release.valid, release.bits, 0.U)
-  freeTransactions := freeTransactions + releasedTransactions - allocatedTransactions
+  private val allocatedTransactions = Mux(squareIssue, candidateTransactionCount, 0.U)
+  freeTransactions := availableTransactions - allocatedTransactions
 }
