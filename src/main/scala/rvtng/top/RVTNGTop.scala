@@ -6,7 +6,7 @@ import rvtng.bus.{AXI4ToURAM, DPIAXI4}
 import rvtng.flexvec.{FlexVecTop, VecParams}
 import rvtng.neomat.{MatParams, MatTop}
 import rvtng.neovec.{NeoVecTop, VecParams => NeoVecParams}
-import rvtng.dma.{DMAParams, DMATop}
+import rvtng.neodma.{NeoDMAParams, NeoDMATop}
 import rvtng.neouram.{URAMParms, PartialURAM}
 import rvtng.utils.{genPipe, PerformanceCounterUnit, RVTPerfEvent, RVTPerfPlacer}
 import freechips.rocketchip.amba.apb.APBBundleParameters
@@ -39,7 +39,7 @@ object RVTNGTopConfig {
 // Full 8-TFlops/GHz/Core Implementation
 class RVTNGTop(
   matParams: MatParams, 
-  dmaParams: DMAParams,
+  dmaParams: NeoDMAParams,
   vecParams: VecParams,
   macroParams: NeoVecParams,
   axi4Params: AXI4BundleParameters,
@@ -50,12 +50,12 @@ class RVTNGTop(
 
   // 实例化 MAT、Vec、DMA、URAM，并完成顶层指令分发、Scoreboard 实现。
   private val mat = if (config.enableMat) Some(Module(new MatTop(matParams)).io) else None
-  private val dma = if (config.enableLSU) Some(Module(new DMATop(dmaParams, true)).io) else None
+  private val dma = if (config.enableLSU) Some(Module(new NeoDMATop(dmaParams))) else None
   private val vec = if (config.enableVec) Some(Module(new FlexVecTop(vecParams)).io) else None
   private val macroUnit = if (config.enableMacro) Some(Module(new NeoVecTop(macroParams)).io) else None
   val axi2u = Module(new AXI4ToURAM(axi4Params, uramParams)).io
   private val matUramIfs = mat.toSeq.flatMap(_.uramIfs)
-  private val dmaUramIfs = dma.toSeq.flatMap(_.uramIfs)
+  private val dmaUramIfs = dma.toSeq.flatMap(_.uram.toSeq)
   private val vecUramIfs = vec.toSeq.flatMap(_.uramIfs)
   private val macroUramIfs = macroUnit.toSeq.flatMap(_.uramIfs)
   val uram = PartialURAM(matUramIfs ++ dmaUramIfs ++ vecUramIfs ++ macroUramIfs ++ Seq(axi2u.uramIf))
@@ -64,7 +64,7 @@ class RVTNGTop(
 
   val instReq = IO(Flipped(Decoupled(new TensorInst)))
   val instResp = IO(Decoupled(new TensorResp))
-  val axi4 = dma.toSeq.flatMap(_.axi4.map(i => IO(i.cloneType)))
+  val axi4 = dma.toSeq.map(d => IO(d.axi.cloneType))
   val axi4s = IO(Flipped(axi2u.axi4.cloneType))
   val perf = IO(Output(new RVTPerfEvent))
   axi2u.axi4 <> axi4s
@@ -118,7 +118,7 @@ class RVTNGTop(
       d.instReq <> disp.dmaReq
       d.instResp <> disp.dmaResp
       d.sbComp <> sb.sbComp(2)
-      d.axi4.foreach { dmaAxi => axi4.foreach { topAxi => dmaAxi <> topAxi } }
+      axi4.foreach(topAxi => d.axi <> topAxi)
     case None =>
       disp.dmaReq.ready := true.B
       disp.dmaResp.valid := false.B
@@ -142,11 +142,11 @@ class RVTNGTop(
 object RVTNGTop extends App {
   private val config = RVTNGTopConfig.fromSystemProperties()
   private val matParams = MatParams(cM = 16, cN = 8, cK = 32)
-  private val dmaParams = DMAParams()
+  private val dmaParams = NeoDMAParams()
   private val vecParams = VecParams()
   private val macroParams = NeoVecParams()
   private val axi4sParms = AXI4BundleParameters(
-    addrBits = dmaParams.addressBits, dataBits = dmaParams.dataBits, idBits = dmaParams.sourceBits
+    addrBits = dmaParams.addressBits, dataBits = dmaParams.dataBits, idBits = dmaParams.log2MaxOutStanding
   )
   private val uramParams = URAMParms()
   ChiselStage.emitSystemVerilog(
@@ -168,15 +168,15 @@ class RVTNGTestTop(config: RVTNGTopConfig) extends Module {
 
   private val uramParams = URAMParms(implTarget = "EMU")
   private val matParams = MatParams(cM = 16, cN = 8, cK = 32, uramParms = uramParams)
-  private val dmaParams = DMAParams(uramParams = uramParams)
+  private val dmaParams = NeoDMAParams(uramParams = uramParams)
   private val vecParams = VecParams(uramParms = uramParams)
   private val macroParams = NeoVecParams(uramParms = uramParams)
   
   private val axi4Parms = AXI4BundleParameters(
-    addrBits = dmaParams.addressBits, dataBits = dmaParams.dataBits, idBits = dmaParams.sourceBits
+    addrBits = dmaParams.addressBits, dataBits = dmaParams.dataBits, idBits = dmaParams.log2MaxOutStanding
   )
   private val axi4sParms = AXI4BundleParameters(
-    addrBits = dmaParams.addressBits, dataBits = dmaParams.dataBits, idBits = dmaParams.sourceBits
+    addrBits = dmaParams.addressBits, dataBits = dmaParams.dataBits, idBits = dmaParams.log2MaxOutStanding
   )
   private val core = Module(new RVTNGTop(matParams, dmaParams, vecParams, macroParams, axi4sParms, uramParams, config))
 
