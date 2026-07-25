@@ -24,10 +24,10 @@ class NeoDMAPaddingReader(params: NeoDMAParams) extends Module {
   private val lastBeat = beatIndex === request.bits.beatsMinusOne
 
   request.ready := readOut.ready && lastBeat
-  when(requestQueue.enq.fire && !request.valid) {
+  when(!request.valid || request.fire) {
     beatIndex := 0.U
   }.elsewhen(readOut.fire) {
-    beatIndex := Mux(lastBeat, 0.U, beatIndex + 1.U)
+    beatIndex := beatIndex + 1.U
   }
 
   readOut.valid := request.valid

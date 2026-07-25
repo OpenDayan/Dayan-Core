@@ -85,4 +85,31 @@ class NeoDMAPaddingReaderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.readOut.valid.expect(false.B)
     }
   }
+
+  it should "hold the current burst beat under backpressure and reset for the next request" in {
+    simulate(new NeoDMAPaddingReader(params)) { dut =>
+      initialize(dut)
+      pushRequest(dut, firstId = 8, beats = 3)
+      pushRequest(dut, firstId = 20, beats = 2)
+
+      dut.readOut.ready.poke(true.B)
+      dut.readOut.bits.id.expect(8.U)
+      dut.clock.step()
+
+      dut.readOut.ready.poke(false.B)
+      for (_ <- 0 until 3) {
+        dut.readOut.valid.expect(true.B)
+        dut.readOut.bits.id.expect(9.U)
+        dut.clock.step()
+      }
+
+      dut.readOut.ready.poke(true.B)
+      for (id <- Seq(9, 10, 20, 21)) {
+        dut.readOut.valid.expect(true.B)
+        dut.readOut.bits.id.expect(id.U)
+        dut.clock.step()
+      }
+      dut.readOut.valid.expect(false.B)
+    }
+  }
 }
