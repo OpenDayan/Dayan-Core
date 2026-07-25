@@ -49,7 +49,7 @@ class NeoDMAROTB(params: NeoDMAParams) extends Module {
   inputRotate.in.valid := transactionIn.valid && inputControlQueue.enq.ready
 
   inputControlQueue.enq.bits.id := transactionIn.bits.id
-  inputControlQueue.enq.bits.requestPad := transactionIn.bits.meta.requestPad
+  inputControlQueue.enq.bits.requestReadSize := transactionIn.bits.meta.requestReadSize
   inputControlQueue.enq.bits.paddingValue := transactionIn.bits.meta.paddingValue
   inputControlQueue.enq.bits.transpose := transactionIn.bits.meta.transpose
   inputControlQueue.enq.bits.firstId := transactionIn.bits.meta.firstId
@@ -96,7 +96,7 @@ class NeoDMAROTB(params: NeoDMAParams) extends Module {
         (bank.U(params.byteOffsetBits.W) - skewBytes)(params.byteOffsetBits - 1, 0)
       )
       val laneData = Mux(
-        inputControl.padding || logicalColumn > inputControl.requestPad,
+        inputControl.padding || logicalColumn > inputControl.requestReadSize,
         inputControl.paddingValue(logicalColumn(2, 0)),
         inputRotate.out.bits(bank)
       )
@@ -139,7 +139,9 @@ class NeoDMAROTB(params: NeoDMAParams) extends Module {
   private val roomAfterExtraBeat = Mux(maxPhysicalBeats > currentOffset.orR, maxPhysicalBeats - currentOffset.orR, 0.U)
   private val continuousRows = Mux(rowsRemaining < roomAfterExtraBeat, rowsRemaining, roomAfterExtraBeat)
   private val selectedRows = Mux(continuousOutput && continuousRows =/= 0.U, continuousRows, 1.U)
-  private val selectedPhysicalBeats = selectedRows + currentOffset.orR
+  private val uramCrossesBeat = currentOffset +& currentSquare.requestWriteSize >= params.beatBytes.U
+  private val needsExtraBeat = Mux(currentSquare.dstIsDram, currentOffset.orR, uramCrossesBeat)
+  private val selectedPhysicalBeats = selectedRows + needsExtraBeat
   private val selectedFitsPage = selectedPhysicalBeats <= beatsToPage
   private val selectedBurstBeats = Mux(
     currentSquare.dstIsDram && selectedFitsPage,
@@ -186,10 +188,16 @@ class NeoDMAROTB(params: NeoDMAParams) extends Module {
     val elementIndex = bank.U >> currentSquare.transpose
     val transposedRow = (elementIndex - outputLocalRow) & (outputSide - 1.U)
     val selectedRow = Mux(outputIsUnaligned, unalignedRow, outputSquareBase + transposedRow)
+    val logicalColumn = Mux(
+      outputIsUnaligned,
+      bank.U(params.byteOffsetBits.W),
+      (bank.U(params.byteOffsetBits.W) - outputSkewBytes)(params.byteOffsetBits - 1, 0)
+    )
+    val writeSizeValid = currentSquare.dstIsDram || logicalColumn <= currentSquare.requestWriteSize
     assembledData(bank) := banks(bank).read(
       (currentSquare.firstId + selectedRow)(params.log2MaxOutStanding - 1, 0)
     )
-    assembledMask(bank) := Mux(outputIsUnaligned, currentValid || previousValid, true.B)
+    assembledMask(bank) := Mux(outputIsUnaligned, currentValid || previousValid, true.B) && writeSizeValid
   }
 
   bufferedBeat.enq.valid := outputState === sSend

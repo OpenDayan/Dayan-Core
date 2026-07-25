@@ -22,13 +22,15 @@ class NeoDMATaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     inBlockStride: Int = 64,
     outBlockStride: Int = 64,
     inDim0Stride: Int = 64,
-    outDim0Stride: Int = 64
+    outDim0Stride: Int = 64,
+    notify: Boolean = true
   ): Unit = {
     dut.taskIn.valid.poke(true.B)
     dut.taskIn.bits.src.poke(src.U)
     dut.taskIn.bits.dst.poke(dst.U)
     dut.taskIn.bits.srcIsDram.poke(true.B)
     dut.taskIn.bits.dstIsDram.poke(true.B)
+    dut.taskIn.bits.notifyCompletion.poke(notify.B)
     val control = dut.taskIn.bits.control
     control.block.poke(block.U)
     control.dim0.poke(dim0.U)
@@ -44,10 +46,11 @@ class NeoDMATaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     control.outDim2Stride.poke(0.U)
     control.transpose.poke(transpose.U)
     control.blockPadding.poke(blockPadding.U)
-    control.requestPadding.poke(63.U)
+    control.requestReadSize.poke(63.U)
     control.paddingValue.poke(0.U)
     control.uramReadSwizzle.poke(0.U)
     control.uramWriteSwizzle.poke(0.U)
+    control.requestWriteSize.poke(63.U)
     while (!dut.taskIn.ready.peek().litToBoolean) dut.clock.step()
     dut.clock.step()
     dut.taskIn.valid.poke(false.B)
@@ -178,6 +181,34 @@ class NeoDMATaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       assert(squares.toSeq == Seq.fill(4)(2))
       assert(memoryRequests == 4)
       assert(paddingRequests == 4)
+    }
+  }
+
+  it should "mark only a notifying task's final square as last" in {
+    Seq(false, true).foreach { notify =>
+      simulate(new NeoDMATaskGen(params)) { dut =>
+        initialize(dut)
+        pokeTask(
+          dut,
+          transpose = 6,
+          block = 0,
+          blockPadding = 1,
+          dim0 = 1,
+          notify = notify
+        )
+
+        val squareLast = ArrayBuffer.empty[Boolean]
+        var guard = 0
+        while (!dut.taskIn.ready.peek().litToBoolean && guard < 100) {
+          if (dut.squareOut.valid.peek().litToBoolean) {
+            squareLast += dut.squareOut.bits.last.peek().litToBoolean
+          }
+          dut.clock.step()
+          guard += 1
+        }
+        assert(squareLast.dropRight(1).forall(!_))
+        assert(squareLast.last == notify)
+      }
     }
   }
 

@@ -24,16 +24,19 @@ class NeoDMAROTBSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     transpose: Int,
     dstBase: BigInt = 0,
     dstStride: Int = 64,
-    transactionCount: Int = -1
+    transactionCount: Int = -1,
+    dstIsDram: Boolean = true,
+    requestWriteSize: Int = 63
   ): Unit = {
     dut.squareIn.valid.poke(true.B)
     dut.squareIn.bits.firstId.poke(0.U)
     dut.squareIn.bits.rows.poke(rows.U)
     dut.squareIn.bits.transactionCount.poke((if (transactionCount < 0) rows else transactionCount).U)
     dut.squareIn.bits.transpose.poke(transpose.U)
+    dut.squareIn.bits.requestWriteSize.poke(requestWriteSize.U)
     dut.squareIn.bits.dstBase.poke(dstBase.U)
     dut.squareIn.bits.dstStride.poke(dstStride.U)
-    dut.squareIn.bits.dstIsDram.poke(true.B)
+    dut.squareIn.bits.dstIsDram.poke(dstIsDram.B)
     dut.squareIn.bits.dstSwizzle.s.poke(0.U)
     dut.squareIn.bits.dstSwizzle.b.poke(0.U)
     dut.squareIn.bits.dstSwizzle.m.poke(0.U)
@@ -59,7 +62,7 @@ class NeoDMAROTBSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.transactionIn.bits.meta.firstId.poke(0.U)
     dut.transactionIn.bits.meta.offset.poke(offset.U)
     dut.transactionIn.bits.meta.transpose.poke(transpose.U)
-    dut.transactionIn.bits.meta.requestPad.poke((validBytes - 1).U)
+    dut.transactionIn.bits.meta.requestReadSize.poke((validBytes - 1).U)
     dut.transactionIn.bits.meta.paddingValue.zip(paddingValue).foreach { case (port, value) => port.poke(value.U) }
     dut.transactionIn.bits.meta.reserved.poke(0.U)
     dut.transactionIn.bits.padding.poke(isPadding.B)
@@ -169,7 +172,7 @@ class NeoDMAROTBSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
-  it should "treat request padding as an inclusive byte index" in {
+  it should "treat requestReadSize as an inclusive byte index" in {
     simulate(new NeoDMAROTB(params)) { dut =>
       initialize(dut)
       val pattern = 0xa0 until 0xa8
@@ -187,6 +190,65 @@ class NeoDMAROTBSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       val output = collect(dut, 1).head._2
       assert(output.take(61) == (0 until 61))
       assert(output.drop(61) == Seq(0xa5, 0xa6, 0xa7))
+    }
+  }
+
+  it should "apply the write size to every transposed URAM row" in {
+    val transpose = 3
+    val side = 64 >> transpose
+    simulate(new NeoDMAROTB(params)) { dut =>
+      initialize(dut)
+      pushSquare(
+        dut,
+        rows = side,
+        transpose = transpose,
+        dstIsDram = false,
+        requestWriteSize = 17
+      )
+      for (row <- 0 until side) {
+        pushTransaction(dut, Seq.tabulate(64)(lane => (row * 64 + lane) & 0xff), row, 0, transpose)
+      }
+
+      val expectedMask = (BigInt(1) << 18) - 1
+      assert(collect(dut, side).forall(_._3 == expectedMask))
+    }
+  }
+
+  it should "omit an unused tail beat only for a short URAM write" in {
+    simulate(new NeoDMAROTB(params)) { dut =>
+      initialize(dut)
+      pushSquare(
+        dut,
+        rows = 1,
+        transpose = 6,
+        dstBase = 5,
+        dstIsDram = false,
+        requestWriteSize = 9
+      )
+      pushTransaction(dut, 0 until 64, 0, 0, 6)
+
+      val output = collect(dut, 1).head
+      assert(output._1 == 0)
+      assert(output._2.slice(5, 15) == (0 until 10))
+      assert(output._3 == (((BigInt(1) << 10) - 1) << 5))
+      dut.clock.step(10)
+      dut.writeOut.valid.expect(false.B)
+    }
+
+    simulate(new NeoDMAROTB(params)) { dut =>
+      initialize(dut)
+      pushSquare(
+        dut,
+        rows = 1,
+        transpose = 6,
+        dstBase = 5,
+        dstIsDram = true,
+        requestWriteSize = 9
+      )
+      pushTransaction(dut, 0 until 64, 0, 0, 6)
+
+      val output = collect(dut, 2)
+      assert(output.map(_._3) == Seq(((BigInt(1) << 64) - 1) ^ 31, BigInt(31)))
     }
   }
 }

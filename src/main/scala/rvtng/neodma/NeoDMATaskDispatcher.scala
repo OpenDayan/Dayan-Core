@@ -19,6 +19,7 @@ class NeoDMATaskDispatcher(params: NeoDMAParams) extends Module {
   taskQueue.enq.bits.dst := instReq.bits.rdData
   taskQueue.enq.bits.srcIsDram := instReq.bits.instWord(13)
   taskQueue.enq.bits.dstIsDram := instReq.bits.instWord(12)
+  taskQueue.enq.bits.notifyCompletion := instReq.bits.instWord(14)
 
   taskOut <> taskQueue.deq
 }

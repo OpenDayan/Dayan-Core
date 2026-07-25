@@ -3,16 +3,24 @@ package rvtng.neodma
 import chisel3._
 import chisel3.util._
 import freechips.rocketchip.amba.axi4._
-import rvtng.top.TensorInst
+import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
+import rvtng.utils.{ControlStatusRegistersCore, InstScoreboard}
 
 class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
   private val axiParams = AXI4BundleParameters(params.addressBits, params.dataBits, params.log2MaxOutStanding)
 
   val instReq = IO(Flipped(Decoupled(new TensorInst)))
-  val control = IO(Input(new NeoDMAControl))
+  val instResp = IO(Decoupled(new TensorResp))
+  val sbComp = IO(Decoupled(new ScoreboardComp))
   val taskDone = IO(Valid(UInt(1.W)))
   val axi = IO(new AXI4Bundle(axiParams))
 
+  private val csr = Module(new ControlStatusRegistersCore(
+    tcsrBanks = params.tcsrBanks,
+    csrPrototype = new NeoDMAControl,
+    enableCksum = false
+  ))
+  private val scoreboard = Module(new InstScoreboard(params.maxOutStanding))
   private val dispatcher = Module(new NeoDMATaskDispatcher(params))
   private val taskGen = Module(new NeoDMATaskGen(params))
   private val reader = Module(new NeoDMAReader(params))
@@ -23,9 +31,36 @@ class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
 
   val uram = IO(MixedVec(Seq(reader.uram.cloneType, uramWriter.uram.cloneType)))
 
+  private val instruction = instReq.bits.instWord
+  private val decodeTask = instruction(31, 25) === 0b0000100.U
+  private val decodeCsr = instruction(31, 23) === 0b000000001.U
+  private val decodeScoreboard = instruction(31, 23) === 0b000000000.U
+  private val decodeIllegal = !(decodeTask || decodeCsr || decodeScoreboard)
+
+  dispatcher.instReq.bits := instReq.bits
+  dispatcher.instReq.valid := instReq.valid && decodeTask
+  dispatcher.control := csr.groupCtrlOut
+  csr.groupCtrlAddr := instruction(params.tcsrBankBits + 19, 20)
+
+  csr.instReq.bits := instReq.bits
+  csr.instReq.valid := instReq.valid && decodeCsr
+  scoreboard.io.instReq.bits := instReq.bits
+  scoreboard.io.instReq.valid := instReq.valid && decodeScoreboard
+  instReq.ready := decodeTask && dispatcher.instReq.ready ||
+    decodeCsr && csr.instReq.ready ||
+    decodeScoreboard && scoreboard.io.instReq.ready || decodeIllegal
+  assert(!(instReq.valid && decodeIllegal))
+
+  scoreboard.io.instIssue := dispatcher.instReq.fire && dispatcher.instReq.bits.instWord(14)
+  scoreboard.io.instCommit := writeController.taskDone.valid
+  scoreboard.io.sbComp <> sbComp
+
+  private val responseArbiter = Module(new RRArbiter(new TensorResp, 2))
+  responseArbiter.io.in(0) <> csr.instResp
+  responseArbiter.io.in(1) <> scoreboard.io.instResp
+  instResp <> responseArbiter.io.out
+
   // 任务、读事务、方阵数据和写事务依次通过各级流水接口。
-  dispatcher.instReq <> instReq
-  dispatcher.control := control
   taskGen.taskIn <> dispatcher.taskOut
   taskGen.squareOut <> rotb.squareIn
   taskGen.release <> rotb.release

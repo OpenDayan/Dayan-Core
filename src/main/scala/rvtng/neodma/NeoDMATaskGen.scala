@@ -24,7 +24,7 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   private val activeRows = Reg(UInt(params.rowCountBits.W))
   private val activeRealRows = Reg(UInt(params.rowCountBits.W))
   private val activeTranspose = Reg(UInt(3.W))
-  private val activeRequestPad = Reg(UInt(6.W))
+  private val activeRequestReadSize = Reg(UInt(6.W))
   private val activePaddingValue = Reg(Vec(8, UInt(8.W)))
   private val activeSrcBase = Reg(UInt(params.addressBits.W))
   private val activeSrcStride = Reg(UInt(28.W))
@@ -119,20 +119,21 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   squareOut.bits.rows := candidateRows
   squareOut.bits.transactionCount := candidateTransactionCount
   squareOut.bits.transpose := task.control.transpose
+  squareOut.bits.requestWriteSize := task.control.requestWriteSize
   squareOut.bits.dstBase := candidateDstBase
   squareOut.bits.dstStride := candidateDstStride
   squareOut.bits.dstIsDram := task.dstIsDram
   squareOut.bits.dstSwizzle.s := task.control.uramWriteSwizzle(7, 0)
   squareOut.bits.dstSwizzle.b := task.control.uramWriteSwizzle(15, 8)
   squareOut.bits.dstSwizzle.m := task.control.uramWriteSwizzle(23, 16)
-  squareOut.bits.last := candidateLast
+  squareOut.bits.last := candidateLast && task.notifyCompletion
 
   when(squareOut.fire) {
     activeFirstId := squareOut.bits.firstId
     activeRows := candidateRows
     activeRealRows := candidateRealRows
     activeTranspose := task.control.transpose
-    activeRequestPad := task.control.requestPadding
+    activeRequestReadSize := task.control.requestReadSize
     activePaddingValue := paddingBytes
     activeSrcBase := candidateSrcBase
     activeSrcStride := candidateSrcStride
@@ -208,7 +209,7 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
     issuePhysical,
     issueRow + issuePhysical
   )
-  readOut.bits.meta.requestPad := activeRequestPad
+  readOut.bits.meta.requestReadSize := activeRequestReadSize
   readOut.bits.meta.paddingValue := activePaddingValue
   readOut.bits.meta.transpose := activeTranspose
   readOut.bits.meta.firstId := activeFirstId

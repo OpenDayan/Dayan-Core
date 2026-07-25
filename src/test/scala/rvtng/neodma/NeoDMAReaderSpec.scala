@@ -32,7 +32,7 @@ class NeoDMAReaderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.readReq.bits.addr.poke(0x1000.U)
     dut.readReq.bits.beats.poke(beats.U)
     dut.readReq.bits.firstTransactionId.poke(firstId.U)
-    dut.readReq.bits.meta.requestPad.poke(61.U)
+    dut.readReq.bits.meta.requestReadSize.poke(61.U)
     dut.readReq.bits.meta.paddingValue.zipWithIndex.foreach { case (port, index) => port.poke((0xa0 + index).U) }
     dut.readReq.bits.meta.transpose.poke(6.U)
     dut.readReq.bits.meta.firstId.poke(firstId.U)
@@ -64,7 +64,7 @@ class NeoDMAReaderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.transactionOut.bits.padding.expect(true.B)
       dut.transactionOut.bits.id.expect(3.U)
       dut.transactionOut.bits.meta.firstId.expect(3.U)
-      dut.transactionOut.bits.meta.requestPad.expect(61.U)
+      dut.transactionOut.bits.meta.requestReadSize.expect(61.U)
       dut.transactionOut.bits.meta.paddingValue(7).expect(0xa7.U)
       dut.clock.step()
     }
@@ -123,7 +123,7 @@ class NeoDMAReaderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.readReq.valid.poke(true.B)
       dut.readReq.bits.addr.poke(0x1000.U)
       dut.readReq.bits.beats.poke(1.U)
-      dut.readReq.bits.meta.requestPad.poke(63.U)
+      dut.readReq.bits.meta.requestReadSize.poke(63.U)
       dut.readReq.bits.meta.paddingValue.foreach(_.poke(0.U))
       dut.readReq.bits.meta.transpose.poke(6.U)
       dut.readReq.bits.meta.offset.poke(0.U)

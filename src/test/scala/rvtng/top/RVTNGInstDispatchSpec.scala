@@ -19,6 +19,9 @@ class RVTNGInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private def macroInst: BigInt =
     0x3f
 
+  private def dmaInst(notify: Boolean): BigInt =
+    (BigInt(4) << 25) | (BigInt(if (notify) 1 else 0) << 14) | 0x0b
+
   private def clearInputs(dut: RVTNGInstDispatch): Unit = {
     dut.instReq.valid.poke(false.B)
     dut.instReq.bits.instWord.poke(0.U)
@@ -76,6 +79,20 @@ class RVTNGInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       drive(dut, tcsrInst(unit = 4))
       dut.macroReq.valid.expect(true.B)
       dut.vecReq.valid.expect(false.B)
+    }
+  }
+
+  it should "route both notifying and silent DMA instructions" in {
+    simulate(new RVTNGInstDispatch) { dut =>
+      clearInputs(dut)
+
+      drive(dut, dmaInst(notify = false))
+      dut.dmaReq.valid.expect(true.B)
+      assert(!dut.dmaReq.bits.instWord.peek().litValue.testBit(14))
+
+      drive(dut, dmaInst(notify = true))
+      dut.dmaReq.valid.expect(true.B)
+      assert(dut.dmaReq.bits.instWord.peek().litValue.testBit(14))
     }
   }
 }

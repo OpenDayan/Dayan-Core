@@ -31,10 +31,15 @@ class NeoDMAControl extends Bundle {
 
   val transpose = UInt(3.W)
   val blockPadding = UInt(8.W)
-  val requestPadding = UInt(6.W)
+  val requestReadSize = UInt(6.W)
   val paddingValue = UInt(64.W)
   val uramReadSwizzle = UInt(24.W)
   val uramWriteSwizzle = UInt(24.W)
+
+  val requestWriteSize = UInt(6.W)
+
+  val tableSize = UInt(24.W)
+  val tableStride = UInt(28.W)
 }
 
 class NeoDMATask(params: NeoDMAParams) extends Bundle {
@@ -43,6 +48,7 @@ class NeoDMATask(params: NeoDMAParams) extends Bundle {
   val dst = UInt(params.addressBits.W)
   val srcIsDram = Bool()
   val dstIsDram = Bool()
+  val notifyCompletion = Bool()
 }
 
 class NeoDMASquare(params: NeoDMAParams) extends Bundle {
@@ -50,6 +56,7 @@ class NeoDMASquare(params: NeoDMAParams) extends Bundle {
   val rows = UInt(params.rowCountBits.W)
   val transactionCount = UInt(params.rowCountBits.W)
   val transpose = UInt(3.W)
+  val requestWriteSize = UInt(6.W)
 
   val dstBase = UInt(params.addressBits.W)
   val dstStride = UInt(28.W)
@@ -60,7 +67,7 @@ class NeoDMASquare(params: NeoDMAParams) extends Bundle {
 
 class NeoDMAInputMeta(params: NeoDMAParams) extends Bundle {
   // 前四项保持与旧事务信息存储器相同的语义和排列。
-  val requestPad = UInt(6.W)
+  val requestReadSize = UInt(6.W)
   val paddingValue = Vec(8, UInt(8.W))
   val transpose = UInt(3.W)
   val firstId = UInt(params.log2MaxOutStanding.W)
@@ -101,7 +108,7 @@ class NeoDMAInputTransaction(params: NeoDMAParams) extends Bundle {
 
 class NeoDMAROTBInputControl(params: NeoDMAParams) extends Bundle {
   val id = UInt(params.log2MaxOutStanding.W)
-  val requestPad = UInt(6.W)
+  val requestReadSize = UInt(6.W)
   val paddingValue = Vec(8, UInt(8.W))
   val transpose = UInt(3.W)
   val firstId = UInt(params.log2MaxOutStanding.W)

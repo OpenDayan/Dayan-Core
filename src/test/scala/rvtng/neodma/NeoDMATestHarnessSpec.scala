@@ -26,7 +26,7 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     destination: BigInt,
     realRows: Int,
     paddedRows: Int,
-    requestPadding: Int,
+    requestReadSize: Int,
     paddingBytes: Seq[Int],
     paddingValue: BigInt,
     sourceAligned: BigInt,
@@ -39,6 +39,8 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   private def initialize(dut: NeoDMATestHarness, memory: NeoDMAAXIMemoryModel): Unit = {
     dut.instReq.valid.poke(false.B)
+    dut.instResp.ready.poke(true.B)
+    dut.sbComp.ready.poke(true.B)
     memory.initialize()
     dut.reset.poke(true.B)
     dut.clock.step(5)
@@ -46,54 +48,19 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.clock.step(4)
   }
 
-  private def pokeControl(
-    dut: NeoDMATestHarness,
-    rows: Int,
-    inputStride: Int,
-    outputStride: Int,
-    paddedRows: Int = -1,
-    requestPadding: Int = 63,
-    paddingValue: BigInt = 0
-  ): Unit = {
-    val control = dut.control
-    val outputRows = if (paddedRows < 0) rows else paddedRows
-    control.block.poke((rows - 1).U)
-    control.dim0.poke(0.U)
-    control.dim1.poke(0.U)
-    control.dim2.poke(0.U)
-    control.inBlockStride.poke(inputStride.U)
-    control.inDim0Stride.poke(inputStride.U)
-    control.inDim1Stride.poke(0.U)
-    control.inDim2Stride.poke(0.U)
-    control.outBlockStride.poke(outputStride.U)
-    control.outDim0Stride.poke(outputStride.U)
-    control.outDim1Stride.poke(0.U)
-    control.outDim2Stride.poke(0.U)
-    control.transpose.poke(6.U)
-    control.blockPadding.poke((outputRows - 1).U)
-    control.requestPadding.poke(requestPadding.U)
-    control.paddingValue.poke(paddingValue.U)
-    control.uramReadSwizzle.poke(0.U)
-    control.uramWriteSwizzle.poke(0.U)
-  }
-
-  private def pushTask(
+  private def pushInstruction(
     dut: NeoDMATestHarness,
     memory: NeoDMAAXIMemoryModel,
-    source: BigInt,
-    destination: BigInt,
-    sourceIsDram: Boolean,
-    destinationIsDram: Boolean
+    instruction: BigInt,
+    rs1: BigInt = 0,
+    rs2: BigInt = 0,
+    rdData: BigInt = 0
   ): Unit = {
-    val instruction =
-      (if (sourceIsDram) BigInt(1) << 13 else BigInt(0)) |
-        (if (destinationIsDram) BigInt(1) << 12 else BigInt(0))
-
     dut.instReq.valid.poke(true.B)
     dut.instReq.bits.instWord.poke(instruction.U)
-    dut.instReq.bits.rs1Data.poke(source.U)
-    dut.instReq.bits.rs2Data.poke(0.U)
-    dut.instReq.bits.rdData.poke(destination.U)
+    dut.instReq.bits.rs1Data.poke(rs1.U)
+    dut.instReq.bits.rs2Data.poke(rs2.U)
+    dut.instReq.bits.rdData.poke(rdData.U)
 
     var accepted = false
     var guard = 0
@@ -103,8 +70,68 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       memory.advance()
       guard += 1
     }
-    assert(accepted, "DMA command was not accepted")
+    assert(accepted, "DMA instruction was not accepted")
     dut.instReq.valid.poke(false.B)
+  }
+
+  private def programControl(
+    dut: NeoDMATestHarness,
+    memory: NeoDMAAXIMemoryModel,
+    rows: Int,
+    inputStride: Int,
+    outputStride: Int,
+    paddedRows: Int = -1,
+    requestReadSize: Int = 63,
+    paddingValue: BigInt = 0,
+    requestWriteSize: Int = 63,
+    bank: Int = 0
+  ): Unit = {
+    val outputRows = if (paddedRows < 0) rows else paddedRows
+    val values = Seq[BigInt](
+      rows - 1,
+      0,
+      0,
+      0,
+      inputStride,
+      inputStride,
+      0,
+      0,
+      outputStride,
+      outputStride,
+      0,
+      0,
+      6,
+      outputRows - 1,
+      requestReadSize,
+      paddingValue,
+      0,
+      0,
+      requestWriteSize
+    )
+    values.zipWithIndex.foreach { case (value, offset) =>
+      val address = bank * 32 + offset
+      val instruction = (BigInt(1) << 23) | (BigInt(address) << 13) | 0x0b
+      pushInstruction(dut, memory, instruction, rdData = value)
+    }
+  }
+
+  private def pushTask(
+    dut: NeoDMATestHarness,
+    memory: NeoDMAAXIMemoryModel,
+    source: BigInt,
+    destination: BigInt,
+    sourceIsDram: Boolean,
+    destinationIsDram: Boolean,
+    notify: Boolean = true
+  ): Unit = {
+    val instruction =
+      (BigInt(4) << 25) |
+        (BigInt(if (notify) 1 else 0) << 14) |
+        (if (sourceIsDram) BigInt(1) << 13 else BigInt(0)) |
+        (if (destinationIsDram) BigInt(1) << 12 else BigInt(0)) |
+        0x0b
+
+    pushInstruction(dut, memory, instruction, rs1 = source, rdData = destination)
   }
 
   private def waitForTaskDone(
@@ -180,13 +207,13 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     destinationOffset: Int,
     realRows: Int,
     paddedRows: Int,
-    requestPadding: Int,
+    requestReadSize: Int,
     paddingBytes: Seq[Int]
   ): Seq[Int] = {
     val expected = destinationImage.toArray
     for (row <- 0 until paddedRows; lane <- 0 until params.beatBytes) {
       expected(destinationOffset + row * params.beatBytes + lane) =
-        if (row < realRows && lane <= requestPadding) {
+        if (row < realRows && lane <= requestReadSize) {
           sourceImage(sourceOffset + row * params.beatBytes + lane)
         } else {
           paddingBytes(lane % paddingBytes.length)
@@ -222,7 +249,7 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       val sourceBytes = Seq.tabulate(transferBytes)(index => (index * 29 + index / 7 + 0x31) & 0xff)
       memory.load(sourceAddress, sourceBytes)
 
-      pokeControl(dut, rows = 32, inputStride = 64, outputStride = 64)
+      programControl(dut, memory, rows = 32, inputStride = 64, outputStride = 64)
       pushTask(
         dut,
         memory,
@@ -259,6 +286,142 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
+  it should "preserve bytes beyond requestWriteSize in real URAM" in {
+    val config = NeoDMAAXIMemoryModel.Config(
+      seed = 0x575249544553495aL,
+      arReadyPercent = 100,
+      awReadyPercent = 100,
+      wReadyPercent = 100,
+      minReadLatency = 0,
+      maxReadLatency = 0,
+      maxReadBeatGap = 0,
+      minWriteResponseLatency = 0,
+      maxWriteResponseLatency = 0,
+      forceReadInterleaving = false
+    )
+
+    simulate(new NeoDMATestHarness(params)) { dut =>
+      val memory = new NeoDMAAXIMemoryModel(dut.axi, dut.clock, params.beatBytes, config)
+      initialize(dut, memory)
+
+      val initialSource = BigInt(0x400000)
+      val updateSource = BigInt(0x410000)
+      val destination = BigInt(0x420000)
+      val uramAddress = BigInt(0)
+      val initialBytes = Seq.tabulate(params.beatBytes)(lane => (lane * 5 + 0x21) & 0xff)
+      val updateBytes = Seq.tabulate(params.beatBytes)(lane => (lane * 11 + 0x73) & 0xff)
+      memory.load(initialSource, initialBytes)
+      memory.load(updateSource, updateBytes)
+      memory.load(destination, Seq.fill(params.beatBytes)(0xcc))
+
+      programControl(dut, memory, rows = 1, inputStride = 64, outputStride = 64)
+      pushTask(dut, memory, initialSource, uramAddress, sourceIsDram = true, destinationIsDram = false)
+      waitForTaskDone(dut, memory, limit = 1000)
+
+      programControl(
+        dut,
+        memory,
+        rows = 1,
+        inputStride = 64,
+        outputStride = 64,
+        requestWriteSize = 23
+      )
+      pushTask(dut, memory, updateSource, uramAddress, sourceIsDram = true, destinationIsDram = false)
+      waitForTaskDone(dut, memory, limit = 1000)
+
+      programControl(
+        dut,
+        memory,
+        rows = 1,
+        inputStride = 64,
+        outputStride = 64,
+        requestWriteSize = 0
+      )
+      pushTask(dut, memory, uramAddress, destination, sourceIsDram = false, destinationIsDram = true)
+      waitForTaskDone(dut, memory, limit = 1000)
+
+      assert(memory.readAddresses.size == 2)
+      assert(memory.writeAddresses.size == 1)
+      assert(memory.bytes(destination, params.beatBytes) == updateBytes.take(24) ++ initialBytes.drop(24))
+    }
+  }
+
+  it should "report a chain only when its notifying task completes" in {
+    val config = NeoDMAAXIMemoryModel.Config(
+      seed = 0x4e4f54494659L,
+      arReadyPercent = 100,
+      awReadyPercent = 100,
+      wReadyPercent = 100,
+      minReadLatency = 2,
+      maxReadLatency = 2,
+      maxReadBeatGap = 0,
+      minWriteResponseLatency = 2,
+      maxWriteResponseLatency = 2,
+      readReleaseAfterBursts = 2,
+      writeReleaseAfterBursts = 2,
+      forceReadInterleaving = true
+    )
+
+    simulate(new NeoDMATestHarness(params)) { dut =>
+      val memory = new NeoDMAAXIMemoryModel(dut.axi, dut.clock, params.beatBytes, config)
+      initialize(dut, memory)
+      dut.sbComp.ready.poke(false.B)
+
+      val firstSource = BigInt(0x500000)
+      val secondSource = BigInt(0x510000)
+      val firstDestination = BigInt(0x520000)
+      val secondDestination = BigInt(0x530000)
+      val firstBytes = Seq.tabulate(params.beatBytes)(lane => (lane * 7 + 0x31) & 0xff)
+      val secondBytes = Seq.tabulate(params.beatBytes)(lane => (lane * 13 + 0x59) & 0xff)
+      memory.load(firstSource, firstBytes)
+      memory.load(secondSource, secondBytes)
+
+      programControl(dut, memory, rows = 1, inputStride = 64, outputStride = 64)
+      pushTask(
+        dut,
+        memory,
+        firstSource,
+        firstDestination,
+        sourceIsDram = true,
+        destinationIsDram = true,
+        notify = false
+      )
+      pushTask(
+        dut,
+        memory,
+        secondSource,
+        secondDestination,
+        sourceIsDram = true,
+        destinationIsDram = true,
+        notify = true
+      )
+      pushInstruction(dut, memory, (BigInt(1) << 13) | 0x0b, rdData = 0x2468ace0)
+
+      var reports = 0
+      var guard = 0
+      while ((!dut.sbComp.valid.peek().litToBoolean || memory.writeResponses.size < 2) && guard < 1000) {
+        memory.drive()
+        if (dut.taskDone.valid.peek().litToBoolean) reports += 1
+        memory.advance()
+        guard += 1
+      }
+      for (_ <- 0 until 5) {
+        memory.drive()
+        if (dut.taskDone.valid.peek().litToBoolean) reports += 1
+        memory.advance()
+      }
+
+      assert(dut.sbComp.valid.peek().litToBoolean)
+      assert(dut.sbComp.bits.entryId.peek().litValue == BigInt(0x2468ace0L))
+      assert(reports == 1)
+      assert(memory.bytes(firstDestination, params.beatBytes) == firstBytes)
+      assert(memory.bytes(secondDestination, params.beatBytes) == secondBytes)
+
+      dut.sbComp.ready.poke(true.B)
+      memory.tick()
+    }
+  }
+
   it should "sustain peak read issue and write data throughput" in {
     val config = NeoDMAAXIMemoryModel.Config(
       seed = 0x50455246L,
@@ -286,7 +449,13 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         rowBytes
       }
 
-      pokeControl(dut, rows = params.maxOutStanding, inputStride = 128, outputStride = 64)
+      programControl(
+        dut,
+        memory,
+        rows = params.maxOutStanding,
+        inputStride = 128,
+        outputStride = 64
+      )
       pushTask(
         dut,
         memory,
@@ -345,7 +514,7 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     val transfers = (0 until 3).map { index =>
       val realRows = 9 + requestRandom.nextInt(5)
       val paddedRows = realRows + 1 + requestRandom.nextInt(4)
-      val requestPadding = 16 + requestRandom.nextInt(47)
+      val requestReadSize = 16 + requestRandom.nextInt(47)
       val sourceOffset = 1 + requestRandom.nextInt(params.beatBytes - 1)
       val destinationOffset = 1 + requestRandom.nextInt(params.beatBytes - 1)
       val sourceAligned = BigInt(0x100000 + index * 0x10000 + 0x180)
@@ -362,7 +531,7 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         destinationOffset,
         realRows,
         paddedRows,
-        requestPadding,
+        requestReadSize,
         paddingBytes
       )
 
@@ -371,7 +540,7 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         destination = destinationAligned + destinationOffset,
         realRows = realRows,
         paddedRows = paddedRows,
-        requestPadding = requestPadding,
+        requestReadSize = requestReadSize,
         paddingBytes = paddingBytes,
         paddingValue = packBytes(paddingBytes),
         sourceAligned = sourceAligned,
@@ -397,7 +566,7 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }.sum
     require(physicalTransactions <= params.maxOutStanding)
     require(transfers.forall(transfer =>
-      transfer.paddedRows > transfer.realRows && transfer.requestPadding < params.beatBytes - 1
+      transfer.paddedRows > transfer.realRows && transfer.requestReadSize < params.beatBytes - 1
     ))
 
     val config = NeoDMAAXIMemoryModel.Config(
@@ -425,13 +594,14 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       transfers.foreach { transfer =>
         (0 until transfer.issueDelay).foreach(_ => memory.tick())
-        pokeControl(
+        programControl(
           dut,
+          memory,
           rows = transfer.realRows,
           inputStride = params.beatBytes,
           outputStride = params.beatBytes,
           paddedRows = transfer.paddedRows,
-          requestPadding = transfer.requestPadding,
+          requestReadSize = transfer.requestReadSize,
           paddingValue = transfer.paddingValue
         )
         pushTask(
@@ -489,7 +659,7 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   it should "generate padding at one row per cycle and sustain continuous writes" in {
     val realRows = 1
     val paddedRows = 32
-    val requestPadding = 23
+    val requestReadSize = 23
     val sourceOffset = 5
     val destinationOffset = 11
     val sourceAligned = BigInt(0x300180)
@@ -508,7 +678,7 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       destinationOffset,
       realRows,
       paddedRows,
-      requestPadding,
+      requestReadSize,
       paddingBytes
     )
     val expectedReadBursts = physicalReadBurstCount(sourceAddress, realRows)
@@ -541,13 +711,14 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       memory.load(sourceAligned, sourceImage)
       memory.load(destinationAligned, destinationImage)
 
-      pokeControl(
+      programControl(
         dut,
+        memory,
         rows = realRows,
         inputStride = params.beatBytes,
         outputStride = params.beatBytes,
         paddedRows = paddedRows,
-        requestPadding = requestPadding,
+        requestReadSize = requestReadSize,
         paddingValue = packBytes(paddingBytes)
       )
       pushTask(

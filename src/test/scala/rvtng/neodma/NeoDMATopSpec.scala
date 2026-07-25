@@ -14,6 +14,8 @@ class NeoDMATopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   private def initialize(dut: NeoDMATop): Unit = {
     dut.instReq.valid.poke(false.B)
+    dut.instResp.ready.poke(true.B)
+    dut.sbComp.ready.poke(true.B)
     dut.axi.ar.ready.poke(true.B)
     dut.axi.r.valid.poke(false.B)
     dut.axi.aw.ready.poke(true.B)
@@ -26,38 +28,82 @@ class NeoDMATopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.clock.step(2)
   }
 
-  private def pokeControl(dut: NeoDMATop, block: Int, blockPadding: Int): Unit = {
-    val control = dut.control
-    control.block.poke(block.U)
-    control.dim0.poke(0.U)
-    control.dim1.poke(0.U)
-    control.dim2.poke(0.U)
-    control.inBlockStride.poke(64.U)
-    control.inDim0Stride.poke(64.U)
-    control.inDim1Stride.poke(0.U)
-    control.inDim2Stride.poke(0.U)
-    control.outBlockStride.poke(64.U)
-    control.outDim0Stride.poke(64.U)
-    control.outDim1Stride.poke(0.U)
-    control.outDim2Stride.poke(0.U)
-    control.transpose.poke(6.U)
-    control.blockPadding.poke(blockPadding.U)
-    control.requestPadding.poke(63.U)
-    control.paddingValue.poke(0.U)
-    control.uramReadSwizzle.poke(0.U)
-    control.uramWriteSwizzle.poke(0.U)
-  }
-
-  private def pushTask(dut: NeoDMATop, src: BigInt, dst: BigInt): Unit = {
+  private def pushInstruction(
+    dut: NeoDMATop,
+    instruction: BigInt,
+    rs1: BigInt = 0,
+    rs2: BigInt = 0,
+    rdData: BigInt = 0
+  ): Unit = {
     dut.instReq.valid.poke(true.B)
-    dut.instReq.bits.instWord.poke(((BigInt(1) << 13) | (BigInt(1) << 12)).U)
-    dut.instReq.bits.rs1Data.poke(src.U)
-    dut.instReq.bits.rs2Data.poke(0.U)
-    dut.instReq.bits.rdData.poke(dst.U)
+    dut.instReq.bits.instWord.poke(instruction.U)
+    dut.instReq.bits.rs1Data.poke(rs1.U)
+    dut.instReq.bits.rs2Data.poke(rs2.U)
+    dut.instReq.bits.rdData.poke(rdData.U)
     while (!dut.instReq.ready.peek().litToBoolean) dut.clock.step()
     dut.clock.step()
     dut.instReq.valid.poke(false.B)
   }
+
+  private def tcsrInstruction(bank: Int, offset: Int, read: Boolean = false, rd: Int = 0): BigInt =
+    (BigInt(1) << 23) |
+      (BigInt(bank * 32 + offset) << 13) |
+      (BigInt(if (read) 1 else 0) << 12) |
+      (BigInt(rd) << 7) |
+      0x0b
+
+  private def programControl(
+    dut: NeoDMATop,
+    block: Int,
+    blockPadding: Int,
+    requestReadSize: Int = 63,
+    requestWriteSize: Int = 63,
+    bank: Int = 0
+  ): Unit = {
+    val values = Seq[BigInt](
+      block,
+      0,
+      0,
+      0,
+      64,
+      64,
+      0,
+      0,
+      64,
+      64,
+      0,
+      0,
+      6,
+      blockPadding,
+      requestReadSize,
+      0,
+      0,
+      0,
+      requestWriteSize
+    )
+    values.zipWithIndex.foreach { case (value, offset) =>
+      pushInstruction(dut, tcsrInstruction(bank, offset), rdData = value)
+    }
+  }
+
+  private def pushTask(
+    dut: NeoDMATop,
+    src: BigInt,
+    dst: BigInt,
+    bank: Int = 0,
+    notify: Boolean = true
+  ): Unit =
+    pushInstruction(
+      dut,
+      (BigInt(4) << 25) |
+        (BigInt(bank) << 20) |
+        (BigInt(if (notify) 1 else 0) << 14) |
+        (BigInt(1) << 13) |
+        (BigInt(1) << 12) |
+        0x0b,
+      rs1 = src,
+      rdData = dst
+    )
 
   private def waitFor(valid: => Boolean, dut: NeoDMATop): Unit = {
     var guard = 0
@@ -76,8 +122,10 @@ class NeoDMATopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   it should "move one aligned transaction through the complete AXI path" in {
     simulate(new NeoDMATop(params)) { dut =>
       initialize(dut)
-      pokeControl(dut, block = 0, blockPadding = 0)
-      pushTask(dut, src = 0x1000, dst = 0x2000)
+      programControl(dut, block = 0, blockPadding = 0, bank = 1)
+      pushTask(dut, src = 0x1000, dst = 0x2000, bank = 1)
+      dut.sbComp.ready.poke(false.B)
+      pushInstruction(dut, (BigInt(1) << 13) | 0x0b, rdData = 0x12345678)
 
       waitFor(dut.axi.ar.valid.peek().litToBoolean, dut)
       dut.axi.ar.bits.addr.expect(0x1000.U)
@@ -101,10 +149,15 @@ class NeoDMATopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.axi.w.bits.strb.expect(fullMask.U)
       dut.axi.w.bits.last.expect(true.B)
       dut.clock.step()
+      dut.sbComp.valid.expect(false.B)
 
       dut.axi.b.valid.poke(true.B)
       dut.axi.b.bits.id.poke(0.U)
       waitFor(dut.taskDone.valid.peek().litToBoolean, dut)
+      dut.clock.step()
+      waitFor(dut.sbComp.valid.peek().litToBoolean, dut)
+      dut.sbComp.bits.entryId.expect(0x12345678.U)
+      dut.sbComp.ready.poke(true.B)
       dut.clock.step()
       dut.axi.b.valid.poke(false.B)
     }
@@ -113,7 +166,7 @@ class NeoDMATopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   it should "preserve an unaligned three-beat burst end to end" in {
     simulate(new NeoDMATop(params)) { dut =>
       initialize(dut)
-      pokeControl(dut, block = 1, blockPadding = 1)
+      programControl(dut, block = 1, blockPadding = 1)
       pushTask(dut, src = 0x1001, dst = 0x2001)
 
       waitFor(dut.axi.ar.valid.peek().litToBoolean, dut)
@@ -162,6 +215,26 @@ class NeoDMATopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       waitFor(dut.taskDone.valid.peek().litToBoolean, dut)
       dut.clock.step()
       dut.axi.b.valid.poke(false.B)
+    }
+  }
+
+  it should "serve TCSR reads and idle scoreboard barriers" in {
+    simulate(new NeoDMATop(params)) { dut =>
+      initialize(dut)
+
+      pushInstruction(dut, tcsrInstruction(bank = 1, offset = 18), rdData = 17)
+      pushInstruction(dut, tcsrInstruction(bank = 1, offset = 18, read = true, rd = 6))
+      waitFor(dut.instResp.valid.peek().litToBoolean, dut)
+      dut.instResp.bits.rd.expect(6.U)
+      dut.instResp.bits.data.expect(17.U)
+      dut.clock.step()
+
+      val barrier = (BigInt(1) << 13) | (BigInt(1) << 12) | (BigInt(7) << 7) | 0x0b
+      pushInstruction(dut, barrier, rdData = 0x5a5a)
+      waitFor(dut.instResp.valid.peek().litToBoolean, dut)
+      dut.instResp.bits.rd.expect(7.U)
+      dut.instResp.bits.data.expect(0.U)
+      dut.clock.step()
     }
   }
 }
