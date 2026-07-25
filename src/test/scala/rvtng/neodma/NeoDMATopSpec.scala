@@ -21,7 +21,7 @@ class NeoDMATopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.axi.aw.ready.poke(true.B)
     dut.axi.w.ready.poke(true.B)
     dut.axi.b.valid.poke(false.B)
-    for (port <- 0 until 2) {
+    for (port <- dut.uram.indices) {
       dut.uram(port).a.ready.poke(true.B)
       dut.uram(port).d.valid.poke(false.B)
     }
@@ -58,6 +58,8 @@ class NeoDMATopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     blockPadding: Int,
     requestReadSize: Int = 63,
     requestWriteSize: Int = 63,
+    tableSize: Int = 0,
+    tableStride: Int = 64,
     bank: Int = 0
   ): Unit = {
     val values = Seq[BigInt](
@@ -79,7 +81,9 @@ class NeoDMATopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       0,
       0,
       0,
-      requestWriteSize
+      requestWriteSize,
+      tableSize,
+      tableStride
     )
     values.zipWithIndex.foreach { case (value, offset) =>
       pushInstruction(dut, tcsrInstruction(bank, offset), rdData = value)
@@ -91,13 +95,15 @@ class NeoDMATopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     src: BigInt,
     dst: BigInt,
     bank: Int = 0,
-    notify: Boolean = true
+    gatherTable: Boolean = false,
+    scatterTable: Boolean = false
   ): Unit =
     pushInstruction(
       dut,
       (BigInt(4) << 25) |
         (BigInt(bank) << 20) |
-        (BigInt(if (notify) 1 else 0) << 14) |
+        (BigInt(if (gatherTable) 1 else 0) << 23) |
+        (BigInt(if (scatterTable) 1 else 0) << 14) |
         (BigInt(1) << 13) |
         (BigInt(1) << 12) |
         0x0b,

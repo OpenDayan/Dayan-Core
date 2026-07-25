@@ -84,6 +84,8 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     requestReadSize: Int = 63,
     paddingValue: BigInt = 0,
     requestWriteSize: Int = 63,
+    tableSize: Int = 0,
+    tableStride: Int = 64,
     bank: Int = 0
   ): Unit = {
     val outputRows = if (paddedRows < 0) rows else paddedRows
@@ -106,7 +108,9 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       paddingValue,
       0,
       0,
-      requestWriteSize
+      requestWriteSize,
+      tableSize,
+      tableStride
     )
     values.zipWithIndex.foreach { case (value, offset) =>
       val address = bank * 32 + offset
@@ -122,11 +126,13 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     destination: BigInt,
     sourceIsDram: Boolean,
     destinationIsDram: Boolean,
-    notify: Boolean = true
+    gatherTable: Boolean = false,
+    scatterTable: Boolean = false
   ): Unit = {
     val instruction =
       (BigInt(4) << 25) |
-        (BigInt(if (notify) 1 else 0) << 14) |
+        (BigInt(if (gatherTable) 1 else 0) << 23) |
+        (BigInt(if (scatterTable) 1 else 0) << 14) |
         (if (sourceIsDram) BigInt(1) << 13 else BigInt(0)) |
         (if (destinationIsDram) BigInt(1) << 12 else BigInt(0)) |
         0x0b
@@ -346,60 +352,76 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
-  it should "report a chain only when its notifying task completes" in {
+  it should "execute gather and scatter tables and report only their final expanded task" in {
     val config = NeoDMAAXIMemoryModel.Config(
-      seed = 0x4e4f54494659L,
-      arReadyPercent = 100,
-      awReadyPercent = 100,
-      wReadyPercent = 100,
-      minReadLatency = 2,
-      maxReadLatency = 2,
-      maxReadBeatGap = 0,
-      minWriteResponseLatency = 2,
-      maxWriteResponseLatency = 2,
-      readReleaseAfterBursts = 2,
-      writeReleaseAfterBursts = 2,
+      seed = 0x53434154544552L,
+      arReadyPercent = 73,
+      awReadyPercent = 71,
+      wReadyPercent = 67,
+      minReadLatency = 1,
+      maxReadLatency = 7,
+      maxReadBeatGap = 2,
+      minWriteResponseLatency = 1,
+      maxWriteResponseLatency = 7,
       forceReadInterleaving = true
     )
 
     simulate(new NeoDMATestHarness(params)) { dut =>
       val memory = new NeoDMAAXIMemoryModel(dut.axi, dut.clock, params.beatBytes, config)
       initialize(dut, memory)
-      dut.sbComp.ready.poke(false.B)
 
-      val firstSource = BigInt(0x500000)
-      val secondSource = BigInt(0x510000)
-      val firstDestination = BigInt(0x520000)
-      val secondDestination = BigInt(0x530000)
-      val firstBytes = Seq.tabulate(params.beatBytes)(lane => (lane * 7 + 0x31) & 0xff)
-      val secondBytes = Seq.tabulate(params.beatBytes)(lane => (lane * 13 + 0x59) & 0xff)
-      memory.load(firstSource, firstBytes)
-      memory.load(secondSource, secondBytes)
+      def pointerBytes(pointer: BigInt): Seq[Int] =
+        Seq.tabulate(8)(byte => ((pointer >> (byte * 8)) & 0xff).toInt)
+
+      val tableSource = BigInt(0x500000)
+      val tableBase = BigInt(0)
+      val gatherBase = tableBase
+      val scatterBase = tableBase + 32
+      val gatherPointers = (0 until 4).map(index => BigInt(0x600000 + index * 0x1000))
+      val scatterPointers = (0 until 4).map(index => BigInt(0x700000 + index * 0x1000))
+      val sourceRows = gatherPointers.indices.map { index =>
+        Seq.tabulate(params.beatBytes)(lane => (index * 41 + lane * 13 + 0x25) & 0xff)
+      }
+
+      memory.load(tableSource, gatherPointers.flatMap(pointerBytes) ++ scatterPointers.flatMap(pointerBytes))
+      gatherPointers.zip(sourceRows).foreach { case (address, data) => memory.load(address, data) }
 
       programControl(dut, memory, rows = 1, inputStride = 64, outputStride = 64)
       pushTask(
         dut,
         memory,
-        firstSource,
-        firstDestination,
+        tableSource,
+        tableBase,
         sourceIsDram = true,
-        destinationIsDram = true,
-        notify = false
+        destinationIsDram = false
       )
+      waitForTaskDone(dut, memory, limit = 1000)
+
+      programControl(
+        dut,
+        memory,
+        rows = 1,
+        inputStride = 64,
+        outputStride = 64,
+        tableSize = 3,
+        tableStride = 64
+      )
+      dut.sbComp.ready.poke(false.B)
       pushTask(
         dut,
         memory,
-        secondSource,
-        secondDestination,
+        gatherBase,
+        scatterBase,
         sourceIsDram = true,
         destinationIsDram = true,
-        notify = true
+        gatherTable = true,
+        scatterTable = true
       )
       pushInstruction(dut, memory, (BigInt(1) << 13) | 0x0b, rdData = 0x2468ace0)
 
       var reports = 0
       var guard = 0
-      while ((!dut.sbComp.valid.peek().litToBoolean || memory.writeResponses.size < 2) && guard < 1000) {
+      while ((!dut.sbComp.valid.peek().litToBoolean || memory.writeResponses.size < 4) && guard < 3000) {
         memory.drive()
         if (dut.taskDone.valid.peek().litToBoolean) reports += 1
         memory.advance()
@@ -414,8 +436,9 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       assert(dut.sbComp.valid.peek().litToBoolean)
       assert(dut.sbComp.bits.entryId.peek().litValue == BigInt(0x2468ace0L))
       assert(reports == 1)
-      assert(memory.bytes(firstDestination, params.beatBytes) == firstBytes)
-      assert(memory.bytes(secondDestination, params.beatBytes) == secondBytes)
+      scatterPointers.zip(sourceRows).foreach { case (address, expected) =>
+        assert(memory.bytes(address, params.beatBytes) == expected)
+      }
 
       dut.sbComp.ready.poke(true.B)
       memory.tick()

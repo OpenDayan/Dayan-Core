@@ -14,7 +14,7 @@ class NeoDMASwizzle extends Bundle {
   val m = UInt(8.W)
 }
 
-class NeoDMAControl extends Bundle {
+class NeoDMATaskControl extends Bundle {
   val block = UInt(8.W)
   val dim0 = UInt(24.W)
   val dim1 = UInt(24.W)
@@ -37,13 +37,15 @@ class NeoDMAControl extends Bundle {
   val uramWriteSwizzle = UInt(24.W)
 
   val requestWriteSize = UInt(6.W)
+}
 
+class NeoDMAControl extends NeoDMATaskControl {
   val tableSize = UInt(24.W)
   val tableStride = UInt(28.W)
 }
 
 class NeoDMATask(params: NeoDMAParams) extends Bundle {
-  val control = new NeoDMAControl
+  val control = new NeoDMATaskControl
   val src = UInt(params.addressBits.W)
   val dst = UInt(params.addressBits.W)
   val srcIsDram = Bool()

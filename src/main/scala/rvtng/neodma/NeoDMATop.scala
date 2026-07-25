@@ -29,7 +29,7 @@ class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
   private val axiWriter = Module(new NeoDMAAXIWriter(params))
   private val uramWriter = Module(new NeoDMAURAMWriter(params))
 
-  val uram = IO(MixedVec(Seq(reader.uram.cloneType, uramWriter.uram.cloneType)))
+  val uram = IO(MixedVec(Seq(reader.uram.cloneType, uramWriter.uram.cloneType, dispatcher.uram.cloneType)))
 
   private val instruction = instReq.bits.instWord
   private val decodeTask = instruction(31, 25) === 0b0000100.U
@@ -51,7 +51,7 @@ class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
     decodeScoreboard && scoreboard.io.instReq.ready || decodeIllegal
   assert(!(instReq.valid && decodeIllegal))
 
-  scoreboard.io.instIssue := dispatcher.instReq.fire && dispatcher.instReq.bits.instWord(14)
+  scoreboard.io.instIssue := dispatcher.instReq.fire
   scoreboard.io.instCommit := writeController.taskDone.valid
   scoreboard.io.sbComp <> sbComp
 
@@ -86,6 +86,7 @@ class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
 
   uram(0) <> reader.uram
   uram(1) <> uramWriter.uram
+  uram(2) <> dispatcher.uram
 
   reader.axi.aw.ready := true.B
   reader.axi.w.ready := true.B

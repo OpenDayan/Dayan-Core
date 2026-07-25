@@ -32,7 +32,7 @@ class RVTNGInstDispatch extends Module {
 
   private val decodeIsScoreboard = decodeIsTCSRorScoreboard && decodeUnit === 0.U && decodeUnitSb === 0.U && decodeIs32B
   private val decodeIsDmaTcsr = decodeIsTCSRorScoreboard && (decodeUnit === 1.U || decodeUnit === 0.U && decodeUnitSb === 1.U) && decodeIs32B
-  private val decodeIsDmaInst = (inst & "hff80007f".U) === "h0800000b".U
+  private val decodeIsDmaInst = (inst & "hff00007f".U) === "h0800000b".U
   private val decodeIsDma = decodeIsDmaTcsr || decodeIsDmaInst
   private val decodeIsMatTcsr = decodeIsTCSRorScoreboard && (decodeUnit === 2.U || decodeUnit === 0.U && decodeUnitSb === 2.U) && decodeIs32B
   private val decodeIsMatInst = decodeIs32B && inst(31, 29) === 1.U && (inst(14, 13) === 0.U || inst(14, 13) === 1.U || inst(14, 12) === 4.U)
