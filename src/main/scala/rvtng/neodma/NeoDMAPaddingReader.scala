@@ -3,24 +3,35 @@ package rvtng.neodma
 import chisel3._
 import chisel3.util._
 
+object NeoDMAPaddingReader {
+  val RequestBufferEntries = 16
+}
+
 class NeoDMAPaddingReader(params: NeoDMAParams) extends Module {
   val readReq = IO(Flipped(Decoupled(new NeoDMAPhysicalReadRequest(params))))
   val readOut = IO(Decoupled(new NeoDMARawReadTransaction(params)))
 
-  private val valid = RegInit(false.B)
-  private val id = Reg(UInt(params.log2MaxOutStanding.W))
+  private val requestQueue = Module(new Queue(
+    gen = new NeoDMAPhysicalReadRequest(params),
+    entries = NeoDMAPaddingReader.RequestBufferEntries,
+    pipe = true,
+    flow = false
+  )).io
+  requestQueue.enq <> readReq
 
-  readReq.ready := !valid || readOut.ready
-  when(readReq.fire) {
-    valid := true.B
-    id := readReq.bits.firstTransactionId
-    assert(readReq.bits.beatsMinusOne === 0.U)
+  private val request = requestQueue.deq
+  private val beatIndex = Reg(UInt(params.burstLenBits.W))
+  private val lastBeat = beatIndex === request.bits.beatsMinusOne
+
+  request.ready := readOut.ready && lastBeat
+  when(requestQueue.enq.fire && !request.valid) {
+    beatIndex := 0.U
   }.elsewhen(readOut.fire) {
-    valid := false.B
+    beatIndex := Mux(lastBeat, 0.U, beatIndex + 1.U)
   }
 
-  readOut.valid := valid
+  readOut.valid := request.valid
   readOut.bits.data.foreach(_ := 0.U)
-  readOut.bits.id := id
+  readOut.bits.id := (request.bits.firstTransactionId + beatIndex)(params.log2MaxOutStanding - 1, 0)
   readOut.bits.padding := true.B
 }

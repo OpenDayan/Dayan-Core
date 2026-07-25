@@ -55,17 +55,21 @@ class NeoDMAReaderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     assert(dut.transactionOut.valid.peek().litToBoolean)
   }
 
-  it should "share the response metadata with the padding reader" in {
+  it should "restore metadata for every beat of a padding burst" in {
     simulate(new NeoDMAReader(params)) { dut =>
       initialize(dut)
-      pushRequest(dut, NeoDMAReadSource.padding, firstId = 3, beats = 1)
-      waitForTransaction(dut)
-      dut.transactionOut.bits.padding.expect(true.B)
-      dut.transactionOut.bits.id.expect(3.U)
-      dut.transactionOut.bits.meta.firstId.expect(3.U)
-      dut.transactionOut.bits.meta.requestReadSize.expect(61.U)
-      dut.transactionOut.bits.meta.paddingValue(7).expect(0xa7.U)
-      dut.clock.step()
+      dut.transactionOut.ready.poke(false.B)
+      pushRequest(dut, NeoDMAReadSource.padding, firstId = 3, beats = 4)
+      dut.transactionOut.ready.poke(true.B)
+      for (id <- 3 until 7) {
+        waitForTransaction(dut)
+        dut.transactionOut.bits.padding.expect(true.B)
+        dut.transactionOut.bits.id.expect(id.U)
+        dut.transactionOut.bits.meta.firstId.expect(3.U)
+        dut.transactionOut.bits.meta.requestReadSize.expect(61.U)
+        dut.transactionOut.bits.meta.paddingValue(7).expect(0xa7.U)
+        dut.clock.step()
+      }
     }
   }
 

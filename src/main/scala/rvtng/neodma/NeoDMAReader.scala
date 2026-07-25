@@ -23,6 +23,7 @@ class NeoDMAReader(params: NeoDMAParams) extends Module {
   requestQueue.enq <> readReq
   private val request = requestQueue.deq
   private val metaIndex = RegInit(0.U(params.burstLenBits.W))
+  private val firstMeta = metaIndex === 0.U
   private val lastMeta = metaIndex === request.bits.beatsMinusOne
 
   private val physicalRequest = Wire(new NeoDMAPhysicalReadRequest(params))
@@ -40,6 +41,7 @@ class NeoDMAReader(params: NeoDMAParams) extends Module {
     NeoDMAReadSource.uram -> uramReader.readReq.ready,
     NeoDMAReadSource.padding -> paddingReader.readReq.ready
   ))
+  private val issuePhysical = Mux(request.bits.source === NeoDMAReadSource.padding, firstMeta, lastMeta)
 
   // 三类读源共用唯一一张表；表项仅包含恢复 transaction 所需字段。
   private val metadataEntry = new NeoDMAInputMeta(params)
@@ -53,17 +55,17 @@ class NeoDMAReader(params: NeoDMAParams) extends Module {
     hasMbist = true
   ))
   private val metaWriteId = (request.bits.firstTransactionId + metaIndex)(params.log2MaxOutStanding - 1, 0)
-  metadata.io.w.req.valid := request.valid && (!lastMeta || sourceReady)
+  metadata.io.w.req.valid := request.valid && (!issuePhysical || sourceReady)
   metadata.io.w.req.bits(request.bits.meta, metaWriteId, 1.U)
 
-  // 最后一项 metadata 与物理请求原子提交；此前各项仅推进 metadata 索引。
-  axiReader.readReq.valid := request.valid && lastMeta &&
+  // 总线/URAM 请求随最后一项 metadata 提交；padding 请求随第一项提交并与后续 metadata 锁步。
+  axiReader.readReq.valid := request.valid && issuePhysical &&
     request.bits.source === NeoDMAReadSource.dram
-  uramReader.readReq.valid := request.valid && lastMeta &&
+  uramReader.readReq.valid := request.valid && issuePhysical &&
     request.bits.source === NeoDMAReadSource.uram
-  paddingReader.readReq.valid := request.valid && lastMeta &&
+  paddingReader.readReq.valid := request.valid && issuePhysical &&
     request.bits.source === NeoDMAReadSource.padding
-  request.ready := lastMeta && sourceReady
+  request.ready := lastMeta && (!issuePhysical || sourceReady)
 
   private val metaWrite = metadata.io.w.req.fire
   when(metadata.io.w.req.valid) {
@@ -81,7 +83,8 @@ class NeoDMAReader(params: NeoDMAParams) extends Module {
   // 最近发射请求的末尾标识符是三类返回请求的统一年龄基准。
   private val latestIssuedId = Reg(UInt(params.log2MaxOutStanding.W))
   private val hasIssued = RegInit(false.B)
-  when(request.fire) {
+  private val physicalRequestFire = axiReader.readReq.fire || uramReader.readReq.fire || paddingReader.readReq.fire
+  when(physicalRequestFire) {
     latestIssuedId := (request.bits.firstTransactionId + request.bits.beatsMinusOne)(
       params.log2MaxOutStanding - 1,
       0

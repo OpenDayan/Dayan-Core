@@ -75,22 +75,28 @@ class NeoDMATaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       var squareRows = 0
       var readBeats = 0
-      var paddingCount = 0
+      var paddingBeats = 0
+      var paddingRequests = 0
       var guard = 0
       while (!dut.taskIn.ready.peek().litToBoolean && guard < 300) {
         if (dut.squareOut.valid.peek().litToBoolean) {
           squareRows = dut.squareOut.bits.rows.peek().litValue.toInt
         }
         if (dut.readOut.valid.peek().litToBoolean) {
-          if (dut.readOut.bits.source.peek().litValue == NeoDMAReadSource.padding.litValue) paddingCount += 1
-          else readBeats += decodedReadBeats(dut)
+          if (dut.readOut.bits.source.peek().litValue == NeoDMAReadSource.padding.litValue) {
+            paddingBeats += decodedReadBeats(dut)
+            paddingRequests += 1
+          } else {
+            readBeats += decodedReadBeats(dut)
+          }
         }
         dut.clock.step()
         guard += 1
       }
       assert(squareRows == 64)
       assert(readBeats == 1)
-      assert(paddingCount == 63)
+      assert(paddingBeats == 63)
+      assert(paddingRequests == 8)
     }
   }
 

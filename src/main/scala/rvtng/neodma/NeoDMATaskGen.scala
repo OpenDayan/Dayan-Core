@@ -198,6 +198,8 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   private val burstLimit = params.maxBurstLen.U(params.burstCountBits.W)
   private val pageLimited = Mux(physicalRemaining < beatsToPage, physicalRemaining, beatsToPage)
   private val requestBeats = Mux(pageLimited < burstLimit, pageLimited, burstLimit)
+  private val paddingRemaining = activeRows - issueRow
+  private val paddingBeats = Mux(paddingRemaining < burstLimit, paddingRemaining, burstLimit)
 
   private val hasMemoryRead = state === sRead && issueRow < activeRealRows
   private val hasPaddingRead = state === sPadding && issueRow < activeRows
@@ -219,7 +221,7 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
 
   when(state === sPadding) {
     readOut.bits.addr := 0.U
-    readOut.bits.beatsMinusOne := 0.U
+    readOut.bits.beatsMinusOne := paddingBeats - 1.U
     readOut.bits.firstTransactionId := activeFirstId + issueRow
     readOut.bits.meta.offset := 0.U
     readOut.bits.source := NeoDMAReadSource.padding
@@ -250,7 +252,7 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
     state := sFinish
   }
   when(readOut.fire && state === sPadding) {
-    issueRow := issueRow + 1.U
+    issueRow := issueRow + paddingBeats
   }
 
   when(state === sFinish) {
