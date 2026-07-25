@@ -206,6 +206,9 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       word | (BigInt(byte & 0xff) << (lane * 8))
     }
 
+  private def pointerBytes(pointer: BigInt): Seq[Int] =
+    Seq.tabulate(8)(byte => ((pointer >> (byte * 8)) & 0xff).toInt)
+
   private def expectedDestinationImage(
     sourceImage: Seq[Int],
     sourceOffset: Int,
@@ -370,9 +373,6 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       val memory = new NeoDMAAXIMemoryModel(dut.axi, dut.clock, params.beatBytes, config)
       initialize(dut, memory)
 
-      def pointerBytes(pointer: BigInt): Seq[Int] =
-        Seq.tabulate(8)(byte => ((pointer >> (byte * 8)) & 0xff).toInt)
-
       val tableSource = BigInt(0x500000)
       val tableBase = BigInt(0)
       val gatherBase = tableBase
@@ -442,6 +442,126 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       dut.sbComp.ready.poke(true.B)
       memory.tick()
+    }
+  }
+
+  it should "copy randomized four-byte elements from DDR to URAM and back through gather-scatter tables" in {
+    val requestRandom = new Random(0x34425441424c45L)
+    val elementCount = 9 + requestRandom.nextInt(3)
+    val tableRows = (elementCount * 8 + params.beatBytes - 1) / params.beatBytes
+    val tableImageBytes = tableRows * params.beatBytes
+
+    val ddrSlots = (0 until elementCount).map { index =>
+      BigInt(0xa00000 + index * 0x200 + (1 + requestRandom.nextInt(15)) * 4)
+    }
+    val uramSlots = (0 until elementCount).map(index => BigInt(0x1000 + index * 0x80))
+    val gatherPointers = requestRandom.shuffle(ddrSlots)
+    val scatterPointers = requestRandom.shuffle(uramSlots)
+    val elements = Seq.fill(elementCount)(Seq.fill(4)(1 + requestRandom.nextInt(254)))
+
+    require(elementCount % 4 != 0)
+    require(gatherPointers.forall(pointer => pointer % 4 == 0 && pointer % params.beatBytes != 0))
+    require(scatterPointers.forall(_ % params.beatBytes == 0))
+
+    val config = NeoDMAAXIMemoryModel.Config(
+      seed = 0x4455414c544142L,
+      arReadyPercent = 63,
+      awReadyPercent = 69,
+      wReadyPercent = 61,
+      minReadLatency = 1,
+      maxReadLatency = 11,
+      maxReadBeatGap = 3,
+      minWriteResponseLatency = 1,
+      maxWriteResponseLatency = 11,
+      forceReadInterleaving = true
+    )
+
+    simulate(new NeoDMATestHarness(params)) { dut =>
+      val memory = new NeoDMAAXIMemoryModel(dut.axi, dut.clock, params.beatBytes, config)
+      initialize(dut, memory)
+
+      val gatherTableSource = BigInt(0x800000)
+      val scatterTableSource = BigInt(0x810000)
+      val gatherTableBase = BigInt(0)
+      val scatterTableBase = BigInt(0x200)
+
+      def preloadTable(source: BigInt, destination: BigInt, pointers: Seq[BigInt]): Unit = {
+        val tableImage = pointers.flatMap(pointerBytes).padTo(tableImageBytes, 0)
+        memory.load(source, tableImage)
+        programControl(
+          dut,
+          memory,
+          rows = tableRows,
+          inputStride = params.beatBytes,
+          outputStride = params.beatBytes
+        )
+        pushTask(
+          dut,
+          memory,
+          source,
+          destination,
+          sourceIsDram = true,
+          destinationIsDram = false
+        )
+        waitForTaskDone(dut, memory, limit = 2000)
+      }
+
+      gatherPointers.zip(elements).foreach { case (pointer, data) => memory.load(pointer, data) }
+      preloadTable(gatherTableSource, gatherTableBase, gatherPointers)
+      preloadTable(scatterTableSource, scatterTableBase, scatterPointers)
+
+      programControl(
+        dut,
+        memory,
+        rows = 1,
+        inputStride = params.beatBytes,
+        outputStride = params.beatBytes,
+        requestReadSize = 3,
+        requestWriteSize = 3,
+        tableSize = elementCount - 1
+      )
+      pushTask(
+        dut,
+        memory,
+        gatherTableBase,
+        scatterTableBase,
+        sourceIsDram = true,
+        destinationIsDram = false,
+        gatherTable = true,
+        scatterTable = true
+      )
+      waitForTaskDone(dut, memory, limit = 5000)
+
+      gatherPointers.foreach { pointer =>
+        val aligned = pointer - pointer % params.beatBytes
+        memory.load(aligned, Seq.fill(params.beatBytes * 2)(0xa5))
+      }
+
+      programControl(
+        dut,
+        memory,
+        rows = 1,
+        inputStride = params.beatBytes,
+        outputStride = params.beatBytes,
+        requestReadSize = 3,
+        requestWriteSize = 3,
+        tableSize = elementCount - 1
+      )
+      pushTask(
+        dut,
+        memory,
+        scatterTableBase,
+        gatherTableBase,
+        sourceIsDram = false,
+        destinationIsDram = true,
+        gatherTable = true,
+        scatterTable = true
+      )
+      waitForTaskDone(dut, memory, limit = 5000)
+
+      gatherPointers.zip(elements).foreach { case (pointer, expected) =>
+        assert(memory.bytes(pointer, 4) == expected)
+      }
     }
   }
 

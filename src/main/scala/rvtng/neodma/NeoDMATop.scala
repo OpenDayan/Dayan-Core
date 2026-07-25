@@ -5,6 +5,7 @@ import chisel3.util._
 import freechips.rocketchip.amba.axi4._
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
 import rvtng.utils.{ControlStatusRegistersCore, InstScoreboard}
+import xs.utils.mbist.MbistPipeline
 
 class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
   private val axiParams = AXI4BundleParameters(params.addressBits, params.dataBits, params.log2MaxOutStanding)
@@ -23,11 +24,15 @@ class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
   private val scoreboard = Module(new InstScoreboard(params.maxOutStanding))
   private val dispatcher = Module(new NeoDMATaskDispatcher(params))
   private val taskGen = Module(new NeoDMATaskGen(params))
-  private val reader = Module(new NeoDMAReader(params))
+  // 先让 RTBuffer 收拢 64 个 bank；随后注册的 square queue 与 metadata 归入 ControlBlock。
   private val rotb = Module(new NeoDMAROTB(params))
+  private val reader = Module(new NeoDMAReader(params))
   private val writeController = Module(new NeoDMAWriteController(params))
   private val axiWriter = Module(new NeoDMAAXIWriter(params))
   private val uramWriter = Module(new NeoDMAURAMWriter(params))
+
+  MbistPipeline.PlaceMbistPipeline(1, "ControlBlock", true)
+  MbistPipeline.PlaceMbistPipeline(5, "RVT_DMA", true)
 
   val uram = IO(MixedVec(Seq(reader.uram.cloneType, uramWriter.uram.cloneType, dispatcher.uram.cloneType)))
 

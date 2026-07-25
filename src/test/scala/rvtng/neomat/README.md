@@ -24,6 +24,8 @@ metadata 中的 tier 不是运行时测试阶段；所有可执行 Spec 仍由�
 
 - 可执行 Spec 统一混入 `rvtng.IsolatedChiselSim`。
 - `IsolatedChiselSim` 在每个测试前调用 `NeomatSramTestUtils.resetSramProtoDefinitions()`。
+- `IsolatedChiselSim` 在测试执行期间持有全局互斥，避免并行 elaboration 与 registry 清理互相干扰。
+- 同一测试内多次调用 `simulate` 时，在后续 elaboration 前调用 `resetSramElaborationState()`。
 - SRAM/MBIST registry 的反射访问只保留在 `NeomatSramTestUtils`，不要复制到各个 Spec。
 
 ## 当前审核记录

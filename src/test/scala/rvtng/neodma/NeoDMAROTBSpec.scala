@@ -64,7 +64,6 @@ class NeoDMAROTBSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.transactionIn.bits.meta.transpose.poke(transpose.U)
     dut.transactionIn.bits.meta.requestReadSize.poke((validBytes - 1).U)
     dut.transactionIn.bits.meta.paddingValue.zip(paddingValue).foreach { case (port, value) => port.poke(value.U) }
-    dut.transactionIn.bits.meta.reserved.poke(0.U)
     dut.transactionIn.bits.padding.poke(isPadding.B)
     while (!dut.transactionIn.ready.peek().litToBoolean) dut.clock.step()
     dut.clock.step()
@@ -96,6 +95,7 @@ class NeoDMAROTBSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       val elementBytes = 1 << transpose
       val input = Seq.tabulate(side, 64) { case (row, lane) => (row * 67 + lane * 3 + 11) & 0xff }
 
+      resetSramElaborationState()
       simulate(new NeoDMAROTB(params)) { dut =>
         initialize(dut)
         pushSquare(dut, side, transpose)
@@ -235,6 +235,7 @@ class NeoDMAROTBSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.writeOut.valid.expect(false.B)
     }
 
+    resetSramElaborationState()
     simulate(new NeoDMAROTB(params)) { dut =>
       initialize(dut)
       pushSquare(

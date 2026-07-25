@@ -2,6 +2,9 @@ package rvtng.neodma
 
 import chisel3._
 import chisel3.util._
+import rvtng.utils.SramQueueV3
+import xs.utils.mbist.MbistPipeline
+import xs.utils.sram.SRAMTemplate
 
 class NeoDMAROTB(params: NeoDMAParams) extends Module {
   val squareIn = IO(Flipped(Decoupled(new NeoDMASquare(params))))
@@ -10,8 +13,24 @@ class NeoDMAROTB(params: NeoDMAParams) extends Module {
   val release = IO(Valid(UInt(params.rowCountBits.W)))
 
   // 每个存储体保存同一字节位置在不同事务行中的数据。
-  private val banks = Seq.fill(params.bankCount)(Mem(params.bankDepth, UInt(8.W)))
-  private val squareQueue = Module(new Queue(new NeoDMASquare(params), params.maxOutStanding, false, false)).io
+  private val banks = Seq.fill(params.bankCount) {
+    Module(new SRAMTemplate(
+      gen = UInt(8.W),
+      set = params.bankDepth,
+      way = 1,
+      singlePort = false,
+      holdRead = false,
+      hasMbist = true
+    ))
+  }
+  MbistPipeline.PlaceMbistPipeline(1, "RTBuffer", true)
+
+  // SRAM 保存 maxOutStanding 项；额外的单项输出 pipe 只承担预取。
+  private val squareQueue = Module(new SramQueueV3(
+    gen = new NeoDMASquare(params),
+    entries = params.maxOutStanding,
+    hasMbist = true
+  )).io
   squareQueue.enq <> squareIn
 
   private val completedTransactions = Reg(Vec(params.maxOutStanding, UInt(params.rowCountBits.W)))
@@ -60,10 +79,6 @@ class NeoDMAROTB(params: NeoDMAParams) extends Module {
   transactionIn.ready := inputRotate.in.ready && inputControlQueue.enq.ready
 
   private val inputControl = inputControlQueue.deq.bits
-  private val inputWrite = inputRotate.out.valid && inputControlQueue.deq.valid
-  inputRotate.out.ready := inputControlQueue.deq.valid
-  inputControlQueue.deq.ready := inputRotate.out.valid
-
   private val physicalIndex = inputControl.id - inputControl.firstId
   private val physicalRow = Cat(0.U(1.W), physicalIndex)
   private val alignedRow = physicalRow
@@ -73,36 +88,51 @@ class NeoDMAROTB(params: NeoDMAParams) extends Module {
   private val unalignedInput = inputControl.offset.orR
   private val splitPoint = params.beatBytes.U(7.W) - inputControl.offset
 
+  private val bankWriteEnable = Wire(Vec(params.bankCount, Bool()))
+  private val bankWriteAddress = Wire(Vec(params.bankCount, UInt(params.log2MaxOutStanding.W)))
+  private val bankWriteData = Wire(Vec(params.bankCount, UInt(8.W)))
+  for (bank <- 0 until params.bankCount) {
+    val lowPart = bank.U < splitPoint
+    val firstPhysical = physicalIndex === 0.U
+    val lastPhysical = physicalRow + 1.U === expectedTransactions(inputControl.firstId)
+    val unalignedValid = Mux(lowPart, !lastPhysical, !firstPhysical)
+    val unalignedRow = Mux(
+      lowPart,
+      physicalRow,
+      physicalRow - 1.U
+    )
+    val targetRow = Mux(unalignedInput, unalignedRow, alignedRow)
+    val logicalColumn = Mux(
+      unalignedInput,
+      bank.U(params.byteOffsetBits.W),
+      (bank.U(params.byteOffsetBits.W) - skewBytes)(params.byteOffsetBits - 1, 0)
+    )
+
+    bankWriteEnable(bank) := inputControl.padding || !unalignedInput || unalignedValid
+    bankWriteAddress(bank) :=
+      (inputControl.firstId + targetRow)(params.log2MaxOutStanding - 1, 0)
+    bankWriteData(bank) := Mux(
+      inputControl.padding || logicalColumn > inputControl.requestReadSize,
+      inputControl.paddingValue(logicalColumn(2, 0)),
+      inputRotate.out.bits(bank)
+    )
+  }
+
+  private val allBankWritesReady = VecInit.tabulate(params.bankCount) { bank =>
+    !bankWriteEnable(bank) || banks(bank).io.w.req.ready
+  }.asUInt.andR
+  private val inputWrite = inputRotate.out.valid && inputControlQueue.deq.valid && allBankWritesReady
+  inputRotate.out.ready := inputControlQueue.deq.valid && allBankWritesReady
+  inputControlQueue.deq.ready := inputRotate.out.valid && allBankWritesReady
+
+  for (bank <- 0 until params.bankCount) {
+    banks(bank).io.w.req.valid := inputWrite && bankWriteEnable(bank)
+    banks(bank).io.w.req.bits(bankWriteData(bank), bankWriteAddress(bank), 1.U)
+  }
+
   when(inputWrite) {
     when(unalignedInput) {
       assert(inputControl.transpose === params.maxTranspose.U)
-    }
-
-    for (bank <- 0 until params.bankCount) {
-      val lowPart = bank.U < splitPoint
-      val firstPhysical = physicalIndex === 0.U
-      val lastPhysical = physicalRow + 1.U === expectedTransactions(inputControl.firstId)
-      val unalignedValid = Mux(lowPart, !lastPhysical, !firstPhysical)
-      val writeValid = inputControl.padding || !unalignedInput || unalignedValid
-      val unalignedRow = Mux(
-        lowPart,
-        physicalRow,
-        physicalRow - 1.U
-      )
-      val targetRow = Mux(unalignedInput, unalignedRow, alignedRow)
-      val logicalColumn = Mux(
-        unalignedInput,
-        bank.U(params.byteOffsetBits.W),
-        (bank.U(params.byteOffsetBits.W) - skewBytes)(params.byteOffsetBits - 1, 0)
-      )
-      val laneData = Mux(
-        inputControl.padding || logicalColumn > inputControl.requestReadSize,
-        inputControl.paddingValue(logicalColumn(2, 0)),
-        inputRotate.out.bits(bank)
-      )
-      when(writeValid) {
-        banks(bank).write((inputControl.firstId + targetRow)(params.log2MaxOutStanding - 1, 0), laneData)
-      }
     }
 
     val nextCompleted = completedTransactions(inputControl.firstId) + 1.U
@@ -163,11 +193,12 @@ class NeoDMAROTB(params: NeoDMAParams) extends Module {
     outputState := sSend
   }
 
+  private val bufferedBeatEntries = 2
   private val bufferedBeat = Module(
-    new Queue(new NeoDMAROTBBufferedBeat(params), 1, pipe = true, flow = false)
+    new Queue(new NeoDMAROTBBufferedBeat(params), bufferedBeatEntries, pipe = true, flow = false)
   ).io
-  private val assembledData = Wire(Vec(params.beatBytes, UInt(8.W)))
   private val assembledMask = Wire(Vec(params.beatBytes, Bool()))
+  private val bankReadAddress = Wire(Vec(params.bankCount, UInt(params.log2MaxOutStanding.W)))
   private val outputIsUnaligned = runOffset.orR
   private val outputSplitPoint = params.beatBytes.U(7.W) - runOffset
   private val outputLogicalRow = outputRow + runPhysicalIndex
@@ -194,28 +225,59 @@ class NeoDMAROTB(params: NeoDMAParams) extends Module {
       (bank.U(params.byteOffsetBits.W) - outputSkewBytes)(params.byteOffsetBits - 1, 0)
     )
     val writeSizeValid = currentSquare.dstIsDram || logicalColumn <= currentSquare.requestWriteSize
-    assembledData(bank) := banks(bank).read(
+    bankReadAddress(bank) :=
       (currentSquare.firstId + selectedRow)(params.log2MaxOutStanding - 1, 0)
-    )
     assembledMask(bank) := Mux(outputIsUnaligned, currentValid || previousValid, true.B) && writeSizeValid
   }
 
-  bufferedBeat.enq.valid := outputState === sSend
-  bufferedBeat.enq.bits.amount := Mux(
+  // 每个已发出的同步读预留一个响应槽；消费 buffered beat 时归还槽位。
+  private val freeBufferedBeats = RegInit(bufferedBeatEntries.U(log2Ceil(bufferedBeatEntries + 1).W))
+  private val hasBufferedBeatCredit = freeBufferedBeats =/= 0.U || bufferedBeat.deq.fire
+  private val bankRead = outputState === sSend && hasBufferedBeatCredit
+
+  for (bank <- 0 until params.bankCount) {
+    banks(bank).io.r.req.valid := bankRead
+    banks(bank).io.r.req.bits(bankReadAddress(bank))
+  }
+  when(bankRead) {
+    assert(VecInit(banks.map(_.io.r.req.ready)).asUInt.andR)
+  }
+
+  when(bankRead && !bufferedBeat.deq.fire) {
+    freeBufferedBeats := freeBufferedBeats - 1.U
+  }.elsewhen(!bankRead && bufferedBeat.deq.fire) {
+    freeBufferedBeats := freeBufferedBeats + 1.U
+  }
+
+  private val requestedAmount = Mux(
     outputIsUnaligned,
     (0.U(params.byteOffsetBits.W) - runOffset)(params.byteOffsetBits - 1, 0),
     outputSkewBytes
   )
-  for (bank <- 0 until params.bankCount) {
-    bufferedBeat.enq.bits.lanes(bank).data := assembledData(bank)
-    bufferedBeat.enq.bits.lanes(bank).mask := assembledMask(bank)
-  }
-  bufferedBeat.enq.bits.control.addr := runBaseAddress + (runPhysicalIndex << params.byteOffsetBits)
-  bufferedBeat.enq.bits.control.burstBeats := Mux(runPhysicalIndex === 0.U, runBurstBeats, 1.U)
-  bufferedBeat.enq.bits.control.isDram := currentSquare.dstIsDram
-  bufferedBeat.enq.bits.control.swizzle := currentSquare.dstSwizzle
-  bufferedBeat.enq.bits.control.last := currentSquare.last && outputRow + runRows === currentSquare.rows &&
+  private val requestedControl = Wire(new NeoDMAROTBWriteControl(params))
+  requestedControl.addr := runBaseAddress + (runPhysicalIndex << params.byteOffsetBits)
+  requestedControl.burstBeats := Mux(runPhysicalIndex === 0.U, runBurstBeats, 1.U)
+  requestedControl.isDram := currentSquare.dstIsDram
+  requestedControl.swizzle := currentSquare.dstSwizzle
+  requestedControl.last := currentSquare.last && outputRow + runRows === currentSquare.rows &&
     runPhysicalIndex + 1.U === runPhysicalBeats
+
+  private val responseAmount = RegEnable(requestedAmount, bankRead)
+  private val responseMask = RegEnable(assembledMask, bankRead)
+  private val responseControl = RegEnable(requestedControl, bankRead)
+
+  private val bankResponseValid = banks.head.io.r.resp.valid
+  bufferedBeat.enq.valid := bankResponseValid
+  bufferedBeat.enq.bits.amount := responseAmount
+  bufferedBeat.enq.bits.control := responseControl
+  for (bank <- 0 until params.bankCount) {
+    bufferedBeat.enq.bits.lanes(bank).data := banks(bank).io.r.resp.data(0)
+    bufferedBeat.enq.bits.lanes(bank).mask := responseMask(bank)
+  }
+  when(bankResponseValid) {
+    assert(bufferedBeat.enq.ready)
+    assert(VecInit(banks.map(_.io.r.resp.valid)).asUInt.andR)
+  }
 
   // 存储体读数先进入一级寄存，再送入带输出寄存的桶形移位器。
   private val outputRotate = Module(new NeoDMARotateRight(new NeoDMAROTBLane, params.beatBytes))
@@ -247,7 +309,7 @@ class NeoDMAROTB(params: NeoDMAParams) extends Module {
   release.valid := false.B
   release.bits := currentSquare.transactionCount
 
-  when(bufferedBeat.enq.fire) {
+  when(bankRead) {
     when(runPhysicalIndex + 1.U === runPhysicalBeats) {
       val nextOutputRow = outputRow + runRows
       runPhysicalIndex := 0.U

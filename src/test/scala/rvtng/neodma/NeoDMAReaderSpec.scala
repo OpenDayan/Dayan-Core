@@ -37,7 +37,6 @@ class NeoDMAReaderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.readReq.bits.meta.transpose.poke(6.U)
     dut.readReq.bits.meta.firstId.poke(firstId.U)
     dut.readReq.bits.meta.offset.poke(1.U)
-    dut.readReq.bits.meta.reserved.poke(0.U)
     dut.readReq.bits.source.poke(source)
     dut.readReq.bits.swizzle.s.poke(0.U)
     dut.readReq.bits.swizzle.b.poke(0.U)
@@ -127,7 +126,6 @@ class NeoDMAReaderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.readReq.bits.meta.paddingValue.foreach(_.poke(0.U))
       dut.readReq.bits.meta.transpose.poke(6.U)
       dut.readReq.bits.meta.offset.poke(0.U)
-      dut.readReq.bits.meta.reserved.poke(0.U)
       dut.readReq.bits.source.poke(NeoDMAReadSource.dram)
       dut.readReq.bits.swizzle.s.poke(0.U)
       dut.readReq.bits.swizzle.b.poke(0.U)
@@ -204,8 +202,8 @@ class NeoDMAReaderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
-  it should "use an even-width shared metadata entry" in {
-    assert(params.inputMetaBits % 2 == 0)
-    assert(NeoDMAParams().inputMetaBits == 88)
+  it should "store only the required metadata bits" in {
+    assert(params.inputMetaBits == 85)
+    assert(NeoDMAParams().inputMetaBits == 87)
   }
 }

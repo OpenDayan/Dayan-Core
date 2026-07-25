@@ -74,9 +74,8 @@ class NeoDMAInputMeta(params: NeoDMAParams) extends Bundle {
   val transpose = UInt(3.W)
   val firstId = UInt(params.log2MaxOutStanding.W)
 
-  // 非对齐输入仅在不转置模式下使用；保留位把存储器表项补齐为偶数位。
+  // 非对齐输入仅在不转置模式下使用。
   val offset = UInt(params.byteOffsetBits.W)
-  val reserved = UInt(params.inputMetaReservedBits.W)
 }
 
 class NeoDMAReadRequest(params: NeoDMAParams) extends Bundle {

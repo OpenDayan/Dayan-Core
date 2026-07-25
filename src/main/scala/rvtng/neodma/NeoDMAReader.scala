@@ -4,6 +4,7 @@ import chisel3._
 import chisel3.util._
 import freechips.rocketchip.amba.axi4._
 import rvtng.neouram.URAMIf
+import xs.utils.sram.SRAMTemplate
 
 class NeoDMAReader(params: NeoDMAParams) extends Module {
   private val axiParams = AXI4BundleParameters(params.addressBits, params.dataBits, params.log2MaxOutStanding)
@@ -33,25 +34,40 @@ class NeoDMAReader(params: NeoDMAParams) extends Module {
   axiReader.readReq.bits := physicalRequest
   uramReader.readReq.bits := physicalRequest
   paddingReader.readReq.bits := physicalRequest
-  axiReader.readReq.valid := request.valid && lastMeta && request.bits.source === NeoDMAReadSource.dram
-  uramReader.readReq.valid := request.valid && lastMeta && request.bits.source === NeoDMAReadSource.uram
-  paddingReader.readReq.valid := request.valid && lastMeta && request.bits.source === NeoDMAReadSource.padding
 
   private val sourceReady = MuxLookup(request.bits.source, false.B)(Seq(
     NeoDMAReadSource.dram -> axiReader.readReq.ready,
     NeoDMAReadSource.uram -> uramReader.readReq.ready,
     NeoDMAReadSource.padding -> paddingReader.readReq.ready
   ))
-  request.ready := lastMeta && sourceReady
 
-  // 三类读源共用唯一一张表；默认配置为二百五十六项，每项八十八位。
+  // 三类读源共用唯一一张表；表项仅包含恢复 transaction 所需字段。
   private val metadataEntry = new NeoDMAInputMeta(params)
   require(metadataEntry.getWidth == params.inputMetaBits)
-  private val metadata = SyncReadMem(params.maxOutStanding, metadataEntry)
-  private val metaWrite = request.valid && (!lastMeta || sourceReady)
+  private val metadata = Module(new SRAMTemplate(
+    gen = metadataEntry,
+    set = params.maxOutStanding,
+    way = 1,
+    singlePort = false,
+    holdRead = false,
+    hasMbist = true
+  ))
   private val metaWriteId = (request.bits.firstTransactionId + metaIndex)(params.log2MaxOutStanding - 1, 0)
-  when(metaWrite) {
-    metadata.write(metaWriteId, request.bits.meta)
+  metadata.io.w.req.valid := request.valid && (!lastMeta || sourceReady)
+  metadata.io.w.req.bits(request.bits.meta, metaWriteId, 1.U)
+
+  // 最后一项 metadata 与物理请求原子提交；此前各项仅推进 metadata 索引。
+  axiReader.readReq.valid := request.valid && lastMeta &&
+    request.bits.source === NeoDMAReadSource.dram
+  uramReader.readReq.valid := request.valid && lastMeta &&
+    request.bits.source === NeoDMAReadSource.uram
+  paddingReader.readReq.valid := request.valid && lastMeta &&
+    request.bits.source === NeoDMAReadSource.padding
+  request.ready := lastMeta && sourceReady
+
+  private val metaWrite = metadata.io.w.req.fire
+  when(metadata.io.w.req.valid) {
+    assert(metadata.io.w.req.ready)
   }
   when(request.valid) {
     assert(request.bits.beats =/= 0.U)
@@ -86,20 +102,22 @@ class NeoDMAReader(params: NeoDMAParams) extends Module {
   ).io
   transactionOut <> transactionQueue.deq
 
-  private val responsePending = RegNext(responseArbiter.out.fire, false.B)
+  private val responsePending = metadata.io.r.resp.valid
   private val responseData = RegEnable(responseArbiter.out.bits.data, responseArbiter.out.fire)
   private val responseId = RegEnable(responseArbiter.out.bits.id, responseArbiter.out.fire)
   private val responsePadding = RegEnable(responseArbiter.out.bits.padding, responseArbiter.out.fire)
-  private val responseMeta = metadata.read(responseArbiter.out.bits.id, responseArbiter.out.fire)
 
   private val reservedEntries = transactionQueue.count +& responsePending.asUInt
   private val entriesAfterDequeue = reservedEntries - transactionQueue.deq.fire.asUInt
-  responseArbiter.out.ready := entriesAfterDequeue < 2.U
+  private val canReserveResponse = entriesAfterDequeue < 2.U
+  metadata.io.r.req.valid := responseArbiter.out.valid && canReserveResponse
+  metadata.io.r.req.bits(responseArbiter.out.bits.id)
+  responseArbiter.out.ready := canReserveResponse && metadata.io.r.req.ready
 
   transactionQueue.enq.valid := responsePending
   transactionQueue.enq.bits.data := responseData
   transactionQueue.enq.bits.id := responseId
-  transactionQueue.enq.bits.meta := responseMeta
+  transactionQueue.enq.bits.meta := metadata.io.r.resp.data(0)
   transactionQueue.enq.bits.padding := responsePadding
 
   when(responseArbiter.out.valid) {

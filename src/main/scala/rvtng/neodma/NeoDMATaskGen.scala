@@ -214,7 +214,6 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   readOut.bits.meta.transpose := activeTranspose
   readOut.bits.meta.firstId := activeFirstId
   readOut.bits.meta.offset := runOffset
-  readOut.bits.meta.reserved := 0.U
   readOut.bits.source := Mux(activeSrcIsDram, NeoDMAReadSource.dram, NeoDMAReadSource.uram)
   readOut.bits.swizzle := activeSrcSwizzle
 
