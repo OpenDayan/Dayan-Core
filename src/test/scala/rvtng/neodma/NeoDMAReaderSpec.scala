@@ -1,0 +1,176 @@
+package rvtng.neodma
+
+import chisel3._
+import chisel3.simulator.scalatest.ChiselSim
+import org.scalatest.flatspec.AnyFlatSpec
+
+class NeoDMAReaderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
+  behavior of "NeoDMAReader"
+
+  private val params = NeoDMAParams(log2MaxOutStanding = 6, maxBurstLen = 8)
+
+  private def initialize(dut: NeoDMAReader): Unit = {
+    dut.readReq.valid.poke(false.B)
+    dut.transactionOut.ready.poke(true.B)
+    dut.axi.ar.ready.poke(true.B)
+    dut.axi.r.valid.poke(false.B)
+    dut.axi.aw.ready.poke(true.B)
+    dut.axi.w.ready.poke(true.B)
+    dut.axi.b.valid.poke(false.B)
+    dut.uram.a.ready.poke(true.B)
+    dut.uram.d.valid.poke(false.B)
+    dut.clock.step(2)
+  }
+
+  private def pushRequest(
+    dut: NeoDMAReader,
+    source: UInt,
+    firstId: Int,
+    beats: Int
+  ): Unit = {
+    dut.readReq.valid.poke(true.B)
+    dut.readReq.bits.addr.poke(0x1000.U)
+    dut.readReq.bits.beats.poke(beats.U)
+    dut.readReq.bits.firstTransactionId.poke(firstId.U)
+    dut.readReq.bits.meta.requestPad.poke(61.U)
+    dut.readReq.bits.meta.paddingValue.zipWithIndex.foreach { case (port, index) => port.poke((0xa0 + index).U) }
+    dut.readReq.bits.meta.transpose.poke(6.U)
+    dut.readReq.bits.meta.firstId.poke(firstId.U)
+    dut.readReq.bits.meta.offset.poke(1.U)
+    dut.readReq.bits.meta.reserved.poke(0.U)
+    dut.readReq.bits.source.poke(source)
+    dut.readReq.bits.swizzle.s.poke(0.U)
+    dut.readReq.bits.swizzle.b.poke(0.U)
+    dut.readReq.bits.swizzle.m.poke(0.U)
+    while (!dut.readReq.ready.peek().litToBoolean) dut.clock.step()
+    dut.clock.step()
+    dut.readReq.valid.poke(false.B)
+  }
+
+  private def waitForTransaction(dut: NeoDMAReader): Unit = {
+    var guard = 0
+    while (!dut.transactionOut.valid.peek().litToBoolean && guard < 20) {
+      dut.clock.step()
+      guard += 1
+    }
+    assert(dut.transactionOut.valid.peek().litToBoolean)
+  }
+
+  it should "share the response metadata with the padding reader" in {
+    simulate(new NeoDMAReader(params)) { dut =>
+      initialize(dut)
+      pushRequest(dut, NeoDMAReadSource.padding, firstId = 3, beats = 1)
+      waitForTransaction(dut)
+      dut.transactionOut.bits.padding.expect(true.B)
+      dut.transactionOut.bits.id.expect(3.U)
+      dut.transactionOut.bits.meta.firstId.expect(3.U)
+      dut.transactionOut.bits.meta.requestPad.expect(61.U)
+      dut.transactionOut.bits.meta.paddingValue(7).expect(0xa7.U)
+      dut.clock.step()
+    }
+  }
+
+  it should "restore one metadata entry for every beat of an external burst" in {
+    simulate(new NeoDMAReader(params)) { dut =>
+      initialize(dut)
+      pushRequest(dut, NeoDMAReadSource.dram, firstId = 5, beats = 2)
+      while (!dut.axi.ar.valid.peek().litToBoolean) dut.clock.step()
+      dut.axi.ar.bits.id.expect(6.U)
+      dut.axi.ar.bits.len.expect(1.U)
+      dut.clock.step()
+
+      for (beat <- 0 until 2) {
+        dut.axi.r.valid.poke(true.B)
+        dut.axi.r.bits.id.poke(6.U)
+        dut.axi.r.bits.data.poke(BigInt(beat + 1).U)
+        dut.axi.r.bits.last.poke((beat == 1).B)
+        while (!dut.axi.r.ready.peek().litToBoolean) dut.clock.step()
+        dut.clock.step()
+        dut.axi.r.valid.poke(false.B)
+        waitForTransaction(dut)
+        dut.transactionOut.bits.padding.expect(false.B)
+        dut.transactionOut.bits.meta.firstId.expect(5.U)
+        dut.transactionOut.bits.id.expect((5 + beat).U)
+        dut.clock.step()
+      }
+    }
+  }
+
+  it should "stream every URAM beat without waiting for a response" in {
+    simulate(new NeoDMAReader(params)) { dut =>
+      initialize(dut)
+      pushRequest(dut, NeoDMAReadSource.uram, firstId = 10, beats = 3)
+
+      var ids = Seq.empty[Int]
+      var cycles = Seq.empty[Int]
+      var cycle = 0
+      while (ids.size < 3 && cycle < 20) {
+        if (dut.uram.a.valid.peek().litToBoolean && dut.uram.a.ready.peek().litToBoolean) {
+          ids :+= dut.uram.a.bits.id.peek().litValue.toInt
+          cycles :+= cycle
+        }
+        dut.clock.step()
+        cycle += 1
+      }
+      assert(ids == Seq(10, 11, 12))
+      assert(cycles.sliding(2).forall(pair => pair(1) == pair(0) + 1))
+    }
+  }
+
+  it should "issue consecutive AXI requests every cycle" in {
+    simulate(new NeoDMAReader(params)) { dut =>
+      initialize(dut)
+      dut.readReq.valid.poke(true.B)
+      dut.readReq.bits.addr.poke(0x1000.U)
+      dut.readReq.bits.beats.poke(1.U)
+      dut.readReq.bits.meta.requestPad.poke(63.U)
+      dut.readReq.bits.meta.paddingValue.foreach(_.poke(0.U))
+      dut.readReq.bits.meta.transpose.poke(6.U)
+      dut.readReq.bits.meta.offset.poke(0.U)
+      dut.readReq.bits.meta.reserved.poke(0.U)
+      dut.readReq.bits.source.poke(NeoDMAReadSource.dram)
+      dut.readReq.bits.swizzle.s.poke(0.U)
+      dut.readReq.bits.swizzle.b.poke(0.U)
+      dut.readReq.bits.swizzle.m.poke(0.U)
+
+      for (id <- 0 until 3) {
+        dut.readReq.bits.firstTransactionId.poke(id.U)
+        dut.readReq.bits.meta.firstId.poke(id.U)
+        dut.readReq.ready.expect(true.B)
+        dut.axi.ar.valid.expect(true.B)
+        dut.axi.ar.bits.id.expect(id.U)
+        dut.clock.step()
+      }
+      dut.readReq.valid.poke(false.B)
+    }
+  }
+
+  it should "reconstruct transaction identifiers across ring wraparound" in {
+    simulate(new NeoDMAReader(params)) { dut =>
+      initialize(dut)
+      pushRequest(dut, NeoDMAReadSource.dram, firstId = 62, beats = 4)
+      while (!dut.axi.ar.valid.peek().litToBoolean) dut.clock.step()
+      dut.axi.ar.bits.id.expect(1.U)
+      dut.clock.step()
+
+      for ((expectedId, beat) <- Seq(62, 63, 0, 1).zipWithIndex) {
+        dut.axi.r.valid.poke(true.B)
+        dut.axi.r.bits.id.poke(1.U)
+        dut.axi.r.bits.data.poke(beat.U)
+        dut.axi.r.bits.last.poke((beat == 3).B)
+        while (!dut.axi.r.ready.peek().litToBoolean) dut.clock.step()
+        dut.clock.step()
+        dut.axi.r.valid.poke(false.B)
+        waitForTransaction(dut)
+        dut.transactionOut.bits.id.expect(expectedId.U)
+        dut.transactionOut.bits.meta.firstId.expect(62.U)
+        dut.clock.step()
+      }
+    }
+  }
+
+  it should "use an even-width shared metadata entry" in {
+    assert(params.inputMetaBits % 2 == 0)
+    assert(NeoDMAParams().inputMetaBits == 88)
+  }
+}
