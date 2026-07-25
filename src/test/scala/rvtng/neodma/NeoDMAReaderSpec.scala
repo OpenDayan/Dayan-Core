@@ -145,6 +145,41 @@ class NeoDMAReaderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
+  it should "accept and return consecutive AXI response beats every cycle" in {
+    simulate(new NeoDMAReader(params)) { dut =>
+      initialize(dut)
+      pushRequest(dut, NeoDMAReadSource.dram, firstId = 20, beats = 8)
+      while (!dut.axi.ar.valid.peek().litToBoolean) dut.clock.step()
+      dut.clock.step()
+
+      var sent = 0
+      var received = Seq.empty[Int]
+      var receiveCycles = Seq.empty[Int]
+      var cycle = 0
+      while (received.size < 8 && cycle < 20) {
+        dut.axi.r.valid.poke((sent < 8).B)
+        dut.axi.r.bits.id.poke(27.U)
+        dut.axi.r.bits.data.poke(sent.U)
+        dut.axi.r.bits.last.poke((sent == 7).B)
+
+        if (sent < 8) {
+          dut.axi.r.ready.expect(true.B)
+          sent += 1
+        }
+        if (dut.transactionOut.valid.peek().litToBoolean) {
+          received :+= dut.transactionOut.bits.id.peek().litValue.toInt
+          receiveCycles :+= cycle
+        }
+        dut.clock.step()
+        cycle += 1
+      }
+      dut.axi.r.valid.poke(false.B)
+
+      assert(received == (20 until 28))
+      assert(receiveCycles.sliding(2).forall(pair => pair(1) == pair(0) + 1))
+    }
+  }
+
   it should "reconstruct transaction identifiers across ring wraparound" in {
     simulate(new NeoDMAReader(params)) { dut =>
       initialize(dut)

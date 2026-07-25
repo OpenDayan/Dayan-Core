@@ -99,6 +99,35 @@ class NeoDMAInputTransaction(params: NeoDMAParams) extends Bundle {
   val padding = Bool()
 }
 
+class NeoDMAROTBInputControl(params: NeoDMAParams) extends Bundle {
+  val id = UInt(params.log2MaxOutStanding.W)
+  val requestPad = UInt(6.W)
+  val paddingValue = Vec(8, UInt(8.W))
+  val transpose = UInt(3.W)
+  val firstId = UInt(params.log2MaxOutStanding.W)
+  val offset = UInt(params.byteOffsetBits.W)
+  val padding = Bool()
+}
+
+class NeoDMAROTBLane extends Bundle {
+  val data = UInt(8.W)
+  val mask = Bool()
+}
+
+class NeoDMAROTBWriteControl(params: NeoDMAParams) extends Bundle {
+  val addr = UInt(params.addressBits.W)
+  val burstBeats = UInt(params.burstCountBits.W)
+  val isDram = Bool()
+  val swizzle = new NeoDMASwizzle
+  val last = Bool()
+}
+
+class NeoDMAROTBBufferedBeat(params: NeoDMAParams) extends Bundle {
+  val lanes = Vec(params.beatBytes, new NeoDMAROTBLane)
+  val amount = UInt(params.byteOffsetBits.W)
+  val control = new NeoDMAROTBWriteControl(params)
+}
+
 class NeoDMAWriteData(params: NeoDMAParams) extends Bundle {
   val addr = UInt(params.addressBits.W)
   val data = Vec(params.beatBytes, UInt(8.W))

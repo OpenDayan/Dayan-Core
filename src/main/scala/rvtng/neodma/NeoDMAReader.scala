@@ -63,60 +63,51 @@ class NeoDMAReader(params: NeoDMAParams) extends Module {
     metaIndex := metaIndex + 1.U
   }
 
-  private val responseArbiter = Module(new RRArbiter(new NeoDMARawReadTransaction(params), 3))
-  responseArbiter.io.in(0) <> axiReader.readOut
-  responseArbiter.io.in(1) <> uramReader.readOut
-  responseArbiter.io.in(2) <> paddingReader.readOut
-
-  // 同步存储器后接两级弹性流水，持续反压时也会锁存已经返回的元信息。
-  private val pendingValid = RegInit(false.B)
-  private val pendingData = Reg(Vec(params.beatBytes, UInt(8.W)))
-  private val pendingId = Reg(UInt(params.log2MaxOutStanding.W))
-  private val pendingPadding = Reg(Bool())
-  private val pendingMetaHeld = RegInit(false.B)
-  private val pendingMeta = Reg(new NeoDMAInputMeta(params))
-
-  private val outputValid = RegInit(false.B)
-  private val outputData = Reg(Vec(params.beatBytes, UInt(8.W)))
-  private val outputId = Reg(UInt(params.log2MaxOutStanding.W))
-  private val outputPadding = Reg(Bool())
-  private val outputMeta = Reg(new NeoDMAInputMeta(params))
-
-  private val outputReady = !outputValid || transactionOut.ready
-  private val pendingReady = !pendingValid || outputReady
-  responseArbiter.io.out.ready := pendingReady
-  private val responseFire = responseArbiter.io.out.fire
-  private val responseMeta = metadata.read(responseArbiter.io.out.bits.id, responseFire)
-  private val selectedMeta = Mux(pendingMetaHeld, pendingMeta, responseMeta)
-
-  when(outputReady) {
-    outputValid := pendingValid
-    when(pendingValid) {
-      outputData := pendingData
-      outputId := pendingId
-      outputPadding := pendingPadding
-      outputMeta := selectedMeta
-    }
+  // 最近发射请求的末尾标识符是三类返回请求的统一年龄基准。
+  private val latestIssuedId = Reg(UInt(params.log2MaxOutStanding.W))
+  private val hasIssued = RegInit(false.B)
+  when(request.fire) {
+    latestIssuedId := (request.bits.firstTransactionId + request.bits.beats - 1.U)(
+      params.log2MaxOutStanding - 1,
+      0
+    )
+    hasIssued := true.B
   }
 
-  when(pendingReady) {
-    pendingValid := responseFire
-    pendingMetaHeld := false.B
-    when(responseFire) {
-      pendingData := responseArbiter.io.out.bits.data
-      pendingId := responseArbiter.io.out.bits.id
-      pendingPadding := responseArbiter.io.out.bits.padding
-    }
-  }.elsewhen(!pendingMetaHeld) {
-    pendingMeta := responseMeta
-    pendingMetaHeld := true.B
-  }
+  private val responseArbiter = Module(new NeoDMAReadResponseArbiter(params))
+  responseArbiter.in(0) <> axiReader.readOut
+  responseArbiter.in(1) <> uramReader.readOut
+  responseArbiter.in(2) <> paddingReader.readOut
+  responseArbiter.latestIssuedId := latestIssuedId
 
-  transactionOut.valid := outputValid
-  transactionOut.bits.data := outputData
-  transactionOut.bits.id := outputId
-  transactionOut.bits.meta := outputMeta
-  transactionOut.bits.padding := outputPadding
+  // 同步读取只保留一项在途结果，最终反压全部由输出队列承担。
+  private val transactionQueue = Module(
+    new Queue(new NeoDMAInputTransaction(params), 2, pipe = true, flow = false)
+  ).io
+  transactionOut <> transactionQueue.deq
+
+  private val responsePending = RegNext(responseArbiter.out.fire, false.B)
+  private val responseData = RegEnable(responseArbiter.out.bits.data, responseArbiter.out.fire)
+  private val responseId = RegEnable(responseArbiter.out.bits.id, responseArbiter.out.fire)
+  private val responsePadding = RegEnable(responseArbiter.out.bits.padding, responseArbiter.out.fire)
+  private val responseMeta = metadata.read(responseArbiter.out.bits.id, responseArbiter.out.fire)
+
+  private val reservedEntries = transactionQueue.count +& responsePending.asUInt
+  private val entriesAfterDequeue = reservedEntries - transactionQueue.deq.fire.asUInt
+  responseArbiter.out.ready := entriesAfterDequeue < 2.U
+
+  transactionQueue.enq.valid := responsePending
+  transactionQueue.enq.bits.data := responseData
+  transactionQueue.enq.bits.id := responseId
+  transactionQueue.enq.bits.meta := responseMeta
+  transactionQueue.enq.bits.padding := responsePadding
+
+  when(responseArbiter.out.valid) {
+    assert(hasIssued)
+  }
+  when(responsePending) {
+    assert(transactionQueue.enq.ready)
+  }
 
   axi <> axiReader.axi
   uram <> uramReader.uram
