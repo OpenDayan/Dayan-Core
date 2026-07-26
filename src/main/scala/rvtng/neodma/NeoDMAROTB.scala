@@ -161,13 +161,17 @@ class NeoDMAROTB(params: NeoDMAParams) extends Module {
     beatsToPage,
     params.maxBurstLen.U
   )
+  private val extraWriteBeat =
+    (currentOffset +& currentSquare.requestWriteSize >= params.beatBytes.U).asUInt
   private val continuousOutput = currentSquare.dstIsDram && currentSquare.dstStride === params.beatBytes.U
-  private val roomAfterExtraBeat = Mux(maxPhysicalBeats > currentOffset.orR, maxPhysicalBeats - currentOffset.orR, 0.U)
+  private val roomAfterExtraBeat = Mux(
+    maxPhysicalBeats > extraWriteBeat,
+    maxPhysicalBeats - extraWriteBeat,
+    0.U
+  )
   private val continuousRows = Mux(rowsRemaining < roomAfterExtraBeat, rowsRemaining, roomAfterExtraBeat)
   private val selectedRows = Mux(continuousOutput && continuousRows =/= 0.U, continuousRows, 1.U)
-  private val uramCrossesBeat = currentOffset +& currentSquare.requestWriteSize >= params.beatBytes.U
-  private val needsExtraBeat = Mux(currentSquare.dstIsDram, currentOffset.orR, uramCrossesBeat)
-  private val selectedPhysicalBeats = selectedRows + needsExtraBeat
+  private val selectedPhysicalBeats = selectedRows + extraWriteBeat
   private val selectedFitsPage = selectedPhysicalBeats <= beatsToPage
   private val selectedBurstBeats = Mux(
     currentSquare.dstIsDram && selectedFitsPage,
@@ -220,7 +224,7 @@ class NeoDMAROTB(params: NeoDMAParams) extends Module {
       bank.U(params.byteOffsetBits.W),
       (bank.U(params.byteOffsetBits.W) - outputSkewBytes)(params.byteOffsetBits - 1, 0)
     )
-    val writeSizeValid = currentSquare.dstIsDram || logicalColumn <= currentSquare.requestWriteSize
+    val writeSizeValid = logicalColumn <= currentSquare.requestWriteSize
     bankReadAddress(bank) :=
       (currentSquare.firstId + selectedRow)(params.log2MaxOutStanding - 1, 0)
     assembledMask(bank) := Mux(outputIsUnaligned, currentValid || previousValid, true.B) && writeSizeValid

@@ -236,42 +236,51 @@ class NeoDMAROTBSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
-  it should "omit an unused tail beat only for a short URAM write" in {
-    simulate(new NeoDMAROTB(params)) { dut =>
-      initialize(dut)
-      pushSquare(
-        dut,
-        rows = 1,
-        transpose = 6,
-        dstBase = 5,
-        dstIsDram = false,
-        requestWriteSize = 9
-      )
-      pushTransaction(dut, 0 until 64, 0, 0, 6)
+  it should "omit an unused tail beat for a short partial write" in {
+    Seq(false, true).zipWithIndex.foreach { case (dstIsDram, index) =>
+      if (index != 0) resetSramElaborationState()
+      simulate(new NeoDMAROTB(params)) { dut =>
+        initialize(dut)
+        pushSquare(
+          dut,
+          rows = 1,
+          transpose = 6,
+          dstBase = 5,
+          dstIsDram = dstIsDram,
+          requestWriteSize = 9
+        )
+        pushTransaction(dut, 0 until 64, 0, 0, 6)
 
-      val output = collect(dut, 1).head
-      assert(output._1 == 0)
-      assert(output._2.slice(5, 15) == (0 until 10))
-      assert(output._3 == (((BigInt(1) << 10) - 1) << 5))
-      dut.clock.step(10)
-      dut.writeOut.valid.expect(false.B)
+        val output = collect(dut, 1).head
+        assert(output._1 == 0)
+        assert(output._2.slice(5, 15) == (0 until 10))
+        assert(output._3 == (((BigInt(1) << 10) - 1) << 5))
+        assert(output._4 == 1)
+        dut.clock.step(10)
+        dut.writeOut.valid.expect(false.B)
+      }
     }
+  }
 
-    resetSramElaborationState()
+  it should "split a partial DRAM write when its valid bytes cross a beat" in {
     simulate(new NeoDMAROTB(params)) { dut =>
       initialize(dut)
       pushSquare(
         dut,
         rows = 1,
         transpose = 6,
-        dstBase = 5,
+        dstBase = 62,
         dstIsDram = true,
-        requestWriteSize = 9
+        requestWriteSize = 3
       )
       pushTransaction(dut, 0 until 64, 0, 0, 6)
 
       val output = collect(dut, 2)
-      assert(output.map(_._3) == Seq(((BigInt(1) << 64) - 1) ^ 31, BigInt(31)))
+      assert(output.map(_._1) == Seq(0, 64))
+      assert(output.head._2.slice(62, 64) == Seq(0, 1))
+      assert(output(1)._2.take(2) == Seq(2, 3))
+      assert(output.map(_._3) == Seq(BigInt(3) << 62, BigInt(3)))
+      assert(output.map(_._4) == Seq(2, 1))
     }
   }
 }

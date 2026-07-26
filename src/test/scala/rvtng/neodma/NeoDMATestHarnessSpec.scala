@@ -344,7 +344,7 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         rows = 1,
         inputStride = 64,
         outputStride = 64,
-        requestWriteSize = 0
+        requestWriteSize = 63
       )
       pushTask(dut, memory, uramAddress, destination, sourceIsDram = false, destinationIsDram = true)
       waitForTaskDone(dut, memory, limit = 1000)
@@ -352,6 +352,64 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       assert(memory.readAddresses.size == 2)
       assert(memory.writeAddresses.size == 1)
       assert(memory.bytes(destination, params.beatBytes) == updateBytes.take(24) ++ initialBytes.drop(24))
+    }
+  }
+
+  it should "preserve bytes outside an unaligned partial DRAM write" in {
+    val config = NeoDMAAXIMemoryModel.Config(
+      seed = 0x4452414d50415254L,
+      arReadyPercent = 100,
+      awReadyPercent = 100,
+      wReadyPercent = 100,
+      minReadLatency = 0,
+      maxReadLatency = 0,
+      maxReadBeatGap = 0,
+      minWriteResponseLatency = 0,
+      maxWriteResponseLatency = 0,
+      forceReadInterleaving = false
+    )
+
+    simulate(new NeoDMATestHarness(params)) { dut =>
+      val memory = new NeoDMAAXIMemoryModel(dut.axi, dut.clock, params.beatBytes, config)
+      initialize(dut, memory)
+
+      val source = BigInt(0x430000)
+      val destinationBase = BigInt(0x440000)
+      val destinationOffset = 20
+      val sourceBytes = Seq.tabulate(params.beatBytes)(lane => (lane * 17 + 0x39) & 0xff)
+      val destinationBytes = Seq.fill(params.beatBytes)(0xa5)
+      val expected = destinationBytes.indices.map { lane =>
+        if (lane >= destinationOffset && lane < destinationOffset + 4) {
+          sourceBytes(lane - destinationOffset)
+        } else {
+          destinationBytes(lane)
+        }
+      }
+      memory.load(source, sourceBytes)
+      memory.load(destinationBase, destinationBytes)
+
+      programControl(
+        dut,
+        memory,
+        rows = 1,
+        inputStride = params.beatBytes,
+        outputStride = params.beatBytes,
+        requestReadSize = 3,
+        requestWriteSize = 3
+      )
+      pushTask(
+        dut,
+        memory,
+        source,
+        destinationBase + destinationOffset,
+        sourceIsDram = true,
+        destinationIsDram = true
+      )
+      waitForTaskDone(dut, memory, limit = 1000)
+
+      assert(memory.writeAddresses.map(write => (write.address, write.beats)).toSeq ==
+        Seq((destinationBase, 1)))
+      assert(memory.bytes(destinationBase, params.beatBytes) == expected)
     }
   }
 
@@ -560,7 +618,12 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       waitForTaskDone(dut, memory, limit = 5000)
 
       gatherPointers.zip(elements).foreach { case (pointer, expected) =>
-        assert(memory.bytes(pointer, 4) == expected)
+        val aligned = pointer - pointer % params.beatBytes
+        val offset = (pointer - aligned).toInt
+        val expectedBeat = Seq.tabulate(params.beatBytes) { lane =>
+          if (lane >= offset && lane < offset + expected.length) expected(lane - offset) else 0xa5
+        }
+        assert(memory.bytes(aligned, params.beatBytes) == expectedBeat)
       }
     }
   }

@@ -7,6 +7,7 @@ import rvtng.neouram.{SwizzleAddr, URAMChannelParms, URAMIf}
 class NeoDMAURAMReader(params: NeoDMAParams) extends Module {
   private val portCount = 2
   private val portBytes = params.beatBytes / portCount
+  private val portAddressMask = ~((portBytes - 1).U(params.addressBits.W))
   private val channelParams = URAMChannelParms(
     portCount,
     portBytes,
@@ -35,12 +36,13 @@ class NeoDMAURAMReader(params: NeoDMAParams) extends Module {
   uram.a.bits.id := (request.bits.firstTransactionId + beatIndex)(params.log2MaxOutStanding - 1, 0)
   for (port <- 0 until portCount) {
     uram.a.bits.port(port).valid := true.B
-    uram.a.bits.port(port).bits.address := SwizzleAddr(
+    val swizzledAddress = SwizzleAddr(
       request.bits.addr + (beatIndex << params.byteOffsetBits) + (port * portBytes).U,
       request.bits.swizzle.s,
       request.bits.swizzle.b,
       request.bits.swizzle.m
     )
+    uram.a.bits.port(port).bits.address := swizzledAddress & portAddressMask
     uram.a.bits.port(port).bits.byteEnable := Fill(portBytes, 1.U)
   }
   request.ready := uram.a.ready && lastBeat

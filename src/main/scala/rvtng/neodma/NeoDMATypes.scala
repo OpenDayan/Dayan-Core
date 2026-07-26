@@ -33,8 +33,8 @@ class NeoDMATaskControl extends Bundle {
   val blockPadding = UInt(8.W)
   val requestReadSize = UInt(6.W)
   val paddingValue = UInt(64.W)
-  val uramReadSwizzle = UInt(24.W)
   val uramWriteSwizzle = UInt(24.W)
+  val uramReadSwizzle = UInt(24.W)
 
   val requestWriteSize = UInt(6.W)
 }
