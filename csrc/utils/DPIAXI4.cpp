@@ -11,6 +11,10 @@
 #include "dram_system.h"
 #include "cliUtils.h"
 
+#ifndef RVTNG_DRAM_CONFIG
+#define RVTNG_DRAM_CONFIG "sim/configs/LPDDR5_8Gb_x16_6400_4ch.ini"
+#endif
+
 extern double npu_cycle, dram_cycle, npu_freq, dram_freq;
 extern uint8_t *dram;
 
@@ -23,8 +27,7 @@ public:
         int id,
         int addr_bits,
         int data_bits,
-        const std::string &ini_file =
-            "csrc/DRAMsim3/configs/DDR4_8Gb_x8_2400.ini"
+        const std::string &ini_file = RVTNG_DRAM_CONFIG
     ) : id_(id),
         addr_bits_(addr_bits),
         data_bits_(data_bits),
@@ -36,6 +39,13 @@ public:
         );
 
         config_ = std::make_unique<dramsim3::Config>(ini_file, ".");
+        dram_cycle = config_->tCK;
+        dram_freq = 2000.0 / dram_cycle;
+        cli_debug_message(
+            "DRAMSim3: %s, %.1f MT/s (CK %.1f MHz, %.4f ns), %d channels.\n",
+            ini_file.c_str(), dram_freq, dram_freq / 2.0, dram_cycle,
+            config_->channels
+        );
         sys_ = std::make_unique<dramsim3::JedecDRAMSystem>(
             *config_,
             ".",

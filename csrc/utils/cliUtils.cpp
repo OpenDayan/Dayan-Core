@@ -44,9 +44,9 @@
 
 extern void run_until_success();
 
-// 供 DRAMsim3 使用，动态 CPU 频率调整
-double npu_cycle = 1000.f / 1000.f, dram_cycle = 1000.f / 1200.f,
-       npu_freq = 1000.f, dram_freq = 1200.f;
+// dram_freq 表示双倍数据速率（MT/s），dram_cycle 表示 CK 周期（ns）。
+double npu_cycle = 1000.f / 1000.f, dram_cycle = 2000.f / 6400.f,
+       npu_freq = 1000.f, dram_freq = 6400.f;
 
 #define MAX_HISTORY_SIZE 100
 #define MAX_LINE_LENGTH 256
@@ -839,11 +839,12 @@ void process_command(const char* command) {
           append_debug_line(buffer);
         } else if (command[1] == 'd') {
           dram_freq = (double)n;
-          dram_cycle = 1000.f / dram_freq;
+          dram_cycle = 2000.f / dram_freq;
           char buffer[128];
           snprintf(buffer, sizeof(buffer),
-                   "调整 DRAM 频率为 %lfMHz (周期长 %0.4lf ns)", dram_freq,
-                   dram_cycle);
+                   "调整 DRAM 数据速率为 %lfMT/s (CK %lfMHz，"
+                   "周期长 %0.4lf ns)",
+                   dram_freq, dram_freq / 2.0, dram_cycle);
           append_debug_line(buffer);
         } else {
           append_debug_line("错误：f[d/n] 命令需要制定目标 [d/n]");
@@ -916,7 +917,7 @@ void process_command(const char* command) {
           "  c        - 运行直到仿真终止标志指令\n"
           "  d        - 导出波形数据，并启用 surfer 查看\n"
           "  fn [数字] - 指定 NPU 的频率\n"
-          "  fd [数字] - 指定 DRAM 的频率\n"
+          "  fd [数字] - 指定 DRAM 数据速率（MT/s）\n"
           "  p [周期] [毫秒] - 设置 Profile 刷新间隔\n"
           "  profile [周期] [毫秒] - 设置 Profile 刷新间隔\n"
           "  t        - 切换波形记录状态\n"
@@ -1171,7 +1172,7 @@ int cli_main() {
           "可用命令：\n"
           "  n [十进制数字]  - 调用函数 run_next_cycle(n)\n"
           "  nd [十进制数字] - 调用函数 run_next_cycle(n);dump_waveform();\n"
-          "  fd [数字]       - 指定 DRAM 的频率\n"
+          "  fd [数字]       - 指定 DRAM 数据速率（MT/s）\n"
           "  fn [数字]       - 指定 NPU 的频率\n"
           "  p [周期] [毫秒] - 设置 Profile 刷新间隔\n"
           "  profile [周期] [毫秒] - 设置 Profile 刷新间隔\n"

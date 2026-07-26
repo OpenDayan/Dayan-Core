@@ -30,6 +30,10 @@
 #define RVTNG_FIRMWARE_ELF "dependencies/npu-firmware/bl0/bootrom.elf"
 #endif
 
+#ifndef RVTNG_DRAM_CONFIG
+#define RVTNG_DRAM_CONFIG "sim/configs/LPDDR5_8Gb_x16_6400_4ch.ini"
+#endif
+
 #ifndef RVTNG_WAVE_FILE
 #define RVTNG_WAVE_FILE "wave/RVTNGTestTop.fst"
 #endif
@@ -172,6 +176,11 @@ void validate_runtime_dependencies() {
     std::cerr << "Build dependencies/npu-firmware or reconfigure with "
                  "-DNPU_FIRMWARE_ELF=..."
               << std::endl;
+    exit(EXIT_FAILURE);
+  }
+  if (!std::filesystem::exists(RVTNG_DRAM_CONFIG)) {
+    std::cerr << "Missing DRAMsim3 config: " << RVTNG_DRAM_CONFIG << std::endl;
+    std::cerr << "Reconfigure with -DRVTNG_DRAM_CONFIG=..." << std::endl;
     exit(EXIT_FAILURE);
   }
 }

@@ -42,6 +42,9 @@ set(NPU_QEMU_BIN
 set(NPU_FIRMWARE_ELF
     ${RVTNG_ROOT}/dependencies/npu-firmware/bl0/bootrom.elf
     CACHE FILEPATH "npu-firmware bootrom ELF")
+set(RVTNG_DRAM_CONFIG
+    ${CMAKE_CURRENT_SOURCE_DIR}/configs/LPDDR5_8Gb_x16_6400_4ch.ini
+    CACHE FILEPATH "DRAMsim3 memory configuration")
 
 if(NOT EXISTS ${VERILOG_FILELIST})
   message(FATAL_ERROR "Missing ${VERILOG_FILELIST}. Run `make sim-verilog` first.")
@@ -51,6 +54,9 @@ if(NOT EXISTS ${NPU_QEMU_BIN})
 endif()
 if(NOT EXISTS ${NPU_FIRMWARE_ELF})
   message(WARNING "NPU_FIRMWARE_ELF does not exist yet: ${NPU_FIRMWARE_ELF}. Build dependencies/npu-firmware or override -DNPU_FIRMWARE_ELF=... before running.")
+endif()
+if(NOT EXISTS "${RVTNG_DRAM_CONFIG}")
+  message(FATAL_ERROR "RVTNG_DRAM_CONFIG does not exist: ${RVTNG_DRAM_CONFIG}")
 endif()
 
 file(STRINGS ${VERILOG_FILELIST} VERILOG_FILELIST_ENTRIES)
@@ -115,6 +121,12 @@ set(RVTNG_SIM_DEFINES
   RVTNG_WAVE_FILE="wave/${TOP_NAME}.fst"
   VL_USER_FATAL
   VL_USER_STOP
+)
+
+set_source_files_properties(
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp
+  ${RVTNG_ROOT}/csrc/utils/DPIAXI4.cpp
+  PROPERTIES COMPILE_DEFINITIONS "RVTNG_DRAM_CONFIG=\"${RVTNG_DRAM_CONFIG}\""
 )
 
 set(RVTNG_VERILATOR_ARGS
