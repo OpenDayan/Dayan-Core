@@ -23,7 +23,7 @@ NPU_QEMU_JOBS ?= 16
 NPU_FIRMWARE_DIR ?= dependencies/npu-firmware/bl0
 NPU_FIRMWARE_ELF ?= $(NPU_FIRMWARE_DIR)/bootrom.elf
 
-.PHONY: all CodeStatistics Idea verilog sram-wrappers deps bsp test testonly testwave surver qemu firmware sim-verilog sim-config sim-build sim sim-clean clean
+.PHONY: all CodeStatistics Idea verilog sram-wrappers deps bsp test testonly testwave surver qemu firmware sim-verilog sim-config sim-build sim sim-clean clean force-npu-qemu-build
 
 bsp:
 	./mill mill.bsp.BSP/install
@@ -33,13 +33,21 @@ deps:
 
 qemu: $(NPU_QEMU_BIN)
 
+ifeq ($(abspath $(NPU_QEMU_BIN)),$(abspath $(NPU_QEMU_DIR)/build/dl-riscv64))
+$(NPU_QEMU_BIN): force-npu-qemu-build
+endif
+
+force-npu-qemu-build:
+
 $(NPU_QEMU_BIN):
 	@if [ ! -d "$(NPU_QEMU_DIR)" ]; then \
 		echo "Missing $(NPU_QEMU_DIR). Run 'make deps' first."; \
 		exit 1; \
 	fi
 	mkdir -p $(NPU_QEMU_DIR)/build
-	cd $(NPU_QEMU_DIR)/build && ../configure --target-list=riscv64-softmmu
+	@if [ ! -f "$(NPU_QEMU_DIR)/build/Makefile" ]; then \
+		cd $(NPU_QEMU_DIR)/build && ../configure --target-list=riscv64-softmmu; \
+	fi
 	$(MAKE) -C $(NPU_QEMU_DIR)/build -j$(NPU_QEMU_JOBS)
 
 firmware: $(NPU_FIRMWARE_ELF)
@@ -69,7 +77,6 @@ sim-build: sim-config qemu firmware
 		build_jobs=$$(printf '%s\n' "$$MAKEFLAGS" | sed -nE 's/(^|.*[[:space:]])-j([0-9]+)($$|[[:space:]].*)/\2/p'); \
 	fi; \
 	if [ -n "$$build_jobs" ]; then \
-		cmake -S sim -B $(SIM_BUILD_DIR) -DTOP_NAME=$(SIM_TOP) -DTOP_PACKAGE=$(SIM_TOP_PACKAGE) -DNPU_QEMU_BIN=$(abspath $(NPU_QEMU_BIN)) -DNPU_FIRMWARE_ELF=$(abspath $(NPU_FIRMWARE_ELF)) -DVERILATOR_COMPILE_JOBS=$$build_jobs -DVERILATOR_HIERARCHICAL_THREADS=$$build_jobs -DVERILATOR_VERILATE_JOBS=$$build_jobs -DVERILATOR_BUILD_JOBS=$$build_jobs $(SIM_CMAKE_ARGS); \
 		CMAKE_BUILD_PARALLEL_LEVEL=$$build_jobs cmake --build $(SIM_BUILD_DIR) --target $(SIM_TOP) -j $$build_jobs; \
 	else \
 		cmake --build $(SIM_BUILD_DIR) --target $(SIM_TOP) -j; \

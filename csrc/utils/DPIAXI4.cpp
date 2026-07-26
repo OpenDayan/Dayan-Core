@@ -9,14 +9,10 @@
 
 #include "configuration.h"
 #include "dram_system.h"
-#include "rvtng-intf.h"
 #include "cliUtils.h"
 
 extern double npu_cycle, dram_cycle, npu_freq, dram_freq;
 extern uint8_t *dram;
-
-// 交互 fd
-extern long fdInst, fdMsg;
 
 #define DRAM_CYCLE (dram_cycle)
 #define NPU_CYCLE  (npu_cycle)

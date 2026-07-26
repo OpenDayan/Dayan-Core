@@ -34,8 +34,9 @@
 #define RVTNG_WAVE_FILE "wave/RVTNGTestTop.fst"
 #endif
 
-extern long fdInst;
-extern long fdMsg;
+extern int fdInstReq;
+extern int fdInstRsp;
+extern int fdMsg;
 
 namespace {
 
@@ -136,7 +137,7 @@ void tick_qemu_frontend() {
     commit.data = dut->instResp_bits_data;
     commit.rd = dut->instResp_bits_rd;
     commit.timestamp = sim_time;
-    backend_instruction_commit(static_cast<int>(fdMsg), 0, &commit);
+    backend_instruction_commit(fdMsg, 0, &commit);
   }
 
   if (dut->instReq_valid && dut->instReq_ready) {
@@ -144,7 +145,7 @@ void tick_qemu_frontend() {
   }
 
   if (inst_count == 0) {
-    inst_count = backend_instruction_fetch(static_cast<int>(fdInst), 0, &inst);
+    inst_count = backend_instruction_fetch(fdInstReq, fdInstRsp, 0, &inst);
   }
 
   if (inst_count != 0) {
@@ -196,8 +197,9 @@ void launch_qemu() {
 }  // namespace
 
 std::atomic<uint32_t> stopFlag{0};
-long fdInst = -1;
-long fdMsg = -1;
+int fdInstReq = -1;
+int fdInstRsp = -1;
+int fdMsg = -1;
 uint8_t* uram = nullptr;
 uint8_t* dram = nullptr;
 
@@ -332,10 +334,12 @@ int main(int argc, char** argv) {
 
   launch_qemu();
   int msg_fd = -1;
-  int inst_fd = -1;
-  backend_init(&msg_fd, &inst_fd);
+  int inst_req_fd = -1;
+  int inst_rsp_fd = -1;
+  backend_init(&msg_fd, &inst_req_fd, &inst_rsp_fd);
   fdMsg = msg_fd;
-  fdInst = inst_fd;
+  fdInstReq = inst_req_fd;
+  fdInstRsp = inst_rsp_fd;
   std::cout << "Main: QEMU Ready!" << std::endl;
 
   contextp = std::make_unique<VerilatedContext>();
