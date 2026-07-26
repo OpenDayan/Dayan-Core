@@ -16,7 +16,7 @@ class FlexVecTopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     maxVecSubCore = 4,
     laneWidth = 64,
     subRegLaneWidth = 16,
-    lsuPortBytes = 64
+    lsuPortBytes = 128
   )
 
   private def raw(op6: Int, body: BigInt = 0): BigInt =

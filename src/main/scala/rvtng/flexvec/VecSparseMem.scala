@@ -2,340 +2,321 @@ package rvtng.flexvec
 
 import chisel3._
 import chisel3.util._
-import xs.utils.sram._
 import xs.utils.mbist.MbistPipeline
+import xs.utils.sram._
 
 class SparseMemReq(params: VecParams) extends Bundle {
-    val baseAddr = UInt(params.sparsememAddrBits.W)
-    val offset = Vec(params.laneWidth, UInt(params.sparsememAddrBits.W))
-    val op = UInt(6.W)
-    val mask = UInt(params.laneWidth.W)
-    val inData = Vec(params.laneWidth, UInt(32.W))
+  val baseAddr = UInt(params.sparsememAddrBits.W)
+  val offset = Vec(params.sparseLaneWidth, UInt(params.sparsememAddrBits.W))
+  val op = UInt(6.W)
+  val mask = UInt(params.sparseLaneWidth.W)
+  val inData = Vec(params.sparseLaneWidth, UInt(32.W))
 }
+
 class SparseMemResp(params: VecParams) extends Bundle {
-    val outData = Vec(params.laneWidth, UInt(32.W))
+  val outData = Vec(params.sparseLaneWidth, UInt(32.W))
 }
 
 object SparseMemOp {
-    val sm2v   = 0.U(6.W)
-    val v2sm   = 1.U(6.W)
-    val intAdd = 2.U(6.W)
-    val intAnd = 3.U(6.W)
-    val intOr  = 4.U(6.W)
-    val intXor = 5.U(6.W)
-  }
-object SparseMemState extends ChiselEnum {
-    val sIdle, sDispatch, sRead, sWrite, sResp = Value
+  val sm2v   = 0.U(6.W)
+  val v2sm   = 1.U(6.W)
+  val intAdd = 2.U(6.W)
+  val intAnd = 3.U(6.W)
+  val intOr  = 4.U(6.W)
+  val intXor = 5.U(6.W)
+
+  def isAtomic(op: UInt): Bool =
+    op === intAdd || op === intAnd || op === intOr || op === intXor
+
+  def isSupported(op: UInt): Bool =
+    op === sm2v || op === v2sm || isAtomic(op)
 }
-import SparseMemState._
-class SparseMem (params: VecParams) extends Module{
-    val req = IO(Flipped(Decoupled(new SparseMemReq(params))))
-    val resp = IO(Decoupled(new SparseMemResp(params)))
 
+class SparseMemBankReq(params: VecParams) extends Bundle {
+  val row = UInt(log2Ceil(params.sparseEntriesPerBank).W)
+  val op = UInt(6.W)
+  val operand = UInt(32.W)
+  val laneMask = UInt(params.sparseLaneWidth.W)
+}
 
-    private val bankCount = params.sparseBankCount
-    private val entriesPerBank = params.sparseEntriesPerBank
-    private val wordBytes = params.sparseWordBytes
+class SparseMemBankResp(params: VecParams) extends Bundle {
+  val data = UInt(32.W)
+  val laneMask = UInt(params.sparseLaneWidth.W)
+  val hasData = Bool()
+}
 
-    private val bankBits = log2Ceil(bankCount)
-    private val rowBits = log2Ceil(entriesPerBank)
-    private val wordAddrBits = bankBits + rowBits
-    
-    //构建bank组
-    val banks = Seq.tabulate(bankCount) { b =>
-        Module(new SRAMTemplate(
-            gen = UInt((wordBytes * 8).W),
-            set = entriesPerBank,
-            way = 1,
-            singlePort = true,
-            holdRead = false,
-            hasMbist = true,
-            useBitmask = false
-            ))
-    }
-    MbistPipeline.PlaceMbistPipeline(1, "VecSparseMem", true)
-    //确定访问地址
-    val fullAddr = Wire(Vec(params.laneWidth, UInt(params.sparsememAddrBits.W)))
-    val wordAddr = Wire(Vec(params.laneWidth, UInt(wordAddrBits.W)))
-    val bankIdx = Wire(Vec(params.laneWidth, UInt(bankBits.W)))
-    val rowIdx = Wire(Vec(params.laneWidth, UInt(rowBits.W)))
-    for (i <- 0 until params.laneWidth) {
-        fullAddr(i) := req.bits.baseAddr + req.bits.offset(i)
-        wordAddr(i) := fullAddr(i)(wordAddrBits - 1, 0)
-        bankIdx(i) := wordAddr(i)(bankBits - 1, 0)
-        rowIdx(i) := wordAddr(i)(wordAddrBits - 1, bankBits)
-    }
+/** One independently scheduled single-port SparseMem bank.
+  *
+  * The input register is deliberately not flow-through: a reduced request is
+  * registered for at least one cycle before it can reach the SRAM interface.
+  * Read data is written into responseQ, adding another register boundary before
+  * the parent module observes it.
+  */
+class SparseMemBank(params: VecParams) extends Module {
+  private val responseDepth = 2
+  private val wordBits = params.sparseWordBytes * 8
 
-    val state = RegInit(sIdle)
-    // 保存当前正在处理的一条 vector sparse 请求
-    val reqReg = Reg(new SparseMemReq(params))
-    val bankIdxReg = Reg(Vec(params.laneWidth, UInt(bankBits.W)))
-    val rowIdxReg = Reg(Vec(params.laneWidth, UInt(rowBits.W)))
+  require(params.sparseWordBytes == 4, "SparseMem atomics require 32-bit words")
+  require(
+    params.sparseEntriesPerBank >= 2 && isPow2(params.sparseEntriesPerBank),
+    "SparseMem bank depth must be a power of two"
+  )
 
-    // pendingMask(i)=1 表示 lane i 的数据处理/输出还没完成；后面处理过程中，每完成一个 lane，就要清掉：pendingMask(lane) := false.B
-    val pendingMask = RegInit(0.U(params.laneWidth.W))
-    //保存输出信息
-    val outReg = Reg(Vec(params.laneWidth, UInt(32.W)))
-    
+  val io = IO(new Bundle {
+    val req = Flipped(Decoupled(new SparseMemBankReq(params)))
+    val resp = Decoupled(new SparseMemBankResp(params))
+  })
 
-    // bankLaneMask(b)(i)=1 表示 lane i 当前 pending 且属于 bank b
-    val bankLaneMask = Wire(Vec(bankCount, UInt(params.laneWidth.W)))
-    for (b <- 0 until bankCount) {
-        bankLaneMask(b) := VecInit.tabulate(params.laneWidth) { i =>
-            pendingMask(i) && bankIdxReg(i) === b.U
-        }.asUInt
-    }
-    //选择出 bank处理的lane请求是哪一个 处理完这个会在 bankLaneMask 中清空表项
-    val bankHasReq = Wire(Vec(bankCount, Bool()))
-    val bankSelLaneOH = Wire(Vec(bankCount, UInt(params.laneWidth.W)))
-    val bankSelLane = Wire(Vec(bankCount, UInt(log2Ceil(params.laneWidth).W)))
-    for (b <- 0 until bankCount) {
-        bankHasReq(b) := bankLaneMask(b).orR
-        bankSelLaneOH(b) := PriorityEncoderOH(bankLaneMask(b))
-        bankSelLane(b) := OHToUInt(bankSelLaneOH(b))
-    }
-    // 找到 与当前bank 选择的lane的row 相同的lane的请求
-    val bankSameRowMask = Wire(Vec(bankCount, UInt(params.laneWidth.W)))
-    for (b <- 0 until bankCount) {
-        val repRow = rowIdxReg(bankSelLane(b))
+  val sram = Module(new SRAMTemplate(
+    gen = UInt(wordBits.W),
+    set = params.sparseEntriesPerBank,
+    way = 1,
+    singlePort = true,
+    holdRead = false,
+    hasMbist = true,
+    useBitmask = false,
+    setup = 1,
+    latency = 1
+  ))
 
-        bankSameRowMask(b) := VecInit.tabulate(params.laneWidth) { i =>
-            pendingMask(i) &&
-            bankIdxReg(i) === b.U &&
-            rowIdxReg(i) === repRow
-            }.asUInt
-    }
+  private val responseQ = Module(new Queue(
+    new SparseMemBankResp(params),
+    entries = responseDepth,
+    pipe = true,
+    flow = false
+  ))
+  io.resp <> responseQ.io.deq
 
-    //保存 bank访问的数据
-    val bankLaneReg = Reg(Vec(bankCount, UInt(log2Ceil(params.laneWidth).W)))
-    val bankRowReg = Reg(Vec(bankCount, UInt(rowBits.W)))
-    val bankDataReg = Reg(Vec(bankCount, UInt(32.W)))
-    //  bankLaneGroupMaskReg(b)(i)=1 表示 lane i 属于 bank b 本轮处理的同 row group
-    val bankLaneGroupMaskReg = Reg(Vec(bankCount, UInt(params.laneWidth.W)))
+  // A credit is reserved when an SRAM operation issues and is returned only
+  // when its registered response leaves the bank.
+  private val responseCredits = RegInit(responseDepth.U(log2Ceil(responseDepth + 1).W))
 
-    // 保存哪些bank的请求还在等待握手
-    val bankReadReqPending = RegInit(VecInit(Seq.fill(bankCount)(false.B)))
-    //哪些 bank 的读请求已经 fire 了，但读数据还没回来
-    val bankReadRespPending = RegInit(VecInit(Seq.fill(bankCount)(false.B)))
-    //每个 bank 是否还有一个 write request 没有成功 fire
-    val bankWriteReqPending = RegInit(VecInit(Seq.fill(bankCount)(false.B)))
-    //原子计算中间结果 
-    val atomicWriteDataReg = Reg(Vec(bankCount, UInt(32.W)))
-    def atomicCalc(oldData: UInt, operand: UInt): UInt = {
-        MuxLookup(reqReg.op, oldData)(Seq(
-            SparseMemOp.intAdd -> (oldData + operand),
-            SparseMemOp.intAnd -> (oldData & operand),
-            SparseMemOp.intOr  -> (oldData | operand),
-            SparseMemOp.intXor -> (oldData ^ operand)
-        ))
-    }
-    def reduceGroupOperand(groupMask: UInt): UInt = {
-        val addVal = VecInit.tabulate(params.laneWidth) { i =>
-            Mux(groupMask(i), reqReg.inData(i), 0.U(32.W))
-        }.reduce(_ + _)
+  private val reqValid = RegInit(false.B)
+  private val reqReg = Reg(new SparseMemBankReq(params))
 
-        val andVal = VecInit.tabulate(params.laneWidth) { i =>
-            Mux(groupMask(i), reqReg.inData(i), Fill(32, 1.U))
-        }.reduce(_ & _)
+  // Metadata for the operation issued on the preceding cycle. For an atomic,
+  // this is also the writeback metadata used in the second SRAM-port cycle.
+  private val completionValid = RegInit(false.B)
+  private val completionReg = Reg(new SparseMemBankReq(params))
+  private val completionIsLoad = completionReg.op === SparseMemOp.sm2v
+  private val completionIsStore = completionReg.op === SparseMemOp.v2sm
+  private val completionIsAtomic = SparseMemOp.isAtomic(completionReg.op)
 
-        val orVal = VecInit.tabulate(params.laneWidth) { i =>
-            Mux(groupMask(i), reqReg.inData(i), 0.U(32.W))
-        }.reduce(_ | _)
+  private def atomicResult(oldData: UInt, op: UInt, operand: UInt): UInt =
+    MuxLookup(op, oldData)(Seq(
+      SparseMemOp.intAdd -> (oldData + operand),
+      SparseMemOp.intAnd -> (oldData & operand),
+      SparseMemOp.intOr  -> (oldData | operand),
+      SparseMemOp.intXor -> (oldData ^ operand)
+    ))
 
-        val xorVal = VecInit.tabulate(params.laneWidth) { i =>
-            Mux(groupMask(i), reqReg.inData(i), 0.U(32.W))
-        }.reduce(_ ^ _)
+  private val atomicWriteback = completionValid && completionIsAtomic
+  private val responseCreditAvailable = responseCredits.orR || io.resp.fire
+  private val requestCanIssue = reqValid && !atomicWriteback && responseCreditAvailable
+  private val requestIsLoad = reqReg.op === SparseMemOp.sm2v
+  private val requestIsStore = reqReg.op === SparseMemOp.v2sm
+  private val requestIsAtomic = SparseMemOp.isAtomic(reqReg.op)
 
-        MuxLookup(reqReg.op, 0.U)(Seq(
-            SparseMemOp.intAdd -> addVal,
-            SparseMemOp.intAnd -> andVal,
-            SparseMemOp.intOr  -> orVal,
-            SparseMemOp.intXor -> xorVal
-        ))
+  sram.io.r.req.valid := requestCanIssue && (requestIsLoad || requestIsAtomic)
+  sram.io.r.req.bits.setIdx := reqReg.row
+
+  sram.io.w.req.valid := atomicWriteback && sram.io.r.resp.valid ||
+    requestCanIssue && requestIsStore
+  sram.io.w.req.bits.setIdx := Mux(atomicWriteback, completionReg.row, reqReg.row)
+  sram.io.w.req.bits.data := VecInit(Seq(Mux(
+    atomicWriteback,
+    atomicResult(sram.io.r.resp.data(0), completionReg.op, completionReg.operand),
+    reqReg.operand
+  )))
+
+  private val requestReadFire = sram.io.r.req.fire
+  private val requestStoreFire = sram.io.w.req.fire && !atomicWriteback
+  private val requestIssue = requestReadFire || requestStoreFire
+
+  // Elastic one-entry input register. Replacement on the issue cycle preserves
+  // one-request-per-cycle throughput for ordinary reads and stores.
+  io.req.ready := !atomicWriteback && (!reqValid || requestIssue)
+  when(io.req.fire) {
+    reqReg := io.req.bits
   }
-    // 这里先粗略判断请求类型，具体编码后面再替换
-    val isLoad = reqReg.op === SparseMemOp.sm2v
-    val isStore = reqReg.op === SparseMemOp.v2sm
+  when(io.req.fire =/= requestIssue) {
+    reqValid := io.req.fire
+  }
 
-    val isAtomicAdd = reqReg.op === SparseMemOp.intAdd
-    val isAtomicAnd = reqReg.op === SparseMemOp.intAnd
-    val isAtomicOr  = reqReg.op === SparseMemOp.intOr
-    val isAtomicXor = reqReg.op === SparseMemOp.intXor
+  completionValid := requestIssue
+  when(requestIssue) {
+    completionReg := reqReg
+  }
 
-    val isAtomic = isAtomicAdd || isAtomicAnd || isAtomicOr || isAtomicXor
-    //设置默认值
-    for (b <- 0 until bankCount) {
-        banks(b).io.r.req.valid := false.B
-        banks(b).io.r.req.bits.setIdx := 0.U
+  responseQ.io.enq.valid := completionValid
+  responseQ.io.enq.bits.data := Mux(completionIsStore, 0.U, sram.io.r.resp.data(0))
+  responseQ.io.enq.bits.laneMask := completionReg.laneMask
+  responseQ.io.enq.bits.hasData := !completionIsStore
 
-        banks(b).io.w.req.valid := false.B
-        banks(b).io.w.req.bits.setIdx := 0.U
-        banks(b).io.w.req.bits.data := VecInit(Seq.fill(1)(0.U((wordBytes * 8).W)))
+  when(requestIssue && !io.resp.fire) {
+    responseCredits := responseCredits - 1.U
+  }.elsewhen(!requestIssue && io.resp.fire) {
+    responseCredits := responseCredits + 1.U
+  }
+
+  when(io.req.fire) {
+    assert(SparseMemOp.isSupported(io.req.bits.op), "unsupported SparseMem bank operation")
+    assert(io.req.bits.laneMask.orR, "SparseMem bank request has no destination lane")
+  }
+  when(completionValid) {
+    assert(responseQ.io.enq.ready, "SparseMem bank response reservation was lost")
+  }
+  when(completionValid && (completionIsLoad || completionIsAtomic)) {
+    assert(sram.io.r.resp.valid, "SparseMem SRAM read response did not arrive in one cycle")
+  }
+  when(atomicWriteback) {
+    assert(sram.io.w.req.fire, "SparseMem atomic writeback must occupy the cycle after its read")
+    assert(!io.req.fire, "SparseMem bank accepted a request during atomic writeback")
+    assert(!requestIssue, "SparseMem bank issued a request during atomic writeback")
+  }
+  assert(!(sram.io.r.req.fire && sram.io.w.req.fire), "SparseMem single-port bank read and wrote together")
+}
+
+object SparseMemState extends ChiselEnum {
+  val idle, active, response = Value
+}
+
+class SparseMem(params: VecParams) extends Module {
+  import SparseMemState._
+
+  private val bankCount = params.sparseBankCount
+  private val entriesPerBank = params.sparseEntriesPerBank
+  private val laneCount = params.sparseLaneWidth
+  private val bankBits = log2Ceil(bankCount)
+  private val rowBits = log2Ceil(entriesPerBank)
+  private val wordAddrBits = bankBits + rowBits
+
+  require(laneCount > 0)
+  require(bankCount >= 2 && isPow2(bankCount), "SparseMem bank count must be a power of two")
+  require(entriesPerBank >= 2 && isPow2(entriesPerBank), "SparseMem bank depth must be a power of two")
+  require(params.sparsememAddrBits >= wordAddrBits, "SparseMem address is too narrow for its SRAM organization")
+  require(params.sparseWordBytes == 4, "SparseMem datapath requires 32-bit SRAM words")
+
+  val req = IO(Flipped(Decoupled(new SparseMemReq(params))))
+  val resp = IO(Decoupled(new SparseMemResp(params)))
+
+  val banks = Seq.tabulate(bankCount) { b =>
+    val bank = Module(new SparseMemBank(params))
+    bank.suggestName(s"bank_$b")
+    bank
+  }
+  MbistPipeline.PlaceMbistPipeline(1, "VecSparseMem", true)
+
+  private val state = RegInit(idle)
+  private val reqReg = Reg(new SparseMemReq(params))
+  private val bankReg = Reg(Vec(laneCount, UInt(bankBits.W)))
+  private val rowReg = Reg(Vec(laneCount, UInt(rowBits.W)))
+  private val toIssue = RegInit(0.U(laneCount.W))
+  private val unfinished = RegInit(0.U(laneCount.W))
+  private val outReg = Reg(Vec(laneCount, UInt(32.W)))
+
+  private val fullAddr = Wire(Vec(laneCount, UInt(params.sparsememAddrBits.W)))
+  private val wordAddr = Wire(Vec(laneCount, UInt(wordAddrBits.W)))
+  private val inputBank = Wire(Vec(laneCount, UInt(bankBits.W)))
+  private val inputRow = Wire(Vec(laneCount, UInt(rowBits.W)))
+  for (lane <- 0 until laneCount) {
+    fullAddr(lane) := req.bits.baseAddr + req.bits.offset(lane)
+    wordAddr(lane) := fullAddr(lane)(wordAddrBits - 1, 0)
+    inputBank(lane) := wordAddr(lane)(bankBits - 1, 0)
+    inputRow(lane) := wordAddr(lane)(wordAddrBits - 1, bankBits)
+  }
+
+  private val isLoad = reqReg.op === SparseMemOp.sm2v
+  private val isBinaryAdd = reqReg.op === SparseMemOp.intAdd
+  private val binaryOperand = VecInit(reqReg.inData.map(data => data === 0.U || data === 1.U))
+  private val oneOperand = VecInit(reqReg.inData.map(_ === 1.U)).asUInt
+
+  private val bankGroupMask = Wire(Vec(bankCount, UInt(laneCount.W)))
+  for (b <- 0 until bankCount) {
+    val candidates = VecInit.tabulate(laneCount) { lane =>
+      toIssue(lane) && bankReg(lane) === b.U
+    }.asUInt
+    val selectedOH = PriorityEncoderOH(candidates)
+    val selectedLane = OHToUInt(selectedOH)
+    val selectedRow = rowReg(selectedLane)
+    val sameRow = VecInit.tabulate(laneCount) { lane =>
+      candidates(lane) && rowReg(lane) === selectedRow
+    }.asUInt
+    val sameRowBinaryAdd = VecInit.tabulate(laneCount) { lane =>
+      sameRow(lane) && binaryOperand(lane)
+    }.asUInt
+    val mergeBinaryAdd = isBinaryAdd && binaryOperand(selectedLane)
+    val groupMask = Mux(isLoad, sameRow, Mux(mergeBinaryAdd, sameRowBinaryAdd, selectedOH))
+    val mergedAddOperand = PopCount(groupMask & oneOperand)
+
+    bankGroupMask(b) := groupMask
+    banks(b).io.req.valid := state === active && candidates.orR
+    banks(b).io.req.bits.row := selectedRow
+    banks(b).io.req.bits.op := reqReg.op
+    banks(b).io.req.bits.operand := Mux(
+      mergeBinaryAdd,
+      mergedAddOperand,
+      reqReg.inData(selectedLane)
+    )
+    banks(b).io.req.bits.laneMask := groupMask
+    banks(b).io.resp.ready := state === active
+  }
+
+  private val issuedMask = VecInit.tabulate(bankCount) { b =>
+    Mux(banks(b).io.req.fire, bankGroupMask(b), 0.U(laneCount.W))
+  }.reduce(_ | _)
+  private val completedMask = VecInit.tabulate(bankCount) { b =>
+    Mux(banks(b).io.resp.fire, banks(b).io.resp.bits.laneMask, 0.U(laneCount.W))
+  }.reduce(_ | _)
+
+  for (lane <- 0 until laneCount) {
+    val laneResponses = banks.map { bank =>
+      bank.io.resp.fire && bank.io.resp.bits.hasData && bank.io.resp.bits.laneMask(lane)
     }
-    req.ready := state === sIdle
-    resp.valid := state === sResp
-    resp.bits.outData := outReg
-   
+    when(VecInit(laneResponses).asUInt.orR) {
+      outReg(lane) := Mux1H(laneResponses.zip(banks.map(_.io.resp.bits.data)))
+    }
+    assert(PopCount(VecInit(laneResponses)) <= 1.U, "multiple SparseMem banks responded to one lane")
+  }
 
-    
-    switch(state) {
-        is(sIdle) {
-            when(req.fire) {
-                reqReg := req.bits
-                pendingMask := req.bits.mask
-                outReg := req.bits.inData
-    
-                for (i <- 0 until params.laneWidth) {
-                    bankIdxReg(i) := bankIdx(i)
-                    rowIdxReg(i) := rowIdx(i)
-                }
-    
-                when(req.bits.mask === 0.U) {
-                    state := sResp
-                }.otherwise {
-                    state := sDispatch
-                }
-            }
+  req.ready := state === idle
+  resp.valid := state === response
+  resp.bits.outData := outReg
+
+  switch(state) {
+    is(idle) {
+      when(req.fire) {
+        assert(SparseMemOp.isSupported(req.bits.op), "unsupported SparseMem operation")
+        reqReg := req.bits
+        toIssue := req.bits.mask
+        unfinished := req.bits.mask
+        outReg := req.bits.inData
+        bankReg := inputBank
+        rowReg := inputRow
+        state := Mux(req.bits.mask.orR, active, response)
+      }
+    }
+
+    is(active) {
+      when(issuedMask.orR) {
+        toIssue := toIssue & ~issuedMask
+      }
+      when(completedMask.orR) {
+        val nextUnfinished = unfinished & ~completedMask
+        unfinished := nextUnfinished
+        when(!nextUnfinished.orR) {
+          assert(!(toIssue & ~issuedMask).orR, "SparseMem completed before all lanes were issued")
+          state := response
         }
-    
-        is(sDispatch) {
-            for (b <- 0 until bankCount) {
-                bankLaneReg(b) := bankSelLane(b)
-                bankRowReg(b) := rowIdxReg(bankSelLane(b))
-                bankDataReg(b) := reqReg.inData(bankSelLane(b))
-                bankLaneGroupMaskReg(b) := bankSameRowMask(b)
-                bankReadReqPending(b) := bankHasReq(b) && (isLoad || isAtomic)
-                bankReadRespPending(b) := false.B
-                bankWriteReqPending(b) := bankHasReq(b) && isStore
-                
-            }
-          // 这里根据 op 决定下一步访问类型
-            when(!bankHasReq.asUInt.orR) {
-                    state := sResp
-                }.elsewhen(isLoad || isAtomic) {
-                    state := sRead
-                }.elsewhen(isStore) {
-                    state := sWrite
-                }.otherwise {
-                    state := sResp
-                }
-        }
-    
-        is(sRead) {
-            //这四个适用于 跳转判断 必须在下一拍（nextxxx）没有 ReadReq 也没有ReadResp 才说明我的所有的读请求发送了 所有的读数据回来了 可以准备写回了
-            val readReqFireMask = VecInit.tabulate(bankCount) { b =>
-                banks(b).io.r.req.fire
-            }.asUInt
-            val nextReadReqPending = bankReadReqPending.asUInt & ~readReqFireMask
+      }
+    }
 
-            val readRespFireMask = VecInit.tabulate(bankCount) { b =>
-                bankReadRespPending(b) && banks(b).io.r.resp.valid
-            }.asUInt
-            val nextReadRespPending = (bankReadRespPending.asUInt | readReqFireMask) & ~readRespFireMask
-
-            for (b <- 0 until bankCount) {
-                banks(b).io.r.req.valid := bankReadReqPending(b)
-                banks(b).io.r.req.bits.setIdx := bankRowReg(b)
-
-                when(banks(b).io.r.req.fire) {
-                    bankReadReqPending(b) := false.B
-                    bankReadRespPending(b) := true.B
-                }
-
-                when(bankReadRespPending(b) & banks(b).io.r.resp.valid){
-                    val oldData = banks(b).io.r.resp.data(0)
-                    for (i <- 0 until params.laneWidth) {
-                        when(bankLaneGroupMaskReg(b)(i)) {
-                            outReg(i) := oldData
-                        }
-                    }
-                    bankReadRespPending(b) := false.B
-                    
-                    when(isAtomic) {
-                        val groupOperand = reduceGroupOperand(bankLaneGroupMaskReg(b))
-                        atomicWriteDataReg(b) := atomicCalc(oldData, groupOperand)
-                        bankWriteReqPending(b) := true.B
-                    }
-                }
-            }
-            val readRespGroupMask = VecInit.tabulate(bankCount) { b =>
-                Mux(
-                    bankReadRespPending(b) && banks(b).io.r.resp.valid,
-                    bankLaneGroupMaskReg(b),
-                    0.U(params.laneWidth.W)
-                )
-            }.reduce(_ | _)
-            when(readRespGroupMask.orR) {
-                pendingMask := pendingMask & ~readRespGroupMask
-            }
-            val nextPendingMask = pendingMask & ~readRespGroupMask
-            when(nextReadReqPending === 0.U && nextReadRespPending === 0.U) {
-                when(isAtomic) {
-                    state := sWrite
-                }.elsewhen(nextPendingMask === 0.U) {
-                    state := sResp
-                }.otherwise {
-                    state := sDispatch
-                }
-            }
-
-        }         
-
-      
-    
-        is(sWrite) {
-            val writeFireMask = VecInit.tabulate(bankCount) { b =>
-                banks(b).io.w.req.fire
-            }.asUInt
-
-            val nextWriteReqPending = bankWriteReqPending.asUInt & ~writeFireMask
-
-            val storeWriteDoneGroupMask = VecInit.tabulate(bankCount) { b =>
-                Mux(
-                    isStore && banks(b).io.w.req.fire,
-                    bankLaneGroupMaskReg(b),
-                    0.U(params.laneWidth.W)
-                )
-            }.reduce(_ | _)
-            val nextPendingMask = Mux(
-                isStore,
-                pendingMask & ~storeWriteDoneGroupMask,
-                pendingMask
-            )
-            for (b <- 0 until bankCount) {
-                val writeData = Mux(isAtomic, atomicWriteDataReg(b), bankDataReg(b))
-
-                banks(b).io.w.req.valid := bankWriteReqPending(b)
-                banks(b).io.w.req.bits.setIdx := bankRowReg(b)
-                banks(b).io.w.req.bits.data := VecInit(Seq.fill(1)(writeData))
-
-                when(banks(b).io.w.req.fire) {
-                    bankWriteReqPending(b) := false.B
-                }
-            }
-            when(isStore && storeWriteDoneGroupMask.orR) {
-                pendingMask := nextPendingMask
-            }
-            when(nextWriteReqPending === 0.U) {
-                when(nextPendingMask === 0.U) {
-                    state := sResp
-                }.otherwise {
-                    state := sDispatch
-                }
-            }
-        }
-
-        is(sResp) {
-            when(resp.fire) {
-                state := sIdle
-                pendingMask := 0.U
-
-                for (b <- 0 until bankCount) {
-                    bankReadReqPending(b) := false.B
-                    bankReadRespPending(b) := false.B
-                    bankWriteReqPending(b) := false.B
-                }
-            }
-        }
+    is(response) {
+      when(resp.fire) {
+        toIssue := 0.U
+        unfinished := 0.U
+        state := idle
+      }
+    }
   }
 }

@@ -1,329 +1,208 @@
-# SparseMem 测试验证说明
+# SparseMem 测试与时序说明
 
-本文档说明 `src/test/scala/rvtng/flexvec/SparseMemSpec.scala` 中 SparseMem 的验证方法。
+本文说明 FlexVec SparseMem 的接口、请求合并规则、Bank 时序，以及当前测试实际覆盖的行为。对应的主要测试文件是：
 
-## 测试配置
+- `src/test/scala/rvtng/flexvec/VecSparseMemSpec.scala`
+- `src/test/scala/rvtng/flexvec/VecLSUSpec.scala`
+- `src/test/scala/rvtng/flexvec/FlexVecTopSpec.scala`
 
-测试实例化的 SparseMem 参数是：
+## 配置与接口宽度
 
-```scala
-laneCount = 64
-bankCount = 32
-entriesPerBank = 64
+默认 FlexVec 配置为 64 lane，但 SparseMem 接口只传输半个向量：
+
+```text
+Vec laneWidth          = 64
+SparseMem lane width   = laneWidth / 2 = 32
+SparseMem beat count   = 2
+SRAM bank count        = 32
+entries per bank       = 64
+word width             = 32 bit
 ```
 
-因此：
+因此，一条 64-lane sparse 指令由 LSU 拆成两个有序的 32-lane beat。每个 SparseMem 请求包含 32 个 `offset`、32-bit `mask` 和 32 个 32-bit `inData`；响应也返回 32 个 32-bit `outData`。
 
-- `mask` 是 64 bit。
-- sparse memory 总容量按 word 计是 `32 * 64 = 2048`。
-- 低 5 bit 是 bank index。
-- 更高位是 row index。
+SRAM 的物理组织保持为 32 个独立的单端口 Bank，每个 Bank 有 64 个 32-bit word，总容量为：
 
-测试命令：
+```text
+32 * 64 = 2048 words = 8192 bytes
+```
+
+地址按 word 编址。低 5 bit 选择 Bank，再高 6 bit 选择 Bank 内 row；更高地址位按 SRAM 容量自然别名。
+
+## 每个 Bank 的调度方式
+
+每个 Bank 都由独立的 `SparseMemBank` 模块管理。顶层先按 Bank 划分 active lane，再由每个 Bank 从尚未发出的 lane 中选择编号最低的一项。不同 Bank 可以并行前进，同一 Bank 内的冲突则按低 lane 优先顺序处理。
+
+未置位的 lane 不访问 SRAM，其 `outData` 保留请求中的 `inData`。
+
+### Load
+
+Load 会合并同一 Bank、同一 row，也就是同一物理地址的所有待处理 lane。Bank 只读一次 SRAM，然后把同一个 old data 返回给组内所有 lane。
+
+同一 Bank 但 row 不同的 load 不会合并，仍按低 lane 优先顺序分次访问。
+
+### Atomic add：只合并 0/1 operand
+
+当当前最低 lane 的 add operand 是 0 或 1 时，Bank 会合并同一地址上所有 operand 为 0 或 1 的 add：
+
+```text
+实际写回增量 = PopCount(组内 operand == 1)
+```
+
+operand 为 0 的 lane 也属于该组，会收到这次 atomic 的 old data，但对写回增量贡献 0。这样只需要对单 bit 做 PopCount，不再构造 32-bit 加法规约树。
+
+同一地址上的非二值 add 不加入该组。例如初值为 10，四个 lane 的 operand 依次为 `0, 1, 2, 1`：
+
+```text
+0/1 组先执行，PopCount = 2，三个二值 lane 都返回 10，SRAM 更新为 12
+operand 2 随后单独执行，返回 12，SRAM 最终更新为 14
+```
+
+### Store、非二值 add、and/or/xor
+
+以下操作不做同址合并，每次只消费当前编号最低的 lane：
+
+- store
+- operand 不是 0/1 的 add
+- and
+- or
+- xor
+
+所以，同址 store 会按 lane 编号从低到高依次写入，最高编号的冲突 lane 是最终写入者。同址 atomic 则会依次看到前一项的写回结果，而不是全部返回同一个初始值。
+
+## Bank 精确时序
+
+以下时序以一个已经规约好的 Bank 请求在 `SparseMemBank.io.req` 握手的周期为 C0。Bank 输入不是 flow-through，SRAM 输出到 Bank 响应之间也有明确的寄存边界。
+
+| 周期 | Load | Atomic | Store |
+| --- | --- | --- | --- |
+| C0 | 请求写入 Bank 输入寄存器；不访问 SRAM | 请求写入 Bank 输入寄存器；不访问 SRAM | 请求写入 Bank 输入寄存器；不访问 SRAM |
+| C1 | 发出 SRAM read | 发出 SRAM read；可同时把后一请求缓存在输入寄存器 | 发出 SRAM write |
+| C2 | SRAM 给出 raw read data，写入响应队列 | SRAM 给出 old data；同周期计算并占用端口写回，后一请求被阻塞 | 完成信息写入响应队列 |
+| C3 | 寄存后的 Bank response 可见 | 寄存后的 old-data response 可见；缓冲的后一请求此时才能访问 SRAM | 寄存后的完成 response 可见 |
+
+Atomic 的 C1 和 C2 连续占用同一个单端口 SRAM：C1 读旧值，C2 写新值。C2 强制拉低 Bank 的请求 ready，也不会发出缓冲请求，从而排除同 Bank 的 RAW 冲突。计算使用 SRAM old data 和此前已寄存的 operand；对于合并的二值 add，该 operand 已经是 PopCount 结果。
+
+普通 load 和 store 不需要 atomic 写回周期。在响应队列有 credit 时，Bank 的弹性输入寄存器允许它们保持一拍一项的 SRAM 访问吞吐。
+
+顶层 SparseMem 收集各 Bank response 中的 `laneMask`，更新对应的 `outData`。只有所有 active lane 都完成后，顶层才拉高整笔 32-lane 响应的 `valid`。若下游施加 backpressure，响应和数据会保持不变，同时拒绝新请求。
+
+## `SparseMemSpec` 的参考模型
+
+测试中的软件模型复现了硬件的 per-Bank、低 lane 优先调度：
+
+1. 先按地址低 5 bit 将 active lane 分到 32 个 Bank。
+2. 每个 Bank 从编号最低的 pending lane 开始。
+3. Load 取出该地址的全部 pending lane。
+4. 二值 add 取出该地址上全部 0/1 operand，并以 1 的数量作为 operand。
+5. 其他操作只取当前 lane。
+6. 更新模型内存和 atomic old-data 响应，再继续处理剩余 lane。
+
+由于不同 Bank 不会访问同一个物理 word，各 Bank 的模型可以独立推进。
+
+## `SparseMemSpec` 定向覆盖
+
+当前定向测试覆盖以下行为。
+
+### 32-lane 接口和同址 load
+
+测试显式检查 `params.sparseLaneWidth == 32`。多个 lane load 同一地址时，它们收到同一个 old data；未置 mask 的 lane 保留原始 `inData`。
+
+### Store 不合并
+
+lane 2、5、9 向同一地址分别写入 222、555、999。测试期望三次写入按低 lane 顺序发生，后续 load 读到 999。
+
+### 二值 add 合并和非二值 add 串行
+
+测试使用 operand `0, 1, 2, 1` 和初值 10，检查：
+
+- 三个二值 lane 均返回 10；
+- operand 2 的 lane 返回二值组写回后的 12；
+- SRAM 最终值为 14。
+
+这同时覆盖了 add 0 lane“返回 old data、PopCount 贡献为 0”的语义。
+
+测试还连续发送两个 32-lane 同地址 `add 1` 请求：初值为 20 时，第一拍所有 lane 返回 20 并写回 52，第二拍所有 lane 返回 52 并写回 84。这覆盖了 LSU 常见的两个半向量 beat 间 RAW 及 32-bit PopCount 路径。
+
+### and/or/xor 不合并
+
+每项用两个 lane 访问同一地址。测试检查第二个 lane 返回第一个 lane 写回后的值，并通过后续 load 验证最终 SRAM 内容。
+
+### 空 mask 和响应 backpressure
+
+`mask == 0` 时不访问 SRAM，整个响应保持输入数据。
+
+另一个用例将 `resp.ready` 拉低三拍，逐拍检查：
+
+- `resp.valid` 持续为高；
+- `resp.bits.outData` 逐 bit 保持不变；
+- `req.ready` 保持为低，不接收下一请求。
+
+### 随机模型对比
+
+随机测试先初始化地址区间 `[256, 320)`，避免依赖 SRAM 上电值，然后执行 80 条随机指令。随机内容包括：
+
+- load、store、add、and、or、xor；
+- 1 到 16 个 active lane；
+- base address 0、64 或 128；
+- 多 lane 命中同一 hot address；
+- 同 Bank 不同 row 的冲突；
+- add 中较高比例的 0/1 operand，以及非二值 operand。
+
+每条指令都会比较所有 32 个输出 lane。软件模型同步更新内存状态，后续访问同一地址时会继续核对 SRAM 的写回结果。
+
+## `SparseMemBank` 时序覆盖
+
+ChiselSim 不能直接 peek Bank 内部的 SRAM 端口，因此 Bank 级测试通过外部 `req.ready`、`resp.valid`、response data 和逐拍空窗来检查上述时序：
+
+1. Store 请求进入后不会立即产生完成响应，用它预置测试 row 为 10。
+2. C0 接受 atomic，此时没有响应。
+3. C1 仍无响应，并能把后一笔同址 load 缓存在弹性输入寄存器。
+4. C2 是 atomic writeback 阻塞周期：`req.ready` 必须为低，第三笔请求不能覆盖已缓存的 load，Bank response 也尚未出现。
+5. C3 才出现寄存后的 atomic old-data response，返回 10；`req.ready` 同时恢复，缓存的 load 开始向前推进。
+6. C4 没有 load response，说明 SRAM 返回值没有直接穿透到 Bank 输出。
+7. C5 出现 load response 且数据为 11，证明它读到了 atomic 写回结果，也证明 Bank 输出有一拍寄存延迟。
+8. 将 `resp.ready` 拉低后连续发送 store，填满两项响应队列；第三项可以留在弹性输入寄存器，但不能在没有 response credit 时继续向 SRAM 发射。
+9. 恢复 `resp.ready` 时，同拍 dequeue 返还的 credit 能让已缓冲请求发射，并让外部保持的下一请求替换输入寄存器；四个 response 的 lane mask 顺序保持不变。
+
+RTL 内的断言另外约束 atomic writeback 必须占用读请求后的周期，且该周期不能接收或发出另一笔 Bank 请求。
+
+## LSU 的两个 beat
+
+默认 `lsuPortBytes` 为 128，因此一个 URAM beat 包含 128 bytes，也就是 32 个 32-bit lane。64-lane 向量固定分成两个 URAM beat：
+
+```text
+beat 0: lane  0 .. 31, address = base
+beat 1: lane 32 .. 63, address = base + 128
+```
+
+`VecLSUSpec` 检查 URAM load/store 的两个 request ID、地址、mask 和数据切片。Store 收齐两个写响应后才完成；load 收齐两个返回 beat 后，才拼成完整 64-lane 数据并写回 RF。
+
+SparseMem 同样使用两个 32-lane beat，但当前按 request-response 顺序逐 beat 执行：
+
+```text
+发送 sparse beat 0 -> 等待 beat 0 response
+发送 sparse beat 1 -> 等待 beat 1 response
+```
+
+两个 beat 的 ID 低位分别为 0 和 1。测试检查每个 beat 的 mask、`inData` 和 `offset` 切片；sparse store 在两笔响应完成后结束且不写 RF。Sparse load 和 sparse atomic add 都要先收齐两个 32-lane response，再重组为 64-lane 向量写回 RF。
+
+`FlexVecTopSpec` 还通过完整顶层路径检查了 128-byte URAM 接口的两 beat load/store，以及第二拍地址增加 128 bytes 的规则。
+
+## 运行测试
 
 ```bash
 ./mill --no-server test.testOnly rvtng.flexvec.SparseMemSpec
+./mill --no-server test.testOnly rvtng.flexvec.VecLSUSpec
+./mill --no-server test.testOnly rvtng.flexvec.FlexVecTopSpec
 ```
 
-## 总体验证结构
-
-测试分成两部分：
-
-1. 定向测试。
-2. 随机模型对比测试。
-
-定向测试用于覆盖明确、容易出错的结构场景。
-
-随机模型对比测试用于覆盖更多地址、mask、op 和冲突组合。
-
-当前测试没有直接 peek SparseMem 内部 SRAM 存储阵列，而是通过外部接口端到端验证：
-
-- 每条指令都检查 `resp.bits.outData`。
-- SRAM 内容通过后续 `load` 或 `atomic` 间接验证。
-
-## 定向测试覆盖内容
-
-定向测试覆盖以下场景。
-
-### 初始化 store
-
-先通过 store 写入已知数据：
-
-```text
-addr 0  -> 100
-addr 1  -> 101
-addr 32 -> 132
-addr 33 -> 133
-```
-
-这些数据用于后续 load 验证。
-
-### load 同地址 group 广播
-
-多个 lane 访问同一个 sparse memory 地址：
-
-```text
-lane0 -> addr 0
-lane1 -> addr 0
-```
-
-期望两个 lane 都返回同一个 oldData：
-
-```text
-lane0 = 100
-lane1 = 100
-```
-
-这验证：
-
-```text
-同 bank 同 row 的 load 可以合并，只读一次，并广播给 group 内所有 lane。
-```
-
-### load 同 bank 不同 row 多轮处理
-
-在 32 bank 配置下：
-
-```text
-addr 0  和 addr 32 属于同一个 bank，但 row 不同。
-addr 1  和 addr 33 属于同一个 bank，但 row 不同。
-```
-
-测试会同时发这些 lane，期望最终都能返回正确值。
-
-这验证：
-
-```text
-同 bank 不同 row 不能同一轮合并，会回到 dispatch 分多轮处理。
-```
-
-### mask=0 passthrough
-
-未置 mask 的 lane 不访问 SparseMem，输出应该保持输入 `inData`。
-
-测试中：
-
-```text
-lane4 = 0xdeadbeef
-lane7 = 0x12345678
-```
-
-这两个 lane 的 mask 为 0，期望输出仍然是原值。
-
-### store 同地址不同数据
-
-同一个 store 指令中，多个 lane 写同一个地址，但数据不同：
-
-```text
-lane2 -> addr 2, data 222
-lane5 -> addr 2, data 555
-lane9 -> addr 2, data 999
-```
-
-当前 SparseMem 语义是：
-
-```text
-同 bank 同 row 的 store group 可以合并。
-如果 group 内数据不同，写代表 lane 的数据。
-代表 lane 由 PriorityEncoder 选择。
-```
-
-因此这里期望最终写入：
-
-```text
-addr 2 = 222
-```
-
-后续通过 load addr 2 验证写回结果。
-
-### atomic add group reduce
-
-先初始化：
-
-```text
-addr 6 = 10
-```
-
-然后执行：
-
-```text
-lane0 -> addr 6, add 1
-lane1 -> addr 6, add 2
-lane2 -> addr 6, add 3
-```
-
-期望 atomic 输出 oldData：
-
-```text
-lane0 = 10
-lane1 = 10
-lane2 = 10
-```
-
-同时写回：
-
-```text
-addr 6 = 10 + 1 + 2 + 3 = 16
-```
-
-后续通过 load addr 6 验证写回值。
-
-### atomic and/or/xor
-
-测试分别覆盖：
-
-```text
-int32.and
-int32.or
-int32.xor
-```
-
-每个 atomic 测试都验证两件事：
-
-1. atomic 指令输出的是 oldData。
-2. 后续 load 能读到 reduce 后写回 SparseMem 的新值。
-
-## 随机模型对比
-
-随机部分使用 Scala reference model 维护一份 `modelMem`。
-
-模型语义和当前 SparseMem 设计一致：
-
-### load
-
-对于同一个地址的所有 active lane：
-
-```text
-oldData = modelMem(addr)
-outData(lane) = oldData
-```
-
-### store
-
-对于同一个地址的 store group：
-
-```text
-repLane = group 中编号最小的 lane
-modelMem(addr) = inData(repLane)
-```
-
-这对应硬件中的代表 lane 选择。
-
-### atomic add/and/or/xor
-
-对于同一个地址的 atomic group：
-
-```text
-oldData = modelMem(addr)
-outData(group lanes) = oldData
-operand = reduce(inData(group lanes))
-modelMem(addr) = oldData op operand
-```
-
-不同 op 的 reduce 规则：
-
-```text
-add: sum(group operands)
-and: bitwise and(group operands)
-or : bitwise or(group operands)
-xor: bitwise xor(group operands)
-```
-
-## 随机数据生成
-
-随机测试先初始化一个地址池：
-
-```text
-addr 256 until 384
-```
-
-这样做的原因是：
-
-```text
-避免依赖 SRAM 未初始化值。
-```
-
-初始化后，随机生成 80 条 sparse 指令。
-
-随机内容包括：
-
-- op：`load/store/add/and/or/xor`
-- active lane 数量
-- active lane 分布
-- `baseAddr`
-- `offset`
-- `inData`
-
-地址生成会刻意制造冲突：
-
-- 一部分 lane 访问同一个 hot address，用于覆盖同 bank 同 row group。
-- 一部分 lane 访问同一个 bank 的不同 row，用于覆盖多轮 dispatch。
-- 一部分 lane 随机访问地址池内其他地址。
-
-## 如何比较正确性
-
-每条随机指令执行时，测试按以下顺序进行：
-
-1. Scala model 根据当前 `modelMem`、op、offset、mask、inData 计算 expected output。
-2. Scala model 同步更新自己的 `modelMem`。
-3. DUT 执行同一条 sparse 指令。
-4. 测试等待 `resp.valid`。
-5. 读取所有 64 个 lane 的 `resp.bits.outData`。
-6. 逐 lane 比较 DUT output 和 model expected output。
-
-对应测试 helper 是：
-
-```scala
-checkedOp(...)
-```
-
-它内部执行：
-
-```scala
-expected = modelOp(...)
-actual = runOp(...)
-expectVec(actual, expected)
-```
-
-## SRAM 内容如何验证
-
-测试没有直接读取内部 SRAM 存储阵列。
-
-SRAM 内容通过后续指令间接验证：
-
-```text
-store/atomic 修改 DUT SRAM
-model 同步修改 modelMem
-后续 load/atomic 再访问同一地址
-如果 DUT SRAM 写错，后续 outData 会和 model expected 不一致
-```
-
-因此：
-
-```text
-resp.outData 是直接验证。
-SRAM 内容是通过后续访问间接验证。
-```
-
-## 当前覆盖边界
-
-当前测试已经覆盖：
-
-- 64 lane mask
-- 32 bank
-- 64 entry per bank
-- load/store/atomic 六种 op
-- group 合并
-- 同 bank 不同 row 多轮处理
-- mask=0 passthrough
-- store group 数据不同
-- atomic add/and/or/xor reduce
-- 随机 op 混合序列
-
-当前测试没有覆盖：
-
-- 非法 op。
-- 地址越界错误检查。
-- 不同 SparseMem 参数组合。
-- 直接 peek 内部 SRAM 存储阵列。
-
+## 当前未覆盖项
+
+当前测试尚未覆盖：
+
+- 非法 op 和非法参数的断言触发；
+- 非默认 Bank 数量、Bank 深度和 laneWidth 组合；
+- MBIST 行为；
+- SparseMem 两个 beat 经 `FlexVecTop` 仲裁和路由的完整端到端指令流程；
+- 直接读取 SRAM 内部阵列。

@@ -56,7 +56,7 @@ class VecLSUSparseReq(params: VecParams) extends Bundle {
 
 class VecLSUSparseResp(params: VecParams) extends Bundle {
     val id = UInt(params.lsuIdWidth.W)
-    val outData = Vec(params.laneWidth, UInt(32.W))
+    val outData = Vec(params.sparseLaneWidth, UInt(32.W))
 }
 
 
@@ -96,14 +96,15 @@ class VecLSU(params: VecParams) extends Module {
     private val sIdle :: sSendUram :: sWaitUramResp :: sSendSparse :: sWaitSparseResp :: sWriteRf :: sIssueResp :: Nil = Enum(7)
     private val state = RegInit(sIdle)
     private val active = Reg(new VecLSUInput(params))
-    //当前正在发送第几个 URAM beat
-    private val sendBeat = RegInit(0.U(params.log2LsuBeatCount.W))
+    // 当前正在发送的 URAM 或 SparseMem beat。
+    private val sendBeat = RegInit(0.U(params.lsuBeatIdWidth.W))
     //每个 URAM beat 的 response 是否已经回来
     private val respDone = RegInit(VecInit(Seq.fill(params.lsuBeatCount)(false.B)))
     //load 返回的uram数据。
     private val respData = Reg(Vec(params.lsuBeatCount, Vec(params.lsuBeatLaneWidth, UInt(32.W))))
-    //sm返回的数据
-    private val sparseWritebackVec = Reg(Vec(params.laneWidth, UInt(32.W)))
+    // SparseMem 每拍返回半个向量。
+    private val sparseRespData = Reg(Vec(params.sparseBeatCount,
+      Vec(params.sparseLaneWidth, UInt(32.W))))
     //rf写完成
     private val rfWriteDone = RegInit(VecInit(Seq.fill(params.maxVecSubCore)(false.B)))
     private val activeIsLoad = active.cmd.op === VecLSUOp.uramLoad
@@ -127,12 +128,19 @@ class VecLSU(params: VecParams) extends Module {
     private def beatId(cmd: VecLSUCmd, beat: UInt): UInt =
         Cat(cmd.threadId, cmd.variableId, beat)
     private def respBeat(id: UInt): UInt =
-        id(params.log2LsuBeatCount - 1, 0)
+        id(params.lsuBeatIdWidth - 1, 0)
     private def beatData(data: Vec[UInt], beat: UInt): Vec[UInt] = {
         val dataUInt = data.asUInt
         val beatBits = params.lsuBeatLaneWidth * 32
         val shifted = dataUInt >> (beat * beatBits.U)
         shifted(beatBits - 1, 0).asTypeOf(Vec(params.lsuBeatLaneWidth, UInt(32.W)))
+    }
+    private def sparseBeatMask(mask: UInt, beat: UInt): UInt =
+        (mask >> (beat * params.sparseLaneWidth.U))(params.sparseLaneWidth - 1, 0)
+    private def sparseBeatData(data: Vec[UInt], beat: UInt): Vec[UInt] = {
+        val beatBits = params.sparseLaneWidth * 32
+        val shifted = data.asUInt >> (beat * beatBits.U)
+        shifted(beatBits - 1, 0).asTypeOf(Vec(params.sparseLaneWidth, UInt(32.W)))
     }
       private def sparseMemOp(op: VecLSUOp.Type): UInt = {
         val smOp = Wire(UInt(6.W))
@@ -168,6 +176,12 @@ class VecLSU(params: VecParams) extends Module {
     for (b <- 0 until params.lsuBeatCount) {
         for (l <- 0 until params.lsuBeatLaneWidth) {
             loadVec(b * params.lsuBeatLaneWidth + l) := respData(b)(l)
+        }
+    }
+    val sparseWritebackVec = Wire(Vec(params.laneWidth, UInt(32.W)))
+    for (b <- 0 until params.sparseBeatCount) {
+        for (l <- 0 until params.sparseLaneWidth) {
+            sparseWritebackVec(b * params.sparseLaneWidth + l) := sparseRespData(b)(l)
         }
     }
     //默认值
@@ -255,17 +269,17 @@ class VecLSU(params: VecParams) extends Module {
     
         }   
         is(sSendSparse) {
-            // 下一步实现 sparseReq
             io.sparseReq.valid := activeIsSparse
-            io.sparseReq.bits.id := Cat(active.cmd.threadId, active.cmd.variableId, 0.U(params.log2LsuBeatCount.W))
+            io.sparseReq.bits.id := beatId(active.cmd, sendBeat)
 
             io.sparseReq.bits.req.baseAddr := active.cmd.scalar(params.sparsememAddrBits - 1, 0)
             io.sparseReq.bits.req.op := sparseMemOp(active.cmd.op)
-            io.sparseReq.bits.req.mask := active.cmd.mask
-            io.sparseReq.bits.req.inData := vrs1Vec
+            io.sparseReq.bits.req.mask := sparseBeatMask(active.cmd.mask, sendBeat)
+            io.sparseReq.bits.req.inData := sparseBeatData(vrs1Vec, sendBeat)
 
-            for (i <- 0 until params.laneWidth) {
-                io.sparseReq.bits.req.offset(i) := vrs2Vec(i)(params.sparsememAddrBits - 1, 0)
+            val offsetBeat = sparseBeatData(vrs2Vec, sendBeat)
+            for (i <- 0 until params.sparseLaneWidth) {
+                io.sparseReq.bits.req.offset(i) := offsetBeat(i)(params.sparsememAddrBits - 1, 0)
             }
 
             when(io.sparseReq.fire) {
@@ -274,15 +288,25 @@ class VecLSU(params: VecParams) extends Module {
         }
 
         is(sWaitSparseResp) {
-            // 下一步实现 sparseResp
             io.sparseResp.ready := true.B
 
             when(io.sparseResp.fire) {
+                assert(io.sparseResp.bits.id === beatId(active.cmd, sendBeat),
+                  "SparseMem response ID does not match the outstanding beat")
+
                 when(activeSparseWritesRf) {
-                    sparseWritebackVec := io.sparseResp.bits.outData
-                    state := sWriteRf
+                    sparseRespData(sendBeat) := io.sparseResp.bits.outData
+                }
+
+                when(sendBeat === (params.sparseBeatCount - 1).U) {
+                    when(activeSparseWritesRf) {
+                        state := sWriteRf
+                    }.otherwise {
+                        state := sIssueResp
+                    }
                 }.otherwise {
-                    state := sIssueResp
+                    sendBeat := sendBeat + 1.U
+                    state := sSendSparse
                 }
             }
         }

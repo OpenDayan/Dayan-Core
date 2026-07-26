@@ -3,22 +3,23 @@ package rvtng.flexvec
 import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
+
 import scala.util.Random
 
 class SparseMemSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "SparseMem"
 
-  private val laneCount = 64
   private val bankCount = 32
   private val entriesPerBank = 64
   private val addrBits = 16
 
   private val params = VecParams(
-    laneWidth = laneCount,
+    laneWidth = 64,
     sparsememAddrBits = addrBits,
     sparseBankCount = bankCount,
     sparseEntriesPerBank = entriesPerBank
   )
+  private val laneCount = params.sparseLaneWidth
 
   private val opLoad = 0
   private val opStore = 1
@@ -54,9 +55,9 @@ class SparseMemSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.req.bits.op.poke(0.U)
     dut.req.bits.mask.poke(0.U)
     dut.resp.ready.poke(true.B)
-    for (i <- 0 until laneCount) {
-      dut.req.bits.offset(i).poke(0.U)
-      dut.req.bits.inData(i).poke(0.U)
+    for (lane <- 0 until laneCount) {
+      dut.req.bits.offset(lane).poke(0.U)
+      dut.req.bits.inData(lane).poke(0.U)
     }
     dut.clock.step(5)
   }
@@ -64,21 +65,21 @@ class SparseMemSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private def issue(
     dut: SparseMem,
     op: Int,
-    offsets: Vector[Int],
-    data: Vector[BigInt],
+    opOffsets: Vector[Int],
+    opData: Vector[BigInt],
     mask: BigInt,
     base: Int = 0
   ): Unit = {
-    require(offsets.length == laneCount)
-    require(data.length == laneCount)
+    require(opOffsets.length == laneCount)
+    require(opData.length == laneCount)
 
     dut.req.valid.poke(true.B)
     dut.req.bits.baseAddr.poke(base.U)
     dut.req.bits.op.poke(op.U)
     dut.req.bits.mask.poke(mask.U)
-    for (i <- 0 until laneCount) {
-      dut.req.bits.offset(i).poke(offsets(i).U)
-      dut.req.bits.inData(i).poke(u32(data(i)).U)
+    for (lane <- 0 until laneCount) {
+      dut.req.bits.offset(lane).poke(opOffsets(lane).U)
+      dut.req.bits.inData(lane).poke(u32(opData(lane)).U)
     }
 
     var cycles = 0
@@ -91,6 +92,9 @@ class SparseMemSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.req.valid.poke(false.B)
   }
 
+  private def peekResponse(dut: SparseMem): Vector[BigInt] =
+    Vector.tabulate(laneCount)(lane => dut.resp.bits.outData(lane).peek().litValue)
+
   private def awaitResponse(dut: SparseMem): Vector[BigInt] = {
     var cycles = 0
     while (!dut.resp.valid.peek().litToBoolean) {
@@ -99,7 +103,7 @@ class SparseMemSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       cycles += 1
     }
 
-    val out = Vector.tabulate(laneCount)(i => dut.resp.bits.outData(i).peek().litValue)
+    val out = peekResponse(dut)
     dut.clock.step()
     out
   }
@@ -107,39 +111,37 @@ class SparseMemSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private def runOp(
     dut: SparseMem,
     op: Int,
-    offsets: Vector[Int],
-    data: Vector[BigInt],
+    opOffsets: Vector[Int],
+    opData: Vector[BigInt],
     mask: BigInt,
     base: Int = 0
   ): Vector[BigInt] = {
-    issue(dut, op, offsets, data, mask, base)
+    issue(dut, op, opOffsets, opData, mask, base)
     awaitResponse(dut)
   }
 
   private def expectVec(actual: Vector[BigInt], expected: Vector[BigInt]): Unit = {
     assert(actual.length == expected.length)
     actual.zip(expected).zipWithIndex.foreach { case ((got, exp), lane) =>
-      assert(u32(got) == u32(exp), s"lane $lane: got 0x${got.toString(16)}, expected 0x${exp.toString(16)}")
+      assert(
+        u32(got) == u32(exp),
+        s"lane $lane: got 0x${got.toString(16)}, expected 0x${exp.toString(16)}"
+      )
     }
   }
 
-  private def activeLanes(mask: BigInt): Seq[Int] =
-    (0 until laneCount).filter(lane => ((mask >> lane) & 1) == 1)
+  private def activeLanes(mask: BigInt): Vector[Int] =
+    (0 until laneCount).filter(mask.testBit).toVector
 
   private def sparseAddr(base: Int, offset: Int): Int =
     (base + offset) & wordAddrMask
 
-  private def reduceOperand(op: Int, lanes: Seq[Int], values: Vector[BigInt]): BigInt = {
-    op match {
-      case `opAdd` => lanes.map(lane => u32(values(lane))).sum
-      case `opAnd` => lanes.foldLeft(BigInt("ffffffff", 16))((acc, lane) => acc & u32(values(lane)))
-      case `opOr`  => lanes.foldLeft(BigInt(0))((acc, lane) => acc | u32(values(lane)))
-      case `opXor` => lanes.foldLeft(BigInt(0))((acc, lane) => acc ^ u32(values(lane)))
-      case _       => BigInt(0)
-    }
+  private def isBinaryAddOperand(value: BigInt): Boolean = {
+    val operand = u32(value)
+    operand == 0 || operand == 1
   }
 
-  private def atomicResult(op: Int, oldData: BigInt, operand: BigInt): BigInt = {
+  private def atomicResult(op: Int, oldData: BigInt, operand: BigInt): BigInt =
     op match {
       case `opAdd` => u32(oldData + operand)
       case `opAnd` => u32(oldData & operand)
@@ -147,37 +149,68 @@ class SparseMemSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       case `opXor` => u32(oldData ^ operand)
       case _       => u32(oldData)
     }
-  }
 
+  /** Models the per-bank lowest-lane scheduler used by SparseMem.
+    *
+    * Loads merge all lanes at the selected physical address. An add whose
+    * selected operand is 0 or 1 merges every binary add at that address and
+    * uses the count of ones as its operand. Every other operation consumes
+    * only the selected lane, so its atomic response observes preceding writes.
+    */
   private def modelOp(
     memory: Array[BigInt],
     op: Int,
-    offsets: Vector[Int],
+    opOffsets: Vector[Int],
     values: Vector[BigInt],
     mask: BigInt,
     base: Int = 0
   ): Vector[BigInt] = {
     val out = values.map(u32).toArray
-    val groups = activeLanes(mask).groupBy(lane => sparseAddr(base, offsets(lane)))
+    val lanesByBank = activeLanes(mask).groupBy { lane =>
+      sparseAddr(base, opOffsets(lane)) & (bankCount - 1)
+    }
 
-    groups.foreach { case (addr, lanes) =>
-      val sortedLanes = lanes.sorted
-      val oldData = u32(memory(addr))
+    lanesByBank.values.foreach { bankLanes =>
+      var pending = bankLanes.sorted
+      while (pending.nonEmpty) {
+        val selected = pending.head
+        val selectedAddr = sparseAddr(base, opOffsets(selected))
+        val selectedIsBinaryAdd = op == opAdd && isBinaryAddOperand(values(selected))
+        val group =
+          if (op == opLoad) {
+            pending.filter(lane => sparseAddr(base, opOffsets(lane)) == selectedAddr)
+          } else if (selectedIsBinaryAdd) {
+            pending.filter { lane =>
+              sparseAddr(base, opOffsets(lane)) == selectedAddr &&
+                isBinaryAddOperand(values(lane))
+            }
+          } else {
+            Vector(selected)
+          }
 
-      op match {
-        case `opLoad` =>
-          sortedLanes.foreach(lane => out(lane) = oldData)
+        val oldData = u32(memory(selectedAddr))
+        op match {
+          case `opLoad` =>
+            group.foreach(lane => out(lane) = oldData)
 
-        case `opStore` =>
-          val repLane = sortedLanes.head
-          memory(addr) = u32(values(repLane))
+          case `opStore` =>
+            memory(selectedAddr) = u32(values(selected))
 
-        case `opAdd` | `opAnd` | `opOr` | `opXor` =>
-          sortedLanes.foreach(lane => out(lane) = oldData)
-          val operand = reduceOperand(op, sortedLanes, values)
-          memory(addr) = atomicResult(op, oldData, operand)
+          case `opAdd` | `opAnd` | `opOr` | `opXor` =>
+            group.foreach(lane => out(lane) = oldData)
+            val operand =
+              if (selectedIsBinaryAdd) {
+                BigInt(group.count(lane => u32(values(lane)) == 1))
+              } else {
+                u32(values(selected))
+              }
+            memory(selectedAddr) = atomicResult(op, oldData, operand)
 
-        case _ =>
+          case _ =>
+        }
+
+        val completed = group.toSet
+        pending = pending.filterNot(completed.contains)
       }
     }
 
@@ -188,152 +221,204 @@ class SparseMemSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut: SparseMem,
     memory: Array[BigInt],
     op: Int,
-    offsets: Vector[Int],
+    opOffsets: Vector[Int],
     values: Vector[BigInt],
     mask: BigInt,
     base: Int = 0
-  ): Unit = {
-    val expected = modelOp(memory, op, offsets, values, mask, base)
-    val actual = runOp(dut, op, offsets, values, mask, base)
+  ): Vector[BigInt] = {
+    val expected = modelOp(memory, op, opOffsets, values, mask, base)
+    val actual = runOp(dut, op, opOffsets, values, mask, base)
     expectVec(actual, expected)
+    actual
   }
 
-  it should "cover grouped load store and atomic sparse memory operations" in {
+  it should "match directed merge rules, backpressure, and the randomized model" in {
     simulate(new SparseMem(params)) { dut =>
       initDut(dut)
-
-      runOp(
-        dut,
-        opStore,
-        offsets = offsets(0 -> 0, 1 -> 1, 2 -> 32, 3 -> 33),
-        data = data(0 -> 100, 1 -> 101, 2 -> 132, 3 -> 133),
-        mask = maskOf(0, 1, 2, 3)
-      )
-
-      val passthrough4 = BigInt("deadbeef", 16)
-      val passthrough7 = BigInt("12345678", 16)
-      val loadOut = runOp(
-        dut,
-        opLoad,
-        offsets = offsets(0 -> 0, 1 -> 0, 2 -> 32, 3 -> 33, 5 -> 1, 6 -> 33),
-        data = data(4 -> passthrough4, 7 -> passthrough7),
-        mask = maskOf(0, 1, 2, 3, 5, 6)
-      )
-      expectVec(
-        Vector(loadOut(0), loadOut(1), loadOut(2), loadOut(3), loadOut(4), loadOut(5), loadOut(6), loadOut(7)),
-        Vector(BigInt(100), BigInt(100), BigInt(132), BigInt(133), passthrough4, BigInt(101), BigInt(133), passthrough7)
-      )
-
-      runOp(
-        dut,
-        opStore,
-        offsets = offsets(2 -> 2, 5 -> 2, 9 -> 2),
-        data = data(2 -> 222, 5 -> 555, 9 -> 999),
-        mask = maskOf(2, 5, 9)
-      )
-      val mergedStoreOut = runOp(
-        dut,
-        opLoad,
-        offsets = offsets(0 -> 2, 1 -> 2),
-        data = Vector.fill(laneCount)(BigInt(0)),
-        mask = maskOf(0, 1)
-      )
-      expectVec(mergedStoreOut.take(2), Vector(BigInt(222), BigInt(222)))
-
-      runOp(
-        dut,
-        opStore,
-        offsets = offsets(0 -> 6),
-        data = data(0 -> 10),
-        mask = maskOf(0)
-      )
-      val addOld = runOp(
-        dut,
-        opAdd,
-        offsets = offsets(0 -> 6, 1 -> 6, 2 -> 6),
-        data = data(0 -> 1, 1 -> 2, 2 -> 3, 3 -> 77, 4 -> 88, 5 -> 99),
-        mask = maskOf(0, 1, 2)
-      )
-      expectVec(addOld.take(3), Vector(BigInt(10), BigInt(10), BigInt(10)))
-      expectVec(
-        runOp(dut, opLoad, offsets(0 -> 6), Vector.fill(laneCount)(BigInt(0)), maskOf(0)).take(1),
-        Vector(BigInt(16))
-      )
+      assert(laneCount == 32)
+      val modelMem = Array.fill(memorySize)(BigInt(0))
 
       def writeOne(addr: Int, value: BigInt): Unit = {
-        runOp(
-          dut,
-          opStore,
-          offsets = offsets(0 -> addr),
-          data = data(0 -> value),
-          mask = maskOf(0)
-        )
-      }
-
-      def readOne(addr: Int): BigInt =
-        runOp(
-          dut,
-          opLoad,
-          offsets = offsets(0 -> addr),
-          data = Vector.fill(laneCount)(BigInt(0)),
-          mask = maskOf(0)
-        ).head
-
-      writeOne(7, BigInt("ffff00ff", 16))
-      val andOld = runOp(
-        dut,
-        opAnd,
-        offsets = offsets(0 -> 7, 1 -> 7),
-        data = data(0 -> BigInt("0fff0fff", 16), 1 -> BigInt("fffffff0", 16)),
-        mask = maskOf(0, 1)
-      )
-      expectVec(andOld.take(2), Vector.fill(2)(BigInt("ffff00ff", 16)))
-      assert(u32(readOne(7)) == BigInt("0fff00f0", 16))
-
-      writeOne(8, BigInt("000000f0", 16))
-      runOp(
-        dut,
-        opOr,
-        offsets = offsets(0 -> 8, 1 -> 8),
-        data = data(0 -> BigInt("00000f00", 16), 1 -> BigInt("0000f000", 16)),
-        mask = maskOf(0, 1)
-      )
-      assert(u32(readOne(8)) == BigInt("0000fff0", 16))
-
-      writeOne(9, BigInt("000000ff", 16))
-      runOp(
-        dut,
-        opXor,
-        offsets = offsets(0 -> 9, 1 -> 9),
-        data = data(0 -> BigInt("0000000f", 16), 1 -> BigInt("000000f0", 16)),
-        mask = maskOf(0, 1)
-      )
-      assert(u32(readOne(9)) == BigInt("00000000", 16))
-
-      val rng = new Random(0x53504152L)
-      val modelMem = Array.fill(memorySize)(BigInt(0))
-      val randomAddrPool = (256 until 384).toVector
-      randomAddrPool.foreach { addr =>
-        val value = u32(BigInt(rng.nextLong()))
         checkedOp(
           dut,
           modelMem,
           opStore,
-          offsets = offsets(0 -> addr),
-          values = data(0 -> value),
-          mask = maskOf(0)
+          offsets(0 -> addr),
+          data(0 -> value),
+          maskOf(0)
         )
+      }
+
+      def readOne(addr: Int): BigInt =
+        checkedOp(
+          dut,
+          modelMem,
+          opLoad,
+          offsets(0 -> addr),
+          Vector.fill(laneCount)(BigInt(0)),
+          maskOf(0)
+        ).head
+
+      // Same-address loads merge and broadcast one old value. Inactive lanes
+      // retain their input data.
+      writeOne(0, 100)
+      val passthrough = BigInt("deadbeef", 16)
+      val loadOut = checkedOp(
+        dut,
+        modelMem,
+        opLoad,
+        offsets(0 -> 0, 1 -> 0, 2 -> 0),
+        data(4 -> passthrough),
+        maskOf(0, 1, 2)
+      )
+      expectVec(
+        Vector(loadOut(0), loadOut(1), loadOut(2), loadOut(4)),
+        Vector(BigInt(100), BigInt(100), BigInt(100), passthrough)
+      )
+
+      // Stores are not merged. Lowest lanes execute first, so the highest
+      // colliding lane is the final writer.
+      checkedOp(
+        dut,
+        modelMem,
+        opStore,
+        offsets(2 -> 2, 5 -> 2, 9 -> 2),
+        data(2 -> 222, 5 -> 555, 9 -> 999),
+        maskOf(2, 5, 9)
+      )
+      assert(readOne(2) == 999)
+
+      // Binary adds merge even when zero-valued lanes are present. The
+      // non-binary lane executes afterwards and observes the merged update.
+      writeOne(6, 10)
+      val mixedAddOut = checkedOp(
+        dut,
+        modelMem,
+        opAdd,
+        offsets(0 -> 6, 1 -> 6, 2 -> 6, 3 -> 6),
+        data(0 -> 0, 1 -> 1, 2 -> 2, 3 -> 1),
+        maskOf(0, 1, 2, 3)
+      )
+      expectVec(mixedAddOut.take(4), Vector(10, 10, 12, 10).map(BigInt(_)))
+      assert(readOne(6) == 14)
+
+      // This is the common LSU two-beat histogram pattern: each half-vector
+      // collapses to one add of 32, and the second request must observe the
+      // first request's writeback.
+      writeOne(10, 20)
+      val allLanes = (0 until laneCount)
+      val fullMask = maskOf(allLanes: _*)
+      val sameAddress = Vector.fill(laneCount)(10)
+      val allOnes = Vector.fill(laneCount)(BigInt(1))
+      expectVec(
+        checkedOp(dut, modelMem, opAdd, sameAddress, allOnes, fullMask),
+        Vector.fill(laneCount)(BigInt(20))
+      )
+      expectVec(
+        checkedOp(dut, modelMem, opAdd, sameAddress, allOnes, fullMask),
+        Vector.fill(laneCount)(BigInt(52))
+      )
+      assert(readOne(10) == 84)
+
+      // AND/OR/XOR never merge: the second lane returns the value produced by
+      // the first lane rather than the original value.
+      writeOne(7, BigInt("ffff00ff", 16))
+      val andOut = checkedOp(
+        dut,
+        modelMem,
+        opAnd,
+        offsets(0 -> 7, 1 -> 7),
+        data(0 -> BigInt("0fff0fff", 16), 1 -> BigInt("fffffff0", 16)),
+        maskOf(0, 1)
+      )
+      expectVec(
+        andOut.take(2),
+        Vector(BigInt("ffff00ff", 16), BigInt("0fff00ff", 16))
+      )
+      assert(readOne(7) == BigInt("0fff00f0", 16))
+
+      writeOne(8, BigInt("000000f0", 16))
+      val orOut = checkedOp(
+        dut,
+        modelMem,
+        opOr,
+        offsets(0 -> 8, 1 -> 8),
+        data(0 -> BigInt("00000f00", 16), 1 -> BigInt("0000f000", 16)),
+        maskOf(0, 1)
+      )
+      expectVec(orOut.take(2), Vector(BigInt("f0", 16), BigInt("ff0", 16)))
+      assert(readOne(8) == BigInt("fff0", 16))
+
+      writeOne(9, BigInt("000000ff", 16))
+      val xorOut = checkedOp(
+        dut,
+        modelMem,
+        opXor,
+        offsets(0 -> 9, 1 -> 9),
+        data(0 -> BigInt("0000000f", 16), 1 -> BigInt("000000f0", 16)),
+        maskOf(0, 1)
+      )
+      expectVec(xorOut.take(2), Vector(BigInt("ff", 16), BigInt("f0", 16)))
+      assert(readOne(9) == 0)
+
+      val maskZeroData = Vector.tabulate(laneCount)(lane => u32(BigInt("80000000", 16) + lane))
+      expectVec(
+        runOp(dut, opLoad, offsets(), maskZeroData, mask = 0),
+        maskZeroData
+      )
+
+      // The completed vector response must remain valid and bit-for-bit stable
+      // while the consumer applies backpressure.
+      val heldExpected = modelOp(
+        modelMem,
+        opLoad,
+        offsets(0 -> 0, 1 -> 0),
+        data(3 -> BigInt("12345678", 16)),
+        maskOf(0, 1)
+      )
+      dut.resp.ready.poke(false.B)
+      issue(
+        dut,
+        opLoad,
+        offsets(0 -> 0, 1 -> 0),
+        data(3 -> BigInt("12345678", 16)),
+        maskOf(0, 1)
+      )
+      var responseWait = 0
+      while (!dut.resp.valid.peek().litToBoolean) {
+        assert(responseWait < 100, "backpressured SparseMem response did not arrive")
+        dut.clock.step()
+        responseWait += 1
+      }
+      val heldResponse = peekResponse(dut)
+      expectVec(heldResponse, heldExpected)
+      for (_ <- 0 until 3) {
+        dut.resp.valid.expect(true.B)
+        dut.req.ready.expect(false.B)
+        expectVec(peekResponse(dut), heldResponse)
+        dut.clock.step()
+      }
+      dut.resp.ready.poke(true.B)
+      dut.resp.valid.expect(true.B)
+      dut.clock.step()
+      dut.resp.valid.expect(false.B)
+
+      // Pre-initialize every randomized address so no check depends on SRAM
+      // power-up contents.
+      val rng = new Random(0x53504152L)
+      val randomAddrPool = (256 until 320).toVector
+      randomAddrPool.foreach { addr =>
+        writeOne(addr, u32(BigInt(rng.nextLong())))
       }
 
       for (_ <- 0 until 80) {
         val op = allOps(rng.nextInt(allOps.length))
-        val activeCount = 1 + rng.nextInt(20)
+        val activeCount = 1 + rng.nextInt(laneCount / 2)
         val lanes = rng.shuffle((0 until laneCount).toList).take(activeCount).sorted
         val base = Vector(0, 64, 128)(rng.nextInt(3))
         val hotAddr = randomAddrPool(rng.nextInt(randomAddrPool.length))
-
         val opOffsets = Array.fill(laneCount)(0)
-        val opData = Array.fill(laneCount)(BigInt(0))
+        val opData = Array.fill(laneCount)(u32(BigInt(rng.nextLong())))
 
         lanes.foreach { lane =>
           val addr =
@@ -341,26 +426,170 @@ class SparseMemSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
               hotAddr
             } else if (rng.nextInt(100) < 70) {
               val bank = rng.nextInt(bankCount)
-              val rows = randomAddrPool.filter(addr => (addr & (bankCount - 1)) == bank)
-              rows(rng.nextInt(rows.length))
+              val sameBankRows = randomAddrPool.filter(addr => (addr & (bankCount - 1)) == bank)
+              sameBankRows(rng.nextInt(sameBankRows.length))
             } else {
               randomAddrPool(rng.nextInt(randomAddrPool.length))
             }
 
           opOffsets(lane) = addr - base
-          opData(lane) = u32(BigInt(rng.nextLong()))
+          opData(lane) =
+            if (op == opAdd && rng.nextInt(100) < 65) BigInt(rng.nextInt(2))
+            else u32(BigInt(rng.nextLong()))
         }
 
         checkedOp(
           dut,
           modelMem,
           op,
-          offsets = opOffsets.toVector,
-          values = opData.toVector,
-          mask = maskOf(lanes: _*),
-          base = base
+          opOffsets.toVector,
+          opData.toVector,
+          maskOf(lanes: _*),
+          base
         )
       }
+    }
+  }
+
+  private def initBank(dut: SparseMemBank): Unit = {
+    dut.io.req.valid.poke(false.B)
+    dut.io.req.bits.row.poke(0.U)
+    dut.io.req.bits.op.poke(SparseMemOp.sm2v)
+    dut.io.req.bits.operand.poke(0.U)
+    dut.io.req.bits.laneMask.poke(0.U)
+    dut.io.resp.ready.poke(true.B)
+    dut.clock.step(5)
+  }
+
+  private def pokeBankReq(
+    dut: SparseMemBank,
+    op: UInt,
+    row: Int,
+    operand: BigInt,
+    laneMask: BigInt
+  ): Unit = {
+    dut.io.req.valid.poke(true.B)
+    dut.io.req.bits.row.poke(row.U)
+    dut.io.req.bits.op.poke(op)
+    dut.io.req.bits.operand.poke(u32(operand).U)
+    dut.io.req.bits.laneMask.poke(laneMask.U)
+  }
+
+  private def awaitBankResponse(
+    dut: SparseMemBank,
+    expectedLaneMask: BigInt,
+    expectedData: Option[BigInt]
+  ): Unit = {
+    var cycles = 0
+    while (!dut.io.resp.valid.peek().litToBoolean) {
+      assert(cycles < 20, "SparseMemBank response did not arrive")
+      dut.clock.step()
+      cycles += 1
+    }
+    dut.io.resp.bits.laneMask.expect(expectedLaneMask.U)
+    dut.io.resp.bits.hasData.expect(expectedData.nonEmpty.B)
+    expectedData.foreach(value => dut.io.resp.bits.data.expect(u32(value).U))
+    dut.clock.step()
+  }
+
+  it should "pipeline Bank SRAM access and block the atomic writeback cycle" in {
+    simulate(new SparseMemBank(params)) { dut =>
+      initBank(dut)
+      val row = 3
+
+      // Preload row 3. The store itself also demonstrates that the bank input
+      // is a real register rather than a flow-through response path.
+      pokeBankReq(dut, SparseMemOp.v2sm, row, operand = 10, laneMask = maskOf(0))
+      dut.io.req.ready.expect(true.B)
+      dut.io.resp.valid.expect(false.B)
+      dut.clock.step()
+      dut.io.req.valid.poke(false.B)
+      dut.io.resp.valid.expect(false.B)
+      dut.clock.step()
+      awaitBankResponse(dut, maskOf(0), expectedData = None)
+
+      // C0: accept atomic into the Bank input register. It cannot reach SRAM
+      // and return a response in the same cycle.
+      pokeBankReq(dut, SparseMemOp.intAdd, row, operand = 1, laneMask = maskOf(0))
+      dut.io.req.ready.expect(true.B)
+      dut.io.resp.valid.expect(false.B)
+      dut.clock.step()
+
+      // C1: the atomic read can issue from the registered request, while a
+      // following load is accepted into the same elastic input slot.
+      dut.io.resp.valid.expect(false.B)
+      pokeBankReq(dut, SparseMemOp.sm2v, row, operand = 0, laneMask = maskOf(1))
+      dut.io.req.ready.expect(true.B)
+      dut.clock.step()
+
+      // C2: atomic writeback occupies the bank. A third request held valid is
+      // explicitly rejected in this cycle, and raw oldData has not bypassed
+      // the registered Bank response path.
+      pokeBankReq(dut, SparseMemOp.sm2v, row = 4, operand = 0, laneMask = maskOf(2))
+      dut.io.req.ready.expect(false.B)
+      dut.io.resp.valid.expect(false.B)
+      dut.clock.step()
+      dut.io.req.valid.poke(false.B)
+
+      // C3: the registered atomic response reaches the Bank output, and only
+      // now may the buffered load issue. The rejected third request did not
+      // replace it.
+      dut.io.req.ready.expect(true.B)
+      dut.io.resp.valid.expect(true.B)
+      dut.io.resp.bits.hasData.expect(true.B)
+      dut.io.resp.bits.laneMask.expect(maskOf(0).U)
+      dut.io.resp.bits.data.expect(10.U)
+      dut.clock.step()
+
+      // The following load observes the atomic writeback, proving the RAW
+      // exclusion. Its Bank response is absent for the SRAM-return cycle and
+      // becomes visible one cycle later.
+      dut.io.resp.valid.expect(false.B)
+      dut.clock.step()
+      dut.io.resp.valid.expect(true.B)
+      dut.io.resp.bits.hasData.expect(true.B)
+      dut.io.resp.bits.laneMask.expect(maskOf(1).U)
+      dut.io.resp.bits.data.expect(11.U)
+      dut.clock.step()
+
+      // Fill the two-entry response queue while its consumer is stalled. A
+      // third request may sit in the elastic input register, but no SRAM work
+      // can issue without a reserved response credit.
+      dut.io.resp.ready.poke(false.B)
+      pokeBankReq(dut, SparseMemOp.v2sm, row = 4, operand = 40, laneMask = maskOf(3))
+      dut.io.req.ready.expect(true.B)
+      dut.clock.step()
+      pokeBankReq(dut, SparseMemOp.v2sm, row = 5, operand = 50, laneMask = maskOf(4))
+      dut.io.req.ready.expect(true.B)
+      dut.clock.step()
+      pokeBankReq(dut, SparseMemOp.v2sm, row = 6, operand = 60, laneMask = maskOf(5))
+      dut.io.req.ready.expect(true.B)
+      dut.clock.step()
+
+      pokeBankReq(dut, SparseMemOp.v2sm, row = 7, operand = 70, laneMask = maskOf(6))
+      dut.io.req.ready.expect(false.B)
+      dut.io.resp.valid.expect(true.B)
+      dut.io.resp.bits.laneMask.expect(maskOf(3).U)
+      dut.clock.step()
+      dut.io.req.ready.expect(false.B)
+      dut.io.resp.valid.expect(true.B)
+      dut.io.resp.bits.laneMask.expect(maskOf(3).U)
+
+      // Dequeueing returns a credit combinationally: the buffered request can
+      // issue and the externally held request can replace it in the same beat.
+      dut.io.resp.ready.poke(true.B)
+      dut.io.req.ready.expect(true.B)
+      dut.clock.step()
+      dut.io.req.valid.poke(false.B)
+      dut.io.resp.valid.expect(true.B)
+      dut.io.resp.bits.laneMask.expect(maskOf(4).U)
+      dut.clock.step()
+      dut.io.resp.valid.expect(true.B)
+      dut.io.resp.bits.laneMask.expect(maskOf(5).U)
+      dut.clock.step()
+      dut.io.resp.valid.expect(true.B)
+      dut.io.resp.bits.laneMask.expect(maskOf(6).U)
+      dut.clock.step()
     }
   }
 }

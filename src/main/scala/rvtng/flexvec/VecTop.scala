@@ -44,16 +44,21 @@ case class VecParams(
                     vecMultiplyLatency: Int = 5,
                     vecMuxLatency: Int = 2,
                     vecCmpLatency: Int = 1,
-                    lsuPortBytes: Int = 64,
+                    lsuPortBytes: Int = 128,
                     ) {
   def log2MaxInstCount = log2Ceil(maxInstCount)
   def log2MaxThreadCount = log2Ceil(maxThreadCount)
   def totalThreadCount = maxVecGroup * maxThreadCount
   
+  def sparseLaneWidth = laneWidth / 2
+  def sparseBeatCount = 2
+  def log2SparseBeatCount = math.max(1, log2Ceil(sparseBeatCount))
+  def sparseBeatIdWidth = log2SparseBeatCount
+
   def lsuBeatLaneWidth = lsuPortBytes / 4
   def lsuBeatCount = laneWidth / lsuBeatLaneWidth
   def log2LsuBeatCount = math.max(1, log2Ceil(lsuBeatCount))
-  def lsuBeatIdWidth = log2LsuBeatCount
+  def lsuBeatIdWidth = math.max(log2LsuBeatCount, sparseBeatIdWidth)
   def lsuCmdIdWidth = log2MaxThreadCount + math.max(1, log2Ceil(vecWriteQueueTrackDepth))
   def lsuIdWidth = lsuCmdIdWidth + lsuBeatIdWidth
   def uramAddrBits = uramParms.addrWidth
@@ -72,6 +77,7 @@ case class VecParams(
   require(convertRatio > 0)
   require(maxVecGroup > 0)
   require(maxVecSubCore > 0)
+  require(laneWidth % 2 == 0, "FlexVec sparse memory requires an even lane width")
 
   require(subRegLaneWidth % muxMinMaxRatio == 0)
   require(subRegLaneWidth % fpAddSubRatio == 0)
@@ -81,6 +87,9 @@ case class VecParams(
   require(subRegLaneWidth % convertRatio == 0)
   require(lsuPortBytes % uramParms.uramWord == 0,
     "FlexVec LSU URAM channel must cover an integer number of URAM words")
+  require(laneWidth * 4 == 2 * lsuPortBytes,
+    "FlexVec LSU must transfer one complete vector in two equal URAM beats")
+  require(lsuBeatCount == 2, "FlexVec LSU requires exactly two URAM beats")
 }
 
 @instantiable
