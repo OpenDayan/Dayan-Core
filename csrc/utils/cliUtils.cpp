@@ -90,6 +90,7 @@ std::queue<std::string> command_queue;
 std::atomic<bool> command_worker_done{false};
 std::atomic<bool> command_running{false};
 ftxui::App* active_screen = nullptr;
+constexpr auto kRefreshInterval = std::chrono::milliseconds(250);
 std::shared_ptr<spdlog::sinks::callback_sink_mt> tui_log_sink;
 struct LogSinkBackup {
   std::weak_ptr<spdlog::logger> logger;
@@ -1260,7 +1261,7 @@ int cli_main() {
   std::atomic<bool> refresher_done{false};
   std::thread refresher([&] {
     while (!refresher_done.load()) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      std::this_thread::sleep_for(kRefreshInterval);
       request_redraw();
     }
   });

@@ -1,3 +1,4 @@
+#include <fcntl.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <sys/wait.h>
@@ -51,6 +52,7 @@ constexpr int kResetCycles = 20;
 constexpr int kUramBanks = 32;
 constexpr int kUramWordBytes = 32;
 constexpr int kUramWordsPerBank = kUramBytes / kUramBanks / kUramWordBytes;
+constexpr char kQemuLogPath[] = ".emu_log";
 
 std::unique_ptr<VerilatedContext> contextp;
 std::unique_ptr<VRVTNGTestTop> dut;
@@ -193,11 +195,34 @@ void launch_qemu() {
   }
 
   if (qemu_pid == 0) {
+    const int stdin_fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    if (stdin_fd == -1) {
+      perror("open /dev/null");
+      _exit(EXIT_FAILURE);
+    }
+    const int log_fd =
+        open(kQemuLogPath, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (log_fd == -1) {
+      perror("open .emu_log");
+      close(stdin_fd);
+      _exit(EXIT_FAILURE);
+    }
+    if (dup2(stdin_fd, STDIN_FILENO) == -1 ||
+        dup2(log_fd, STDOUT_FILENO) == -1 ||
+        dup2(log_fd, STDERR_FILENO) == -1) {
+      perror("redirect qemu stdio");
+      close(stdin_fd);
+      close(log_fd);
+      _exit(EXIT_FAILURE);
+    }
+    close(stdin_fd);
+    close(log_fd);
+
     execlp(RVTNG_QEMU_BIN, "QEMU_THREAD", "-monitor", "null", "-bios",
            RVTNG_FIRMWARE_ELF, "-machine", "rvtng-v0", "-nographic", "-m",
            "16384", nullptr);
     perror("execlp qemu");
-    exit(EXIT_FAILURE);
+    _exit(EXIT_FAILURE);
   }
 
   atexit(cleanup_qemu);

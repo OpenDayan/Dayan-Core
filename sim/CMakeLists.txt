@@ -152,6 +152,32 @@ target_link_libraries(${TOP_NAME} PRIVATE
   spdlog::spdlog
 )
 
+# Verilator's CMake integration does not attach a COMMENT to the custom command
+# that generates the model.  With a highly split model, the Unix Makefiles
+# generator otherwise constructs a progress message containing every output
+# path.  That message can exceed Linux's per-argument size limit before
+# Verilator itself is started.  Add a short comment only to Verilator commands;
+# leave all other rule messages enabled (the default).
+function(add_custom_command)
+  set(RVTNG_CUSTOM_COMMAND_ARGS ${ARGV})
+  set(RVTNG_IS_VERILATOR_COMMAND OFF)
+  foreach(RVTNG_CUSTOM_COMMAND_ARG IN LISTS RVTNG_CUSTOM_COMMAND_ARGS)
+    get_filename_component(RVTNG_CUSTOM_COMMAND_ARG_NAME
+      "${RVTNG_CUSTOM_COMMAND_ARG}" NAME)
+    if(RVTNG_CUSTOM_COMMAND_ARG_NAME MATCHES "^verilator(_bin)?$")
+      set(RVTNG_IS_VERILATOR_COMMAND ON)
+    endif()
+  endforeach()
+  list(FIND RVTNG_CUSTOM_COMMAND_ARGS COMMENT RVTNG_COMMENT_INDEX)
+  if(RVTNG_IS_VERILATOR_COMMAND AND RVTNG_COMMENT_INDEX EQUAL -1)
+    _add_custom_command(${ARGV}
+      COMMENT "Generating Verilator model for ${TOP_NAME}"
+    )
+    return()
+  endif()
+  _add_custom_command(${ARGV})
+endfunction()
+
 if(TRACE_FST)
   verilate(${TOP_NAME}
     SOURCES ${VERILOG_SOURCES}
