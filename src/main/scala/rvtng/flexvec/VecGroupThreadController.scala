@@ -274,6 +274,25 @@ class VecGroupThreadController(params: VecParams) extends Module {
     io.issueReq.valid := state === sIssue && vectorCanIssue
     io.issueReq.bits.threadId := io.threadId
     io.issueReq.bits.inst := instReg
+    private val issueIsRegularLoad = decodedReg.subOp === VecGroupSubOp.lsuRegularLoad
+    private val issueIsRegularStore = decodedReg.subOp === VecGroupSubOp.lsuRegularStore
+    private val regularLoadFromGlobal =
+        instReg.raw(22, 18) === 0.U && instReg.raw(17) && instReg.raw(16, 7) === 0.U
+    private val regularLoadUsesIterator =
+        issueIsRegularLoad && instReg.vrs2 === 0.U && !regularLoadFromGlobal &&
+        (instReg.subfunc3 <= 3.U || instReg.subfunc3 >= 6.U)
+    private val regularLsuUsesIterator = regularLoadUsesIterator || issueIsRegularStore
+    private val regularLsuSelector =
+        Mux(issueIsRegularStore, instReg.raw(21, 20), instReg.raw(16, 15))
+    private val regularLsuIter = task.csr.v(regularLsuSelector)
+    private val regularLsuD0Offset = (d0 * regularLsuIter.dim0Stride).pad(64)
+    private val regularLsuD1Offset = (d1 * regularLsuIter.dim1Stride).pad(64)
+    private val regularLsuAddress =
+        (instReg.data +& task.vBase(regularLsuSelector) +&
+            regularLsuD0Offset +& regularLsuD1Offset)(63, 0)
+    when(regularLsuUsesIterator) {
+        io.issueReq.bits.inst.data := regularLsuAddress
+    }
     io.issueReq.bits.unit := decodedReg.unit
     io.issueReq.bits.aluGroup := decodedReg.aluGroup
     io.issueReq.bits.aluOp := decodedReg.aluOp

@@ -279,6 +279,46 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
     }
   }
 
+  it should "add the VFork-prefolded vector iterator base to regular LSU addresses" in {
+    simulate(new VecGroupThreadController(params)) { dut =>
+      clearInputs(dut)
+
+      dut.io.taskIn.valid.poke(true.B)
+      dut.io.taskIn.bits.poke(0.U.asTypeOf(new VecVForkTaskReq(params)))
+      dut.io.taskIn.bits.instCount.poke(2.U)
+      dut.io.taskIn.bits.cmd.raw.poke((BigInt(1) << 40).U)
+      dut.io.taskIn.bits.vBase(2).poke(0x300.U)
+      dut.io.taskIn.bits.vBase(3).poke(0x500.U)
+      dut.io.taskIn.ready.expect(true.B)
+      dut.clock.step()
+      dut.io.taskIn.valid.poke(false.B)
+
+      val loadSel2 = vectorLoadRaw | (BigInt(2) << 15)
+      supplyDynamicInst(dut, pc = 0, instRaw = loadSel2, instData = 0x1000)
+      waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+      dut.io.issueReq.bits.subOp.expect(VecGroupSubOp.lsuRegularLoad)
+      dut.io.issueReq.bits.inst.data.expect(0x1300.U)
+      val loadId = dut.io.issueReq.bits.variableId.peek().litValue
+      // Keep the next fetch request pending while completing the variable-latency load.
+      dut.io.instReq.ready.poke(false.B)
+      dut.clock.step()
+
+      dut.io.issueResp.valid.poke(true.B)
+      dut.io.issueResp.bits.threadId.poke(0.U)
+      dut.io.issueResp.bits.variableId.poke(loadId.U)
+      dut.io.issueResp.bits.isStore.poke(false.B)
+      dut.clock.step()
+      dut.io.issueResp.valid.poke(false.B)
+
+      val storeSel3 = (BigInt("010001", 2) << 26) | (BigInt(3) << 20)
+      dut.io.instReq.ready.poke(true.B)
+      supplyDynamicInst(dut, pc = 1, instRaw = storeSel3, instData = 0x2000)
+      waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+      dut.io.issueReq.bits.subOp.expect(VecGroupSubOp.lsuRegularStore)
+      dut.io.issueReq.bits.inst.data.expect(0x2500.U)
+    }
+  }
+
   it should "forward the complete shift immediate and SFU operation fields" in {
     simulate(new VecGroupThreadController(params)) { dut =>
       clearInputs(dut)
