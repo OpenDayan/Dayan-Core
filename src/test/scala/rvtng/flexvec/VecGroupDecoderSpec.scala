@@ -35,6 +35,18 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.decoded.variableLatency.expect(true.B)
       dut.io.decoded.fixedLatency.expect(0.U)
 
+      // __tx_vec_lsu_u2v<vb=1, sel=2>: sel occupies raw[16:15] and must not
+      // alias the distinct global-to-scalar encoding at raw[17].
+      dut.io.inst.raw.poke(raw(0x10, (BigInt(1) << 25) | (BigInt(2) << 15)).U)
+      dut.io.decoded.writesVec.expect(true.B)
+      dut.io.decoded.writeQueue.expect(1.U)
+      dut.io.decoded.variableLatency.expect(true.B)
+
+      // __tx_vec_lsu_g2s<sd=0>
+      dut.io.inst.raw.poke(raw(0x10, BigInt(1) << 17).U)
+      dut.io.decoded.writesVec.expect(false.B)
+      dut.io.decoded.variableLatency.expect(false.B)
+
       dut.io.inst.raw.poke(raw(0x1f, BigInt(2) << 12).U)
       dut.io.decoded.unit.expect(VecGroupIssueUnit.shuffle)
       dut.io.decoded.aluGroup.expect(VecGroupAluGroup.shuffle)

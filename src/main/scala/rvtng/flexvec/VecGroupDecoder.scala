@@ -100,8 +100,10 @@ class VecGroupDecoder(params: VecParams) extends Module {
     private val isMuxCmp = op6 === "b100011".U
     private val muxCmpKind = inst.mux_cmp_kind
 
+    private val isGlobalToScalarLoad =
+        inst.raw(22, 18) === 0.U && inst.raw(17) && inst.raw(16, 7) === 0.U
     private val regularLoadToScalar =
-        inst.subfunc3 === "b110".U || inst.subfunc3 === "b111".U || inst.raw(16, 12) === "b10000".U
+        inst.subfunc3 === "b110".U || inst.subfunc3 === "b111".U || isGlobalToScalarLoad
     private val regularStoreMasked = inst.raw(22)
     private val regularStoreFromScalar = !regularStoreMasked && inst.subfunc3(1)
     private val sparseIndexedWritesVec = isSparseIndexed && (op6 === "b010010".U || op6 >= "b010100".U)
