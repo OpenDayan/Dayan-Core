@@ -9,6 +9,63 @@ import rvtng.utils.InstScoreboard
 import rvtng.neouram.{URAMChannelParms, URAMIf, URAMParms}
 import xs.utils.mbist.MbistPipeline
 
+object FlexVecTiming {
+  // SubRegisterFile accepts a request in cycle 0 and raises readResp.valid in
+  // cycle 4. VecGroupCtrl and VecGroupThreadController must use one contract.
+  val subCoreRfReadLatency = 4
+  val maxVectorIssueDelay = 2
+
+  // Cycles from VecALU.io.req.valid to the group's registered result valid.
+  def muxMinMaxResultLatency(ratio: Int): Int = ratio + 1
+  def fpAddSubResultLatency(ratio: Int): Int = ratio + 3
+  def multiplyResultLatency(ratio: Int): Int = ratio + 3
+  def integerResultLatency(ratio: Int): Int = ratio + 1
+  def sfuResultLatency(ratio: Int): Int =
+    ratio + rvtng.sfu.SFUConfig.totalLatency(singleCycle = false) + 1
+  def convertResultLatency(ratio: Int): Int = ratio + 1
+  // ButterflyNet inserts one register after every three switch layers.
+  def shuffleResultLatency(laneWidth: Int): Int = log2Ceil(laneWidth) / 3
+
+  def aluResultLatencies(params: VecParams): Map[Int, Int] = Map(
+    FlexVecALUGroup.MuxMinMaxCompareId -> muxMinMaxResultLatency(params.muxMinMaxRatio),
+    FlexVecALUGroup.FPAddSubId -> fpAddSubResultLatency(params.fpAddSubRatio),
+    FlexVecALUGroup.MultiplyId -> multiplyResultLatency(params.multiplyRatio),
+    FlexVecALUGroup.IntegerId -> integerResultLatency(params.integerRatio),
+    FlexVecALUGroup.SFUId -> sfuResultLatency(params.sfuRatio),
+    FlexVecALUGroup.ConvertId -> convertResultLatency(params.convertRatio)
+  )
+
+  def schedulerFixedLatencies(params: VecParams): Seq[Int] = Seq(
+    params.vecShuffleLatency,
+    params.vecIntLatency,
+    params.vecFpLatency,
+    params.vecMultiplyLatency,
+    params.vecMuxLatency,
+    params.vecCmpLatency,
+    sfuResultLatency(params.sfuRatio)
+  )
+
+  def requireSchedulerCompatible(params: VecParams): Unit = {
+    val expected = Seq(
+      "vecShuffleLatency" ->
+        (params.vecShuffleLatency, shuffleResultLatency(params.laneWidth)),
+      "vecIntLatency" -> (params.vecIntLatency, integerResultLatency(params.integerRatio)),
+      "vecFpLatency" -> (params.vecFpLatency, fpAddSubResultLatency(params.fpAddSubRatio)),
+      "vecMultiplyLatency" ->
+        (params.vecMultiplyLatency, multiplyResultLatency(params.multiplyRatio)),
+      "vecMuxLatency" -> (params.vecMuxLatency, muxMinMaxResultLatency(params.muxMinMaxRatio))
+    )
+    expected.foreach { case (name, (configured, derived)) =>
+      require(configured == derived,
+        s"$name=$configured does not match the implemented FlexVec ALU timing $derived")
+    }
+    // Compare completion is acknowledged by its actual scalar-RF writeback.
+    // vecCmpLatency remains a non-zero scheduling tag for ALU-group reservation.
+    require(schedulerFixedLatencies(params).forall(latency => latency > 0 && latency < 256),
+      "FlexVec scheduler fixed latencies must be between 1 and 255 cycles")
+  }
+}
+
 case class VecParams(
                     aluGroupCount: Int = 6,
                     muxMinMaxRatio: Int = 1,
@@ -43,6 +100,7 @@ case class VecParams(
                     vecFpLatency: Int = 5,
                     vecMultiplyLatency: Int = 5,
                     vecMuxLatency: Int = 2,
+                    // Non-zero compare scheduling tag; completion uses actual scalar writeback.
                     vecCmpLatency: Int = 1,
                     lsuPortBytes: Int = 128,
                     ) {
@@ -77,7 +135,12 @@ case class VecParams(
   require(convertRatio > 0)
   require(maxVecGroup > 0)
   require(maxVecSubCore > 0)
+  require(isPow2(laneWidth), "FlexVec shuffle requires a power-of-two lane width")
   require(laneWidth % 2 == 0, "FlexVec sparse memory requires an even lane width")
+  require(laneWidth <= 64,
+    "FlexVec scalar masks and compare results currently support at most 64 lanes")
+  require(laneWidth == maxVecSubCore * subRegLaneWidth,
+    "FlexVec lane width must equal maxVecSubCore * subRegLaneWidth")
 
   require(subRegLaneWidth % muxMinMaxRatio == 0)
   require(subRegLaneWidth % fpAddSubRatio == 0)

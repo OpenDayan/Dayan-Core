@@ -34,6 +34,7 @@ object VecGroupSubOp {
     val shuffleBase = 32.U(6.W)
     val muxBase = 40.U(6.W)
     val cmpBase = 48.U(6.W)
+    val sfuBase = 56.U(6.W)
 
     val mux2 = MuxMinMaxCompareOp.Mux2
     val intCmp = MuxMinMaxCompareOp.IntCmp
@@ -41,7 +42,7 @@ object VecGroupSubOp {
     val fpAdd = FPAddSubGroupOp.Add
     val fpSub = FPAddSubGroupOp.Sub
     val fpMul = MultiplyGroupOp.FP32Mul
-    val intMul24 = MultiplyGroupOp.UIntMul24
+    val intMul24 = MultiplyGroupOp.IntMul24
 }
 
 class VecGroupDecodedInst extends Bundle {
@@ -75,8 +76,16 @@ class VecGroupDecoder(params: VecParams) extends Module {
     private val isSparseIndexed = op6 >= "b010010".U && op6 <= "b010111".U
     private val isSparseDyn = op6 === "b011000".U || op6 === "b011001".U
     private val isShuffle = op6 === "b011111".U
-    private val isVectorShift = op6 === "b100000".U
+    private val isVectorUnary = op6 === "b100000".U
+    private val isVectorShift =
+        isVectorUnary && inst.unary_unit === VecUnaryUnit.Shift &&
+        inst.shift_op >= 1.U && inst.shift_op <= 3.U
+    private val isVectorSfu =
+        isVectorUnary && inst.unary_unit === VecUnaryUnit.Special &&
+        inst.unary_subclass === VecUnarySubclass.SFU && inst.unary_op <= SFUGroupOp.Rcp
     private val isVectorInt = op6 === "b100001".U
+    private val isVectorIntBitwise = isVectorInt && inst.func8(7, 4) === 1.U
+    private val isVectorIntMul24 = isVectorInt && inst.func8 === 0x06.U
     private val isVectorFp = op6 === "b100010".U
     private val isMuxCmp = op6 === "b100011".U
     private val muxCmpKind = inst.mux_cmp_kind
@@ -109,7 +118,7 @@ class VecGroupDecoder(params: VecParams) extends Module {
     }.elsewhen(isShuffle) {
         src1Valid := true.B
         src1 := inst.vrs1
-    }.elsewhen(isVectorShift) {
+    }.elsewhen(isVectorShift || isVectorSfu) {
         src1Valid := true.B
         src1 := inst.vrs1_low
     }.elsewhen(isVectorInt || isVectorFp || isMuxCmp) {
@@ -148,10 +157,20 @@ class VecGroupDecoder(params: VecParams) extends Module {
             3.U -> IntegerGroupOp.VSrl
         ))
         latency := params.vecIntLatency.U
-    }.elsewhen(isVectorInt && inst.func8(3, 0) === 0x06.U) {
+    }.elsewhen(isVectorSfu) {
+        group := VecGroupAluGroup.sfu
+        subOp := VecGroupSubOp.sfuBase | inst.unary_op(2, 0)
+        aluOp := inst.unary_op(3, 0)
+        latency := FlexVecTiming.sfuResultLatency(params.sfuRatio).U
+    }.elsewhen(isVectorIntBitwise) {
+        group := VecGroupAluGroup.integer
+        subOp := VecGroupSubOp.intBase | inst.func8(5, 0)
+        aluOp := IntegerGroupOp.VvBitwise
+        latency := params.vecIntLatency.U
+    }.elsewhen(isVectorIntMul24) {
         group := VecGroupAluGroup.multiply
         subOp := VecGroupSubOp.intBase | inst.func8(5, 0)
-        aluOp := MultiplyGroupOp.UIntMul24
+        aluOp := MultiplyGroupOp.IntMul24
         latency := params.vecMultiplyLatency.U
     }.elsewhen(isVectorInt) {
         group := VecGroupAluGroup.integer
@@ -195,7 +214,7 @@ class VecGroupDecoder(params: VecParams) extends Module {
         (isRegularLoad && !regularLoadToScalar) ||
         sparseIndexedWritesVec ||
         (isSparseDyn && !sparseDynStore) ||
-        isShuffle || isVectorShift || isVectorInt || isVectorFp || muxCmpWritesVec
+        isShuffle || isVectorShift || isVectorSfu || isVectorInt || isVectorFp || muxCmpWritesVec
     io.decoded.writesScalar := cmpWritesScalar
     io.decoded.writeQueue := inst.vb.asUInt
     io.decoded.variableLatency :=

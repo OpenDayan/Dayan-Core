@@ -138,6 +138,38 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.uramResp.valid.poke(false.B)
   }
 
+  private def completeSparseBeat(
+    dut: VecGroup,
+    beat: Int,
+    expectedBase: BigInt,
+    expectedMask: BigInt,
+    expectedData: Vector[BigInt],
+    expectedOffsets: Vector[BigInt],
+    response: Vector[BigInt]
+  ): Unit = {
+    val laneBase = beat * params.sparseLaneWidth
+    dut.io.sparseReq.ready.poke(true.B)
+    waitFor(dut, dut.io.sparseReq.valid.peek().litToBoolean, s"sparse beat $beat request")
+    dut.io.sparseReq.bits.req.baseAddr.expect(expectedBase.U)
+    dut.io.sparseReq.bits.req.mask.expect(expectedMask.U)
+    for (laneInBeat <- 0 until params.sparseLaneWidth) {
+      val lane = laneBase + laneInBeat
+      dut.io.sparseReq.bits.req.inData(laneInBeat).expect(expectedData(lane).U)
+      dut.io.sparseReq.bits.req.offset(laneInBeat).expect(expectedOffsets(lane).U)
+    }
+    val id = dut.io.sparseReq.bits.id.peek().litValue
+    dut.clock.step()
+    dut.io.sparseReq.ready.poke(false.B)
+
+    dut.io.sparseResp.valid.poke(true.B)
+    dut.io.sparseResp.bits.id.poke(id.U)
+    for (laneInBeat <- 0 until params.sparseLaneWidth) {
+      dut.io.sparseResp.bits.outData(laneInBeat).poke(response(laneBase + laneInBeat).U)
+    }
+    dut.clock.step()
+    dut.io.sparseResp.valid.poke(false.B)
+  }
+
   private def waitForTaskResp(dut: VecGroup, slotId: Int, executedInsts: Int): Unit = {
     waitFor(dut, dut.io.taskResp.valid.peek().litToBoolean, s"task $slotId response")
     dut.io.taskResp.bits.slotId.expect(slotId.U)
@@ -153,6 +185,19 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       assert(expected.contains(slot), s"unexpected task response slot $slot")
       assert(!seen.contains(slot), s"duplicate task response slot $slot")
       dut.io.taskResp.bits.executedInsts.expect(executedInsts.U)
+      seen += slot
+      dut.clock.step()
+    }
+  }
+
+  private def expectTaskRespCounts(dut: VecGroup, expected: Map[Int, Int]): Unit = {
+    var seen = Set.empty[Int]
+    while (seen.size < expected.size) {
+      waitFor(dut, dut.io.taskResp.valid.peek().litToBoolean, "task response")
+      val slot = dut.io.taskResp.bits.slotId.peek().litValue.toInt
+      assert(expected.contains(slot), s"unexpected task response slot $slot")
+      assert(!seen.contains(slot), s"duplicate task response slot $slot")
+      dut.io.taskResp.bits.executedInsts.expect(expected(slot).U)
       seen += slot
       dut.clock.step()
     }
@@ -176,9 +221,16 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private def vectorShiftRaw(shiftOp: Int, vrs1: Int = 0, vb: Boolean = false, imm: Int = 1): BigInt =
     raw(0x20,
       (if (vb) BigInt(1) << 25 else BigInt(0)) |
-        (BigInt(1) << 20) |
+        (BigInt(0b00001) << 20) |
         (BigInt(shiftOp & 0x7) << 17) |
         (BigInt(imm & 0x1f) << 12) |
+        (BigInt(vrs1 & 0x1f) << 7))
+
+  private def vectorSfuRaw(op: Int, vrs1: Int = 0, vb: Boolean = false): BigInt =
+    raw(0x20,
+      (if (vb) BigInt(1) << 25 else BigInt(0)) |
+        (BigInt(0b00010) << 20) |
+        (BigInt(op & 0x3f) << 12) |
         (BigInt(vrs1 & 0x1f) << 7))
 
   private def vectorFpRaw(func8: Int, vrs1: Int = 0, vrs2: Int = 0, vb: Boolean = false): BigInt =
@@ -203,10 +255,222 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         (BigInt(1) << 10) |
         (BigInt(pred & 0x7) << 7))
 
+  private def scalarBitwiseRaw(dst: Int, lut: Int): BigInt = {
+    val func8 = (1 << 2) | ((lut >> 2) & 0x3)
+    val func2 = lut & 0x3
+    raw(0x3e,
+      (BigInt(dst & 0x7) << 23) |
+        (BigInt(func8) << 15) |
+        (BigInt(func2) << 10))
+  }
+
   private def muxExpected(a: Vector[BigInt], b: Vector[BigInt], mask: BigInt): Vector[BigInt] =
     Vector.tabulate(a.length) { lane =>
       if (mask.testBit(lane)) b(lane) else a(lane)
     }
+
+  private val u32Mask = (BigInt(1) << 32) - 1
+  private def u32(value: BigInt): BigInt = value & u32Mask
+
+  private def sparseDynLoadRaw(vrs1: Int, vrs2: Int, s1: Int, s2: Int, vb: Boolean = false): BigInt =
+    raw(0x18,
+      (if (vb) BigInt(1) << 25 else BigInt(0)) |
+        (BigInt(vrs2 & 0x1f) << 20) |
+        (BigInt(vrs1 & 0x1f) << 15) |
+        (BigInt(s2 & 0x7) << 12) |
+        (BigInt(s1 & 0x7) << 7))
+
+  private def sparseIndexedLoadRaw(vrs1: Int, vrs2: Int, s2: Int, vb: Boolean = false): BigInt =
+    raw(0x12,
+      (if (vb) BigInt(1) << 25 else BigInt(0)) |
+        (BigInt(vrs2 & 0x1f) << 20) |
+        (BigInt(vrs1 & 0x1f) << 15) |
+        (BigInt(s2 & 0x7) << 12))
+
+  it should "prepare sparse dynamic base and masks from scalar registers" in {
+    simulate(new VecGroup(params, 0)) { dut =>
+      clearInputs(dut)
+
+      val offsets = Vector.tabulate(params.laneWidth)(lane => BigInt(lane * 4))
+      val selected = Vector.tabulate(params.laneWidth)(lane => lane % 5 == 1 || lane % 7 == 3)
+      val fallback = offsets.zip(selected).map { case (offset, take) =>
+        if (take) offset + 1 else offset
+      }
+      val scalarMask = selected.zipWithIndex.foldLeft(BigInt(0)) {
+        case (mask, (true, lane)) => mask.setBit(lane)
+        case (mask, _) => mask
+      }
+      val sparseLoaded = laneData(0x900)
+      val sparseResult = Vector.tabulate(params.laneWidth) { lane =>
+        if (selected(lane)) sparseLoaded(lane) else fallback(lane)
+      }
+      val sparseBase = (BigInt(1) << params.sparsememAddrBits) - 1
+      val beatMask = (BigInt(1) << params.sparseLaneWidth) - 1
+
+      enqueueTask(dut, instCount = 8)
+      val thread = feedNextInst(dut, scalarBitwiseRaw(dst = 1, lut = 1), 0, "set sparse base")
+      feedInst(dut, thread, raw(0x10), 0x1000)
+      issueLoadResponses(dut, fallback)
+      feedInst(dut, thread, raw(0x10, BigInt(1) << 25), 0x2000)
+      issueLoadResponses(dut, offsets)
+      feedInst(dut, thread, vectorCmpRaw(vrs1 = 0, vrs2 = 16, sd = 2, pred = 1), 0)
+
+      // Dynamic sparse uses s1 as the base and s2 as the lane predicate.
+      feedInst(dut, thread, sparseDynLoadRaw(vrs1 = 0, vrs2 = 16, s1 = 1, s2 = 2), 0)
+      feedInst(dut, thread, scalarBitwiseRaw(dst = 2, lut = 0), 0)
+      feedInst(dut, thread, sparseIndexedLoadRaw(vrs1 = 0, vrs2 = 16, s2 = 2, vb = true), 0x12345678)
+      for (beat <- 0 until params.sparseBeatCount) {
+        completeSparseBeat(
+          dut,
+          beat,
+          expectedBase = sparseBase,
+          expectedMask = (scalarMask >> (beat * params.sparseLaneWidth)) & beatMask,
+          expectedData = fallback,
+          expectedOffsets = offsets,
+          response = sparseResult
+        )
+      }
+
+      // The following indexed request sees the newly written zero predicate.
+      // SparseMem returns vrs1 unchanged for masked-off lanes.
+      feedInst(dut, thread, raw(0x11, BigInt(16) << 15), 0x3000)
+      for (beat <- 0 until params.sparseBeatCount) {
+        completeSparseBeat(
+          dut,
+          beat,
+          expectedBase = BigInt("12345678", 16),
+          expectedMask = 0,
+          expectedData = sparseResult,
+          expectedOffsets = offsets,
+          response = sparseResult
+        )
+      }
+
+      completeStore(dut, expectStoreRequests(dut, sparseResult, baseAddr = 0x3000))
+      waitForTaskResp(dut, slotId = 0, executedInsts = 8)
+    }
+  }
+
+  it should "execute a continuous dependency chain across both vector queues" in {
+    simulate(new VecGroup(params, 0)) { dut =>
+      clearInputs(dut)
+
+      val loadQ0 = raw(0x10)
+      val loadQ1 = raw(0x10, BigInt(1) << 25)
+      val storeQ1 = raw(0x11, BigInt(16) << 15)
+      val inputA = Vector.tabulate(params.laneWidth)(lane => BigInt(lane + 1))
+      val inputB = Vector.tabulate(params.laneWidth)(lane => BigInt(lane + 3))
+
+      // q0/q1 after each instruction:
+      //   A/B -> C=A+B -> D=C-B=A -> M=C*D -> R=M+C
+      //   -> S=R<<1 -> T=S+M. The final add reads q0 offsets 0 and 1,
+      // so this also checks that distinct in-flight versions are addressed correctly.
+      val expected = inputA.zip(inputB).map { case (a, b) =>
+        val c = u32(a + b)
+        val d = u32(c - b)
+        val m = u32(c * d)
+        val r = u32(m + c)
+        val s = u32(r << 1)
+        u32(s + m)
+      }
+
+      enqueueTask(dut, instCount = 9)
+      val thread = feedNextInst(dut, loadQ0, 0x1000, "dependency-chain q0 load")
+      feedInst(dut, thread, loadQ1, 0x2000)
+      feedInst(dut, thread, vectorIntRaw(0x04, vrs1 = 0, vrs2 = 16), 0)
+
+      issueLoadResponses(dut, inputA)
+      issueLoadResponses(dut, inputB)
+
+      feedInst(dut, thread, vectorIntRaw(0x05, vrs1 = 0, vrs2 = 16, vb = true), 0)
+      feedInst(dut, thread, vectorIntRaw(0x06, vrs1 = 0, vrs2 = 16), 0)
+      feedInst(dut, thread, vectorIntRaw(0x04, vrs1 = 0, vrs2 = 1, vb = true), 0)
+      feedInst(dut, thread, vectorShiftRaw(shiftOp = 1, vrs1 = 16, imm = 1), 0)
+      feedInst(dut, thread, vectorIntRaw(0x04, vrs1 = 0, vrs2 = 1, vb = true), 0)
+      feedInst(dut, thread, storeQ1, 0x3000)
+
+      completeStore(dut, expectStoreRequests(dut, expected, baseAddr = 0x3000))
+      waitForTaskResp(dut, slotId = 0, executedInsts = 9)
+    }
+  }
+
+  it should "execute an exp2 and reciprocal dependency chain through the SFU" in {
+    simulate(new VecGroup(params, 0)) { dut =>
+      clearInputs(dut)
+
+      val input = Vector.fill(params.laneWidth)(BigInt(0))
+      val expected = Vector.fill(params.laneWidth)(BigInt("3f800000", 16))
+      val loadRaw = raw(0x10)
+      val storeRaw = raw(0x11)
+
+      enqueueTask(dut, instCount = 4)
+      val thread = feedNextInst(dut, loadRaw, 0x1000, "SFU task load")
+      issueLoadResponses(dut, input)
+      feedInst(dut, thread, vectorSfuRaw(op = 1, vrs1 = 0, vb = true), 0)
+      feedInst(dut, thread, vectorSfuRaw(op = 5, vrs1 = 16), 0)
+      feedInst(dut, thread, storeRaw, 0x2000)
+
+      completeStore(dut, expectStoreRequests(dut, expected, baseAddr = 0x2000))
+      waitForTaskResp(dut, slotId = 0, executedInsts = 4)
+    }
+  }
+
+  it should "hold a mux request and its scalar mask while another thread is ready" in {
+    simulate(new VecGroup(params, 0)) { dut =>
+      clearInputs(dut)
+      dut.io.taskResp.ready.poke(false.B)
+
+      val inputA = laneData(0x1100)
+      val inputB = laneData(0x2200)
+      val otherThreadInput = laneData(0x3300)
+      val loadRaw = raw(0x10)
+      val loadQueue1Raw = raw(0x10, BigInt(1) << 25)
+      val storeRaw = raw(0x11)
+      val muxRaw = vectorMuxRaw(vrs1 = 0, vrs2 = 16, s2 = 0)
+
+      enqueueTask(dut, instCount = 5, slotId = 0)
+      enqueueTask(dut, instCount = 1, slotId = 1)
+
+      // Prepare two known vector versions and an all-one scalar predicate in thread 0.
+      feedInst(dut, thread = 0, instRaw = loadRaw, instData = 0x1000)
+      issueLoadResponses(dut, inputA)
+      feedInst(dut, thread = 0, instRaw = loadQueue1Raw, instData = 0x2000)
+      issueLoadResponses(dut, inputB)
+      feedInst(dut, thread = 0, scalarBitwiseRaw(dst = 0, lut = 0xf), instData = 0)
+
+      // Make thread 0's mux and thread 1's load contend at the vector issue arbiter.
+      // Their pointers use different instruction banks, so both fetches complete together.
+      waitFor(dut,
+        dut.io.instReq(0).valid.peek().litToBoolean && dut.io.instReq(1).valid.peek().litToBoolean,
+        "mux and competing load fetches")
+      dut.io.instReq(0).bits.ptr.expect(3.U)
+      dut.io.instReq(1).bits.ptr.expect(0.U)
+      dut.io.instReq(0).ready.poke(true.B)
+      dut.io.instReq(1).ready.poke(true.B)
+      dut.clock.step()
+      dut.io.instReq(0).ready.poke(false.B)
+      dut.io.instReq(1).ready.poke(false.B)
+
+      dut.io.instResp(1).dst(0).poke(true.B)
+      dut.io.instResp(1).inst.raw.poke(muxRaw.U)
+      dut.io.instResp(0).dst(1).poke(true.B)
+      dut.io.instResp(0).inst.raw.poke(loadRaw.U)
+      dut.io.instResp(0).inst.data.poke(0x3000.U)
+      dut.clock.step()
+      dut.io.instResp.poke(0.U.asTypeOf(Vec(params.instQueueBank, new VecInstFetchResp(params))))
+
+      // Both requests must survive arbitration while the mux also spends a scalar-read cycle.
+      issueLoadResponses(dut, otherThreadInput)
+
+      // An all-one mask selects inputB. Observing it at the later store also proves
+      // that the mux kept thread 0's request metadata while thread 1 was at the head.
+      feedInst(dut, thread = 0, instRaw = storeRaw, instData = 0x4000)
+      completeStore(dut, expectStoreRequests(dut, inputB, baseAddr = 0x4000))
+
+      dut.io.taskResp.ready.poke(true.B)
+      expectTaskRespCounts(dut, Map(0 -> 5, 1 -> 1))
+    }
+  }
 
   it should "execute LSU, shuffle, and paced multi-task paths through VecGroup" in {
     simulate(new VecGroup(params, 0)) { dut =>

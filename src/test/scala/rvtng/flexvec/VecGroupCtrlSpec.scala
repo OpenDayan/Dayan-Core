@@ -19,6 +19,10 @@ class VecGroupCtrlSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private def dynamicPayload: BigInt = BigInt(1) << 40
   private def intAddRaw: BigInt =
     (BigInt("100001", 2) << 26) | (BigInt(0x04) << 7)
+  private def sparseDynamicLoadRaw: BigInt =
+    BigInt("011000", 2) << 26
+  private def intAddWithBank3ThenBank0Raw: BigInt =
+    intAddRaw | (BigInt(1) << 15)
 
   private def clearInputs(dut: VecGroupCtrl): Unit = {
     dut.io.groupId.poke(0.U)
@@ -35,6 +39,8 @@ class VecGroupCtrlSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.scalarIssueReq.ready.poke(true.B)
     dut.io.scalarIssueResp.valid.poke(false.B)
     dut.io.scalarIssueResp.bits.poke(0.U.asTypeOf(new VecGroupScalarIssueResp(params)))
+    dut.io.vectorScalarResp.valid.poke(false.B)
+    dut.io.vectorScalarResp.bits.poke(0.U)
   }
 
   private def enqueueTask(dut: VecGroupCtrl, slotId: Int): Unit = {
@@ -58,16 +64,55 @@ class VecGroupCtrlSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     assert(cond, s"condition was not met within $maxCycles cycles")
   }
 
-  private def feedInst(dut: VecGroupCtrl, thread: Int): Unit = {
+  private def feedInst(dut: VecGroupCtrl, thread: Int, instRaw: BigInt = intAddRaw): Unit = {
     waitFor(dut.io.instReq(thread).valid.peek().litToBoolean, dut)
     dut.io.instReq(thread).ready.poke(true.B)
     dut.clock.step()
     dut.io.instReq(thread).ready.poke(false.B)
 
     dut.io.instResp(0).dst(thread).poke(true.B)
-    dut.io.instResp(0).inst.raw.poke(intAddRaw.U)
+    dut.io.instResp(0).inst.raw.poke(instRaw.U)
     dut.clock.step()
     dut.io.instResp.poke(0.U.asTypeOf(Vec(params.instQueueBank, new VecInstFetchResp(params))))
+  }
+
+  it should "derive scheduler latencies from the implemented ALU ratios" in {
+    assert(FlexVecTiming.subCoreRfReadLatency == 4)
+    assert(FlexVecTiming.shuffleResultLatency(params.laneWidth) == 2)
+    assert(FlexVecTiming.aluResultLatencies(params) == Map(
+      FlexVecALUGroup.MuxMinMaxCompareId -> 2,
+      FlexVecALUGroup.FPAddSubId -> 5,
+      FlexVecALUGroup.MultiplyId -> 5,
+      FlexVecALUGroup.IntegerId -> 3,
+      FlexVecALUGroup.SFUId -> 18,
+      FlexVecALUGroup.ConvertId -> 2
+    ))
+    assert(FlexVecTiming.schedulerFixedLatencies(params).max == 18)
+
+    val compatible = params.copy(
+      muxMinMaxRatio = 2,
+      fpAddSubRatio = 1,
+      multiplyRatio = 1,
+      integerRatio = 1,
+      vecMuxLatency = 3,
+      vecFpLatency = 4,
+      vecMultiplyLatency = 4,
+      vecIntLatency = 2
+    )
+    FlexVecTiming.requireSchedulerCompatible(compatible)
+
+    val mismatches = Seq(
+      params.copy(vecShuffleLatency = 3),
+      params.copy(integerRatio = 1),
+      params.copy(fpAddSubRatio = 1),
+      params.copy(multiplyRatio = 1),
+      params.copy(muxMinMaxRatio = 2)
+    )
+    mismatches.foreach { mismatch =>
+      intercept[IllegalArgumentException] {
+        FlexVecTiming.requireSchedulerCompatible(mismatch)
+      }
+    }
   }
 
   it should "hold vector issue for RF or ALU reservation conflicts" in {
@@ -91,6 +136,35 @@ class VecGroupCtrlSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
       dut.io.issueReq.bits.threadId.expect(1.U)
+    }
+  }
+
+  it should "reserve RF banks at a delayed sparse issue's actual read cycles" in {
+    simulate(new VecGroupCtrl(params)) { dut =>
+      clearInputs(dut)
+      dut.io.issueReq.ready.poke(false.B)
+      enqueueTask(dut, slotId = 0)
+      enqueueTask(dut, slotId = 1)
+
+      feedInst(dut, thread = 0, instRaw = sparseDynamicLoadRaw)
+      feedInst(dut, thread = 1, instRaw = intAddWithBank3ThenBank0Raw)
+
+      waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+      dut.io.issueReq.bits.threadId.expect(0.U)
+      dut.io.issueReq.bits.issueDelay.expect(2.U)
+      dut.io.issueReq.ready.poke(true.B)
+      dut.clock.step()
+
+      // Thread 1's second source would use bank 0 in both cycles occupied by
+      // the delayed sparse request's two RF reads.
+      dut.io.issueReq.valid.expect(false.B)
+      dut.clock.step()
+      dut.io.issueReq.valid.expect(false.B)
+      dut.clock.step()
+
+      dut.io.issueReq.valid.expect(true.B)
+      dut.io.issueReq.bits.threadId.expect(1.U)
+      dut.io.issueReq.bits.issueDelay.expect(0.U)
     }
   }
 }

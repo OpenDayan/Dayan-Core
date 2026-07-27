@@ -15,92 +15,212 @@ class VecGroupScalerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     maxVecSubCore = 4
   )
 
-  private def scalarRaw(sd: Int, func8: Int, s2: Int, func2: Int, s1: Int): BigInt =
-    BigInt(0x3e) << 26 |
-      BigInt(sd & 0x7) << 23 |
-      BigInt(func8 & 0xff) << 15 |
-      BigInt(s2 & 0x7) << 12 |
-      BigInt(func2 & 0x3) << 10 |
-      BigInt(s1 & 0x7) << 7
-
-  private def branchRaw(func3: Int, offset: Int, s2: Int, func2: Int, s1: Int): BigInt =
-    BigInt(0x3f) << 26 |
-      BigInt(func3 & 0x7) << 23 |
-      BigInt(offset & 0xff) << 15 |
-      BigInt(s2 & 0x7) << 12 |
-      BigInt(func2 & 0x3) << 10 |
-      BigInt(s1 & 0x7) << 7
-
   private def clearInputs(dut: VecGroupScaler): Unit = {
     dut.io.req.valid.poke(false.B)
     dut.io.req.bits.poke(0.U.asTypeOf(new VecGroupScalarIssueReq(params)))
     dut.io.resp.ready.poke(true.B)
+    dut.io.readReq.valid.poke(false.B)
+    dut.io.readReq.bits.poke(0.U.asTypeOf(new VecGroupScalarReadReq(params)))
+    dut.io.writeReq.valid.poke(false.B)
+    dut.io.writeReq.bits.poke(0.U.asTypeOf(new VecGroupScalarWriteReq(params)))
+    dut.io.clear.valid.poke(false.B)
+    dut.io.clear.bits.poke(0.U)
   }
 
-  private def issue(dut: VecGroupScaler, raw: BigInt, thread: Int = 0, d2: Int = 0, d3: Int = 0, pc: Int = 0): Unit = {
+  private def writeScalar(dut: VecGroupScaler, addr: Int, data: BigInt, thread: Int = 0): Unit = {
+    dut.io.writeReq.valid.poke(true.B)
+    dut.io.writeReq.bits.threadId.poke(thread.U)
+    dut.io.writeReq.bits.addr.poke(addr.U)
+    dut.io.writeReq.bits.data.poke(data.U)
+    dut.clock.step()
+    dut.io.writeReq.valid.poke(false.B)
+  }
+
+  private def readScalar(dut: VecGroupScaler, addr: Int, thread: Int = 0): BigInt = {
+    dut.io.readReq.valid.poke(true.B)
+    dut.io.readReq.bits.threadId.poke(thread.U)
+    dut.io.readReq.bits.addr.poke(addr.U)
+    dut.clock.step()
+    dut.io.readReq.valid.poke(false.B)
+    dut.io.readResp.valid.expect(true.B)
+    dut.io.readResp.bits.data.peek().litValue
+  }
+
+  private def issue(
+      dut: VecGroupScaler,
+      op: UInt,
+      dst: Int = 0,
+      src1: Int = 0,
+      src2: Int = 0,
+      lut: Int = 0,
+      offset: Int = 0,
+      pc: Int = 0,
+      instCount: Int = 8,
+      coord: Int = 0,
+      iterBase: BigInt = 0,
+      dim0Stride: Int = 0,
+      dim1Stride: Int = 0,
+      d0: Int = 0,
+      d1: Int = 0,
+      thread: Int = 0): Unit = {
     dut.io.req.valid.poke(true.B)
     dut.io.req.bits.poke(0.U.asTypeOf(new VecGroupScalarIssueReq(params)))
     dut.io.req.bits.threadId.poke(thread.U)
     dut.io.req.bits.pc.poke(pc.U)
-    dut.io.req.bits.inst.raw.poke(raw.U)
-    dut.io.req.bits.task.instCount.poke(8.U)
-    dut.io.req.bits.task.coord.d2.poke(d2.U)
-    dut.io.req.bits.task.coord.d3.poke(d3.U)
+    dut.io.req.bits.instCount.poke(instCount.U)
+    dut.io.req.bits.op.poke(op)
+    dut.io.req.bits.dstAddr.poke(dst.U)
+    dut.io.req.bits.src1Addr.poke(src1.U)
+    dut.io.req.bits.src2Addr.poke(src2.U)
+    dut.io.req.bits.logicLut.poke(lut.U)
+    dut.io.req.bits.branchOffset.poke((offset & 0xff).U)
+    dut.io.req.bits.coord.poke(coord.U)
+    dut.io.req.bits.iterBase.poke(iterBase.U)
+    dut.io.req.bits.iterDim0Stride.poke(dim0Stride.U)
+    dut.io.req.bits.iterDim1Stride.poke(dim1Stride.U)
+    dut.io.req.bits.d0.poke(d0.U)
+    dut.io.req.bits.d1.poke(d1.U)
     dut.io.req.ready.expect(true.B)
     dut.clock.step()
     dut.io.req.valid.poke(false.B)
   }
 
-  private def waitScalarWrite(dut: VecGroupScaler): Unit = {
+  private def expectCompletion(
+      dut: VecGroupScaler,
+      thread: Int = 0,
+      taken: Boolean = false,
+      exit: Boolean = false,
+      target: Int = 0): Unit = {
+    // The accepted request occupies stage 0, then stage 1, before reaching the output stage.
     dut.io.resp.valid.expect(false.B)
     dut.clock.step()
     dut.io.resp.valid.expect(false.B)
+    dut.clock.step()
+    expectResponse(dut, thread, taken, exit, target)
     dut.clock.step()
   }
 
-  private def expectBranchResp(dut: VecGroupScaler, thread: Int, taken: Boolean, target: Int): Unit = {
+  private def expectResponse(
+      dut: VecGroupScaler,
+      thread: Int,
+      taken: Boolean = false,
+      exit: Boolean = false,
+      target: Int = 0): Unit = {
     dut.io.resp.valid.expect(true.B)
     dut.io.resp.bits.threadId.expect(thread.U)
     dut.io.resp.bits.branchTaken.expect(taken.B)
-    dut.io.resp.bits.branchTarget.expect(target.U)
+    dut.io.resp.bits.branchExit.expect(exit.B)
+    if (taken) dut.io.resp.bits.branchTarget.expect(target.U)
   }
 
-  private def stepToBranchResp(dut: VecGroupScaler): Unit = {
-    dut.io.resp.valid.expect(false.B)
-    dut.clock.step()
-  }
-
-  it should "execute pipelined two-cycle scalar writes and return responses only for branches" in {
+  it should "three-stage scalar arithmetic, iterator, and full-width predicate operations" in {
     simulate(new VecGroupScaler(params)) { dut =>
       clearInputs(dut)
 
-      issue(dut, scalarRaw(sd = 1, func8 = 0x10, s2 = 0, func2 = 0, s1 = 0), d2 = 7)
-      issue(dut, scalarRaw(sd = 1, func8 = 0x10, s2 = 0, func2 = 0, s1 = 0), thread = 1, d2 = 11)
-      waitScalarWrite(dut)
+      writeScalar(dut, addr = 1, data = BigInt("80000001", 16))
+      writeScalar(dut, addr = 2, data = 1)
+      issue(dut, VecGroupScalarOp.add, dst = 3, src1 = 1, src2 = 2)
+      expectCompletion(dut)
+      assert(readScalar(dut, 3) == BigInt("80000002", 16))
 
-      issue(dut, scalarRaw(sd = 2, func8 = 0x10, s2 = 0, func2 = 1, s1 = 0), d3 = 5)
-      waitScalarWrite(dut)
+      issue(dut, VecGroupScalarOp.rol, dst = 4, src1 = 1, src2 = 2)
+      expectCompletion(dut)
+      assert(readScalar(dut, 4) == 3)
 
-      issue(dut, scalarRaw(sd = 3, func8 = 0x00, s2 = 2, func2 = 0, s1 = 1))
-      waitScalarWrite(dut)
+      val predicateA = BigInt("f0f00000f0f00000", 16)
+      val predicateB = BigInt("aaaa5555aaaa5555", 16)
+      writeScalar(dut, addr = 1, data = predicateA)
+      writeScalar(dut, addr = 2, data = predicateB)
+      issue(dut, VecGroupScalarOp.bitwise, dst = 5, src1 = 1, src2 = 2, lut = 0x6)
+      expectCompletion(dut)
+      assert(readScalar(dut, 5) == (predicateA ^ predicateB))
 
-      issue(dut, scalarRaw(sd = 4, func8 = 0x10, s2 = 0, func2 = 0, s1 = 0), d2 = 12)
-      waitScalarWrite(dut)
+      issue(dut, VecGroupScalarOp.getDim, dst = 6, coord = 0x12345)
+      expectCompletion(dut)
+      assert(readScalar(dut, 6) == 0x12345)
 
-      issue(dut, branchRaw(func3 = 0, offset = 2, s2 = 4, func2 = 0, s1 = 3), pc = 3)
-      stepToBranchResp(dut)
-      expectBranchResp(dut, thread = 0, taken = true, target = 5)
+      issue(dut, VecGroupScalarOp.getV, dst = 7,
+        iterBase = BigInt("100010", 16), dim0Stride = 7, dim1Stride = 11, d0 = 3, d1 = 5)
+      expectCompletion(dut)
+      assert(readScalar(dut, 7) == BigInt("100010", 16) + 3 * 7 + 5 * 11)
+
+      dut.io.clear.valid.poke(true.B)
+      dut.io.clear.bits.poke(0.U)
       dut.clock.step()
+      dut.io.clear.valid.poke(false.B)
+      assert(readScalar(dut, 7) == 0, "a reused thread must observe a fresh scalar context")
+    }
+  }
 
-      issue(dut, scalarRaw(sd = 5, func8 = 0x02, s2 = 2, func2 = 0, s1 = 1))
-      waitScalarWrite(dut)
+  it should "preserve consecutive mixed requests under output backpressure" in {
+    simulate(new VecGroupScaler(params)) { dut =>
+      clearInputs(dut)
 
-      issue(dut, scalarRaw(sd = 6, func8 = 0x10, s2 = 0, func2 = 0, s1 = 0), d2 = 35)
-      waitScalarWrite(dut)
+      writeScalar(dut, addr = 1, data = 5, thread = 0)
+      writeScalar(dut, addr = 2, data = 7, thread = 0)
+      writeScalar(dut, addr = 1, data = 5, thread = 2)
+      writeScalar(dut, addr = 2, data = 4, thread = 2)
 
-      issue(dut, branchRaw(func3 = 0, offset = 2, s2 = 6, func2 = 0, s1 = 5), pc = 4)
-      stepToBranchResp(dut)
-      expectBranchResp(dut, thread = 0, taken = true, target = 6)
+      dut.io.resp.ready.poke(false.B)
+      issue(dut, VecGroupScalarOp.add,
+        dst = 3, src1 = 1, src2 = 2, thread = 0)
+      issue(dut, VecGroupScalarOp.getV,
+        dst = 4, iterBase = 100, dim0Stride = 7, dim1Stride = 11,
+        d0 = 3, d1 = 5, thread = 1)
+      issue(dut, VecGroupScalarOp.bge,
+        src1 = 1, src2 = 2, offset = 10, pc = 1, instCount = 8, thread = 2)
+
+      dut.io.req.ready.expect(false.B)
+      expectResponse(dut, thread = 0)
+      assert(readScalar(dut, addr = 3, thread = 0) == 0,
+        "a stalled response must not write its scalar destination")
+      for (_ <- 0 until 2) {
+        expectResponse(dut, thread = 0)
+        dut.clock.step()
+      }
+
+      dut.io.resp.ready.poke(true.B)
+      dut.io.req.ready.expect(true.B)
+      expectResponse(dut, thread = 0)
+      dut.clock.step()
+      expectResponse(dut, thread = 1)
+      dut.clock.step()
+      expectResponse(dut, thread = 2, exit = true)
+      dut.clock.step()
+      dut.io.resp.valid.expect(false.B)
+
+      assert(readScalar(dut, addr = 3, thread = 0) == 12)
+      assert(readScalar(dut, addr = 4, thread = 1) == 100 + 3 * 7 + 5 * 11)
+    }
+  }
+
+  it should "handle all branch predicates and full-capacity target bounds" in {
+    simulate(new VecGroupScaler(params)) { dut =>
+      clearInputs(dut)
+      writeScalar(dut, addr = 1, data = 7)
+      writeScalar(dut, addr = 2, data = 7)
+
+      issue(dut, VecGroupScalarOp.beq, src1 = 1, src2 = 2,
+        offset = -15, pc = 15, instCount = params.maxInstCount)
+      expectCompletion(dut, taken = true, target = 0)
+
+      issue(dut, VecGroupScalarOp.bne, src1 = 1, src2 = 2,
+        offset = 1, pc = 3, instCount = params.maxInstCount)
+      expectCompletion(dut, taken = false)
+
+      writeScalar(dut, addr = 1, data = BigInt("ffffffff", 16))
+      writeScalar(dut, addr = 2, data = 1)
+      issue(dut, VecGroupScalarOp.blt, src1 = 1, src2 = 2,
+        offset = 2, pc = 3, instCount = params.maxInstCount)
+      expectCompletion(dut, taken = true, target = 5)
+
+      issue(dut, VecGroupScalarOp.bge, src1 = 2, src2 = 1,
+        offset = 2, pc = 3, instCount = params.maxInstCount)
+      expectCompletion(dut, taken = true, target = 5)
+
+      issue(dut, VecGroupScalarOp.bne, src1 = 1, src2 = 2,
+        offset = -5, pc = 0, instCount = params.maxInstCount)
+      expectCompletion(dut, taken = false, exit = true)
     }
   }
 }

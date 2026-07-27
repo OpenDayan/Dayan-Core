@@ -21,14 +21,7 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val u32Mask = (BigInt(1) << 32) - 1
   private val addrMask = (1 << (params.log2MaxThreadCount + params.log2VecRegCount)) - 1
 
-  private val groupLatency = Map(
-    FlexVecALUGroup.MuxMinMaxCompareId -> 2,
-    FlexVecALUGroup.FPAddSubId         -> 5,
-    FlexVecALUGroup.MultiplyId         -> 5,
-    FlexVecALUGroup.IntegerId          -> 3,
-    FlexVecALUGroup.SFUId              -> 18,
-    FlexVecALUGroup.ConvertId          -> 2
-  )
+  private val groupLatency = FlexVecTiming.aluResultLatencies(params)
 
   private val groupIssueGap = Map(
     FlexVecALUGroup.MuxMinMaxCompareId -> params.muxMinMaxRatio,
@@ -63,6 +56,11 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private def signed32(value: BigInt): BigInt = {
     val x = u32(value)
     if (x.testBit(31)) x - (BigInt(1) << 32) else x
+  }
+
+  private def signed24(value: BigInt): BigInt = {
+    val x = value & ((BigInt(1) << 24) - 1)
+    if (x.testBit(23)) x - (BigInt(1) << 24) else x
   }
 
   private def floatBits(value: Float): BigInt =
@@ -176,7 +174,7 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         if (request.op == 0) {
           Exact(request.a.zip(request.b).map { case (a, b) => arithmeticFloatBits(bitsFloat(a) * bitsFloat(b)) })
         } else {
-          Exact(request.a.zip(request.b).map { case (a, b) => u32((a & 0xffffff) * (b & 0xffffff)) })
+          Exact(request.a.zip(request.b).map { case (a, b) => u32(signed24(a) * signed24(b)) })
         }
 
       case FlexVecALUGroup.IntegerId =>
@@ -378,6 +376,15 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       directed(Request(1, 1, fpA, fpB))
       directed(Request(2, 0, fpA, fpB))
       directed(Request(2, 1, intA, intB))
+      val signedMul24A = vector(
+        BigInt("00ffffff", 16), BigInt("00800000", 16), BigInt("00800001", 16),
+        BigInt("007fffff", 16), BigInt("ab000002", 16), BigInt("12fffffe", 16)
+      )
+      val signedMul24B = vector(
+        BigInt(2), BigInt(1), BigInt(2), BigInt("00ffffff", 16),
+        BigInt("cdffffff", 16), BigInt("00800000", 16)
+      )
+      directed(Request(2, 1, signedMul24A, signedMul24B))
 
       for (op <- 0 to 9) {
         if (op == 6) {

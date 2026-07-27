@@ -22,20 +22,25 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
       BigInt(pro1 & 0xff) << 8 |
       BigInt(pro0 & 0xff)
 
-  private def clearInputs(dut: VecGroupThreadController): Unit = {
+  private def clearInputs(
+    dut: VecGroupThreadController,
+    testParams: VecParams = params
+  ): Unit = {
     dut.io.groupId.poke(0.U)
     dut.io.threadId.poke(0.U)
     dut.io.taskIn.valid.poke(false.B)
-    dut.io.taskIn.bits.poke(0.U.asTypeOf(new VecVForkTaskReq(params)))
+    dut.io.taskIn.bits.poke(0.U.asTypeOf(new VecVForkTaskReq(testParams)))
     dut.io.taskResp.ready.poke(true.B)
     dut.io.instReq.ready.poke(true.B)
-    dut.io.instResp.poke(0.U.asTypeOf(Vec(params.instQueueBank, new VecInstFetchResp(params))))
+    dut.io.instResp.poke(0.U.asTypeOf(Vec(testParams.instQueueBank, new VecInstFetchResp(testParams))))
     dut.io.issueReq.ready.poke(true.B)
     dut.io.issueResp.valid.poke(false.B)
-    dut.io.issueResp.bits.poke(0.U.asTypeOf(new VecGroupIssueResp(params)))
+    dut.io.issueResp.bits.poke(0.U.asTypeOf(new VecGroupIssueResp(testParams)))
     dut.io.scalarIssueReq.ready.poke(true.B)
     dut.io.scalarIssueResp.valid.poke(false.B)
-    dut.io.scalarIssueResp.bits.poke(0.U.asTypeOf(new VecGroupScalarIssueResp(params)))
+    dut.io.scalarIssueResp.bits.poke(0.U.asTypeOf(new VecGroupScalarIssueResp(testParams)))
+    dut.io.vectorScalarResp.valid.poke(false.B)
+    dut.io.vectorScalarResp.bits.poke(0.U)
   }
 
   private def enqueueTask(dut: VecGroupThreadController): Unit = {
@@ -52,12 +57,38 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
     dut.io.taskIn.valid.poke(false.B)
   }
 
-  private def enqueueDynamicScalarTask(dut: VecGroupThreadController): Unit = {
+  private def enqueueStaticTask(
+    dut: VecGroupThreadController,
+    dim0: Int,
+    dim1: Int
+  ): Unit = {
     dut.io.taskIn.valid.poke(true.B)
     dut.io.taskIn.bits.poke(0.U.asTypeOf(new VecVForkTaskReq(params)))
-    dut.io.taskIn.bits.slotId.poke(0.U)
+    dut.io.taskIn.bits.instCount.poke(5.U)
+    dut.io.taskIn.bits.cmd.raw.poke(
+      vforkPayload(pro0 = 1, pro1 = 2, loop = 3, epi1 = 4, epi0 = 5).U)
+    dut.io.taskIn.bits.csr.dim0.poke(dim0.U)
+    dut.io.taskIn.bits.csr.dim1.poke(dim1.U)
+    dut.io.taskIn.ready.expect(true.B)
+    dut.clock.step()
+    dut.io.taskIn.valid.poke(false.B)
+  }
+
+  private def enqueueDynamicScalarTask(dut: VecGroupThreadController): Unit = {
+    enqueueDynamicTask(dut, instCount = 1)
+  }
+
+  private def enqueueDynamicTask(
+    dut: VecGroupThreadController,
+    instCount: Int,
+    slotId: Int = 0,
+    testParams: VecParams = params
+  ): Unit = {
+    dut.io.taskIn.valid.poke(true.B)
+    dut.io.taskIn.bits.poke(0.U.asTypeOf(new VecVForkTaskReq(testParams)))
+    dut.io.taskIn.bits.slotId.poke(slotId.U)
     dut.io.taskIn.bits.startSlot.poke(0.U)
-    dut.io.taskIn.bits.instCount.poke(1.U)
+    dut.io.taskIn.bits.instCount.poke(instCount.U)
     dut.io.taskIn.bits.cmd.raw.poke((BigInt(1) << 40).U)
     dut.io.taskIn.ready.expect(true.B)
     dut.clock.step()
@@ -66,6 +97,47 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
 
   private def vectorLoadRaw: BigInt =
     BigInt("010000", 2) << 26
+
+  private def vectorStoreFromScalarRaw: BigInt =
+    (BigInt("010001", 2) << 26) | (BigInt("010", 2) << 12)
+
+  private def vectorIntRaw(func8: Int = 0x04, vrs1: Int = 0, vrs2: Int = 0): BigInt =
+    (BigInt("100001", 2) << 26) |
+      (BigInt(vrs2 & 0x1f) << 20) |
+      (BigInt(vrs1 & 0x1f) << 15) |
+      (BigInt(func8 & 0xff) << 7)
+
+  private def vectorFpAddRaw(rm: Int, vrs1: Int, vrs2: Int): BigInt =
+    (BigInt("100010", 2) << 26) |
+      (BigInt(vrs2 & 0x1f) << 20) |
+      (BigInt(vrs1 & 0x1f) << 15) |
+      (BigInt(rm & 0x7) << 7)
+
+  private def vectorShiftRaw(op: Int, amount: Int, vrs1: Int): BigInt =
+    (BigInt("100000", 2) << 26) |
+      (BigInt("00001", 2) << 20) |
+      (BigInt(op & 0x7) << 17) |
+      (BigInt(amount & 0x1f) << 12) |
+      (BigInt(vrs1 & 0x1f) << 7)
+
+  private def vectorSfuRaw(op: Int, vrs1: Int, vb: Boolean = false): BigInt =
+    (BigInt("100000", 2) << 26) |
+      (if (vb) BigInt(1) << 25 else BigInt(0)) |
+      (BigInt("00010", 2) << 20) |
+      (BigInt(op & 0x3f) << 12) |
+      (BigInt(vrs1 & 0x1f) << 7)
+
+  private def vectorSparseRaw(op6: Int, vrs1: Int = 4, vrs2: Int = 4): BigInt =
+    (BigInt(op6 & 0x3f) << 26) |
+      (BigInt(vrs2 & 0x1f) << 20) |
+      (BigInt(vrs1 & 0x1f) << 15)
+
+  private def vectorCmpRaw(vrs1: Int = 0, vrs2: Int = 0, sd: Int = 0): BigInt =
+    (BigInt("100011", 2) << 26) |
+      (BigInt(vrs2 & 0x1f) << 20) |
+      (BigInt(vrs1 & 0x1f) << 15) |
+      (BigInt(sd & 0x7) << 12) |
+      (BigInt(1) << 10)
 
   private def waitFor(cond: => Boolean, dut: VecGroupThreadController, maxCycles: Int = 16): Unit = {
     var cycles = 0
@@ -92,12 +164,27 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
     waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
     dut.io.issueReq.valid.expect(true.B)
     dut.io.issueReq.bits.threadId.expect(0.U)
-    dut.io.issueReq.bits.slotId.expect(1.U)
-    dut.io.issueReq.bits.pc.expect(pc.U)
-    dut.io.issueReq.bits.ptr.expect(ptr.U)
     dut.io.issueReq.bits.writesVec.expect(true.B)
     dut.io.issueReq.bits.variableLatency.expect(false.B)
     dut.clock.step()
+  }
+
+  private def supplyDynamicInst(
+    dut: VecGroupThreadController,
+    pc: Int,
+    instRaw: BigInt,
+    instData: BigInt = 0,
+    testParams: VecParams = params
+  ): Unit = {
+    waitFor(dut.io.instReq.valid.peek().litToBoolean, dut)
+    dut.io.instReq.bits.ptr.expect(pc.U)
+    dut.clock.step()
+
+    dut.io.instResp(0).dst(0).poke(true.B)
+    dut.io.instResp(0).inst.raw.poke(instRaw.U)
+    dut.io.instResp(0).inst.data.poke(instData.U)
+    dut.clock.step()
+    dut.io.instResp.poke(0.U.asTypeOf(Vec(testParams.instQueueBank, new VecInstFetchResp(testParams))))
   }
 
   it should "issue static vFork ranges in task order and complete the task" in {
@@ -111,7 +198,11 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
       driveInst(dut, pc = 3, ptr = 7)
       driveInst(dut, pc = 4, ptr = 8)
 
+      // The final fixed-latency write remains tracked after the last issue.
+      // Completion must wait for that writeback, not merely for PC exhaustion.
       dut.clock.step(2)
+      dut.io.taskResp.valid.expect(false.B)
+      waitFor(dut.io.taskResp.valid.peek().litToBoolean, dut)
       dut.io.taskResp.valid.expect(true.B)
       dut.io.taskResp.bits.slotId.expect(1.U)
       dut.io.taskResp.bits.executedInsts.expect(5.U)
@@ -120,7 +211,169 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
     }
   }
 
-  it should "complete non-branch scalar instructions after the fixed scalar delay" in {
+  it should "carry for-loop exit coordinates into epi1 and epi0" in {
+    simulate(new VecGroupThreadController(params)) { dut =>
+      clearInputs(dut)
+      assert(dut.io.scalarIssueReq.bits.d0.getWidth == 25)
+      assert(dut.io.scalarIssueReq.bits.d1.getWidth == 25)
+      enqueueStaticTask(dut, dim0 = 1, dim1 = 1)
+
+      val expected = Seq(
+        (0, 0, 0),
+        (1, 0, 0),
+        (2, 0, 0),
+        (2, 0, 1),
+        (3, 0, 2),
+        (1, 1, 0),
+        (2, 1, 0),
+        (2, 1, 1),
+        (3, 1, 2),
+        (4, 2, 2)
+      )
+
+      expected.foreach { case (pc, d0, d1) =>
+        supplyDynamicInst(dut, pc = pc, instRaw = BigInt("111110", 2) << 26)
+        waitFor(dut.io.scalarIssueReq.valid.peek().litToBoolean, dut)
+        dut.io.scalarIssueReq.bits.pc.expect(pc.U)
+        dut.io.scalarIssueReq.bits.d0.expect(d0.U)
+        dut.io.scalarIssueReq.bits.d1.expect(d1.U)
+        dut.clock.step()
+
+        dut.io.scalarIssueResp.valid.poke(true.B)
+        dut.io.scalarIssueResp.bits.threadId.poke(0.U)
+        dut.clock.step()
+        dut.io.scalarIssueResp.valid.poke(false.B)
+      }
+
+      waitFor(dut.io.taskResp.valid.peek().litToBoolean, dut, maxCycles = 32)
+      dut.io.taskResp.bits.executedInsts.expect(expected.size.U)
+    }
+  }
+
+  it should "forward generated FP rounding mode and integer bitwise LUT fields" in {
+    simulate(new VecGroupThreadController(params)) { dut =>
+      clearInputs(dut)
+      enqueueDynamicTask(dut, instCount = 2)
+
+      supplyDynamicInst(dut, pc = 0, instRaw = vectorFpAddRaw(rm = 5, vrs1 = 2, vrs2 = 4))
+      waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+      dut.io.issueReq.bits.aluGroup.expect(VecGroupAluGroup.fpAddSub)
+      dut.io.issueReq.bits.aluOp.expect(FPAddSubGroupOp.Add)
+      dut.io.issueReq.bits.rm.expect(5.U)
+      dut.clock.step()
+
+      supplyDynamicInst(dut, pc = 1, instRaw = vectorIntRaw(func8 = 0x1a, vrs1 = 4, vrs2 = 4))
+      waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+      dut.io.issueReq.bits.aluGroup.expect(VecGroupAluGroup.integer)
+      dut.io.issueReq.bits.aluOp.expect(IntegerGroupOp.VvBitwise)
+      dut.io.issueReq.bits.imm.expect(0xa.U)
+    }
+  }
+
+  it should "forward the complete shift immediate and SFU operation fields" in {
+    simulate(new VecGroupThreadController(params)) { dut =>
+      clearInputs(dut)
+      enqueueDynamicTask(dut, instCount = 2)
+
+      supplyDynamicInst(dut, pc = 0, instRaw = vectorShiftRaw(op = 2, amount = 31, vrs1 = 16))
+      waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+      dut.io.issueReq.bits.aluGroup.expect(VecGroupAluGroup.integer)
+      dut.io.issueReq.bits.aluOp.expect(IntegerGroupOp.VSra)
+      dut.io.issueReq.bits.imm.expect(31.U)
+      dut.clock.step()
+
+      supplyDynamicInst(dut, pc = 1, instRaw = vectorSfuRaw(op = 5, vrs1 = 16, vb = true))
+      waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+      dut.io.issueReq.bits.aluGroup.expect(VecGroupAluGroup.sfu)
+      dut.io.issueReq.bits.aluOp.expect(SFUGroupOp.Rcp)
+      dut.io.issueReq.bits.fixedLatency.expect(
+        FlexVecTiming.sfuResultLatency(params.sfuRatio).U)
+    }
+  }
+
+  it should "publish scalar preparation delays for sparse LSU requests" in {
+    simulate(new VecGroupThreadController(params)) { dut =>
+      clearInputs(dut)
+      enqueueDynamicTask(dut, instCount = 2)
+
+      supplyDynamicInst(dut, pc = 0, instRaw = vectorSparseRaw(op6 = 0x12))
+      waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+      dut.io.issueReq.bits.subOp.expect(VecGroupSubOp.lsuSparseIndexed)
+      dut.io.issueReq.bits.issueDelay.expect(1.U)
+      dut.clock.step()
+
+      supplyDynamicInst(dut, pc = 1, instRaw = vectorSparseRaw(op6 = 0x18))
+      waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+      dut.io.issueReq.bits.subOp.expect(VecGroupSubOp.lsuSparseDyn)
+      dut.io.issueReq.bits.issueDelay.expect(2.U)
+    }
+  }
+
+  it should "hold the task response until the last fixed-latency vector write completes" in {
+    simulate(new VecGroupThreadController(params)) { dut =>
+      clearInputs(dut)
+      enqueueDynamicTask(dut, instCount = 1)
+      supplyDynamicInst(dut, pc = 0, instRaw = vectorIntRaw())
+
+      waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+      dut.io.issueReq.bits.writesVec.expect(true.B)
+      dut.io.issueReq.bits.variableLatency.expect(false.B)
+      dut.io.issueReq.bits.fixedLatency.expect(params.vecIntLatency.U)
+      dut.io.issueReq.bits.issueDelay.expect(0.U)
+      dut.clock.step()
+
+      // The controller inserts fixedLatency + (RF read latency - 1) ticks.
+      // taskResp must remain low through the cycle in which that count reaches zero.
+      val trackedWriteCycles =
+        params.vecIntLatency + FlexVecTiming.subCoreRfReadLatency - 1
+      for (_ <- 0 until trackedWriteCycles) {
+        dut.io.taskResp.valid.expect(false.B)
+        dut.clock.step()
+      }
+      dut.io.taskResp.valid.expect(false.B)
+
+      dut.clock.step()
+      dut.io.taskResp.valid.expect(true.B)
+      dut.io.taskResp.bits.slotId.expect(0.U)
+      dut.io.taskResp.bits.executedInsts.expect(1.U)
+    }
+  }
+
+  it should "wait for the actual vector compare scalar writeback" in {
+    simulate(new VecGroupThreadController(params)) { dut =>
+      clearInputs(dut)
+      enqueueDynamicTask(dut, instCount = 1)
+      supplyDynamicInst(dut, pc = 0, instRaw = vectorCmpRaw())
+
+      waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+      dut.io.issueReq.bits.writesVec.expect(false.B)
+      dut.io.issueReq.bits.writesScalar.expect(true.B)
+      dut.clock.step()
+
+      // Completion is data-driven: an arbitrary ALU delay must not let the
+      // controller fetch past the compare, and another thread cannot release it.
+      dut.clock.step(12)
+      dut.io.instReq.valid.expect(false.B)
+      dut.io.taskResp.valid.expect(false.B)
+
+      dut.io.vectorScalarResp.valid.poke(true.B)
+      dut.io.vectorScalarResp.bits.poke(1.U)
+      dut.clock.step()
+      dut.io.vectorScalarResp.valid.poke(false.B)
+      dut.clock.step()
+      dut.io.taskResp.valid.expect(false.B)
+
+      dut.io.vectorScalarResp.valid.poke(true.B)
+      dut.io.vectorScalarResp.bits.poke(0.U)
+      dut.clock.step()
+      dut.io.vectorScalarResp.valid.poke(false.B)
+
+      waitFor(dut.io.taskResp.valid.peek().litToBoolean, dut)
+      dut.io.taskResp.bits.executedInsts.expect(1.U)
+    }
+  }
+
+  it should "complete non-branch scalar instructions only after the scaler response" in {
     simulate(new VecGroupThreadController(params)) { dut =>
       clearInputs(dut)
       enqueueDynamicScalarTask(dut)
@@ -139,16 +392,18 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
       dut.io.issueReq.valid.expect(false.B)
       dut.io.scalarIssueReq.valid.expect(true.B)
       dut.io.scalarIssueReq.bits.threadId.expect(0.U)
-      dut.io.scalarIssueReq.bits.slotId.expect(0.U)
       dut.io.scalarIssueReq.bits.pc.expect(0.U)
       dut.clock.step()
 
-      dut.clock.step()
-      dut.io.taskResp.valid.expect(false.B)
+      for (_ <- 0 until 2) {
+        dut.io.taskResp.valid.expect(false.B)
+        dut.clock.step()
+      }
 
+      dut.io.scalarIssueResp.valid.poke(true.B)
+      dut.io.scalarIssueResp.bits.threadId.poke(0.U)
       dut.clock.step()
-      dut.io.taskResp.valid.expect(false.B)
-
+      dut.io.scalarIssueResp.valid.poke(false.B)
       dut.clock.step()
       dut.io.taskResp.valid.expect(true.B)
       dut.io.taskResp.bits.slotId.expect(0.U)
@@ -188,6 +443,102 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
       dut.clock.step()
       dut.io.taskResp.valid.expect(true.B)
       dut.io.taskResp.bits.executedInsts.expect(1.U)
+    }
+  }
+
+  it should "not let a store response clear a same-ID load dependency" in {
+    simulate(new VecGroupThreadController(params)) { dut =>
+      clearInputs(dut)
+      enqueueDynamicTask(dut, instCount = 3)
+
+      // A store does not reserve a variable ID. Keep its ID-0 completion pending.
+      supplyDynamicInst(dut, pc = 0, instRaw = vectorStoreFromScalarRaw)
+      waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+      dut.io.issueReq.bits.subOp.expect(VecGroupSubOp.lsuRegularStore)
+      dut.io.issueReq.bits.writesVec.expect(false.B)
+      dut.io.issueReq.bits.variableId.expect(0.U)
+      dut.clock.step()
+
+      // The following load legitimately reuses ID 0 and produces queue-0 offset 0.
+      supplyDynamicInst(dut, pc = 1, instRaw = vectorLoadRaw)
+      waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+      dut.io.issueReq.bits.variableLatency.expect(true.B)
+      dut.io.issueReq.bits.variableId.expect(0.U)
+      dut.clock.step()
+
+      // This ALU reads the newest queue-0 value, so it must wait on that load.
+      supplyDynamicInst(dut, pc = 2, instRaw = vectorIntRaw(vrs1 = 0, vrs2 = 0))
+      dut.io.issueReq.valid.expect(false.B)
+      dut.io.taskResp.valid.expect(false.B)
+
+      // The older store completes with the same (thread, variableId). It only
+      // retires the store count and must not satisfy the load's scoreboard entry.
+      dut.io.issueResp.valid.poke(true.B)
+      dut.io.issueResp.bits.threadId.poke(0.U)
+      dut.io.issueResp.bits.variableId.poke(0.U)
+      dut.io.issueResp.bits.isStore.poke(true.B)
+      dut.clock.step()
+      dut.io.issueResp.valid.poke(false.B)
+
+      for (_ <- 0 until 2) {
+        dut.io.issueReq.valid.expect(false.B)
+        dut.io.taskResp.valid.expect(false.B)
+        dut.clock.step()
+      }
+
+      // Only the real load response may release the dependent ALU.
+      dut.io.issueResp.valid.poke(true.B)
+      dut.io.issueResp.bits.threadId.poke(0.U)
+      dut.io.issueResp.bits.variableId.poke(0.U)
+      dut.io.issueResp.bits.isStore.poke(false.B)
+      dut.clock.step()
+      dut.io.issueResp.valid.poke(false.B)
+
+      waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut, maxCycles = 4)
+      dut.io.issueReq.bits.src1Valid.expect(true.B)
+      dut.io.issueReq.bits.src2Valid.expect(true.B)
+      dut.io.issueReq.bits.variableLatency.expect(false.B)
+      dut.clock.step()
+
+      waitFor(dut.io.taskResp.valid.peek().litToBoolean, dut)
+      dut.io.taskResp.bits.executedInsts.expect(3.U)
+    }
+  }
+
+  it should "count the full VecLSU store capacity when track depth is one" in {
+    val shallowParams = params.copy(vecWriteQueueTrackDepth = 1)
+    simulate(new VecGroupThreadController(shallowParams)) { dut =>
+      clearInputs(dut, shallowParams)
+      enqueueDynamicTask(dut, instCount = 4, testParams = shallowParams)
+
+      for (pc <- 0 until 4) {
+        supplyDynamicInst(
+          dut,
+          pc = pc,
+          instRaw = vectorStoreFromScalarRaw,
+          testParams = shallowParams)
+        waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+        dut.io.issueReq.bits.subOp.expect(VecGroupSubOp.lsuRegularStore)
+        dut.clock.step()
+      }
+
+      // A trackDepth-derived two-bit counter used to wrap to zero here.
+      dut.clock.step()
+      dut.io.taskResp.valid.expect(false.B)
+
+      for (_ <- 0 until 4) {
+        dut.io.issueResp.valid.poke(true.B)
+        dut.io.issueResp.bits.threadId.poke(0.U)
+        dut.io.issueResp.bits.variableId.poke(0.U)
+        dut.io.issueResp.bits.isStore.poke(true.B)
+        dut.clock.step()
+        dut.io.issueResp.valid.poke(false.B)
+      }
+
+      dut.io.taskResp.valid.expect(false.B)
+      dut.clock.step()
+      dut.io.taskResp.valid.expect(true.B)
+      dut.io.taskResp.bits.executedInsts.expect(4.U)
     }
   }
 }

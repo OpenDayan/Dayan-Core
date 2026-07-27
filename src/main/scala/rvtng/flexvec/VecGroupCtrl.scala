@@ -6,6 +6,7 @@ import chisel3.util._
 
 class VecGroupCtrl(params: VecParams) extends Module {
     require(params.subRegBankCount == 4)
+    FlexVecTiming.requireSchedulerCompatible(params)
 
     val io = IO(new Bundle {
         val groupId = Input(UInt(math.max(1, log2Ceil(params.maxVecGroup)).W))
@@ -19,6 +20,8 @@ class VecGroupCtrl(params: VecParams) extends Module {
         val issueResp = Flipped(Valid(new VecGroupIssueResp(params)))
         val scalarIssueReq = Decoupled(new VecGroupScalarIssueReq(params))
         val scalarIssueResp = Flipped(Valid(new VecGroupScalarIssueResp(params)))
+        val vectorScalarResp = Flipped(Valid(UInt(math.max(1, log2Ceil(params.maxThreadCount)).W)))
+        val taskAlloc = Valid(UInt(math.max(1, log2Ceil(params.maxThreadCount)).W))
     })
 
     private val threadDef = Definition(new VecGroupThreadController(params))
@@ -28,16 +31,10 @@ class VecGroupCtrl(params: VecParams) extends Module {
         thread
     }
     private val rfBankCount = params.subRegBankCount
-    private val maxFixedLatency = Seq(
-        params.vecShuffleLatency,
-        params.vecIntLatency,
-        params.vecFpLatency,
-        params.vecMultiplyLatency,
-        params.vecMuxLatency,
-        params.vecCmpLatency
-    ).max
-    private val subCoreRfReadLatency = 4
-    private val rfReserveDepth = maxFixedLatency + subCoreRfReadLatency + 1
+    private val maxFixedLatency = FlexVecTiming.schedulerFixedLatencies(params).max
+    private val subCoreRfReadLatency = FlexVecTiming.subCoreRfReadLatency
+    private val maxIssueDelay = FlexVecTiming.maxVectorIssueDelay
+    private val rfReserveDepth = maxFixedLatency + subCoreRfReadLatency + maxIssueDelay + 1
     private val aluGroupRatios = Seq(
         params.muxMinMaxRatio,
         params.fpAddSubRatio,
@@ -54,6 +51,8 @@ class VecGroupCtrl(params: VecParams) extends Module {
 
     private val threadReady = VecInit(threads.map(_.io.taskIn.ready))
     io.taskIn.ready := threadReady.asUInt.orR
+    io.taskAlloc.valid := io.taskIn.fire
+    io.taskAlloc.bits := PriorityEncoder(threadReady)
     for (t <- 0 until params.maxThreadCount) {
         val earlierReady = if (t == 0) false.B else VecInit(threadReady.take(t)).asUInt.orR
         threads(t).io.taskIn.valid := io.taskIn.valid && threadReady(t) && !earlierReady
@@ -65,14 +64,19 @@ class VecGroupCtrl(params: VecParams) extends Module {
         threads(t).io.instResp := io.instResp
         threads(t).io.issueResp := io.issueResp
         threads(t).io.scalarIssueResp := io.scalarIssueResp
+        threads(t).io.vectorScalarResp := io.vectorScalarResp
     }
 
     private def bankMask(bank: UInt): UInt = UIntToOH(bank, rfBankCount)
 
     private def issueHasStructuralConflict(req: VecGroupIssueReq): Bool = {
-        val src1Conflict = req.src1Valid && rfReserved(1)(req.src1Bank)
-        val src2Conflict = req.src2Valid && rfReserved(2)(req.src2Bank)
-        val writeOffset = (req.fixedLatency + subCoreRfReadLatency.U)(rfReserveIdxWidth - 1, 0)
+        val issueDelayExt = req.issueDelay.pad(rfReserveIdxWidth)
+        val src1Offset = issueDelayExt + 1.U(rfReserveIdxWidth.W)
+        val src2Offset = issueDelayExt + 2.U(rfReserveIdxWidth.W)
+        val src1Conflict = req.src1Valid && rfReserved(src1Offset)(req.src1Bank)
+        val src2Conflict = req.src2Valid && rfReserved(src2Offset)(req.src2Bank)
+        val writeOffset =
+            (req.fixedLatency + subCoreRfReadLatency.U + req.issueDelay)(rfReserveIdxWidth - 1, 0)
         val writeConflict =
             req.writesVec && !req.variableLatency && rfReserved(writeOffset)(req.writeBank)
         val fixedAlu =
@@ -117,14 +121,24 @@ class VecGroupCtrl(params: VecParams) extends Module {
 
     when(io.issueReq.fire) {
         when(io.issueReq.bits.src1Valid) {
-            rfReserveAdd(0) := bankMask(io.issueReq.bits.src1Bank)
+            for (i <- 0 until rfReserveDepth) {
+                when(io.issueReq.bits.issueDelay === i.U) {
+                    rfReserveAdd(i) := bankMask(io.issueReq.bits.src1Bank)
+                }
+            }
         }
         when(io.issueReq.bits.src2Valid) {
-            rfReserveAdd(1) := bankMask(io.issueReq.bits.src2Bank)
+            val src2OffsetAfterShift = io.issueReq.bits.issueDelay + 1.U
+            for (i <- 0 until rfReserveDepth) {
+                when(src2OffsetAfterShift === i.U) {
+                    rfReserveAdd(i) := bankMask(io.issueReq.bits.src2Bank)
+                }
+            }
         }
         when(io.issueReq.bits.writesVec && !io.issueReq.bits.variableLatency) {
             val writeOffsetAfterShift =
-                (io.issueReq.bits.fixedLatency + (subCoreRfReadLatency - 1).U)(rfReserveIdxWidth - 1, 0)
+                (io.issueReq.bits.fixedLatency + (subCoreRfReadLatency - 1).U +
+                    io.issueReq.bits.issueDelay)(rfReserveIdxWidth - 1, 0)
             for (i <- 0 until rfReserveDepth) {
                 when(writeOffsetAfterShift === i.U) {
                     rfReserveAdd(i) := bankMask(io.issueReq.bits.writeBank)

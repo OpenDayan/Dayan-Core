@@ -52,7 +52,7 @@ object FlexVecALUGroup {
   }
   object MultiplyGroupOp {
     val FP32Mul   = 0.U(4.W)
-    val UIntMul24 = 1.U(4.W)
+    val IntMul24 = 1.U(4.W)
   }
 
   object IntegerGroupOp {
@@ -91,7 +91,7 @@ class SharedMulCore(params: VecParams) extends Module{
   val io = IO(new Bundle {
       val valid = Input(Bool())
       val isFP32 = Input(Bool())
-      val isUIntMul24 = Input(Bool())
+      val isIntMul24 = Input(Bool())
       val a = Input(UInt(32.W))
       val b = Input(UInt(32.W))
       val rm = Input(UInt(3.W))
@@ -101,7 +101,7 @@ class SharedMulCore(params: VecParams) extends Module{
     })
   val s1Valid = RegNext(io.valid, false.B)
   val s1IsFP32 = RegEnable(io.isFP32, io.valid)
-  val s1IsUIntMul24 = RegEnable(io.isUIntMul24, io.valid)
+  val s1IsIntMul24 = RegEnable(io.isIntMul24, io.valid)
   val s1A = RegEnable(io.a, io.valid)
   val s1B = RegEnable(io.b, io.valid)
   val s1Rm = RegEnable(io.rm, io.valid)
@@ -109,8 +109,8 @@ class SharedMulCore(params: VecParams) extends Module{
   val s1RawA = RegEnable(rawFloatFromFN(8, 24, io.a), io.valid)
   val s1RawB = RegEnable(rawFloatFromFN(8, 24, io.b), io.valid)
 
-  val intMulA = Cat(0.U(1.W), s1A(23, 0))
-  val intMulB = Cat(0.U(1.W), s1B(23, 0))
+  val intMulA = Cat(0.U(1.W), Mux(s1A(23), -s1A(23, 0), s1A(23, 0)))
+  val intMulB = Cat(0.U(1.W), Mux(s1B(23), -s1B(23, 0), s1B(23, 0)))
 
   val fpMulA = s1RawA.sig
   val fpMulB = s1RawB.sig
@@ -122,10 +122,11 @@ class SharedMulCore(params: VecParams) extends Module{
 
   val s2Valid = RegNext(s1Valid, false.B)
   val s2IsFP32 = RegEnable(s1IsFP32, s1Valid)
-  val s2IsUIntMul24 = RegEnable(s1IsUIntMul24, s1Valid)
+  val s2IntNegative = RegEnable(s1A(23) ^ s1B(23), s1Valid && s1IsIntMul24)
   val s2Rm = RegEnable(s1Rm, s1Valid)
 
-  val s2IntResult = RegEnable(sharedProduct(31, 0), s1Valid && s1IsUIntMul24)
+  val s2IntMagnitude = RegEnable(sharedProduct(31, 0), s1Valid && s1IsIntMul24)
+  val s2IntResult = Mux(s2IntNegative, -s2IntMagnitude, s2IntMagnitude)
   val s2CommonSigOut = RegEnable(sharedProduct(47, 0), s1Valid && s1IsFP32)
 
 
@@ -472,8 +473,8 @@ class MultiplyGroup(params: VecParams) extends Module {
     val canAccept = !regReq.valid || lastLaunchSlot
 
     val isFP32Mul = regReq.bits.cmd.groupOp === MultiplyGroupOp.FP32Mul
-    val isUIntMul24 = regReq.bits.cmd.groupOp === MultiplyGroupOp.UIntMul24
-    val opValid = isFP32Mul || isUIntMul24
+    val isIntMul24 = regReq.bits.cmd.groupOp === MultiplyGroupOp.IntMul24
+    val opValid = isFP32Mul || isIntMul24
 
     val launchValid = regReq.valid  && opValid
     val launchSlot = slot
@@ -527,7 +528,7 @@ class MultiplyGroup(params: VecParams) extends Module {
 
       core.io.valid := launchValid
       core.io.isFP32 := isFP32Mul
-      core.io.isUIntMul24 := isUIntMul24
+      core.io.isIntMul24 := isIntMul24
       core.io.a := launchVrs1(unit)
       core.io.b := launchVrs2(unit)
       core.io.rm := regReq.bits.cmd.rm

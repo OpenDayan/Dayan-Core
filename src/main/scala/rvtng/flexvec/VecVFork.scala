@@ -30,6 +30,11 @@ class VecVForkTaskReq(params: VecParams) extends Bundle {
     val cmd = new VecVForkCmd
     val csr = new FlexVecTCSR()
     val coord = new VecVForkCoord
+    // Current iterator bases after folding in the outer d2..d5 coordinates.
+    // Keep these at 64 bits so address generation matches the cmodel instead
+    // of wrapping at the 20-bit TCSR storage width.
+    val sBase = Vec(4, UInt(64.W))
+    val vBase = Vec(4, UInt(64.W))
 }
 
 class VecVForkTaskResp(params: VecParams) extends Bundle {
@@ -104,13 +109,13 @@ class VecVFork(params: VecParams) extends Module {
 
     private val iterInits =
         Seq(0.U(24.W), 0.U(24.W), 0.U(24.W), 0.U(24.W)) ++
-        (0 until 4).map(i => dispatchReq.csr.s(i).base) ++
-        (0 until 4).map(i => dispatchReq.csr.v(i).base)
+        (0 until 4).map(i => dispatchReq.csr.s(i).base.pad(64)) ++
+        (0 until 4).map(i => dispatchReq.csr.v(i).base.pad(64))
 
     private def iterStrides(coordStrides: Seq[UInt], strideOf: FlexVecIter => UInt): Seq[UInt] =
         coordStrides ++
-        (0 until 4).map(i => strideOf(dispatchReq.csr.s(i))) ++
-        (0 until 4).map(i => strideOf(dispatchReq.csr.v(i)))
+        (0 until 4).map(i => strideOf(dispatchReq.csr.s(i)).pad(64)) ++
+        (0 until 4).map(i => strideOf(dispatchReq.csr.v(i)).pad(64))
 
     val (_, taskIters, loopLast, _) = LoopGenerator(
         startDispatch,
@@ -136,8 +141,10 @@ class VecVFork(params: VecParams) extends Module {
     io.taskReq.bits.coord.d4 := taskIters(2)
     io.taskReq.bits.coord.d5 := taskIters(3)
     for (i <- 0 until 4) {
-        io.taskReq.bits.csr.s(i).base := taskIters(4 + i)
-        io.taskReq.bits.csr.v(i).base := taskIters(8 + i)
+        io.taskReq.bits.csr.s(i).base := taskIters(4 + i)(19, 0)
+        io.taskReq.bits.csr.v(i).base := taskIters(8 + i)(19, 0)
+        io.taskReq.bits.sBase(i) := taskIters(4 + i)
+        io.taskReq.bits.vBase(i) := taskIters(8 + i)
     }
 
     when(startDispatch) {

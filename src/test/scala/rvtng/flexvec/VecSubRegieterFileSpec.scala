@@ -176,6 +176,22 @@ class VecSubRegieterFileSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     clearBlockWrite(dut)
   }
 
+  it should "return a read response at the shared FlexVec RF latency" in {
+    simulate(new SubRegisterFile(params)) { dut =>
+      clearRead(dut)
+      clearNbWrites(dut)
+      clearBlockWrite(dut)
+
+      driveRead(dut, ReadCase(0, vrs1Valid = false, 0, vrs2Valid = false))
+      for (_ <- 1 until FlexVecTiming.subCoreRfReadLatency) {
+        dut.clock.step()
+        dut.readResp.valid.expect(false.B)
+      }
+      dut.clock.step()
+      dut.readResp.valid.expect(true.B)
+    }
+  }
+
   it should "support conflict-free fully pipelined reads and both write interfaces" in {
     simulate(new SubRegisterFile(params)) { dut =>
       val model = Array.fill(registerCount)(zeroData)

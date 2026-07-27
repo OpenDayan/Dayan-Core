@@ -49,15 +49,38 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.decoded.aluOp.expect(IntegerGroupOp.VvAdd)
       dut.io.decoded.fixedLatency.expect(3.U)
 
-      dut.io.inst.raw.poke(raw(0x21, (BigInt(0x16) << 7)).U)
+      dut.io.inst.raw.poke(raw(0x21, (BigInt(0x06) << 7)).U)
       dut.io.decoded.aluGroup.expect(VecGroupAluGroup.multiply)
-      dut.io.decoded.aluOp.expect(MultiplyGroupOp.UIntMul24)
+      dut.io.decoded.aluOp.expect(MultiplyGroupOp.IntMul24)
       dut.io.decoded.fixedLatency.expect(5.U)
 
-      dut.io.inst.raw.poke(raw(0x20, (BigInt(1) << 20) | (BigInt(3) << 17) | (BigInt(4) << 12)).U)
+      // __tx_vec_v_int32_srl<vb=0, sft=27, vrs1=0>
+      dut.io.inst.raw.poke(BigInt("8017b00b", 16).U)
       dut.io.decoded.aluGroup.expect(VecGroupAluGroup.int)
       dut.io.decoded.aluOp.expect(IntegerGroupOp.VSrl)
       dut.io.decoded.fixedLatency.expect(3.U)
+
+      // __tx_vec_v_float32_sfu<vb=0, op=exp2, vrs1=0>
+      dut.io.inst.raw.poke(BigInt("8020100b", 16).U)
+      dut.io.decoded.unit.expect(VecGroupIssueUnit.subCore)
+      dut.io.decoded.aluGroup.expect(VecGroupAluGroup.sfu)
+      dut.io.decoded.subOp.expect((56 + 1).U)
+      dut.io.decoded.aluOp.expect(SFUGroupOp.Exp2)
+      dut.io.decoded.src1Valid.expect(true.B)
+      dut.io.decoded.src1.expect(0.U)
+      dut.io.decoded.src2Valid.expect(false.B)
+      dut.io.decoded.writesVec.expect(true.B)
+      dut.io.decoded.fixedLatency.expect(FlexVecTiming.sfuResultLatency(params.sfuRatio).U)
+
+      // __tx_vec_v_float32_sfu<vb=1, op=recip, vrs1=16>
+      dut.io.inst.raw.poke(BigInt("8220580b", 16).U)
+      dut.io.decoded.aluGroup.expect(VecGroupAluGroup.sfu)
+      dut.io.decoded.subOp.expect((56 + 5).U)
+      dut.io.decoded.aluOp.expect(SFUGroupOp.Rcp)
+      dut.io.decoded.src1.expect(16.U)
+      dut.io.decoded.src2Valid.expect(false.B)
+      dut.io.decoded.writeQueue.expect(1.U)
+      dut.io.decoded.fixedLatency.expect(FlexVecTiming.sfuResultLatency(params.sfuRatio).U)
 
       dut.io.inst.raw.poke(raw(0x22, BigInt(0x10) << 7).U)
       dut.io.decoded.aluGroup.expect(VecGroupAluGroup.fp)
@@ -72,6 +95,95 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.decoded.src1.expect(1.U)
       dut.io.decoded.src2.expect(2.U)
       dut.io.decoded.fixedLatency.expect(2.U)
+    }
+  }
+
+  it should "decode raw vector ALU words emitted by npu-kernels" in {
+    simulate(new VecGroupDecoder(params)) { dut =>
+      dut.io.inst.poke(0.U.asTypeOf(new VecInst))
+
+      def expectAlu(rawWord: String, group: UInt, subOp: UInt, aluOp: UInt, latency: Int): Unit = {
+        dut.io.inst.raw.poke(BigInt(rawWord, 16).U)
+        dut.io.decoded.unit.expect(VecGroupIssueUnit.subCore)
+        dut.io.decoded.aluGroup.expect(group)
+        dut.io.decoded.subOp.expect(subOp)
+        dut.io.decoded.aluOp.expect(aluOp)
+        dut.io.decoded.src1Valid.expect(true.B)
+        dut.io.decoded.src1.expect(1.U)
+        dut.io.decoded.src2Valid.expect(true.B)
+        dut.io.decoded.src2.expect(2.U)
+        dut.io.decoded.writesVec.expect(true.B)
+        dut.io.decoded.variableLatency.expect(false.B)
+        dut.io.decoded.fixedLatency.expect(latency.U)
+      }
+
+      // __tx_vec_vv_int32_{add,mul24,bitwise}<vb=0, vrs2=2, vrs1=1>
+      expectAlu("8420820b", VecGroupAluGroup.integer, 20.U, IntegerGroupOp.VvAdd, 3)
+      expectAlu("8420830b", VecGroupAluGroup.multiply, 22.U, MultiplyGroupOp.IntMul24, 5)
+      // LUT=6 has the same low func8 nibble as mul24, but is still an integer bitwise op.
+      expectAlu("84208b0b", VecGroupAluGroup.integer, 22.U, IntegerGroupOp.VvBitwise, 3)
+
+      // __tx_vec_vv_fp32_{add,sub,mul}<vb=0, vrs2=2, vrs1=1, rm=3>
+      expectAlu("8820818b", VecGroupAluGroup.fpAddSub, 24.U, FPAddSubGroupOp.Add, 5)
+      expectAlu("8820858b", VecGroupAluGroup.fpAddSub, 25.U, FPAddSubGroupOp.Sub, 5)
+      expectAlu("8820898b", VecGroupAluGroup.multiply, 26.U, MultiplyGroupOp.FP32Mul, 5)
+
+      // Shuffle is a distinct raw[31:26]=011111 class, not a unary/SFU word.
+      dut.io.inst.raw.poke(BigInt("7c00000b", 16).U)
+      dut.io.decoded.unit.expect(VecGroupIssueUnit.shuffle)
+      dut.io.decoded.aluGroup.expect(VecGroupAluGroup.shuffle)
+    }
+  }
+
+  it should "decode every SFU op without accepting adjacent unary encodings" in {
+    simulate(new VecGroupDecoder(params)) { dut =>
+      dut.io.inst.poke(0.U.asTypeOf(new VecInst))
+
+      for (op <- 0 to 5) {
+        val sfuRaw =
+          (BigInt("100000", 2) << 26) |
+          (BigInt("00010", 2) << 20) |
+          (BigInt(op) << 12) |
+          (BigInt(1) << 7) |
+          0x0b
+        dut.io.inst.raw.poke(sfuRaw.U)
+        dut.io.decoded.aluGroup.expect(VecGroupAluGroup.sfu)
+        dut.io.decoded.aluOp.expect(op.U)
+        dut.io.decoded.src1Valid.expect(true.B)
+        dut.io.decoded.src1.expect(1.U)
+        dut.io.decoded.src2Valid.expect(false.B)
+        dut.io.decoded.writesVec.expect(true.B)
+      }
+
+      Seq(
+        BigInt("8020608b", 16), // reserved SFU op 6
+        BigInt("8024308b", 16), // convert op 0 / rm 3
+        BigInt("8011b00b", 16)  // obsolete overlapping shift encoding
+      ).foreach { rejectedRaw =>
+        dut.io.inst.raw.poke(rejectedRaw.U)
+        dut.io.decoded.aluGroup.expect(VecGroupAluGroup.none)
+        dut.io.decoded.src1Valid.expect(false.B)
+        dut.io.decoded.writesVec.expect(false.B)
+        dut.io.decoded.fixedLatency.expect(0.U)
+      }
+    }
+  }
+
+  it should "preserve the three-bit shift op and five-bit immediate layout" in {
+    simulate(new VecGroupDecoder(params)) { dut =>
+      dut.io.inst.poke(0.U.asTypeOf(new VecInst))
+      Seq(
+        ("8013f08b", IntegerGroupOp.VSll, 1),
+        ("8015108b", IntegerGroupOp.VSra, 1),
+        ("8017b00b", IntegerGroupOp.VSrl, 0)
+      ).foreach { case (rawWord, op, source) =>
+        dut.io.inst.raw.poke(BigInt(rawWord, 16).U)
+        dut.io.decoded.aluGroup.expect(VecGroupAluGroup.integer)
+        dut.io.decoded.aluOp.expect(op)
+        dut.io.decoded.src1Valid.expect(true.B)
+        dut.io.decoded.src1.expect(source.U)
+        dut.io.decoded.writesVec.expect(true.B)
+      }
     }
   }
 }

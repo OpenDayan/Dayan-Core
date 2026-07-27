@@ -31,7 +31,11 @@ class VecVForkSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dim2: Int,
       dim3: Int,
       dim4: Int = 0,
-      dim5: Int = 0): Unit = {
+      dim5: Int = 0,
+      s0Base: BigInt = 10,
+      s0Dim5Stride: BigInt = 0,
+      v0Base: BigInt = 100,
+      v0Dim5Stride: BigInt = 0): Unit = {
     dut.io.req.valid.poke(true.B)
     dut.io.req.bits.poke(0.U.asTypeOf(new VecVForkReq(params)))
     dut.io.req.bits.startSlot.poke(startSlot.U)
@@ -40,12 +44,14 @@ class VecVForkSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.req.bits.csr.dim3.poke(dim3.U)
     dut.io.req.bits.csr.dim4.poke(dim4.U)
     dut.io.req.bits.csr.dim5.poke(dim5.U)
-    dut.io.req.bits.csr.s(0).base.poke(10.U)
+    dut.io.req.bits.csr.s(0).base.poke(s0Base.U)
     dut.io.req.bits.csr.s(0).dim2Stride.poke(2.U)
     dut.io.req.bits.csr.s(0).dim3Stride.poke(20.U)
-    dut.io.req.bits.csr.v(0).base.poke(100.U)
+    dut.io.req.bits.csr.s(0).dim5Stride.poke(s0Dim5Stride.U)
+    dut.io.req.bits.csr.v(0).base.poke(v0Base.U)
     dut.io.req.bits.csr.v(0).dim2Stride.poke(3.U)
     dut.io.req.bits.csr.v(0).dim3Stride.poke(30.U)
+    dut.io.req.bits.csr.v(0).dim5Stride.poke(v0Dim5Stride.U)
     dut.io.req.ready.expect(true.B)
     dut.clock.step()
     dut.io.req.valid.poke(false.B)
@@ -59,7 +65,9 @@ class VecVForkSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       d4: Int,
       d5: Int,
       s0Base: Option[Int] = None,
-      v0Base: Option[Int] = None): Unit = {
+      v0Base: Option[Int] = None,
+      s0TaskBase: Option[BigInt] = None,
+      v0TaskBase: Option[BigInt] = None): Unit = {
     dut.io.taskReq.valid.expect(true.B)
     dut.io.taskReq.bits.slotId.expect(slotId.U)
     dut.io.taskReq.bits.coord.d2.expect(d2.U)
@@ -68,6 +76,8 @@ class VecVForkSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.taskReq.bits.coord.d5.expect(d5.U)
     s0Base.foreach(base => dut.io.taskReq.bits.csr.s(0).base.expect(base.U))
     v0Base.foreach(base => dut.io.taskReq.bits.csr.v(0).base.expect(base.U))
+    s0TaskBase.foreach(base => dut.io.taskReq.bits.sBase(0).expect(base.U))
+    v0TaskBase.foreach(base => dut.io.taskReq.bits.vBase(0).expect(base.U))
     dut.clock.step()
   }
 
@@ -131,6 +141,55 @@ class VecVForkSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.commit.bits.expect(1.U)
       dut.clock.step()
       dut.io.commit.valid.expect(false.B)
+    }
+  }
+
+  it should "preserve outer-loop iterator bases beyond the 20-bit TCSR fields" in {
+    simulate(new VecVFork(params)) { dut =>
+      clearInputs(dut)
+
+      val s0Base = BigInt("f1234", 16)
+      val s0Dim5Stride = BigInt("e4321", 16)
+      val v0Base = BigInt("d5678", 16)
+      val v0Dim5Stride = BigInt("c8765", 16)
+      val baseMask = (BigInt(1) << 20) - 1
+
+      enqueueBlock(
+        dut,
+        startSlot = 5,
+        instCount = 3,
+        dim2 = 0,
+        dim3 = 0,
+        dim5 = 2,
+        s0Base = s0Base,
+        s0Dim5Stride = s0Dim5Stride,
+        v0Base = v0Base,
+        v0Dim5Stride = v0Dim5Stride
+      )
+      dut.clock.step()
+
+      for (d5 <- 0 to 2) {
+        val expectedS0 = s0Base + d5 * s0Dim5Stride
+        val expectedV0 = v0Base + d5 * v0Dim5Stride
+        expectTask(
+          dut,
+          slotId = 0,
+          d2 = 0,
+          d3 = 0,
+          d4 = 0,
+          d5 = d5,
+          s0Base = Some((expectedS0 & baseMask).toInt),
+          v0Base = Some((expectedV0 & baseMask).toInt),
+          s0TaskBase = Some(expectedS0),
+          v0TaskBase = Some(expectedV0)
+        )
+      }
+
+      finishTask(dut, 0)
+      finishTask(dut, 0)
+      finishTask(dut, 0)
+      dut.io.commit.valid.expect(true.B)
+      dut.io.commit.bits.expect(3.U)
     }
   }
 }
