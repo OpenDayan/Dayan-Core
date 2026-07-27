@@ -42,7 +42,8 @@ object FlexVecTiming {
     params.vecMultiplyLatency,
     params.vecMuxLatency,
     params.vecCmpLatency,
-    sfuResultLatency(params.sfuRatio)
+    sfuResultLatency(params.sfuRatio),
+    convertResultLatency(params.convertRatio)
   )
 
   def requireSchedulerCompatible(params: VecParams): Unit = {

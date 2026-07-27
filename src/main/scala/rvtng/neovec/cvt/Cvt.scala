@@ -169,12 +169,31 @@ class CvtS32_S16 extends Module {
 
 class CvtFP32_BF16 extends Module {
   val io = IO(new CvtIO(32, 16))
-  io.out := CvtUtils.fnToFN(io.in, 8, 24, 8, 8, io.mode)
+  val converted = CvtUtils.fnToFN(io.in, 8, 24, 8, 8, io.mode)
+  val isNaN = io.in(30, 23).andR && io.in(22, 0).orR
+  val quietPayload = io.in(22, 16) | "h40".U(7.W)
+  io.out := Mux(isNaN, Cat(io.in(31), "hff".U(8.W), quietPayload), converted)
 }
 
 class CvtBF16_FP32 extends Module {
   val io = IO(new CvtIO(16, 32))
   io.out := Cat(io.in, 0.U(16.W))
+}
+
+class CvtFP32_FP16 extends Module {
+  val io = IO(new CvtIO(32, 16))
+  val converted = CvtUtils.fnToFN(io.in, 8, 24, 5, 11, io.mode)
+  val isNaN = io.in(30, 23).andR && io.in(22, 0).orR
+  val quietPayload = io.in(22, 13) | "h200".U(10.W)
+  io.out := Mux(isNaN, Cat(io.in(31), "h1f".U(5.W), quietPayload), converted)
+}
+
+class CvtFP16_FP32 extends Module {
+  val io = IO(new CvtIO(16, 32))
+  val converted = CvtUtils.fnToFN(io.in, 5, 11, 8, 24, io.mode)
+  val isNaN = io.in(14, 10).andR && io.in(9, 0).orR
+  val quietPayload = (io.in(9, 0) << 13) | "h400000".U(23.W)
+  io.out := Mux(isNaN, Cat(io.in(15), "hff".U(8.W), quietPayload), converted)
 }
 
 class CvtS16_S32 extends Module {

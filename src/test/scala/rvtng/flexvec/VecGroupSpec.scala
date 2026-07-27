@@ -233,6 +233,15 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         (BigInt(op & 0x3f) << 12) |
         (BigInt(vrs1 & 0x1f) << 7))
 
+  private def vectorConvertRaw(op: Int, rm: Int, vrs1: Int = 0, vb: Boolean = false): BigInt =
+    raw(0x20,
+      (if (vb) BigInt(1) << 25 else BigInt(0)) |
+        (BigInt(0b00010) << 20) |
+        (BigInt(0b01) << 18) |
+        (BigInt(op & 0x7) << 15) |
+        (BigInt(rm & 0x7) << 12) |
+        (BigInt(vrs1 & 0x1f) << 7))
+
   private def vectorFpRaw(func8: Int, vrs1: Int = 0, vrs2: Int = 0, vb: Boolean = false): BigInt =
     raw(0x22,
       (if (vb) BigInt(1) << 25 else BigInt(0)) |
@@ -412,6 +421,32 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       completeStore(dut, expectStoreRequests(dut, expected, baseAddr = 0x2000))
       waitForTaskResp(dut, slotId = 0, executedInsts = 4)
+    }
+  }
+
+  it should "execute Convert through register-file writeback and task retirement" in {
+    simulate(new VecGroup(params, 0)) { dut =>
+      clearInputs(dut)
+
+      val cases = Vector(
+        BigInt("01000001", 16) -> BigInt("4b800001", 16),
+        BigInt("feffffff", 16) -> BigInt("cb800000", 16),
+        BigInt(1) -> BigInt("3f800000", 16),
+        BigInt("ffffffff", 16) -> BigInt("bf800000", 16)
+      )
+      val input = Vector.tabulate(params.laneWidth)(lane => cases(lane % cases.length)._1)
+      val expected = Vector.tabulate(params.laneWidth)(lane => cases(lane % cases.length)._2)
+      val loadRaw = raw(0x10)
+      val storeQueue1Raw = raw(0x11, BigInt(16) << 15)
+
+      enqueueTask(dut, instCount = 3)
+      val thread = feedNextInst(dut, loadRaw, 0x1000, "Convert task load")
+      issueLoadResponses(dut, input)
+      feedInst(dut, thread, vectorConvertRaw(op = 0, rm = 3, vrs1 = 0, vb = true), 0)
+      feedInst(dut, thread, storeQueue1Raw, 0x2000)
+
+      completeStore(dut, expectStoreRequests(dut, expected, baseAddr = 0x2000))
+      waitForTaskResp(dut, slotId = 0, executedInsts = 3)
     }
   }
 

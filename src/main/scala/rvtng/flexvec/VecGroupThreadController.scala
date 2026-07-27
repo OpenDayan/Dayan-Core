@@ -277,7 +277,8 @@ class VecGroupThreadController(params: VecParams) extends Module {
     io.issueReq.bits.unit := decodedReg.unit
     io.issueReq.bits.aluGroup := decodedReg.aluGroup
     io.issueReq.bits.aluOp := decodedReg.aluOp
-    io.issueReq.bits.rm := instReg.raw(9, 7)
+    private val issueIsConvert = decodedReg.aluGroup === VecGroupAluGroup.convert
+    io.issueReq.bits.rm := Mux(issueIsConvert, instReg.convert_rm, instReg.raw(9, 7))
     private val issueIsShift = decodedReg.subOp(5, 3) === VecGroupSubOp.shiftBase(5, 3)
     private val issueIsCmp = decodedReg.subOp(5, 3) === VecGroupSubOp.cmpBase(5, 3)
     private val issueIsIntBitwise =

@@ -52,7 +52,8 @@ object FlexVecALUGroup {
   }
   object MultiplyGroupOp {
     val FP32Mul   = 0.U(4.W)
-    val IntMul24 = 1.U(4.W)
+    val UIntMul24 = 1.U(4.W)
+    val IntMul24  = 2.U(4.W)
   }
 
   object IntegerGroupOp {
@@ -91,7 +92,7 @@ class SharedMulCore(params: VecParams) extends Module{
   val io = IO(new Bundle {
       val valid = Input(Bool())
       val isFP32 = Input(Bool())
-      val isIntMul24 = Input(Bool())
+      val isSignedMul24 = Input(Bool())
       val a = Input(UInt(32.W))
       val b = Input(UInt(32.W))
       val rm = Input(UInt(3.W))
@@ -101,7 +102,7 @@ class SharedMulCore(params: VecParams) extends Module{
     })
   val s1Valid = RegNext(io.valid, false.B)
   val s1IsFP32 = RegEnable(io.isFP32, io.valid)
-  val s1IsIntMul24 = RegEnable(io.isIntMul24, io.valid)
+  val s1IsSignedMul24 = RegEnable(io.isSignedMul24, io.valid)
   val s1A = RegEnable(io.a, io.valid)
   val s1B = RegEnable(io.b, io.valid)
   val s1Rm = RegEnable(io.rm, io.valid)
@@ -109,8 +110,8 @@ class SharedMulCore(params: VecParams) extends Module{
   val s1RawA = RegEnable(rawFloatFromFN(8, 24, io.a), io.valid)
   val s1RawB = RegEnable(rawFloatFromFN(8, 24, io.b), io.valid)
 
-  val intMulA = Cat(0.U(1.W), Mux(s1A(23), -s1A(23, 0), s1A(23, 0)))
-  val intMulB = Cat(0.U(1.W), Mux(s1B(23), -s1B(23, 0), s1B(23, 0)))
+  val intMulA = Cat(0.U(1.W), Mux(s1IsSignedMul24 && s1A(23), -s1A(23, 0), s1A(23, 0)))
+  val intMulB = Cat(0.U(1.W), Mux(s1IsSignedMul24 && s1B(23), -s1B(23, 0), s1B(23, 0)))
 
   val fpMulA = s1RawA.sig
   val fpMulB = s1RawB.sig
@@ -122,10 +123,13 @@ class SharedMulCore(params: VecParams) extends Module{
 
   val s2Valid = RegNext(s1Valid, false.B)
   val s2IsFP32 = RegEnable(s1IsFP32, s1Valid)
-  val s2IntNegative = RegEnable(s1A(23) ^ s1B(23), s1Valid && s1IsIntMul24)
+  val s2IntNegative = RegEnable(
+    s1IsSignedMul24 && (s1A(23) ^ s1B(23)),
+    s1Valid && !s1IsFP32
+  )
   val s2Rm = RegEnable(s1Rm, s1Valid)
 
-  val s2IntMagnitude = RegEnable(sharedProduct(31, 0), s1Valid && s1IsIntMul24)
+  val s2IntMagnitude = RegEnable(sharedProduct(31, 0), s1Valid && !s1IsFP32)
   val s2IntResult = Mux(s2IntNegative, -s2IntMagnitude, s2IntMagnitude)
   val s2CommonSigOut = RegEnable(sharedProduct(47, 0), s1Valid && s1IsFP32)
 
@@ -473,8 +477,9 @@ class MultiplyGroup(params: VecParams) extends Module {
     val canAccept = !regReq.valid || lastLaunchSlot
 
     val isFP32Mul = regReq.bits.cmd.groupOp === MultiplyGroupOp.FP32Mul
+    val isUIntMul24 = regReq.bits.cmd.groupOp === MultiplyGroupOp.UIntMul24
     val isIntMul24 = regReq.bits.cmd.groupOp === MultiplyGroupOp.IntMul24
-    val opValid = isFP32Mul || isIntMul24
+    val opValid = isFP32Mul || isUIntMul24 || isIntMul24
 
     val launchValid = regReq.valid  && opValid
     val launchSlot = slot
@@ -528,7 +533,7 @@ class MultiplyGroup(params: VecParams) extends Module {
 
       core.io.valid := launchValid
       core.io.isFP32 := isFP32Mul
-      core.io.isIntMul24 := isIntMul24
+      core.io.isSignedMul24 := isIntMul24
       core.io.a := launchVrs1(unit)
       core.io.b := launchVrs2(unit)
       core.io.rm := regReq.bits.cmd.rm
@@ -814,16 +819,8 @@ class ConvertGroup(params: VecParams) extends Module {
       val req = Flipped(Valid(new VecALUReq(params)))
       val resp = Valid(new SubRegfileWriteReq(params))
     })
-    //目前实现：
-    //   S32  -> FP32
-    //   FP32 -> S32
-    //   BF16 -> FP32
-    //   FP32 -> BF16
-    //待实现：
-    //   FP16 -> FP32
-    //   FP32 -> FP16
-    //   BF16 -> MXFP8
-    //   BF16 -> NVFP4
+    // MXFP8/NVFP4 remain unsupported until their scale and packing semantics
+    // are fully specified. All six scalar/FP16/BF16 conversions are handled.
 
     private val ratio = params.convertRatio
     private val unitCount = params.subRegLaneWidth / ratio
@@ -858,11 +855,15 @@ class ConvertGroup(params: VecParams) extends Module {
     }
     val isS32ToFP32 = regReq.bits.cmd.groupOp === ConvertGroupOp.S32ToFP32
     val isFP32ToS32 = regReq.bits.cmd.groupOp === ConvertGroupOp.FP32ToS32
+    val isFP16ToFP32 = regReq.bits.cmd.groupOp === ConvertGroupOp.FP16ToFP32
     val isBF16ToFP32 = regReq.bits.cmd.groupOp === ConvertGroupOp.BF16ToFP32
+    val isFP32ToFP16 = regReq.bits.cmd.groupOp === ConvertGroupOp.FP32ToFP16
     val isFP32ToBF16 = regReq.bits.cmd.groupOp === ConvertGroupOp.FP32ToBF16
-    val implementedOp = isS32ToFP32 || isFP32ToS32 || isBF16ToFP32 || isFP32ToBF16
+    val implementedOp = isS32ToFP32 || isFP32ToS32 || isFP16ToFP32 ||
+      isBF16ToFP32 || isFP32ToFP16 || isFP32ToBF16
     when(regReq.valid) {
       assert(implementedOp, "Convert operation is not implemented")
+      assert(regReq.bits.cmd.rm <= 4.U, "Convert rounding mode is reserved")
     }
 
     val launchValid = regReq.valid  && implementedOp
@@ -882,7 +883,6 @@ class ConvertGroup(params: VecParams) extends Module {
       )
     }
     for (unit <- 0 until unitCount) {
-      val launchLane = laneIdx(unit, launchSlot)
       val returnLane = laneIdx(unit, returnSlot)
       val input32 = launchVrs1(unit)
       val input16 = input32(15, 0)
@@ -896,6 +896,11 @@ class ConvertGroup(params: VecParams) extends Module {
       fp32ToS32.io.mode := regReq.bits.cmd.rm
       fp32ToS32.io.func := 0.U
 
+      val fp16ToFP32 = Module(new CvtFP16_FP32)
+      fp16ToFP32.io.in := input16
+      fp16ToFP32.io.mode := regReq.bits.cmd.rm
+      fp16ToFP32.io.func := 0.U
+
       val bf16ToFP32 = Module(new CvtBF16_FP32)
       bf16ToFP32.io.in := input16
       bf16ToFP32.io.mode := regReq.bits.cmd.rm
@@ -905,6 +910,15 @@ class ConvertGroup(params: VecParams) extends Module {
       fp32ToBF16.io.in := input32
       fp32ToBF16.io.mode := regReq.bits.cmd.rm
       fp32ToBF16.io.func := 0.U
+
+      val fp32ToFP16 = Module(new CvtFP32_FP16)
+      fp32ToFP16.io.in := input32
+      fp32ToFP16.io.mode := regReq.bits.cmd.rm
+      fp32ToFP16.io.func := 0.U
+
+      def placeHalf(value: UInt): UInt =
+        Mux(returnLane(0), Cat(value, 0.U(16.W)), Cat(0.U(16.W), value))
+
       val laneResult = WireDefault(0.U(32.W))
       switch(regReq.bits.cmd.groupOp) {
         is(ConvertGroupOp.S32ToFP32) {
@@ -913,11 +927,17 @@ class ConvertGroup(params: VecParams) extends Module {
         is(ConvertGroupOp.FP32ToS32) {
           laneResult := fp32ToS32.io.out
         }
+        is(ConvertGroupOp.FP16ToFP32) {
+          laneResult := fp16ToFP32.io.out
+        }
         is(ConvertGroupOp.BF16ToFP32) {
           laneResult := bf16ToFP32.io.out
         }
+        is(ConvertGroupOp.FP32ToFP16) {
+          laneResult := placeHalf(fp32ToFP16.io.out)
+        }
         is(ConvertGroupOp.FP32ToBF16) {
-          laneResult := Cat(0.U(16.W), fp32ToBF16.io.out)
+          laneResult := placeHalf(fp32ToBF16.io.out)
         }
       }
       when(returnValid) {

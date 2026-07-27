@@ -127,6 +127,15 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
       (BigInt(op & 0x3f) << 12) |
       (BigInt(vrs1 & 0x1f) << 7)
 
+  private def vectorConvertRaw(op: Int, rm: Int, vrs1: Int, vb: Boolean = false): BigInt =
+    (BigInt("100000", 2) << 26) |
+      (if (vb) BigInt(1) << 25 else BigInt(0)) |
+      (BigInt("00010", 2) << 20) |
+      (BigInt("01", 2) << 18) |
+      (BigInt(op & 0x7) << 15) |
+      (BigInt(rm & 0x7) << 12) |
+      (BigInt(vrs1 & 0x1f) << 7)
+
   private def vectorSparseRaw(op6: Int, vrs1: Int = 4, vrs2: Int = 4): BigInt =
     (BigInt(op6 & 0x3f) << 26) |
       (BigInt(vrs2 & 0x1f) << 20) |
@@ -288,6 +297,25 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
       dut.io.issueReq.bits.aluOp.expect(SFUGroupOp.Rcp)
       dut.io.issueReq.bits.fixedLatency.expect(
         FlexVecTiming.sfuResultLatency(params.sfuRatio).U)
+    }
+  }
+
+  it should "forward the Convert operation and its independent rounding field" in {
+    simulate(new VecGroupThreadController(params)) { dut =>
+      clearInputs(dut)
+      enqueueDynamicTask(dut, instCount = 1)
+
+      // vrs1 low bits are 3 while rm is 4: this catches accidental reuse of raw[9:7].
+      supplyDynamicInst(dut, pc = 0,
+        instRaw = vectorConvertRaw(op = 4, rm = 4, vrs1 = 3, vb = true))
+      waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+      dut.io.issueReq.bits.aluGroup.expect(VecGroupAluGroup.convert)
+      dut.io.issueReq.bits.aluOp.expect(ConvertGroupOp.FP32ToFP16)
+      dut.io.issueReq.bits.rm.expect(4.U)
+      dut.io.issueReq.bits.src1Valid.expect(true.B)
+      dut.io.issueReq.bits.src2Valid.expect(false.B)
+      dut.io.issueReq.bits.fixedLatency.expect(
+        FlexVecTiming.convertResultLatency(params.convertRatio).U)
     }
   }
 

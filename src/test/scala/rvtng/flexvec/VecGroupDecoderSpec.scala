@@ -51,6 +51,11 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       dut.io.inst.raw.poke(raw(0x21, (BigInt(0x06) << 7)).U)
       dut.io.decoded.aluGroup.expect(VecGroupAluGroup.multiply)
+      dut.io.decoded.aluOp.expect(MultiplyGroupOp.UIntMul24)
+      dut.io.decoded.fixedLatency.expect(5.U)
+
+      dut.io.inst.raw.poke(raw(0x21, (BigInt(0x07) << 7)).U)
+      dut.io.decoded.aluGroup.expect(VecGroupAluGroup.multiply)
       dut.io.decoded.aluOp.expect(MultiplyGroupOp.IntMul24)
       dut.io.decoded.fixedLatency.expect(5.U)
 
@@ -117,9 +122,10 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.io.decoded.fixedLatency.expect(latency.U)
       }
 
-      // __tx_vec_vv_int32_{add,mul24,bitwise}<vb=0, vrs2=2, vrs1=1>
+      // __tx_vec_vv_int32_{add,mulu24,mul24,bitwise}<vb=0, vrs2=2, vrs1=1>
       expectAlu("8420820b", VecGroupAluGroup.integer, 20.U, IntegerGroupOp.VvAdd, 3)
-      expectAlu("8420830b", VecGroupAluGroup.multiply, 22.U, MultiplyGroupOp.IntMul24, 5)
+      expectAlu("8420830b", VecGroupAluGroup.multiply, 22.U, MultiplyGroupOp.UIntMul24, 5)
+      expectAlu("8420838b", VecGroupAluGroup.multiply, 23.U, MultiplyGroupOp.IntMul24, 5)
       // LUT=6 has the same low func8 nibble as mul24, but is still an integer bitwise op.
       expectAlu("84208b0b", VecGroupAluGroup.integer, 22.U, IntegerGroupOp.VvBitwise, 3)
 
@@ -157,8 +163,43 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       Seq(
         BigInt("8020608b", 16), // reserved SFU op 6
-        BigInt("8024308b", 16), // convert op 0 / rm 3
         BigInt("8011b00b", 16)  // obsolete overlapping shift encoding
+      ).foreach { rejectedRaw =>
+        dut.io.inst.raw.poke(rejectedRaw.U)
+        dut.io.decoded.aluGroup.expect(VecGroupAluGroup.none)
+        dut.io.decoded.src1Valid.expect(false.B)
+        dut.io.decoded.writesVec.expect(false.B)
+        dut.io.decoded.fixedLatency.expect(0.U)
+      }
+    }
+  }
+
+  it should "decode the six specified Convert operations and reject reserved modes and quantized ops" in {
+    simulate(new VecGroupDecoder(params)) { dut =>
+      dut.io.inst.poke(0.U.asTypeOf(new VecInst))
+
+      for (op <- 0 to 5; rm <- 0 to 4) {
+        val convertRaw =
+          BigInt("8024000b", 16) |
+          (BigInt(op) << 15) |
+          (BigInt(rm) << 12) |
+          (BigInt(1) << 7)
+        dut.io.inst.raw.poke(convertRaw.U)
+        dut.io.decoded.unit.expect(VecGroupIssueUnit.subCore)
+        dut.io.decoded.aluGroup.expect(VecGroupAluGroup.convert)
+        dut.io.decoded.subOp.expect((56 + op).U)
+        dut.io.decoded.aluOp.expect(op.U)
+        dut.io.decoded.src1Valid.expect(true.B)
+        dut.io.decoded.src1.expect(1.U)
+        dut.io.decoded.src2Valid.expect(false.B)
+        dut.io.decoded.writesVec.expect(true.B)
+        dut.io.decoded.fixedLatency.expect(FlexVecTiming.convertResultLatency(params.convertRatio).U)
+      }
+
+      Seq(
+        BigInt("8024500b", 16), // reserved rm=5
+        BigInt("8027000b", 16), // MXFP8: quantization semantics not specified
+        BigInt("8027800b", 16)  // NVFP4: quantization semantics not specified
       ).foreach { rejectedRaw =>
         dut.io.inst.raw.poke(rejectedRaw.U)
         dut.io.decoded.aluGroup.expect(VecGroupAluGroup.none)

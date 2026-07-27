@@ -53,6 +53,8 @@ class VecInst extends Bundle {
     def unary_op:       UInt = raw(17, 12)
     def shift_op:       UInt = raw(19, 17)
     def shift_amount:   UInt = raw(16, 12)
+    def convert_op:     UInt = raw(17, 15)
+    def convert_rm:     UInt = raw(14, 12)
 }
 
 object VecUnaryUnit {

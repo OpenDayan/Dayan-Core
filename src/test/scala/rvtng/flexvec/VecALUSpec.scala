@@ -63,6 +63,9 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     if (x.testBit(23)) x - (BigInt(1) << 24) else x
   }
 
+  private def unsigned24(value: BigInt): BigInt =
+    value & ((BigInt(1) << 24) - 1)
+
   private def floatBits(value: Float): BigInt =
     BigInt(java.lang.Float.floatToRawIntBits(value)) & u32Mask
 
@@ -87,26 +90,154 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     if (shamt == 0) x else u32((x << shamt) | (x >> (32 - shamt)))
   }
 
-  private def fp32ToBf16(bits: BigInt): BigInt = {
+  private def roundingIncrement(
+    truncated: BigInt,
+    remainder: BigInt,
+    halfway: BigInt,
+    sign: Boolean,
+    rm: Int
+  ): Boolean = {
+    val inexact = remainder != 0
+    rm match {
+      case 0 => remainder > halfway || (remainder == halfway && truncated.testBit(0))
+      case 1 => false
+      case 2 => sign && inexact
+      case 3 => !sign && inexact
+      case 4 => remainder >= halfway
+      case _ => false
+    }
+  }
+
+  private def fp32ToBf16(bits: BigInt, rm: Int): BigInt = {
     val x = u32(bits)
     val upper = x >> 16
     val lower = x & 0xffff
-    val increment = lower > 0x8000 || (lower == 0x8000 && upper.testBit(0))
-    (upper + (if (increment) 1 else 0)) & 0xffff
+    val isNaN = ((x >> 23) & 0xff) == 0xff && (x & 0x7fffff) != 0
+    if (isNaN) (upper | 0x40) & 0xffff
+    else {
+      val increment = roundingIncrement(upper, lower, 0x8000, x.testBit(31), rm)
+      (upper + (if (increment) 1 else 0)) & 0xffff
+    }
   }
 
-  private def fp32ToS32(bits: BigInt, rm: Int): BigInt = {
-    val value = bitsFloat(bits).toDouble
-    val rounded = rm match {
-      case 0 => math.rint(value)
-      case 1 => if (value < 0) math.ceil(value) else math.floor(value)
-      case 2 => math.floor(value)
-      case 3 => math.ceil(value)
-      case 4 => if (value < 0) math.ceil(value - 0.5) else math.floor(value + 0.5)
-      case _ => math.rint(value)
+  private def fp32ToFp16(bits: BigInt, rm: Int): BigInt = {
+    val x = u32(bits)
+    val sign = (x >> 16) & 0x8000
+    val negative = x.testBit(31)
+    val exp = ((x >> 23) & 0xff).toInt
+    val frac = x & 0x7fffff
+
+    def overflow: BigInt = {
+      val toInfinity = rm match {
+        case 0 | 4 => true
+        case 2     => negative
+        case 3     => !negative
+        case _     => false
+      }
+      sign | (if (toInfinity) BigInt(0x7c00) else BigInt(0x7bff))
     }
-    val clipped = math.max(Int.MinValue.toDouble, math.min(Int.MaxValue.toDouble, rounded))
-    u32(BigInt(clipped.toLong))
+
+    if (exp == 0xff) {
+      if (frac == 0) sign | 0x7c00
+      else sign | 0x7c00 | ((frac >> 13) | 0x200)
+    } else if (exp == 0) {
+      if (frac == 0) sign
+      else {
+        val increment = (rm == 2 && negative) || (rm == 3 && !negative)
+        sign | (if (increment) BigInt(1) else BigInt(0))
+      }
+    } else {
+      val targetExp = exp - 127 + 15
+      if (targetExp > 30) {
+        overflow
+      } else if (targetExp <= 0) {
+        val significand = (BigInt(1) << 23) | frac
+        val shift = 14 - targetExp
+        val truncated = if (shift >= 64) BigInt(0) else significand >> shift
+        val remainder = significand - (truncated << shift)
+        val halfway = BigInt(1) << (shift - 1)
+        val rounded = truncated +
+          (if (roundingIncrement(truncated, remainder, halfway, negative, rm)) 1 else 0)
+        sign | rounded
+      } else {
+        val truncated = frac >> 13
+        val remainder = frac & 0x1fff
+        val rounded = truncated +
+          (if (roundingIncrement(truncated, remainder, 0x1000, negative, rm)) 1 else 0)
+        val combined = (BigInt(targetExp) << 10) + rounded
+        if (combined >= 0x7c00) overflow else sign | combined
+      }
+    }
+  }
+
+  private def fp16ToFp32(bits: BigInt): BigInt = {
+    val x = bits & 0xffff
+    val sign = (x & 0x8000) << 16
+    val exp = ((x >> 10) & 0x1f).toInt
+    val frac = x & 0x3ff
+    if (exp == 0) {
+      if (frac == 0) sign
+      else {
+        val top = frac.bitLength - 1
+        val fpExp = top - 24 + 127
+        val fpFrac = (frac - (BigInt(1) << top)) << (23 - top)
+        sign | (BigInt(fpExp) << 23) | fpFrac
+      }
+    } else if (exp == 0x1f) {
+      sign | 0x7f800000L | (frac << 13) | (if (frac != 0) BigInt(0x400000) else BigInt(0))
+    } else {
+      sign | (BigInt(exp - 15 + 127) << 23) | (frac << 13)
+    }
+  }
+
+  private def s32ToFp32(bits: BigInt, rm: Int): BigInt = {
+    val exact = signed32(bits).toDouble
+    val rne = exact.toFloat
+    if (rne.toDouble == exact) {
+      floatBits(rne)
+    } else {
+      val (lower, upper) =
+        if (rne.toDouble < exact) (rne, java.lang.Math.nextUp(rne))
+        else (java.lang.Math.nextDown(rne), rne)
+      val rounded = rm match {
+        case 0 => rne
+        case 1 => if (exact < 0) upper else lower
+        case 2 => lower
+        case 3 => upper
+        case 4 =>
+          val lowerDistance = exact - lower.toDouble
+          val upperDistance = upper.toDouble - exact
+          if (lowerDistance < upperDistance) lower
+          else if (upperDistance < lowerDistance) upper
+          else if (exact < 0) lower else upper
+        case _ => rne
+      }
+      floatBits(rounded)
+    }
+  }
+
+  private def placeHalf(value: BigInt, lane: Int): BigInt =
+    if ((lane & 1) == 0) value & 0xffff else (value & 0xffff) << 16
+
+  private def fp32ToS32(bits: BigInt, rm: Int): BigInt = {
+    val x = u32(bits)
+    val exp = (x >> 23) & 0xff
+    val frac = x & 0x7fffff
+    if (exp == 0xff) {
+      if (frac != 0 || !x.testBit(31)) BigInt(0x7fffffffL) else BigInt(0x80000000L)
+    } else {
+      val value = bitsFloat(x).toDouble
+      val rounded = rm match {
+        case 0 => math.rint(value)
+        case 1 => if (value < 0) math.ceil(value) else math.floor(value)
+        case 2 => math.floor(value)
+        case 3 => math.ceil(value)
+        case 4 => if (value < 0) math.ceil(value - 0.5) else math.floor(value + 0.5)
+        case _ => math.rint(value)
+      }
+      val clipped = math.max(Int.MinValue.toDouble, math.min(Int.MaxValue.toDouble, rounded))
+      u32(BigInt(clipped.toLong))
+    }
   }
 
   private def bitwiseLut(a: BigInt, b: BigInt, lut: Int): BigInt = {
@@ -173,6 +304,8 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       case FlexVecALUGroup.MultiplyId =>
         if (request.op == 0) {
           Exact(request.a.zip(request.b).map { case (a, b) => arithmeticFloatBits(bitsFloat(a) * bitsFloat(b)) })
+        } else if (request.op == 1) {
+          Exact(request.a.zip(request.b).map { case (a, b) => u32(unsigned24(a) * unsigned24(b)) })
         } else {
           Exact(request.a.zip(request.b).map { case (a, b) => u32(signed24(a) * signed24(b)) })
         }
@@ -208,12 +341,14 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         }, absTolerance = 0.08, relTolerance = 0.08)
 
       case FlexVecALUGroup.ConvertId =>
-        Exact(request.a.map { a =>
+        Exact(request.a.zipWithIndex.map { case (a, lane) =>
           request.op match {
-            case 0 => floatBits(signed32(a).toFloat)
+            case 0 => s32ToFp32(a, request.rm)
             case 1 => fp32ToS32(a, request.rm)
+            case 2 => fp16ToFp32(a & 0xffff)
             case 3 => u32((a & 0xffff) << 16)
-            case 5 => fp32ToBf16(a)
+            case 4 => placeHalf(fp32ToFp16(a, request.rm), lane)
+            case 5 => placeHalf(fp32ToBf16(a, request.rm), lane)
           }
         })
     }
@@ -375,16 +510,16 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       directed(Request(1, 0, fpA, fpB))
       directed(Request(1, 1, fpA, fpB))
       directed(Request(2, 0, fpA, fpB))
-      directed(Request(2, 1, intA, intB))
-      val signedMul24A = vector(
+      val mul24A = vector(
         BigInt("00ffffff", 16), BigInt("00800000", 16), BigInt("00800001", 16),
         BigInt("007fffff", 16), BigInt("ab000002", 16), BigInt("12fffffe", 16)
       )
-      val signedMul24B = vector(
+      val mul24B = vector(
         BigInt(2), BigInt(1), BigInt(2), BigInt("00ffffff", 16),
         BigInt("cdffffff", 16), BigInt("00800000", 16)
       )
-      directed(Request(2, 1, signedMul24A, signedMul24B))
+      directed(Request(2, 1, mul24A, mul24B))
+      directed(Request(2, 2, mul24A, mul24B))
 
       for (op <- 0 to 9) {
         if (op == 6) {
@@ -404,10 +539,23 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       )
       for (op <- 0 to 5) directed(Request(4, op, sfuInputs(op)))
 
-      directed(Request(5, 0, vector(-100, -1, 0, 1, 17, 1024).map(u32)))
-      directed(Request(5, 1, floatVector(-100.0f, -1.0f, 0.0f, 1.0f, 17.0f, 1024.0f)))
-      directed(Request(5, 3, vector(0x3f80, 0xbf80, 0x4000, 0x4040)))
-      directed(Request(5, 5, floatVector(-3.5f, -1.0f, 0.0f, 1.0f, 3.1415927f, 65504.0f)))
+      for (rm <- 0 to 4) {
+        directed(Request(5, 0,
+          vector(0x01000001, 0xfeffffffL, -100, -1, 0, 1, 17, 1024).map(u32), rm = rm))
+        directed(Request(5, 1,
+          floatVector(2.5f, -2.5f, -100.0f, -1.0f, 0.0f, 1.0f, 17.0f, 1024.0f), rm = rm))
+        directed(Request(5, 4,
+          floatVector(1.00048828125f, -1.00048828125f, 0.0f, -0.0f, 1.0f, 65504.0f), rm = rm))
+        directed(Request(5, 5,
+          vector(0x3f808000L, 0xbf808000L, floatBits(0.0f), floatBits(-0.0f),
+            floatBits(1.0f), floatBits(3.1415927f)), rm = rm))
+      }
+      directed(Request(5, 2, vector(0x3c00, 0xc100, 0x0001, 0x7c00, 0xfd55)))
+      directed(Request(5, 3, vector(0x3f80, 0xc020, 0x0001, 0x7f80, 0xff81)))
+      directed(Request(5, 1,
+        vector(0x7fc12345, 0xffc12345L, 0x7f800000, 0xff800000L, 0x4f000000, 0xcf000001L)))
+      directed(Request(5, 4, vector(0x7f812345, 0xffc54321L)))
+      directed(Request(5, 5, vector(0x7f812345, 0xffc54321L)))
 
       // ------------------------------------------------------------------
       // Part 2: Constrained random mixed-group execution. Different groups may
@@ -420,17 +568,22 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         val op = group match {
           case 0 => random.nextInt(5)
           case 1 => random.nextInt(2)
-          case 2 => random.nextInt(2)
+          case 2 => random.nextInt(3)
           case 3 => random.nextInt(10)
           case 4 => random.nextInt(6)
-          case 5 => Vector(0, 1, 3, 5)(random.nextInt(4))
+          case 5 => random.nextInt(6)
         }
         val a = group match {
-          case 1 | 2 => Vector.fill(laneCount)(floatBits((random.nextFloat() - 0.5f) * 16.0f))
+          case 1 => Vector.fill(laneCount)(floatBits((random.nextFloat() - 0.5f) * 16.0f))
+          case 2 if op == 0 => Vector.fill(laneCount)(floatBits((random.nextFloat() - 0.5f) * 16.0f))
+          case 2 => Vector.fill(laneCount)(BigInt(random.nextInt()) & u32Mask)
           case 4 =>
             val domain = if (op == 1 || op == 2 || op == 3) (random.nextFloat() - 0.5f) * 2.0f else 0.25f + random.nextFloat() * 8.0f
             Vector.fill(laneCount)(floatBits(domain))
-          case 5 if op == 1 || op == 5 => Vector.fill(laneCount)(floatBits((random.nextFloat() - 0.5f) * 100.0f))
+          case 5 if op == 1 || op == 4 || op == 5 =>
+            Vector.fill(laneCount)(floatBits((random.nextFloat() - 0.5f) * 100.0f))
+          case 5 if op == 2 =>
+            Vector.fill(laneCount)(BigInt(Vector(0x0001, 0x3555, 0x3c00, 0xc100, 0x7bff)(random.nextInt(5))))
           case 5 if op == 3 => Vector.fill(laneCount)(BigInt(random.nextInt(0x10000)))
           case _ => Vector.fill(laneCount)(BigInt(random.nextInt()) & u32Mask)
         }
@@ -439,7 +592,9 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
           case 1 | 2 if op == 0 => Vector.fill(laneCount)(floatBits((random.nextFloat() - 0.5f) * 16.0f))
           case _ => Vector.fill(laneCount)(BigInt(random.nextInt()) & u32Mask)
         }
-        Request(group, op, a, b, imm = random.nextInt(32), scalarMask = BigInt(laneCount, random), dstAddr = (serial * 37 + group * 11) & addrMask)
+        Request(group, op, a, b, imm = random.nextInt(32),
+          rm = if (group == FlexVecALUGroup.ConvertId) random.nextInt(5) else 0,
+          scalarMask = BigInt(laneCount, random), dstAddr = (serial * 37 + group * 11) & addrMask)
       }
 
       for (serial <- 0 until 180) {
@@ -534,13 +689,63 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       val requiredOps = Seq(
         0 -> (0 to 4),
         1 -> (0 to 1),
-        2 -> (0 to 1),
+        2 -> (0 to 2),
         3 -> (0 to 9),
         4 -> (0 to 5),
-        5 -> Seq(0, 1, 3, 5)
+        5 -> (0 to 5)
       )
       requiredOps.foreach { case (group, ops) =>
         ops.foreach(op => assert(coverage((group, op)) > 0, s"missing coverage for group $group op $op"))
+      }
+    }
+  }
+
+  it should "honor Convert latency and minimum issue gap for multi-cycle ratios" in {
+    for (ratio <- Seq(2, 4)) {
+      val ratioParams = params.copy(convertRatio = ratio)
+      simulate(new ConvertGroup(ratioParams)) { dut =>
+        dut.io.req.valid.poke(false.B)
+        dut.io.req.bits.poke(0.U.asTypeOf(new VecALUReq(ratioParams)))
+        dut.reset.poke(true.B)
+        dut.clock.step(2)
+        dut.reset.poke(false.B)
+
+        val latency = FlexVecTiming.convertResultLatency(ratio)
+        val issues = Map(
+          0 -> (3, 1),
+          ratio -> (7, 101)
+        )
+        val expectedByCycle = issues.map { case (issueCycle, (addr, base)) =>
+          val data = Vector.tabulate(ratioParams.subRegLaneWidth) { lane =>
+            floatBits((base + lane).toFloat)
+          }
+          (issueCycle + latency) -> (addr, data)
+        }
+
+        for (cycle <- 0 to (ratio + latency + 1)) {
+          dut.io.req.valid.poke(false.B)
+          dut.io.req.bits.poke(0.U.asTypeOf(new VecALUReq(ratioParams)))
+          issues.get(cycle).foreach { case (addr, base) =>
+            dut.io.req.valid.poke(true.B)
+            dut.io.req.bits.cmd.groupOp.poke(ConvertGroupOp.S32ToFP32)
+            dut.io.req.bits.cmd.rm.poke(0.U)
+            dut.io.req.bits.cmd.dstAddr.poke(addr.U)
+            for (lane <- 0 until ratioParams.subRegLaneWidth) {
+              dut.io.req.bits.vrs1Data(lane).poke((base + lane).U)
+            }
+          }
+
+          dut.clock.step()
+          val observedCycle = cycle + 1
+          expectedByCycle.get(observedCycle) match {
+            case Some((addr, data)) =>
+              dut.io.resp.valid.expect(true.B, s"ratio=$ratio cycle=$observedCycle")
+              dut.io.resp.bits.addr.expect(addr.U)
+              checkExact(dut.io.resp.bits.data, data, s"ratio=$ratio cycle=$observedCycle")
+            case None =>
+              dut.io.resp.valid.expect(false.B, s"ratio=$ratio cycle=$observedCycle")
+          }
+        }
       }
     }
   }
