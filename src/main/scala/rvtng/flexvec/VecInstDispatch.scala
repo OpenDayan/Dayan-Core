@@ -7,8 +7,8 @@ import rvtng.top.{TensorInst, TensorResp}
 /*
 * FlexVec 模块的 TCSR 定义
 */
-class FlexVecIter extends Bundle {
-    val base = UInt(20.W)
+class FlexVecIter(params: VecParams) extends Bundle {
+    val base = UInt(params.uramAddrBits.W)
     val dim0Stride = UInt(20.W)
     val dim1Stride = UInt(20.W)
     val dim2Stride = UInt(20.W)
@@ -16,7 +16,7 @@ class FlexVecIter extends Bundle {
     val dim4Stride = UInt(20.W)
     val dim5Stride = UInt(20.W)
 }
-class FlexVecTCSR extends Bundle {
+class FlexVecTCSR(params: VecParams) extends Bundle {
     val dim0 = UInt(24.W)
     val dim1 = UInt(24.W)
     val dim2 = UInt(24.W)
@@ -24,8 +24,8 @@ class FlexVecTCSR extends Bundle {
     val dim4 = UInt(24.W)
     val dim5 = UInt(24.W)
     val implDefHint = UInt(24.W)
-    val s = Vec(4, new FlexVecIter())
-    val v = Vec(4, new FlexVecIter())
+    val s = Vec(4, new FlexVecIter(params))
+    val v = Vec(4, new FlexVecIter(params))
 }
 
 class VecInst extends Bundle {
@@ -148,7 +148,7 @@ class VecInstDispatch(params: VecParams) extends Module {
     val is_sync = is_tcsr && inst.tcsr_address === 1.U
 
     // 例化 TCSR
-    val tcsr = RegInit(0.U.asTypeOf(new FlexVecTCSR))
+    val tcsr = RegInit(0.U.asTypeOf(new FlexVecTCSR(params)))
     def flattenFields(data: Data): Seq[Data] = data match {
         case vec: Vec[_] => vec.flatMap(elem => flattenFields(elem))
         case bundle: Record => bundle.elements.toSeq.reverse.flatMap { case (_, field) => flattenFields(field) }

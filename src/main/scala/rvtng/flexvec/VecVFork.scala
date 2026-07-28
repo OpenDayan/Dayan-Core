@@ -13,7 +13,7 @@ class VecVForkReq(params: VecParams) extends Bundle {
     val startSlot = UInt(params.log2MaxInstCount.W)
     val instCount = UInt((params.log2MaxInstCount + 1).W)
     val cmd = new VecVForkCmd
-    val csr = new FlexVecTCSR()
+    val csr = new FlexVecTCSR(params)
 }
 
 class VecVForkCoord extends Bundle {
@@ -28,7 +28,7 @@ class VecVForkTaskReq(params: VecParams) extends Bundle {
     val startSlot = UInt(params.log2MaxInstCount.W)
     val instCount = UInt((params.log2MaxInstCount + 1).W)
     val cmd = new VecVForkCmd
-    val csr = new FlexVecTCSR()
+    val csr = new FlexVecTCSR(params)
     val coord = new VecVForkCoord
     // Current iterator bases after folding in the outer d2..d5 coordinates.
     // Keep these at 64 bits so address generation matches the cmodel instead
@@ -141,8 +141,8 @@ class VecVFork(params: VecParams) extends Module {
     io.taskReq.bits.coord.d4 := taskIters(2)
     io.taskReq.bits.coord.d5 := taskIters(3)
     for (i <- 0 until 4) {
-        io.taskReq.bits.csr.s(i).base := taskIters(4 + i)(19, 0)
-        io.taskReq.bits.csr.v(i).base := taskIters(8 + i)(19, 0)
+        io.taskReq.bits.csr.s(i).base := taskIters(4 + i)(params.uramAddrBits - 1, 0)
+        io.taskReq.bits.csr.v(i).base := taskIters(8 + i)(params.uramAddrBits - 1, 0)
         io.taskReq.bits.sBase(i) := taskIters(4 + i)
         io.taskReq.bits.vBase(i) := taskIters(8 + i)
     }

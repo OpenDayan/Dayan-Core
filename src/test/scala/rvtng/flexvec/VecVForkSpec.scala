@@ -144,7 +144,7 @@ class VecVForkSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
-  it should "preserve outer-loop iterator bases beyond the 20-bit TCSR fields" in {
+  it should "preserve outer-loop iterator bases beyond the URAM address fields" in {
     simulate(new VecVFork(params)) { dut =>
       clearInputs(dut)
 
@@ -152,7 +152,7 @@ class VecVForkSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       val s0Dim5Stride = BigInt("e4321", 16)
       val v0Base = BigInt("d5678", 16)
       val v0Dim5Stride = BigInt("c8765", 16)
-      val baseMask = (BigInt(1) << 20) - 1
+      val baseMask = (BigInt(1) << params.uramAddrBits) - 1
 
       enqueueBlock(
         dut,

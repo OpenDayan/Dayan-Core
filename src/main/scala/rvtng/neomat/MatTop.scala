@@ -10,7 +10,7 @@ import xs.utils.mbist.MbistPipeline
 
 case class MatParams(
   // 地址位宽
-  val addrWidth: Int = 20,
+  val addrWidth: Int = URAMParms().addrWidth,
   val MNKWidth: Int = 16,
   // 描述 DPArray 形状
   // 存驻比
@@ -269,11 +269,12 @@ class MatTestTop(params: MatParams) extends Module {
 }
 
 object MatTestTop extends App {
+  private val uramParams = URAMParms()
   ChiselStage.emitSystemVerilog(
     new MatTestTop(MatParams(
-      addrWidth = 20, MNKWidth = 16, sM = 2, sN = 2, sK = 16, cM = 16, cN = 8, cK = 32,
+      addrWidth = uramParams.addrWidth, MNKWidth = 16, sM = 2, sN = 2, sK = 16, cM = 16, cN = 8, cK = 32,
       wE = 9, wF = 25, busChannel = 8, channelWidth = 32, idWidth = 9,
-      busWriteChannel = 2, tcsrBanks = 8
+      busWriteChannel = 2, tcsrBanks = 8, uramParms = uramParams
     )),
     firtoolOpts = Array(
       "-disable-all-randomization",

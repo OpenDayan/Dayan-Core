@@ -314,6 +314,31 @@ class PartialURAMSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         expectedWords = Seq(directData),
         clue = "direct64 read"
       )
+
+      val lastWordAddr = 1536 * 1024 - 32
+      val lastWordData = bytesToWord(Seq.tabulate(32)(idx => (0xe0 + idx) & 0xff))
+      issueWrite(
+        dut,
+        cStoreIdx,
+        id = 9,
+        ports = Seq(WritePort(lastWordAddr, fullMask(32), lastWordData)),
+        clue = "last URAM word write"
+      )
+      awaitWriteResponse(dut, cStoreIdx, expectedId = 9, clue = "last URAM word write")
+      issueRead(
+        dut,
+        cLoadIdx,
+        id = 10,
+        ports = Seq(ReadPort(lastWordAddr, fullMask(32))),
+        clue = "last URAM word read"
+      )
+      expectReadResponse(
+        dut,
+        cLoadIdx,
+        expectedId = 10,
+        expectedWords = Seq(lastWordData),
+        clue = "last URAM word read"
+      )
     }
   }
 }

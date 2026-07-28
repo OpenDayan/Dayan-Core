@@ -5,10 +5,10 @@ import chisel3._
 import chisel3.util._
 
 case class URAMParms(
-    val uramWord: Int = 32,            // Bytes
+    val uramWord: Int = 32,             // Bytes
     val uramBank: Int = 32,
-    val uramBankSize: Int = 32 * 1024, // Bytes
-    val implTarget: String = "ASIC"    // ASIC / FPGA / EMU
+    val uramBankSize: Int = 1536 * 32,  // Bytes
+    val implTarget: String = "ASIC"     // ASIC / FPGA / EMU
 ) {
     val uramSize = uramBank * uramBankSize
     val addrWidth = log2Ceil(uramSize) // 字节寻址

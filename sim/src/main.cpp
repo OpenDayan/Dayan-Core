@@ -45,7 +45,7 @@ extern int fdMsg;
 
 namespace {
 
-constexpr uint64_t kUramBytes = 1024ull * 1024ull;
+constexpr uint64_t kUramBytes = 1536ull * 1024ull;
 constexpr uint64_t kDramBytes = 16ull * 1024ull * 1024ull * 1024ull;
 constexpr uint64_t kMaxCycle = 100'000'000ull;
 constexpr int kResetCycles = 20;

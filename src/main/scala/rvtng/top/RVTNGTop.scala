@@ -136,19 +136,25 @@ class RVTNGTop(
   sb.instResp <> disp.sbResp
 
   perf := genPipe(RVTPerfPlacer.gen(), 4)(4)
-  MbistPipeline.PlaceMbistPipeline(6, "RVTNGTop", true)
+  MbistPipeline.PlaceMbistPipeline(6, "RVTNGTopMBist", true)
 }
 
 object RVTNGTop extends App {
   private val config = RVTNGTopConfig.fromSystemProperties()
-  private val matParams = MatParams(cM = 16, cN = 8, cK = 32)
-  private val dmaParams = NeoDMAParams()
-  private val vecParams = VecParams()
-  private val macroParams = NeoVecParams()
+  private val uramParams = URAMParms()
+  private val matParams = MatParams(
+    addrWidth = uramParams.addrWidth,
+    cM = 16,
+    cN = 8,
+    cK = 32,
+    uramParms = uramParams
+  )
+  private val dmaParams = NeoDMAParams(uramParams = uramParams)
+  private val vecParams = VecParams(uramParms = uramParams)
+  private val macroParams = NeoVecParams(uramParms = uramParams)
   private val axi4sParms = AXI4BundleParameters(
     addrBits = dmaParams.addressBits, dataBits = dmaParams.dataBits, idBits = dmaParams.log2MaxOutStanding
   )
-  private val uramParams = URAMParms()
   ChiselStage.emitSystemVerilog(
     new RVTNGTop(matParams, dmaParams, vecParams, macroParams, axi4sParms, uramParams, config),
     firtoolOpts = Array(
@@ -167,7 +173,13 @@ class RVTNGTestTop(config: RVTNGTopConfig) extends Module {
   def this() = this(RVTNGTopConfig.fromSystemProperties())
 
   private val uramParams = URAMParms(implTarget = "EMU")
-  private val matParams = MatParams(cM = 16, cN = 8, cK = 32, uramParms = uramParams)
+  private val matParams = MatParams(
+    addrWidth = uramParams.addrWidth,
+    cM = 16,
+    cN = 8,
+    cK = 32,
+    uramParms = uramParams
+  )
   private val dmaParams = NeoDMAParams(uramParams = uramParams)
   private val vecParams = VecParams(uramParms = uramParams)
   private val macroParams = NeoVecParams(uramParms = uramParams)

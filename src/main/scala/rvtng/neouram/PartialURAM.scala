@@ -87,6 +87,7 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms])
   // SRAM 实例化
   // URAM (2-Cycle Latency) Generation
   // for(b <- 0 until params.uramBank) {
+  private val bankDepth = params.uramBankSize / params.uramWord
   private val arbDef = Definition(new AtomicArbiter(new URAMInternReq(params, srcIdWidth), curSrcId))
   val sramResp = VecInit.tabulate(params.uramBank) { b =>
     {
@@ -124,10 +125,12 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms])
       val rawResp = Wire(Valid(new URAMInternResp(params, srcIdWidth)))
       RVTPerfPlacer(s"uramBankRd${b}", arb.out.fire && !arb.out.bits.writeEnable)
       RVTPerfPlacer(s"uramBankWr${b}", arb.out.fire && arb.out.bits.writeEnable)
+      val bankAddr = arb.out.bits.address(params.addrWidth - 1, params.log2Bank + params.log2Word)
+      chisel3.assert(!arb.out.fire || bankAddr < bankDepth.U, s"URAM bank $b address out of range")
       if (params.implTarget == "EMU") {
         val dpiram = Module(
           new DPIRAM(
-            params.uramBankSize / params.uramWord,
+            bankDepth,
             params.uramWord * 8,
             b
           )
@@ -136,14 +139,13 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms])
         dpiram.we := arb.out.bits.writeEnable
         dpiram.be := arb.out.bits.byteEnable
         dpiram.wdata := arb.out.bits.data
-        dpiram.addr := arb.out.bits
-          .address(params.addrWidth - 1, params.log2Bank + params.log2Word)
+        dpiram.addr := bankAddr
         rawResp.bits.data := dpiram.rdata
       } else {
         val sram = Module(
           new SRAMTemplate(
             gen = UInt(8.W),
-            set = params.uramBankSize / params.uramWord,
+            set = bankDepth,
             way = params.uramWord,
             singlePort = true,
             holdRead = false,
@@ -155,13 +157,10 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms])
         sram.io.w.req.valid := arb.out.valid && arb.out.bits.writeEnable
         sram.io.w.req.bits(
           arb.out.bits.data.asTypeOf(Vec(params.uramWord, UInt(8.W))),
-          arb.out.bits.address(params.addrWidth - 1, params.log2Bank + params.log2Word),
+          bankAddr,
           arb.out.bits.byteEnable
         )
-        sram.io.r.req.bits(
-          arb.out.bits
-            .address(params.addrWidth - 1, params.log2Bank + params.log2Word)
-        )
+        sram.io.r.req.bits(bankAddr)
         rawResp.bits.data := RegEnable(
           sram.io.r.resp.data.asUInt,
           sram.io.r.resp.valid
