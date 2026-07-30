@@ -69,6 +69,9 @@ class RVTNGTop(
   private val vecUramIfs = vec.toSeq.flatMap(_.uramIfs)
   private val macroUramIfs = macroUnit.toSeq.flatMap(_.uramIfs)
   val uram = PartialURAM(matUramIfs ++ dmaUramIfs ++ vecUramIfs ++ macroUramIfs ++ Seq(axi2u.uramIf))
+  val uramRamctl = Wire(new SramCtrlBundle)
+  uramRamctl := DontCare
+  SramHelper.genSramCtrlBundleTop() := uramRamctl
   // Scoreboard
   private val sb = Module(new RVTNGScoreBoard(8, 4))
 
@@ -150,6 +153,7 @@ class RVTNGTop(
   SramHelper.sramCtrlQueue.enqueue(matRamctl)
   SramHelper.sramCtrlQueue.enqueue(dmaRamctl)
   SramHelper.sramCtrlQueue.enqueue(vecRamctl)
+  SramHelper.sramCtrlQueue.enqueue(uramRamctl)
 }
 
 object RVTNGTop extends App {

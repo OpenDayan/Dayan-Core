@@ -196,6 +196,7 @@ class FlexVecTop(params: VecParams) extends Module {
   SramHelper.genSramCtrlBundleTop() := vecSparseRamctl
   private val scoreboard = Module(new InstScoreboard(params.maxInflightBlock + 1))
   val vecGroupRamctls = Wire(Vec(params.maxVecGroup, new SramCtrlBundle))
+  vecGroupRamctls := DontCare
   private val groups = Seq.tabulate(params.maxVecGroup){iter =>
     val m = Module(new VecGroup(params, iter))
     SramHelper.genSramCtrlBundleTop() := vecGroupRamctls(iter)
