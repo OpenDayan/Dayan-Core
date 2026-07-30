@@ -125,10 +125,10 @@ class IndexCalculatorZeroBased(lutData: LUTData) extends Module {
 }
 
 /**
- * RSQRT专用索引计算器：处理[0.5, 2)范围（分为LOW和HIGH两个LUT）
+ * RSQRT/SQRT索引计算器：处理[0.5, 2)范围（分为LOW和HIGH两个LUT）
  * 自动适配LUT段数变化
  */
-class IndexCalculatorRSQRT(lutDataLow: LUTData, lutDataHigh: LUTData) extends Module {
+class IndexCalculatorRoot(lutDataLow: LUTData, lutDataHigh: LUTData) extends Module {
   val io = IO(new Bundle {
     val x = Input(UInt(SFUConfig.FIXED_TOTAL_BITS.W))
     val use_high = Output(Bool())
@@ -201,6 +201,8 @@ class LUTQueryStage(singleCycle: Boolean = false) extends Module {
   val lut_rcp_rom = Module(new LUTROM(LUTGenerator.LUT_RCP))
   val lut_rsqrt_low_rom = Module(new LUTROM(LUTGenerator.LUT_RSQRT_LOW))
   val lut_rsqrt_high_rom = Module(new LUTROM(LUTGenerator.LUT_RSQRT_HIGH))
+  val lut_sqrt_low_rom = Module(new LUTROM(LUTGenerator.LUT_SQRT_LOW))
+  val lut_sqrt_high_rom = Module(new LUTROM(LUTGenerator.LUT_SQRT_HIGH))
   val lut_tanh_rom = Module(new LUTROM(LUTGenerator.LUT_TANH))
   
   // 创建索引计算器
@@ -208,7 +210,7 @@ class LUTQueryStage(singleCycle: Boolean = false) extends Module {
   val idx_exp2 = Module(new IndexCalculator(LUTGenerator.LUT_EXP2))
   val idx_sin = Module(new IndexCalculatorZeroBased(LUTGenerator.LUT_SIN))
   val idx_rcp = Module(new IndexCalculator(LUTGenerator.LUT_RCP))
-  val idx_rsqrt = Module(new IndexCalculatorRSQRT(LUTGenerator.LUT_RSQRT_LOW, LUTGenerator.LUT_RSQRT_HIGH))
+  val idx_root = Module(new IndexCalculatorRoot(LUTGenerator.LUT_RSQRT_LOW, LUTGenerator.LUT_RSQRT_HIGH))
   val idx_tanh = Module(new IndexCalculatorZeroBased(LUTGenerator.LUT_TANH))
   
   // 连接所有索引计算器的输入
@@ -216,7 +218,7 @@ class LUTQueryStage(singleCycle: Boolean = false) extends Module {
   idx_exp2.io.x := io.input.norm_value
   idx_sin.io.x := io.input.norm_value
   idx_rcp.io.x := io.input.norm_value
-  idx_rsqrt.io.x := io.input.norm_value
+  idx_root.io.x := io.input.norm_value
   idx_tanh.io.x := io.input.norm_value
   
   // 连接ROM地址
@@ -224,8 +226,10 @@ class LUTQueryStage(singleCycle: Boolean = false) extends Module {
   lut_exp2_rom.io.addr := idx_exp2.io.idx
   lut_sin_rom.io.addr := idx_sin.io.idx
   lut_rcp_rom.io.addr := idx_rcp.io.idx
-  lut_rsqrt_low_rom.io.addr := idx_rsqrt.io.idx_low
-  lut_rsqrt_high_rom.io.addr := idx_rsqrt.io.idx_high
+  lut_rsqrt_low_rom.io.addr := idx_root.io.idx_low
+  lut_rsqrt_high_rom.io.addr := idx_root.io.idx_high
+  lut_sqrt_low_rom.io.addr := idx_root.io.idx_low
+  lut_sqrt_high_rom.io.addr := idx_root.io.idx_high
   lut_tanh_rom.io.addr := idx_tanh.io.idx
   
   // 创建输出
@@ -258,10 +262,15 @@ class LUTQueryStage(singleCycle: Boolean = false) extends Module {
     output.lut_c2 := lut_sin_rom.io.c2
     output.t := idx_sin.io.t
   }.elsewhen(io.input.opcode === LUTGenerator.OP_RSQRT.asUInt) {
-    output.lut_c0 := Mux(idx_rsqrt.io.use_high, lut_rsqrt_high_rom.io.c0, lut_rsqrt_low_rom.io.c0)
-    output.lut_c1 := Mux(idx_rsqrt.io.use_high, lut_rsqrt_high_rom.io.c1, lut_rsqrt_low_rom.io.c1)
-    output.lut_c2 := Mux(idx_rsqrt.io.use_high, lut_rsqrt_high_rom.io.c2, lut_rsqrt_low_rom.io.c2)
-    output.t := idx_rsqrt.io.t
+    output.lut_c0 := Mux(idx_root.io.use_high, lut_rsqrt_high_rom.io.c0, lut_rsqrt_low_rom.io.c0)
+    output.lut_c1 := Mux(idx_root.io.use_high, lut_rsqrt_high_rom.io.c1, lut_rsqrt_low_rom.io.c1)
+    output.lut_c2 := Mux(idx_root.io.use_high, lut_rsqrt_high_rom.io.c2, lut_rsqrt_low_rom.io.c2)
+    output.t := idx_root.io.t
+  }.elsewhen(io.input.opcode === LUTGenerator.OP_SQRT.asUInt) {
+    output.lut_c0 := Mux(idx_root.io.use_high, lut_sqrt_high_rom.io.c0, lut_sqrt_low_rom.io.c0)
+    output.lut_c1 := Mux(idx_root.io.use_high, lut_sqrt_high_rom.io.c1, lut_sqrt_low_rom.io.c1)
+    output.lut_c2 := Mux(idx_root.io.use_high, lut_sqrt_high_rom.io.c2, lut_sqrt_low_rom.io.c2)
+    output.t := idx_root.io.t
   }.elsewhen(io.input.opcode === LUTGenerator.OP_RCP.asUInt) {
     output.lut_c0 := lut_rcp_rom.io.c0
     output.lut_c1 := lut_rcp_rom.io.c1

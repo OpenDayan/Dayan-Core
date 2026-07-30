@@ -14,6 +14,7 @@ import rvtng.sfu.SpecialFunctionUnit
 *  4 - RSqrt
 *  5 - RCP
 *  6 - Tanh
+*  7 - Sqrt
 */
 
 class SFUUnit extends Module with UnaryOpUnit {

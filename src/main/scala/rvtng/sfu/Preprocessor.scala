@@ -78,7 +78,7 @@ object SinCosConstants {
  * 
  * 分为两个流水级：
  * - Stage 1: 输入处理、特殊值检测、EXP2/SIN/COS/TANH转定点（fp2fixed_shifted）
- * - Stage 2: LOG2/RCP/RSQRT转定点（fp2fixed）、Range Reduction、象限分解、格式转换
+ * - Stage 2: LOG2/RCP/RSQRT/SQRT转定点（fp2fixed）、Range Reduction、象限分解、格式转换
  */
 class Preprocessor(singleCycle: Boolean = false) extends Module {
   val io = IO(new Bundle {
@@ -117,7 +117,7 @@ class Preprocessor(singleCycle: Boolean = false) extends Module {
   
   // ==================== Stage 1: 根据操作码的初步处理 ====================
   
-  // LOG2/RCP/RSQRT: 准备规范化浮点数输入（在Stage 2转定点）
+  // LOG2/RCP/RSQRT/SQRT: 准备规范化浮点数输入（在Stage 2转定点）
   // 这些操作需要将尾数规约到[1, 2)或[0.5, 2)范围
   val fp2fixed_input_normalized = Wire(UInt(32.W))
   fp2fixed_input_normalized := Mux(
@@ -127,17 +127,19 @@ class Preprocessor(singleCycle: Boolean = false) extends Module {
     input_bits
   )
   
-  // RSQRT: 根据指数奇偶调整规约范围
+  // RSQRT/SQRT: 根据指数奇偶调整规约范围
   // 原理：unbiased_exp = raw_exp - 127，由于127是奇数，奇偶性反转
-  val rsqrt_exp_is_odd = ~raw_exp(0)
-  val fp2fixed_input_rsqrt = Mux(rsqrt_exp_is_odd,
+  val root_exp_is_odd = ~raw_exp(0)
+  val fp2fixed_input_root = Mux(root_exp_is_odd,
     Cat(0.U(1.W), 126.U(8.W), raw_mantissa),  // [0.5, 1)
     Cat(0.U(1.W), 127.U(8.W), raw_mantissa)   // [1, 2)
   )
-  
+  val is_root_op =
+    io.opcode === LUTGenerator.OP_RSQRT.asUInt ||
+    io.opcode === LUTGenerator.OP_SQRT.asUInt
   val fp2fixed_input_s1 = Mux(
-    io.opcode === LUTGenerator.OP_RSQRT.asUInt,
-    fp2fixed_input_rsqrt,
+    is_root_op,
+    fp2fixed_input_root,
     fp2fixed_input_normalized
   )
   
@@ -196,7 +198,7 @@ class Preprocessor(singleCycle: Boolean = false) extends Module {
   
   // ==================== Stage 2: 根据操作码的Range Reduction ====================
   
-  // Stage 2转定点模块：处理LOG2/RCP/RSQRT（标准范围[1,2)或[0.5,2)）
+  // Stage 2转定点模块：处理LOG2/RCP/RSQRT/SQRT（标准范围[1,2)或[0.5,2)）
   val fp2fixed = Module(new FP32ToFixed())
   fp2fixed.io.fp_in := fp2fixed_input_s2
   val fixed_out_s2 = fp2fixed.io.fixed_out
@@ -227,7 +229,9 @@ class Preprocessor(singleCycle: Boolean = false) extends Module {
   }.elsewhen(opcode_s2 === LUTGenerator.OP_LOG2.asUInt) {
     processLOG2(output, fixed_out_s2, raw_exp_s2)
   }.elsewhen(opcode_s2 === LUTGenerator.OP_RSQRT.asUInt) {
-    processRSQRT(output, fixed_out_s2, raw_exp_s2)
+    processRoot(output, fixed_out_s2, raw_exp_s2)
+  }.elsewhen(opcode_s2 === LUTGenerator.OP_SQRT.asUInt) {
+    processRoot(output, fixed_out_s2, raw_exp_s2)
   }.elsewhen(opcode_s2 === LUTGenerator.OP_RCP.asUInt) {
     processRCP(output, fixed_out_s2, raw_exp_s2)
   }.elsewhen(opcode_s2 === LUTGenerator.OP_TANH.asUInt) {
@@ -289,10 +293,10 @@ class Preprocessor(singleCycle: Boolean = false) extends Module {
   }
   
   /**
-   * 处理RSQRT: rsqrt(x × 2^e) = rsqrt(x) × 2^(-e/2)
-   * 指数奇偶性处理，尾数规约到[0.5, 2)
+   * 处理RSQRT/SQRT公共规约：把指数调整为偶数，尾数规约到[0.5, 2)。
+   * 后处理根据opcode选择指数恢复方向。
    */
-  def processRSQRT(output: PreprocessOutput, fixed_out_s2: UInt, raw_exp_s2: UInt): Unit = {
+  def processRoot(output: PreprocessOutput, fixed_out_s2: UInt, raw_exp_s2: UInt): Unit = {
     // 使用9位扩展避免8位有符号溢出（例如 raw_exp=254 时 254-126=128）
     val exp_biased = Cat(0.U(1.W), raw_exp_s2).asSInt
     val unbiased_exp = exp_biased - 127.S

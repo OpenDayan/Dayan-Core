@@ -244,6 +244,10 @@ object LUTGenerator {
 
   val LUT_RSQRT_HIGH: LUTData = generateLUT("rsqrt_high", x => 1.0 / sqrt(x), 1.0, 2.0, 64)
 
+  val LUT_SQRT_LOW: LUTData = generateLUT("sqrt_low", x => sqrt(x), 0.5, 1.0, 64)
+
+  val LUT_SQRT_HIGH: LUTData = generateLUT("sqrt_high", x => sqrt(x), 1.0, 2.0, 64)
+
   val LUT_RCP: LUTData = generateLUT(
     "rcp",
     x => 1.0 / x,
@@ -264,6 +268,7 @@ object LUTGenerator {
   val OP_RSQRT = 4
   val OP_RCP = 5
   val OP_TANH = 6
+  val OP_SQRT = 7
 
   val opNameMap: Map[Int, String] = Map(
     OP_LOG2 -> "log2",
@@ -272,6 +277,7 @@ object LUTGenerator {
     OP_COS -> "cos",
     OP_RSQRT -> "rsqrt",
     OP_RCP -> "rcp",
-    OP_TANH -> "tanh"
+    OP_TANH -> "tanh",
+    OP_SQRT -> "sqrt"
   )
 }

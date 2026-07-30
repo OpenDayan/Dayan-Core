@@ -342,6 +342,7 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
             case 4 => 1.0 / math.sqrt(x)
             case 5 => 1.0 / x
             case 6 => math.tanh(x)
+            case 7 => math.sqrt(x)
           }
         }, absTolerance = 0.08, relTolerance = 0.08)
 
@@ -547,9 +548,10 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         3 -> floatVector(-1.0f, -0.5f, 0.0f, 0.5f, 1.0f),
         4 -> floatVector(0.5f, 1.0f, 2.0f, 4.0f, 8.0f),
         5 -> floatVector(0.5f, 1.0f, 2.0f, 4.0f, 8.0f),
-        6 -> floatVector(-8.0f, -2.0f, -0.5f, 0.0f, 0.5f, 2.0f, 8.0f)
+        6 -> floatVector(-8.0f, -2.0f, -0.5f, 0.0f, 0.5f, 2.0f, 8.0f),
+        7 -> floatVector(0.0f, 0.25f, 0.5f, 1.0f, 2.0f, 4.0f, 16.0f)
       )
-      for (op <- 0 to 6) directed(Request(4, op, sfuInputs(op)))
+      for (op <- 0 to 7) directed(Request(4, op, sfuInputs(op)))
 
       for (rm <- 0 to 4) {
         directed(Request(5, 0,
@@ -582,7 +584,7 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
           case 1 => random.nextInt(2)
           case 2 => random.nextInt(3)
           case 3 => random.nextInt(10)
-          case 4 => random.nextInt(7)
+          case 4 => random.nextInt(8)
           case 5 => random.nextInt(6)
         }
         val a = group match {
@@ -703,7 +705,7 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         1 -> (0 to 1),
         2 -> (0 to 2),
         3 -> (0 to 9),
-        4 -> (0 to 6),
+        4 -> (0 to 7),
         5 -> (0 to 5)
       )
       requiredOps.foreach { case (group, ops) =>

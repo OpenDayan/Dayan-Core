@@ -42,7 +42,7 @@ class PostprocessOutput extends Bundle {
 
 /**
  * 定点到浮点转换的通用处理
- * 用于LOG2、RCP、RSQRT、SIN、COS、TANH的定点→FP32转换
+ * 用于LOG2、RCP、RSQRT、SQRT、SIN、COS、TANH的定点→FP32转换
  */
 class FixedPointToFP32Stage extends Module {
   val io = IO(new Bundle {
@@ -171,12 +171,14 @@ class PostprocessStage2Handler extends Module {
   // 提取各指令所需的指数调整值
   // EXP2: adjust = intPart
   // RSQRT: adjust = -(exponent >> 1)
+  // SQRT: adjust = exponent >> 1
   // RCP: adjust = -exponent
   // LOG2: adjust = 0 (实际上LOG2在Stage1已完成主要计算，Stage2只处理特殊值，此处占位符)
   // SIN/COS/TANH: adjust = 0
   val adjust_val = MuxLookup(input.opcode, 0.S)(Seq(
     LUTGenerator.OP_EXP2.asUInt -> input.intPart,
     LUTGenerator.OP_RSQRT.asUInt -> -(input.exponent >> 1),
+    LUTGenerator.OP_SQRT.asUInt -> (input.exponent >> 1),
     LUTGenerator.OP_RCP.asUInt -> (-input.exponent)
   ))
   
@@ -227,6 +229,19 @@ class PostprocessStage2Handler extends Module {
     }.otherwise {
       val mant_final = Mux(unified_overflow || unified_underflow, 0.U(23.W), base_mant)
       result := Cat(orig_sign, unified_exp_final, mant_final)
+    }
+  }.elsewhen(input.opcode === LUTGenerator.OP_SQRT.asUInt) {
+    val is_negative_nonzero = is_neg && !is_zero && !is_denorm
+
+    when(is_nan || is_negative_nonzero) {
+      result := Cat(0.U(1.W), 255.U(8.W), 1.U(23.W))  // NaN
+    }.elsewhen(is_zero || is_denorm) {
+      result := Cat(orig_sign, 0.U(31.W))  // DAZ: ±0
+    }.elsewhen(is_inf) {
+      result := Cat(0.U(1.W), 255.U(8.W), 0.U(23.W))  // +Inf
+    }.otherwise {
+      val mant_final = Mux(unified_overflow || unified_underflow, 0.U(23.W), base_mant)
+      result := Cat(0.U(1.W), unified_exp_final, mant_final)
     }
   }.elsewhen(input.opcode === LUTGenerator.OP_RCP.asUInt) {
     // RCP: 使用统一计算的指数

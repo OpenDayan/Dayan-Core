@@ -129,7 +129,7 @@ object SFUConfig {
     if (singleCycle) TOTAL_LATENCY_SINGLE_CYCLE else TOTAL_LATENCY
   }
   
-  val NUM_OPERATIONS = 7
+  val NUM_OPERATIONS = 8
   val MAX_LUT_ENTRIES = 256
   
   val TASK_ID_WIDTH = 8
@@ -358,7 +358,8 @@ object SFUTestUtils {
     3 -> "cos",
     4 -> "rsqrt",
     5 -> "rcp",
-    6 -> "tanh"
+    6 -> "tanh",
+    7 -> "sqrt"
   )
   
   /** 操作函数映射（用于参考计算） */
@@ -369,7 +370,8 @@ object SFUTestUtils {
     3 -> ((x: Float) => math.cos(x).toFloat),
     4 -> ((x: Float) => (1.0 / math.sqrt(x)).toFloat),
     5 -> ((x: Float) => (1.0 / x).toFloat),
-    6 -> ((x: Float) => math.tanh(x).toFloat)
+    6 -> ((x: Float) => math.tanh(x).toFloat),
+    7 -> ((x: Float) => math.sqrt(x).toFloat)
   )
   
   /** 计算误差 */
