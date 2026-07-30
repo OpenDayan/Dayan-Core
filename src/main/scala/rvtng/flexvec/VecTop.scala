@@ -8,6 +8,8 @@ import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
 import rvtng.utils.InstScoreboard
 import rvtng.neouram.{URAMChannelParms, URAMIf, URAMParms}
 import xs.utils.mbist.MbistPipeline
+import xs.utils.sram.SramCtrlBundle
+import xs.utils.sram.SramHelper
 
 object FlexVecTiming {
   // SubRegisterFile accepts a request in cycle 0 and raises readResp.valid in
@@ -183,14 +185,28 @@ class FlexVecTop(params: VecParams) extends Module {
   private val dispatch = Module(new VecInstDispatch(params))
   private val instQueue = Module(new VecInstQueue(params))
   MbistPipeline.PlaceMbistPipeline(3, "VecMisc", true)
+  val vecMiscRamctl = Wire(new SramCtrlBundle)
+  vecMiscRamctl := DontCare
+  SramHelper.genSramCtrlBundleTop() := vecMiscRamctl
   private val vfork = Module(new VecVFork(params))
   private val sparseMem = Module(new SparseMem(params))
   MbistPipeline.PlaceMbistPipeline(3, "VecSparse", true)
+  val vecSparseRamctl = Wire(new SramCtrlBundle)
+  vecSparseRamctl := DontCare
+  SramHelper.genSramCtrlBundleTop() := vecSparseRamctl
   private val scoreboard = Module(new InstScoreboard(params.maxInflightBlock + 1))
-  private val groups = Seq.tabulate(params.maxVecGroup)(iter => Module(new VecGroup(params, iter)))
+  val vecGroupRamctls = Wire(Vec(params.maxVecGroup, new SramCtrlBundle))
+  private val groups = Seq.tabulate(params.maxVecGroup){iter =>
+    val m = Module(new VecGroup(params, iter))
+    SramHelper.genSramCtrlBundleTop() := vecGroupRamctls(iter)
+    m
+  }
   // for (g <- 0 until params.maxVecGroup) {
   //   groups(g).io.groupId := g.U
   // }
+  SramHelper.sramCtrlQueue.enqueue(vecMiscRamctl)
+  SramHelper.sramCtrlQueue.enqueue(vecSparseRamctl)
+  vecGroupRamctls.foreach(ramctl => SramHelper.sramCtrlQueue.enqueue(ramctl))
 
   dispatch.io.instReq <> io.instReq
   instQueue.io.instReq <> dispatch.io.instQEnq

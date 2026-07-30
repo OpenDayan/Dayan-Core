@@ -4,6 +4,7 @@ import chisel3._
 import chisel3.experimental.hierarchy.{Definition, Instance, instantiable, public}
 import chisel3.util._
 import xs.utils.mbist.{MbistBus, MbistPipeline}
+import xs.utils.sram.{SramCtrlBundle, SramHelper}
 
 @instantiable
 class VecSubCore(params: VecParams, groupId: Int) extends Module {
@@ -22,6 +23,7 @@ class VecSubCore(params: VecParams, groupId: Int) extends Module {
     @public val mbistNode = mbistPipeline.myNode
     @public val mbistIO = IO(new MbistBus(mbistPipeline.nodeParams))
     mbistPipeline.mbist <> mbistIO
+    @public val ramctl = IO(Input(new SramCtrlBundle))
 
     private val aluDef = Definition(new VecALU(params))
     private val alu = Instance(aluDef)
@@ -92,4 +94,5 @@ class VecSubCore(params: VecParams, groupId: Int) extends Module {
 
     rf.blockWriteReq <> io.lsuWrite
 
+    SramHelper.genSramCtrlBundleTop() := ramctl
 }

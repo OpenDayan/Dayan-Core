@@ -14,6 +14,7 @@ import _root_.circt.stage.ChiselStage
 import xs.utils.mbist.MbistPipeline
 
 import freechips.rocketchip.amba.axi4._
+import xs.utils.sram.{SramCtrlBundle, SramHelper}
 
 case class RVTNGTopConfig(
   enableMat: Boolean = true,
@@ -50,8 +51,17 @@ class RVTNGTop(
 
   // 实例化 MAT、Vec、DMA、URAM，并完成顶层指令分发、Scoreboard 实现。
   private val mat = if (config.enableMat) Some(Module(new MatTop(matParams)).io) else None
+  val matRamctl = Wire(new SramCtrlBundle)
+  matRamctl := DontCare
+  SramHelper.genSramCtrlBundleTop() := matRamctl
   private val dma = if (config.enableLSU) Some(Module(new NeoDMATop(dmaParams))) else None
+  val dmaRamctl = Wire(new SramCtrlBundle)
+  dmaRamctl := DontCare
+  SramHelper.genSramCtrlBundleTop() := dmaRamctl
   private val vec = if (config.enableVec) Some(Module(new FlexVecTop(vecParams)).io) else None
+  val vecRamctl = Wire(new SramCtrlBundle)
+  vecRamctl := DontCare
+  SramHelper.genSramCtrlBundleTop() := vecRamctl
   private val macroUnit = if (config.enableMacro) Some(Module(new NeoVecTop(macroParams)).io) else None
   val axi2u = Module(new AXI4ToURAM(axi4Params, uramParams)).io
   private val matUramIfs = mat.toSeq.flatMap(_.uramIfs)
@@ -137,6 +147,9 @@ class RVTNGTop(
 
   perf := genPipe(RVTPerfPlacer.gen(), 4)(4)
   MbistPipeline.PlaceMbistPipeline(6, "RVTNGTopMBist", true)
+  SramHelper.sramCtrlQueue.enqueue(matRamctl)
+  SramHelper.sramCtrlQueue.enqueue(dmaRamctl)
+  SramHelper.sramCtrlQueue.enqueue(vecRamctl)
 }
 
 object RVTNGTop extends App {

@@ -4,6 +4,7 @@ import chisel3._
 import chisel3.experimental.hierarchy.{Definition, Instance, instantiable, public}
 import chisel3.util._
 import xs.utils.mbist.{Mbist, MbistBus, MbistPipeline}
+import xs.utils.sram.{SramCtrlBundle, SramHelper}
 
 
 class VecGroup(params: VecParams, groupId: Int) extends Module {
@@ -58,6 +59,13 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
         mbist
     }
     MbistPipeline.PlaceMbistPipeline(3, "Group", true)
+
+    subCores.foreach{c =>
+        val ramctl = Wire(new SramCtrlBundle)
+        ramctl := DontCare
+        c.ramctl := ramctl
+        SramHelper.sramCtrlQueue.enqueue(ramctl)
+    }
 
     private val ctrlIssueToSubCore = ctrl.io.issueReq.bits.unit === VecGroupIssueUnit.subCore
     private val ctrlIssueToLSU = ctrl.io.issueReq.bits.unit === VecGroupIssueUnit.lsu
