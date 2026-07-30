@@ -341,6 +341,7 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
             case 3 => math.cos(x)
             case 4 => 1.0 / math.sqrt(x)
             case 5 => 1.0 / x
+            case 6 => math.tanh(x)
           }
         }, absTolerance = 0.08, relTolerance = 0.08)
 
@@ -545,9 +546,10 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         2 -> floatVector(-1.0f, -0.5f, 0.0f, 0.5f, 1.0f),
         3 -> floatVector(-1.0f, -0.5f, 0.0f, 0.5f, 1.0f),
         4 -> floatVector(0.5f, 1.0f, 2.0f, 4.0f, 8.0f),
-        5 -> floatVector(0.5f, 1.0f, 2.0f, 4.0f, 8.0f)
+        5 -> floatVector(0.5f, 1.0f, 2.0f, 4.0f, 8.0f),
+        6 -> floatVector(-8.0f, -2.0f, -0.5f, 0.0f, 0.5f, 2.0f, 8.0f)
       )
-      for (op <- 0 to 5) directed(Request(4, op, sfuInputs(op)))
+      for (op <- 0 to 6) directed(Request(4, op, sfuInputs(op)))
 
       for (rm <- 0 to 4) {
         directed(Request(5, 0,
@@ -580,7 +582,7 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
           case 1 => random.nextInt(2)
           case 2 => random.nextInt(3)
           case 3 => random.nextInt(10)
-          case 4 => random.nextInt(6)
+          case 4 => random.nextInt(7)
           case 5 => random.nextInt(6)
         }
         val a = group match {
@@ -588,7 +590,7 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
           case 2 if op == 0 => Vector.fill(laneCount)(floatBits((random.nextFloat() - 0.5f) * 16.0f))
           case 2 => Vector.fill(laneCount)(BigInt(random.nextInt()) & u32Mask)
           case 4 =>
-            val domain = if (op == 1 || op == 2 || op == 3) (random.nextFloat() - 0.5f) * 2.0f else 0.25f + random.nextFloat() * 8.0f
+            val domain = if (op == 1 || op == 2 || op == 3 || op == 6) (random.nextFloat() - 0.5f) * 2.0f else 0.25f + random.nextFloat() * 8.0f
             Vector.fill(laneCount)(floatBits(domain))
           case 5 if op == 1 || op == 4 || op == 5 =>
             Vector.fill(laneCount)(floatBits((random.nextFloat() - 0.5f) * 100.0f))
@@ -701,7 +703,7 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         1 -> (0 to 1),
         2 -> (0 to 2),
         3 -> (0 to 9),
-        4 -> (0 to 5),
+        4 -> (0 to 6),
         5 -> (0 to 5)
       )
       requiredOps.foreach { case (group, ops) =>

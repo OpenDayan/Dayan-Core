@@ -93,42 +93,35 @@ class IndexCalculator(lutData: LUTData) extends Module {
 }
 
 /**
- * SIN/COS专用索引计算器：处理[0, 2)范围的LUT
- * 自动适配LUT段数变化
+ * 零起点、2的幂区间LUT的索引计算器。
+ * SIN/COS使用[0, 2)，TANH使用[0, 8)，二者共享同一套地址逻辑。
  */
-class IndexCalculatorSINGeneral(lutData: LUTData) extends Module {
+class IndexCalculatorZeroBased(lutData: LUTData) extends Module {
   val io = IO(new Bundle {
     val x = Input(UInt(SFUConfig.FIXED_TOTAL_BITS.W))
     val idx = Output(UInt(log2Ceil(lutData.segCount).W))
     val t = Output(UInt(SFUConfig.FIXED_TOTAL_BITS.W))
   })
-  
-  // 动态计算shift值：shift = log2(range / segCount)
-  def log2Floor(n: BigInt): Int = {
-    var result = 0
-    var value = n
-    while (value > 1) {
-      value = value >> 1
-      result += 1
-    }
-    result
-  }
-  
-  // SIN范围：[0, 2) in Q3.24 = 0x2000000
-  val range = BigInt(0x2000000)
-  val shift_amount = log2Floor(range / lutData.segCount)
+
+  private val rangeScaled = BigInt(Math.round(lutData.domainMax * SFUConfig.FIXED_FRAC_SCALE))
+  private val segmentScaled = rangeScaled / lutData.segCount
+  require(lutData.domainMin == 0.0, s"${lutData.name} LUT must start at zero")
+  require(rangeScaled % lutData.segCount == 0, s"${lutData.name} LUT segments must be uniform in Q24")
+  require(segmentScaled > 0 && (segmentScaled & (segmentScaled - 1)) == 0,
+    s"${lutData.name} LUT segment width must be a power of two in Q24")
+
+  val shift_amount = segmentScaled.bitLength - 1
   val idx_bits = log2Ceil(lutData.segCount)
-  
   val idx_raw = io.x >> shift_amount
   val max_idx = (lutData.segCount - 1).U
-  val idx = Mux(idx_raw > max_idx, max_idx, idx_raw(idx_bits - 1, 0))
-  
-  val t_mask = ((1 << shift_amount) - 1).U
-  val t_low_bits = io.x & t_mask
-  val t_fixed = Cat(0.U((SFUConfig.FIXED_FRAC_BITS - shift_amount).W), t_low_bits)
-  
-  io.idx := idx
-  io.t := Cat(0.U(SFUConfig.FIXED_INT_BITS.W), t_fixed(SFUConfig.FIXED_FRAC_BITS - 1, 0))
+  val in_range = idx_raw < lutData.segCount.U
+
+  io.idx := Mux(in_range, idx_raw(idx_bits - 1, 0), max_idx)
+  io.t := Mux(
+    in_range,
+    io.x(shift_amount - 1, 0),
+    (segmentScaled - 1).U(SFUConfig.FIXED_TOTAL_BITS.W)
+  )
 }
 
 /**
@@ -208,13 +201,15 @@ class LUTQueryStage(singleCycle: Boolean = false) extends Module {
   val lut_rcp_rom = Module(new LUTROM(LUTGenerator.LUT_RCP))
   val lut_rsqrt_low_rom = Module(new LUTROM(LUTGenerator.LUT_RSQRT_LOW))
   val lut_rsqrt_high_rom = Module(new LUTROM(LUTGenerator.LUT_RSQRT_HIGH))
+  val lut_tanh_rom = Module(new LUTROM(LUTGenerator.LUT_TANH))
   
   // 创建索引计算器
   val idx_log2 = Module(new IndexCalculator(LUTGenerator.LUT_LOG2))
   val idx_exp2 = Module(new IndexCalculator(LUTGenerator.LUT_EXP2))
-  val idx_sin = Module(new IndexCalculatorSINGeneral(LUTGenerator.LUT_SIN))
+  val idx_sin = Module(new IndexCalculatorZeroBased(LUTGenerator.LUT_SIN))
   val idx_rcp = Module(new IndexCalculator(LUTGenerator.LUT_RCP))
   val idx_rsqrt = Module(new IndexCalculatorRSQRT(LUTGenerator.LUT_RSQRT_LOW, LUTGenerator.LUT_RSQRT_HIGH))
+  val idx_tanh = Module(new IndexCalculatorZeroBased(LUTGenerator.LUT_TANH))
   
   // 连接所有索引计算器的输入
   idx_log2.io.x := io.input.norm_value
@@ -222,6 +217,7 @@ class LUTQueryStage(singleCycle: Boolean = false) extends Module {
   idx_sin.io.x := io.input.norm_value
   idx_rcp.io.x := io.input.norm_value
   idx_rsqrt.io.x := io.input.norm_value
+  idx_tanh.io.x := io.input.norm_value
   
   // 连接ROM地址
   lut_log2_rom.io.addr := idx_log2.io.idx
@@ -230,6 +226,7 @@ class LUTQueryStage(singleCycle: Boolean = false) extends Module {
   lut_rcp_rom.io.addr := idx_rcp.io.idx
   lut_rsqrt_low_rom.io.addr := idx_rsqrt.io.idx_low
   lut_rsqrt_high_rom.io.addr := idx_rsqrt.io.idx_high
+  lut_tanh_rom.io.addr := idx_tanh.io.idx
   
   // 创建输出
   val output = Wire(new LUTQueryOutput())
@@ -270,6 +267,11 @@ class LUTQueryStage(singleCycle: Boolean = false) extends Module {
     output.lut_c1 := lut_rcp_rom.io.c1
     output.lut_c2 := lut_rcp_rom.io.c2
     output.t := idx_rcp.io.t
+  }.elsewhen(io.input.opcode === LUTGenerator.OP_TANH.asUInt) {
+    output.lut_c0 := lut_tanh_rom.io.c0
+    output.lut_c1 := lut_tanh_rom.io.c1
+    output.lut_c2 := lut_tanh_rom.io.c2
+    output.t := idx_tanh.io.t
   }.otherwise {
     output.lut_c0 := 0.U
     output.lut_c1 := 0.U
@@ -278,7 +280,7 @@ class LUTQueryStage(singleCycle: Boolean = false) extends Module {
   }
   
   val output_final = if (singleCycle) output else RegNext(output)
-  val valid_final = if (singleCycle) io.valid else RegNext(io.valid)
+  val valid_final = if (singleCycle) io.valid else RegNext(io.valid, false.B)
   io.output := output_final
   io.valid_out := valid_final
 }

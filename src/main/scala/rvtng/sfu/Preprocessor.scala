@@ -16,6 +16,7 @@ object PreprocessStage {
  * 流程：
  * - Stage 1: 特殊值检测、浮点数解析、初步转定点、溢出判断
  * - Stage 2: 根据操作码进行Range Reduction、象限分解（SIN/COS）、整数/小数分离（EXP2）
+ *            以及TANH绝对值规约
  */
 
 /** 预处理阶段的输出数据包 */
@@ -76,7 +77,7 @@ object SinCosConstants {
  * 预处理模块：根据操作类型进行Range Reduction
  * 
  * 分为两个流水级：
- * - Stage 1: 输入处理、特殊值检测、EXP2/SIN/COS转定点（fp2fixed_shifted）
+ * - Stage 1: 输入处理、特殊值检测、EXP2/SIN/COS/TANH转定点（fp2fixed_shifted）
  * - Stage 2: LOG2/RCP/RSQRT转定点（fp2fixed）、Range Reduction、象限分解、格式转换
  */
 class Preprocessor(singleCycle: Boolean = false) extends Module {
@@ -109,7 +110,7 @@ class Preprocessor(singleCycle: Boolean = false) extends Module {
   val is_denorm = io.input.isDenorm()
   val is_special = is_zero || is_inf || is_nan || is_denorm
   
-  // Stage 1转定点模块：处理EXP2/SIN/COS（指数范围101-133）
+  // Stage 1转定点模块：处理EXP2/SIN/COS/TANH（指数范围101-133）
   val fp2fixed_shifted = Module(new FP32ToFixedShifted())
   fp2fixed_shifted.io.mantissa := raw_mantissa
   fp2fixed_shifted.io.exponent := raw_exp
@@ -161,6 +162,17 @@ class Preprocessor(singleCycle: Boolean = false) extends Module {
     fp2fixed_shifted.io.output_bits(SFUConfig.SINCOS_TOTAL_BITS - 1, 0),
     0.U(SFUConfig.SINCOS_TOTAL_BITS.W)
   )
+
+  // TANH利用奇函数性质，只把|x|送入[0, 8)的正半轴LUT。线性区和饱和区
+  // 最终由后处理直接生成结果，这里不让无效的移位结果进入查询地址。
+  val tanh_uses_lut =
+    raw_exp >= SFUConfig.TANH_LINEAR_BIASED_EXP.U &&
+    raw_exp < SFUConfig.TANH_SATURATION_BIASED_EXP.U
+  val tanh_fixed_unsigned = Mux(
+    io.opcode === LUTGenerator.OP_TANH.asUInt && tanh_uses_lut,
+    fp2fixed_shifted.io.output_bits(SFUConfig.FIXED_TOTAL_BITS - 1, 0),
+    0.U(SFUConfig.FIXED_TOTAL_BITS.W)
+  )
   
   // ==================== Stage 1: 寄存所有信号到Stage 2 ====================
   
@@ -176,10 +188,11 @@ class Preprocessor(singleCycle: Boolean = false) extends Module {
   val fp2fixed_input_s2 = stageReg(fp2fixed_input_s1)
   val exp2_fixed_s2 = stageReg(exp2_fixed_unsigned)  // 无符号值
   val sincos_fixed_s2 = stageReg(sincos_fixed_unsigned)
+  val tanh_fixed_s2 = stageReg(tanh_fixed_unsigned)
   val exp2_overflow_s2 = stageReg(exp2_is_large_positive)
   val exp2_underflow_s2 = stageReg(exp2_is_large_negative)
   val exp2_extreme_small_s2 = stageReg(exp2_is_extreme_small)
-  val valid_s2 = stageReg(io.valid)
+  val valid_s2 = if (singleCycle) io.valid else RegNext(io.valid, false.B)
   
   // ==================== Stage 2: 根据操作码的Range Reduction ====================
   
@@ -217,6 +230,8 @@ class Preprocessor(singleCycle: Boolean = false) extends Module {
     processRSQRT(output, fixed_out_s2, raw_exp_s2)
   }.elsewhen(opcode_s2 === LUTGenerator.OP_RCP.asUInt) {
     processRCP(output, fixed_out_s2, raw_exp_s2)
+  }.elsewhen(opcode_s2 === LUTGenerator.OP_TANH.asUInt) {
+    processTANH(output, tanh_fixed_s2)
   }.otherwise {
     // 默认：直接传递
     output.exponent := 0.S
@@ -230,7 +245,7 @@ class Preprocessor(singleCycle: Boolean = false) extends Module {
   
   // 最终寄存输出
   io.output := stageReg(output)
-  io.valid_out := stageReg(valid_s2)
+  io.valid_out := (if (singleCycle) valid_s2 else RegNext(valid_s2, false.B))
   
   // ==================== 辅助方法：各操作的Range Reduction ====================
   
@@ -304,6 +319,17 @@ class Preprocessor(singleCycle: Boolean = false) extends Module {
     output.exponent := unbiased_exp
     output.intPart := 0.S
     output.norm_value := fixed_out_s2
+    output.is_exp2_overflow := false.B
+    output.is_exp2_underflow := false.B
+    output.is_exp2_extreme_small := false.B
+    output.is_sincos_extreme_small := false.B
+  }
+
+  /** 处理TANH：tanh(-x) = -tanh(x)，LUT只处理|x|。 */
+  def processTANH(output: PreprocessOutput, tanh_fixed_s2: UInt): Unit = {
+    output.exponent := 0.S
+    output.intPart := 0.S
+    output.norm_value := tanh_fixed_s2
     output.is_exp2_overflow := false.B
     output.is_exp2_underflow := false.B
     output.is_exp2_extreme_small := false.B

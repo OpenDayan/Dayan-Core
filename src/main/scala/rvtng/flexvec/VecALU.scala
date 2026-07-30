@@ -75,6 +75,7 @@ object FlexVecALUGroup {
     val Cos   = 3.U(4.W)
     val RSqrt = 4.U(4.W)
     val Rcp   = 5.U(4.W)
+    val Tanh  = 6.U(4.W)
   }
   object ConvertGroupOp {
     val S32ToFP32   = 0.U(4.W)
@@ -743,7 +744,7 @@ class SFUGroup(params: VecParams) extends Module {
       }
     }
 
-    val opValid = regReq.bits.cmd.groupOp <= SFUGroupOp.Rcp
+    val opValid = regReq.bits.cmd.groupOp <= SFUGroupOp.Tanh
     when(regReq.valid) {
       assert(opValid, "Unsupported SFU operation")
     }

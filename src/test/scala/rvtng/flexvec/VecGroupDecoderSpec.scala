@@ -108,6 +108,13 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.decoded.writeQueue.expect(1.U)
       dut.io.decoded.fixedLatency.expect(FlexVecTiming.sfuResultLatency(params.sfuRatio).U)
 
+      // SFU opcode 6 is TANH and remains within the six-bit sub-op namespace.
+      dut.io.inst.raw.poke(raw(0x20, (BigInt(2) << 20) | (BigInt(6) << 12)).U)
+      dut.io.decoded.aluGroup.expect(VecGroupAluGroup.sfu)
+      dut.io.decoded.subOp.expect((56 + 6).U)
+      dut.io.decoded.aluOp.expect(SFUGroupOp.Tanh)
+      dut.io.decoded.fixedLatency.expect(FlexVecTiming.sfuResultLatency(params.sfuRatio).U)
+
       dut.io.inst.raw.poke(raw(0x22, BigInt(0x10) << 7).U)
       dut.io.decoded.aluGroup.expect(VecGroupAluGroup.fp)
       dut.io.decoded.subOp.expect((24 + 2).U)
@@ -166,7 +173,7 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     simulate(new VecGroupDecoder(params)) { dut =>
       dut.io.inst.poke(0.U.asTypeOf(new VecInst))
 
-      for (op <- 0 to 5) {
+      for (op <- 0 to 6) {
         val sfuRaw =
           (BigInt("100000", 2) << 26) |
           (BigInt("00010", 2) << 20) |
@@ -183,7 +190,7 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       }
 
       Seq(
-        BigInt("8020608b", 16), // reserved SFU op 6
+        BigInt("8020708b", 16), // reserved SFU op 7
         BigInt("8011b00b", 16)  // obsolete overlapping shift encoding
       ).foreach { rejectedRaw =>
         dut.io.inst.raw.poke(rejectedRaw.U)

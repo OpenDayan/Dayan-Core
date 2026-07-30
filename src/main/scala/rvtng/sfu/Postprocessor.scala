@@ -42,7 +42,7 @@ class PostprocessOutput extends Bundle {
 
 /**
  * 定点到浮点转换的通用处理
- * 用于LOG2、RCP、RSQRT、SIN、COS的定点→FP32转换
+ * 用于LOG2、RCP、RSQRT、SIN、COS、TANH的定点→FP32转换
  */
 class FixedPointToFP32Stage extends Module {
   val io = IO(new Bundle {
@@ -173,7 +173,7 @@ class PostprocessStage2Handler extends Module {
   // RSQRT: adjust = -(exponent >> 1)
   // RCP: adjust = -exponent
   // LOG2: adjust = 0 (实际上LOG2在Stage1已完成主要计算，Stage2只处理特殊值，此处占位符)
-  // SIN/COS: adjust = 0
+  // SIN/COS/TANH: adjust = 0
   val adjust_val = MuxLookup(input.opcode, 0.S)(Seq(
     LUTGenerator.OP_EXP2.asUInt -> input.intPart,
     LUTGenerator.OP_RSQRT.asUInt -> -(input.exponent >> 1),
@@ -273,6 +273,21 @@ class PostprocessStage2Handler extends Module {
       val final_sign = fp_result(31) ^ input.sign
       result := Cat(final_sign, fp_result(30, 0))
     }
+  }.elsewhen(input.opcode === LUTGenerator.OP_TANH.asUInt) {
+    val original_exp = input.original_input(30, 23)
+    val use_linear_result = original_exp < SFUConfig.TANH_LINEAR_BIASED_EXP.U
+    val use_saturated_result = original_exp >= SFUConfig.TANH_SATURATION_BIASED_EXP.U
+
+    when(is_nan) {
+      result := Cat(0.U(1.W), 255.U(8.W), 1.U(23.W))
+    }.elsewhen(is_inf || use_saturated_result) {
+      result := Cat(orig_sign, 127.U(8.W), 0.U(23.W))
+    }.elsewhen(use_linear_result) {
+      // tanh(x)在该区间按FP32舍入等于x，同时保留±0和非规格化数。
+      result := input.original_input
+    }.otherwise {
+      result := Cat(orig_sign, fp_result(30, 0))
+    }
   }
   
   io.output := result
@@ -320,7 +335,7 @@ class PostprocessStage(singleCycle: Boolean = false) extends Module {
   
   // Stage1结果寄存
   val s1_out_reg = if (singleCycle) s1_out else RegNext(s1_out)
-  val valid_s1 = if (singleCycle) io.valid else RegNext(io.valid)
+  val valid_s1 = if (singleCycle) io.valid else RegNext(io.valid, false.B)
   
   // ========== STAGE 2: 指数调整+特殊值处理 ==========
   val stage2 = Module(new PostprocessStage2Handler())
@@ -331,7 +346,7 @@ class PostprocessStage(singleCycle: Boolean = false) extends Module {
   output.result.bits := stage2.io.output
   
   val output_final = if (singleCycle) output else RegNext(output)
-  val valid_final = if (singleCycle) valid_s1 else RegNext(valid_s1)
+  val valid_final = if (singleCycle) valid_s1 else RegNext(valid_s1, false.B)
   io.output := output_final
   io.valid_out := valid_final
 }

@@ -1,6 +1,6 @@
 package rvtng.sfu
 
-import scala.math.{Pi, sin, log, sqrt, pow, abs, max, min}
+import scala.math.{Pi, sin, log, sqrt, pow, tanh, abs, max, min}
 
 /** LUT配置和生成：二次多项式插值 */
 
@@ -252,6 +252,10 @@ object LUTGenerator {
     128
   )
 
+  // TANH是奇函数，只查询正半轴；|x| >= 8时由后处理直接饱和到±1，
+  // 在边界处的绝对误差小于2.4e-7。
+  val LUT_TANH: LUTData = generateLUT("tanh", x => tanh(x), 0.0, 8.0, 128)
+
   // 操作码定义
   val OP_LOG2 = 0
   val OP_EXP2 = 1
@@ -259,6 +263,7 @@ object LUTGenerator {
   val OP_COS = 3
   val OP_RSQRT = 4
   val OP_RCP = 5
+  val OP_TANH = 6
 
   val opNameMap: Map[Int, String] = Map(
     OP_LOG2 -> "log2",
@@ -266,6 +271,7 @@ object LUTGenerator {
     OP_SIN -> "sin",
     OP_COS -> "cos",
     OP_RSQRT -> "rsqrt",
-    OP_RCP -> "rcp"
+    OP_RCP -> "rcp",
+    OP_TANH -> "tanh"
   )
 }

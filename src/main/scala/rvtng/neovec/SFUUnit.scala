@@ -13,6 +13,7 @@ import rvtng.sfu.SpecialFunctionUnit
 *  3 - Cos
 *  4 - RSqrt
 *  5 - RCP
+*  6 - Tanh
 */
 
 class SFUUnit extends Module with UnaryOpUnit {
@@ -75,4 +76,3 @@ object UnarySFUArray extends App {
     )
   )
 }
-

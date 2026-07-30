@@ -103,11 +103,11 @@ class PipelinedQuadraticInterpolator extends Module {
   // 对齐寄存c0和t（需要延迟2拍对齐multadd1的输出）
   val c0_s0 = RegNext(io.c0)
   val t_s0 = RegNext(io.t)
-  val valid_s0 = RegNext(io.valid)
+  val valid_s0 = RegNext(io.valid, false.B)
   
   val c0_s1 = RegNext(c0_s0)
   val t_s1 = RegNext(t_s0)
-  val valid_s1 = RegNext(valid_s0)
+  val valid_s1 = RegNext(valid_s0, false.B)
   
   // === 流水级 2-3: multadd2 (2级) 计算 t*(c1+t*c2) + c0 ===
   multadd2.io.a := t_s1
@@ -116,8 +116,8 @@ class PipelinedQuadraticInterpolator extends Module {
   val final_result_s3 = multadd2.io.result  // multadd2 内部两拍后输出
   
   // 对齐valid信号
-  val valid_s2 = RegNext(valid_s1)
-  val valid_s3 = RegNext(valid_s2)
+  val valid_s2 = RegNext(valid_s1, false.B)
+  val valid_s3 = RegNext(valid_s2, false.B)
   
   io.result := final_result_s3
   io.valid_out := valid_s3

@@ -36,7 +36,7 @@ class SFUCoreInterface extends Bundle {
 }
 
 /** SFU处理单元：纯流水线计算模块（无FIFO）
- *  流水线：预处理(2) -> LUT查询(1) -> 插值(5) -> 后处理(2)，总延迟10周期
+ *  流水线：预处理(2) -> LUT查询(1) -> 插值(4) -> 后处理(2)，总延迟9周期
  *  总延迟自动从各阶段配置汇总（PreprocessStage.LATENCY + LUTQueryStage.LATENCY + InterpolationStage.LATENCY + PostprocessStage.LATENCY）
  *  
  *  流水线打满设计：
@@ -129,7 +129,7 @@ object SFUConfig {
     if (singleCycle) TOTAL_LATENCY_SINGLE_CYCLE else TOTAL_LATENCY
   }
   
-  val NUM_OPERATIONS = 6
+  val NUM_OPERATIONS = 7
   val MAX_LUT_ENTRIES = 256
   
   val TASK_ID_WIDTH = 8
@@ -138,6 +138,11 @@ object SFUConfig {
   
   val ENABLE_FTZ = true
   val ENABLE_DAZ = true
+
+  // TANH使用|x|的正半轴LUT。[0, 2^-12)内tanh(x)按FP32舍入等于x，
+  // |x| >= 8时直接饱和到±1（边界绝对误差小于2.4e-7）。
+  val TANH_LINEAR_BIASED_EXP = 115
+  val TANH_SATURATION_BIASED_EXP = 130
   
   // 定点格式配置：Qm.n（基础格式）
   val FIXED_INT_BITS = 3           // 基础整数位数（适用于大多数函数）
@@ -350,8 +355,10 @@ object SFUTestUtils {
     0 -> "log2",
     1 -> "exp2",
     2 -> "sin",
-    3 -> "rsqrt",
-    4 -> "rcp"
+    3 -> "cos",
+    4 -> "rsqrt",
+    5 -> "rcp",
+    6 -> "tanh"
   )
   
   /** 操作函数映射（用于参考计算） */
@@ -359,8 +366,10 @@ object SFUTestUtils {
     0 -> ((x: Float) => math.log(x).toFloat / math.log(2).toFloat),
     1 -> ((x: Float) => math.pow(2, x).toFloat),
     2 -> ((x: Float) => math.sin(x).toFloat),
-    3 -> ((x: Float) => (1.0 / math.sqrt(x)).toFloat),
-    4 -> ((x: Float) => (1.0 / x).toFloat)
+    3 -> ((x: Float) => math.cos(x).toFloat),
+    4 -> ((x: Float) => (1.0 / math.sqrt(x)).toFloat),
+    5 -> ((x: Float) => (1.0 / x).toFloat),
+    6 -> ((x: Float) => math.tanh(x).toFloat)
   )
   
   /** 计算误差 */
