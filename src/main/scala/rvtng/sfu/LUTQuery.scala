@@ -12,7 +12,7 @@ object LUTQueryStage {
 
 /**
  * LUT查询阶段：
- * 并行查询多个LUT，为每个操作获取对应的系数
+ * 按深度划分 ROM bank，bank 间并行读，同深度表在 bank 内互斥选择。
  * 输出配置的定点格式（当前：" + SFUConfig.FIXED_FORMAT_NAME + "）
  */
 
@@ -39,32 +39,57 @@ class LUTQueryOutput extends Bundle {
 }
 
 /**
- * LUT ROM：以参数化的方式存储LUT系数
- * 系数以配置的定点格式存储（当前：" + SFUConfig.FIXED_FORMAT_NAME + "）
+ * 同深度 LUT 共享的组合读 ROM。
+ *
+ * - 广度：每行打包 c0/c1/c2，形成 3 * FIXED_TOTAL_BITS 的单个读口。
+ * - 深度：只把 segCount 相同的表纵向拼接，table 作为高位地址。
+ *
+ * 这保持异步组合读语义，不增加流水级。
  */
-class LUTROM(lutData: LUTData) extends Module {
+class LUTROM(name: String, lutTables: Seq[LUTData]) extends Module {
+  require(lutTables.nonEmpty, "LUT ROM must contain at least one table")
+
+  private val tableDepth = lutTables.head.segCount
+  private val tableCount = lutTables.size
+  private val addrWidth = log2Ceil(tableDepth)
+  private val tableWidth = math.max(1, log2Ceil(tableCount))
+  private val coeffWidth = SFUConfig.FIXED_TOTAL_BITS
+  private val rowWidth = 3 * coeffWidth
+
+  require(lutTables.forall(_.segCount == tableDepth),
+    s"Only LUTs with the same depth may share one ROM: ${lutTables.map(t => s"${t.name}:${t.segCount}").mkString(", ")}")
+  require((tableCount & (tableCount - 1)) == 0,
+    s"Merged LUT table count must be a power of two to avoid ROM padding, got $tableCount")
+  require(tableDepth > 1 && (tableDepth & (tableDepth - 1)) == 0,
+    s"Merged LUT depth must be a power of two, got $tableDepth")
+
   val io = IO(new Bundle {
-    val addr = Input(UInt(log2Ceil(lutData.segCount).W))
+    val table = Input(UInt(tableWidth.W))
+    val addr = Input(UInt(addrWidth.W))
     val c0 = Output(UInt(SFUConfig.FIXED_TOTAL_BITS.W))
     val c1 = Output(UInt(SFUConfig.FIXED_TOTAL_BITS.W))
     val c2 = Output(UInt(SFUConfig.FIXED_TOTAL_BITS.W))
   })
   
-  def floatToFixed(f: Float): BigInt = {
+  private def floatToFixed(f: Float): BigInt = {
     val scaled = Math.round(f * SFUConfig.FIXED_FRAC_SCALE).toLong
     BigInt(scaled & SFUConfig.FIXED_BIT_MASK)
   }
-  
-  def buildRom(coeffExtractor: QuadCoeff => Float) = 
-    VecInit(lutData.coeffs.map(c => floatToFixed(coeffExtractor(c)).U(SFUConfig.FIXED_TOTAL_BITS.W)).toSeq)
-  
-  val rom_c0 = buildRom(_.c0)
-  val rom_c1 = buildRom(_.c1)
-  val rom_c2 = buildRom(_.c2)
-  
-  io.c0 := rom_c0(io.addr)
-  io.c1 := rom_c1(io.addr)
-  io.c2 := rom_c2(io.addr)
+
+  private def pack(coeff: QuadCoeff): BigInt =
+    (floatToFixed(coeff.c0) << (2 * coeffWidth)) |
+      (floatToFixed(coeff.c1) << coeffWidth) |
+      floatToFixed(coeff.c2)
+
+  private val rows = lutTables.flatMap(_.coeffs).map(pack)
+  private val flatAddr = if (tableCount == 1) io.addr else Cat(io.table, io.addr)
+  private val rom = Module(new ROMWrapper(name, rows.size, rowWidth, rows))
+  rom.io.addr := flatAddr
+  private val row = rom.io.data
+
+  io.c0 := row(rowWidth - 1, 2 * coeffWidth)
+  io.c1 := row(2 * coeffWidth - 1, coeffWidth)
+  io.c2 := row(coeffWidth - 1, 0)
 }
 
 /**
@@ -182,7 +207,7 @@ class IndexCalculatorRoot(lutDataLow: LUTData, lutDataHigh: LUTData) extends Mod
 }
 
 /**
- * LUT查询级：并行查询所有操作的LUT系数
+ * LUT查询级：选择同深度表，并行读取不同深度的 ROM bank。
  * 索引计算和ROM读取在同一周期完成
  */
 class LUTQueryStage(singleCycle: Boolean = false) extends Module {
@@ -194,16 +219,38 @@ class LUTQueryStage(singleCycle: Boolean = false) extends Module {
     val valid_out = Output(Bool())
   })
   
-  // 创建所有LUT ROM
-  val lut_log2_rom = Module(new LUTROM(LUTGenerator.LUT_LOG2))
-  val lut_exp2_rom = Module(new LUTROM(LUTGenerator.LUT_EXP2))
-  val lut_sin_rom = Module(new LUTROM(LUTGenerator.LUT_SIN))
-  val lut_rcp_rom = Module(new LUTROM(LUTGenerator.LUT_RCP))
-  val lut_rsqrt_low_rom = Module(new LUTROM(LUTGenerator.LUT_RSQRT_LOW))
-  val lut_rsqrt_high_rom = Module(new LUTROM(LUTGenerator.LUT_RSQRT_HIGH))
-  val lut_sqrt_low_rom = Module(new LUTROM(LUTGenerator.LUT_SQRT_LOW))
-  val lut_sqrt_high_rom = Module(new LUTROM(LUTGenerator.LUT_SQRT_HIGH))
-  val lut_tanh_rom = Module(new LUTROM(LUTGenerator.LUT_TANH))
+  // 同深度表合并成宽 ROM；不同深度保持独立 bank。
+  // 6 张 64 深度表按 4+2 分组，避免 384 行被工具补齐为 512 行。
+  // 最终形状：256x81、128x81、256x81、512x81。
+  private val Lut64CommonSin = 0
+  private val Lut64CommonExp2 = 1
+  private val Lut64CommonRSqrtLow = 2
+  private val Lut64CommonRSqrtHigh = 3
+  private val lut64CommonTables = Seq(
+    LUTGenerator.LUT_SIN,
+    LUTGenerator.LUT_EXP2,
+    LUTGenerator.LUT_RSQRT_LOW,
+    LUTGenerator.LUT_RSQRT_HIGH
+  )
+
+  private val Lut64SqrtLow = 0
+  private val Lut64SqrtHigh = 1
+  private val lut64SqrtTables = Seq(
+    LUTGenerator.LUT_SQRT_LOW,
+    LUTGenerator.LUT_SQRT_HIGH
+  )
+
+  private val Lut128Rcp = 0
+  private val Lut128Tanh = 1
+  private val lut128Tables = Seq(
+    LUTGenerator.LUT_RCP,
+    LUTGenerator.LUT_TANH
+  )
+
+  val lut64_common_rom = Module(new LUTROM("sfu_lut64_common", lut64CommonTables))
+  val lut64_sqrt_rom = Module(new LUTROM("sfu_lut64_sqrt", lut64SqrtTables))
+  val lut128_rom = Module(new LUTROM("sfu_lut128", lut128Tables))
+  val lut512_rom = Module(new LUTROM("sfu_lut512_log2", Seq(LUTGenerator.LUT_LOG2)))
   
   // 创建索引计算器
   val idx_log2 = Module(new IndexCalculator(LUTGenerator.LUT_LOG2))
@@ -221,16 +268,35 @@ class LUTQueryStage(singleCycle: Boolean = false) extends Module {
   idx_root.io.x := io.input.norm_value
   idx_tanh.io.x := io.input.norm_value
   
-  // 连接ROM地址
-  lut_log2_rom.io.addr := idx_log2.io.idx
-  lut_exp2_rom.io.addr := idx_exp2.io.idx
-  lut_sin_rom.io.addr := idx_sin.io.idx
-  lut_rcp_rom.io.addr := idx_rcp.io.idx
-  lut_rsqrt_low_rom.io.addr := idx_root.io.idx_low
-  lut_rsqrt_high_rom.io.addr := idx_root.io.idx_high
-  lut_sqrt_low_rom.io.addr := idx_root.io.idx_low
-  lut_sqrt_high_rom.io.addr := idx_root.io.idx_high
-  lut_tanh_rom.io.addr := idx_tanh.io.idx
+  // 64 深度 bank：先选表和局部地址，再读对应的合并 ROM。
+  val root_idx = Mux(idx_root.io.use_high, idx_root.io.idx_high, idx_root.io.idx_low)
+  val lut64_common_t = WireDefault(idx_sin.io.t)
+  lut64_common_rom.io.table := Lut64CommonSin.U
+  lut64_common_rom.io.addr := idx_sin.io.idx
+
+  when(io.input.opcode === LUTGenerator.OP_EXP2.asUInt) {
+    lut64_common_rom.io.table := Lut64CommonExp2.U
+    lut64_common_rom.io.addr := idx_exp2.io.idx
+    lut64_common_t := idx_exp2.io.t
+  }.elsewhen(io.input.opcode === LUTGenerator.OP_RSQRT.asUInt) {
+    lut64_common_rom.io.table :=
+      Mux(idx_root.io.use_high, Lut64CommonRSqrtHigh.U, Lut64CommonRSqrtLow.U)
+    lut64_common_rom.io.addr := root_idx
+    lut64_common_t := idx_root.io.t
+  }
+
+  lut64_sqrt_rom.io.table := Mux(idx_root.io.use_high, Lut64SqrtHigh.U, Lut64SqrtLow.U)
+  lut64_sqrt_rom.io.addr := root_idx
+
+  // 128 深度 bank：RCP 和 TANH 互斥访问。
+  val use_tanh_table = io.input.opcode === LUTGenerator.OP_TANH.asUInt
+  lut128_rom.io.table := Mux(use_tanh_table, Lut128Tanh.U, Lut128Rcp.U)
+  lut128_rom.io.addr := Mux(use_tanh_table, idx_tanh.io.idx, idx_rcp.io.idx)
+  val lut128_t = Mux(use_tanh_table, idx_tanh.io.t, idx_rcp.io.t)
+
+  // LOG2 是唯一的 512 深度表，不与其他深度合并。
+  lut512_rom.io.table := 0.U
+  lut512_rom.io.addr := idx_log2.io.idx
   
   // 创建输出
   val output = Wire(new LUTQueryOutput())
@@ -244,48 +310,41 @@ class LUTQueryStage(singleCycle: Boolean = false) extends Module {
   output.is_exp2_extreme_small := io.input.is_exp2_extreme_small
   output.is_sincos_extreme_small := io.input.is_sincos_extreme_small
   
-  // 根据操作类型选择LUT输出
+  val uses64CommonBank =
+    io.input.opcode === LUTGenerator.OP_EXP2.asUInt ||
+    io.input.opcode === LUTGenerator.OP_SIN.asUInt ||
+    io.input.opcode === LUTGenerator.OP_COS.asUInt ||
+    io.input.opcode === LUTGenerator.OP_RSQRT.asUInt
+  val uses128Bank =
+    io.input.opcode === LUTGenerator.OP_RCP.asUInt ||
+    io.input.opcode === LUTGenerator.OP_TANH.asUInt
+
+  output.lut_c0 := 0.U
+  output.lut_c1 := 0.U
+  output.lut_c2 := 0.U
+  output.t := 0.U
+
+  // 操作码只在合并后的 ROM bank 之间选择。
   when(io.input.opcode === LUTGenerator.OP_LOG2.asUInt) {
-    output.lut_c0 := lut_log2_rom.io.c0
-    output.lut_c1 := lut_log2_rom.io.c1
-    output.lut_c2 := lut_log2_rom.io.c2
+    output.lut_c0 := lut512_rom.io.c0
+    output.lut_c1 := lut512_rom.io.c1
+    output.lut_c2 := lut512_rom.io.c2
     output.t := idx_log2.io.t
-  }.elsewhen(io.input.opcode === LUTGenerator.OP_EXP2.asUInt) {
-    output.lut_c0 := lut_exp2_rom.io.c0
-    output.lut_c1 := lut_exp2_rom.io.c1
-    output.lut_c2 := lut_exp2_rom.io.c2
-    output.t := idx_exp2.io.t
-  }.elsewhen((io.input.opcode === LUTGenerator.OP_SIN.asUInt) || 
-             (io.input.opcode === LUTGenerator.OP_COS.asUInt)) {
-    output.lut_c0 := lut_sin_rom.io.c0
-    output.lut_c1 := lut_sin_rom.io.c1
-    output.lut_c2 := lut_sin_rom.io.c2
-    output.t := idx_sin.io.t
-  }.elsewhen(io.input.opcode === LUTGenerator.OP_RSQRT.asUInt) {
-    output.lut_c0 := Mux(idx_root.io.use_high, lut_rsqrt_high_rom.io.c0, lut_rsqrt_low_rom.io.c0)
-    output.lut_c1 := Mux(idx_root.io.use_high, lut_rsqrt_high_rom.io.c1, lut_rsqrt_low_rom.io.c1)
-    output.lut_c2 := Mux(idx_root.io.use_high, lut_rsqrt_high_rom.io.c2, lut_rsqrt_low_rom.io.c2)
-    output.t := idx_root.io.t
+  }.elsewhen(uses64CommonBank) {
+    output.lut_c0 := lut64_common_rom.io.c0
+    output.lut_c1 := lut64_common_rom.io.c1
+    output.lut_c2 := lut64_common_rom.io.c2
+    output.t := lut64_common_t
   }.elsewhen(io.input.opcode === LUTGenerator.OP_SQRT.asUInt) {
-    output.lut_c0 := Mux(idx_root.io.use_high, lut_sqrt_high_rom.io.c0, lut_sqrt_low_rom.io.c0)
-    output.lut_c1 := Mux(idx_root.io.use_high, lut_sqrt_high_rom.io.c1, lut_sqrt_low_rom.io.c1)
-    output.lut_c2 := Mux(idx_root.io.use_high, lut_sqrt_high_rom.io.c2, lut_sqrt_low_rom.io.c2)
+    output.lut_c0 := lut64_sqrt_rom.io.c0
+    output.lut_c1 := lut64_sqrt_rom.io.c1
+    output.lut_c2 := lut64_sqrt_rom.io.c2
     output.t := idx_root.io.t
-  }.elsewhen(io.input.opcode === LUTGenerator.OP_RCP.asUInt) {
-    output.lut_c0 := lut_rcp_rom.io.c0
-    output.lut_c1 := lut_rcp_rom.io.c1
-    output.lut_c2 := lut_rcp_rom.io.c2
-    output.t := idx_rcp.io.t
-  }.elsewhen(io.input.opcode === LUTGenerator.OP_TANH.asUInt) {
-    output.lut_c0 := lut_tanh_rom.io.c0
-    output.lut_c1 := lut_tanh_rom.io.c1
-    output.lut_c2 := lut_tanh_rom.io.c2
-    output.t := idx_tanh.io.t
-  }.otherwise {
-    output.lut_c0 := 0.U
-    output.lut_c1 := 0.U
-    output.lut_c2 := 0.U
-    output.t := 0.U
+  }.elsewhen(uses128Bank) {
+    output.lut_c0 := lut128_rom.io.c0
+    output.lut_c1 := lut128_rom.io.c1
+    output.lut_c2 := lut128_rom.io.c2
+    output.t := lut128_t
   }
   
   val output_final = if (singleCycle) output else RegNext(output)
