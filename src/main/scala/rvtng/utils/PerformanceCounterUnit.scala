@@ -7,6 +7,7 @@ import freechips.rocketchip.amba.apb.{APBBundle, APBBundleParameters}
 object PerformanceCounterUnit {
   val EventsPerCore = 1024
   val CounterWidth = 64
+  val IncrementWidth = 8
   val UramBankCount = 32
 
   def address(coreId: Int, eventId: Int): Int = {
@@ -31,6 +32,16 @@ object PerformanceCounterUnit {
         s"uramBankWr$bank" -> event.elements(s"uramBankWr$bank").asUInt
       }
 
+  private def rvtngPerformanceEventLeaves(
+      event: RVTNGPerformanceEvent
+  ): Seq[(String, UInt)] =
+    rvtPerfEventLeaves(event.core).map { case (name, value) =>
+      s"core_$name" -> value
+    } ++ Seq(
+      "axiSlave_readBeat" -> event.axiSlave.read.asUInt,
+      "axiSlave_writeBeat" -> event.axiSlave.write.asUInt
+    )
+
   private[rvtng] def eventLeaves(data: Data): Seq[(String, UInt)] =
     eventLeaves(data, Seq.empty)
 
@@ -39,6 +50,9 @@ object PerformanceCounterUnit {
 
   private def eventLeaves(data: Data, path: Seq[String]): Seq[(String, UInt)] =
     data match {
+      case event: RVTNGPerformanceEvent if path.isEmpty =>
+        rvtngPerformanceEventLeaves(event)
+
       case event: RVTPerfEvent if path.isEmpty =>
         rvtPerfEventLeaves(event)
 
@@ -67,6 +81,10 @@ object PerformanceCounterUnit {
 
   private def eventLeafNames(data: Data, path: Seq[String]): Seq[String] =
     data match {
+      case _: RVTNGPerformanceEvent if path.isEmpty =>
+        rvtngPerformanceEventLeaves(data.asInstanceOf[RVTNGPerformanceEvent])
+          .map(_._1)
+
       case _: RVTPerfEvent if path.isEmpty =>
         rvtPerfEventLeaves(data.asInstanceOf[RVTPerfEvent]).map(_._1)
 
@@ -94,6 +112,16 @@ object PerformanceCounterUnit {
     }
 }
 
+class AxiBeatEvent extends Bundle {
+  val read = Bool()
+  val write = Bool()
+}
+
+class RVTNGPerformanceEvent extends Bundle {
+  val core = new RVTPerfEvent
+  val axiSlave = new AxiBeatEvent
+}
+
 class PmuDpiEmitter(nCores: Int, eventCount: Int)
     extends BlackBox
     with HasBlackBoxInline {
@@ -101,7 +129,7 @@ class PmuDpiEmitter(nCores: Int, eventCount: Int)
   require(eventCount > 0, s"eventCount must be positive, got $eventCount")
 
   private val totalEvents = nCores * eventCount
-  private val totalBits = totalEvents * 8
+  private val totalBits = totalEvents * PerformanceCounterUnit.IncrementWidth
   private val moduleName = s"PmuDpiEmitter_${nCores}_${eventCount}"
 
   override def desiredName: String = moduleName
@@ -136,7 +164,7 @@ class PmuDpiEmitter(nCores: Int, eventCount: Int)
        |      for (int core = 0; core < ${nCores}; core = core + 1) begin
        |        for (int evt = 0; evt < ${eventCount}; evt = evt + 1) begin
        |          byte inc;
-       |          inc = increments[(core * ${eventCount} + evt) * 8 +: 8];
+       |          inc = increments[(core * ${eventCount} + evt) * ${PerformanceCounterUnit.IncrementWidth} +: ${PerformanceCounterUnit.IncrementWidth}];
        |          if (inc != 0) begin
        |            npu_pmu_event(core, evt, inc);
        |          end
@@ -211,18 +239,23 @@ class PerformanceCounterUnit[T <: Bundle](
     val apb = Flipped(new APBBundle(apbParams))
   })
 
-  private def incrementTo8(value: UInt): UInt = {
-    if (value.getWidth < 8) {
-      Cat(0.U((8 - value.getWidth).W), value)
-    } else if (value.getWidth == 8) {
+  private def fitIncrement(value: UInt): UInt = {
+    if (value.getWidth < IncrementWidth) {
+      Cat(0.U((IncrementWidth - value.getWidth).W), value)
+    } else if (value.getWidth == IncrementWidth) {
       value
     } else {
-      Mux(value > 255.U(value.getWidth.W), 255.U(8.W), value(7, 0))
+      val maxIncrement = ((BigInt(1) << IncrementWidth) - 1).U
+      Mux(
+        value > maxIncrement,
+        maxIncrement(IncrementWidth - 1, 0),
+        value(IncrementWidth - 1, 0)
+      )
     }
   }
 
-  val increments8 = Wire(Vec(nCores, Vec(eventCount, UInt(8.W))))
-  increments8 := 0.U.asTypeOf(increments8)
+  val increments = Wire(Vec(nCores, Vec(eventCount, UInt(IncrementWidth.W))))
+  increments := 0.U.asTypeOf(increments)
 
   for (core <- 0 until nCores) {
     val events = eventLeaves(io.events(core)).map(_._2)
@@ -232,7 +265,7 @@ class PerformanceCounterUnit[T <: Bundle](
     )
 
     for ((increment, eventId) <- events.zipWithIndex) {
-      increments8(core)(eventId) := incrementTo8(increment)
+      increments(core)(eventId) := fitIncrement(increment)
     }
   }
 
@@ -242,7 +275,7 @@ class PerformanceCounterUnit[T <: Bundle](
   dpi.io.increments := Cat(
     (0 until nCores).reverse.flatMap { core =>
       (0 until eventCount).reverse.map { event =>
-        increments8(core)(event)
+        increments(core)(event)
       }
     }
   )
@@ -287,7 +320,7 @@ class PerformanceCounterUnit[T <: Bundle](
 
   for (core <- 0 until nCores) {
     for (event <- 0 until eventCount) {
-      val increment64 = increments8(core)(event).pad(CounterWidth)
+      val increment64 = increments(core)(event).pad(CounterWidth)
       val incremented = counters(core)(event) + increment64
       val writeThis =
         apbWrite && apbCore === core.U(coreIdBits.W) &&

@@ -8,7 +8,13 @@ import rvtng.neomat.{MatParams, MatTop}
 import rvtng.neovec.{NeoVecTop, VecParams => NeoVecParams}
 import rvtng.neodma.{NeoDMAParams, NeoDMATop}
 import rvtng.neouram.{URAMParms, PartialURAM}
-import rvtng.utils.{genPipe, PerformanceCounterUnit, RVTPerfEvent, RVTPerfPlacer}
+import rvtng.utils.{
+  genPipe,
+  PerformanceCounterUnit,
+  RVTNGPerformanceEvent,
+  RVTPerfEvent,
+  RVTPerfPlacer
+}
 import freechips.rocketchip.amba.apb.APBBundleParameters
 import _root_.circt.stage.ChiselStage
 import xs.utils.mbist.MbistPipeline
@@ -223,7 +229,7 @@ class RVTNGTestTop(config: RVTNGTopConfig) extends Module {
   private val pcu = Module(
     new PerformanceCounterUnit(
       nCores = 1,
-      eventType = new RVTPerfEvent,
+      eventType = new RVTNGPerformanceEvent,
       apbParams = APBBundleParameters(addrBits = 16, dataBits = 64)
     )
   )
@@ -232,7 +238,9 @@ class RVTNGTestTop(config: RVTNGTopConfig) extends Module {
   core.instResp <> instResp
   core.axi4.foreach { dmaAxi => axi4.foreach(_ <> dmaAxi) }
   core.axi4s <> axi4s
-  pcu.io.events(0) := core.perf
+  pcu.io.events(0).core := core.perf
+  pcu.io.events(0).axiSlave.read := axi4s.r.fire
+  pcu.io.events(0).axiSlave.write := axi4s.w.fire
   pcu.io.apb.psel := false.B
   pcu.io.apb.penable := false.B
   pcu.io.apb.pwrite := false.B

@@ -62,6 +62,11 @@ double npu_cycle = 1000.f / 1000.f, dram_cycle = 2000.f / 6400.f,
 #define PERF_EVENT_URAM_BANK_RD_BASE 3
 #define PERF_EVENT_URAM_BANK_WR_BASE \
   (PERF_EVENT_URAM_BANK_RD_BASE + PERF_URAM_BANK_COUNT)
+#define PERF_EVENT_AXI_SLAVE_READ_BEAT \
+  (PERF_EVENT_URAM_BANK_WR_BASE + PERF_URAM_BANK_COUNT)
+#define PERF_EVENT_AXI_SLAVE_WRITE_BEAT \
+  (PERF_EVENT_AXI_SLAVE_READ_BEAT + 1)
+#define PERF_AXI_SLAVE_BYTES_PER_BEAT 64
 
 typedef struct {
   char commands[MAX_HISTORY_SIZE][MAX_LINE_LENGTH];
@@ -105,6 +110,8 @@ struct PerfCoreCounters {
   std::array<uint64_t, PERF_URAM_BANK_COUNT> uram_bank_read = {};
   std::array<uint64_t, PERF_URAM_BANK_COUNT> uram_bank_write = {};
   uint64_t matmul_exec = 0;
+  uint64_t axi_slave_read_beats = 0;
+  uint64_t axi_slave_write_beats = 0;
 };
 
 struct PerfSnapshot {
@@ -174,6 +181,12 @@ void record_perf_increment(uint32_t core_id, uint32_t event_id,
       break;
     case PERF_EVENT_MEM_WRITE:
       counters.dma_write_complete += increment;
+      break;
+    case PERF_EVENT_AXI_SLAVE_READ_BEAT:
+      counters.axi_slave_read_beats += increment;
+      break;
+    case PERF_EVENT_AXI_SLAVE_WRITE_BEAT:
+      counters.axi_slave_write_beats += increment;
       break;
     default:
       if (event_id >= PERF_EVENT_URAM_BANK_RD_BASE &&
@@ -307,6 +320,10 @@ PerfSnapshot get_perf_snapshot_for_render() {
       delta.dma_write_complete =
           current.dma_write_complete - previous.dma_write_complete;
       delta.matmul_exec = current.matmul_exec - previous.matmul_exec;
+      delta.axi_slave_read_beats =
+          current.axi_slave_read_beats - previous.axi_slave_read_beats;
+      delta.axi_slave_write_beats =
+          current.axi_slave_write_beats - previous.axi_slave_write_beats;
       for (size_t bank = 0; bank < PERF_URAM_BANK_COUNT; ++bank) {
         delta.uram_bank_read[bank] =
             current.uram_bank_read[bank] - previous.uram_bank_read[bank];
@@ -620,6 +637,12 @@ Element render_perf_core_panel(size_t core_id, const PerfSnapshot& snapshot,
       delta.dma_read_complete, 64, snapshot.delta_cycles);
   const double dma_write_bandwidth = requests_to_gb_per_second(
       delta.dma_write_complete, 64, snapshot.delta_cycles);
+  const double axi_slave_read_bandwidth = requests_to_gb_per_second(
+      delta.axi_slave_read_beats, PERF_AXI_SLAVE_BYTES_PER_BEAT,
+      snapshot.delta_cycles);
+  const double axi_slave_write_bandwidth = requests_to_gb_per_second(
+      delta.axi_slave_write_beats, PERF_AXI_SLAVE_BYTES_PER_BEAT,
+      snapshot.delta_cycles);
   const double matmul_utilization =
       snapshot.delta_cycles > 0
           ? static_cast<double>(delta.matmul_exec) /
@@ -652,6 +675,16 @@ Element render_perf_core_panel(size_t core_id, const PerfSnapshot& snapshot,
 	                             "req " + format_count(delta.dma_read_complete)),
 	                 metric_line("DMA W BW", format_gb_per_second(dma_write_bandwidth),
 	                             "req " + format_count(delta.dma_write_complete)),
+	                 metric_line(
+	                     "AXI S R BW",
+	                     format_gb_per_second(axi_slave_read_bandwidth),
+	                     "window " + format_count(delta.axi_slave_read_beats) +
+	                         " beats"),
+	                 metric_line(
+	                     "AXI S W BW",
+	                     format_gb_per_second(axi_slave_write_bandwidth),
+	                     "window " + format_count(delta.axi_slave_write_beats) +
+	                         " beats"),
 	                 metric_line("Mat util", format_percent(matmul_utilization),
 	                             "exec " + format_count(delta.matmul_exec)),
 	                 metric_line("Mat perf", format_flops(matmul_flops),
