@@ -3,6 +3,7 @@ package rvtng.neodma
 import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
+import rvtng.bus.AXI4URAMSwizzleMBS
 
 class NeoDMAReaderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "NeoDMAReader"
@@ -144,6 +145,28 @@ class NeoDMAReaderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.clock.step()
       }
       dut.readReq.valid.poke(false.B)
+    }
+  }
+
+  it should "send SwizzleMBS unchanged in ARUSER" in {
+    simulate(new NeoDMAReader(params)) { dut =>
+      initialize(dut)
+      dut.readReq.valid.poke(true.B)
+      dut.readReq.bits.addr.poke(0x1800.U)
+      dut.readReq.bits.beatsMinusOne.poke(0.U)
+      dut.readReq.bits.firstTransactionId.poke(3.U)
+      dut.readReq.bits.meta.requestReadSize.poke(63.U)
+      dut.readReq.bits.meta.paddingValue.foreach(_.poke(0.U))
+      dut.readReq.bits.meta.transpose.poke(0.U)
+      dut.readReq.bits.meta.firstId.poke(3.U)
+      dut.readReq.bits.meta.offset.poke(0.U)
+      dut.readReq.bits.source.poke(NeoDMAReadSource.dram)
+      dut.readReq.bits.swizzle.s.poke(0x12.U)
+      dut.readReq.bits.swizzle.b.poke(0x34.U)
+      dut.readReq.bits.swizzle.m.poke(0x56.U)
+
+      dut.axi.ar.valid.expect(true.B)
+      dut.axi.ar.bits.user(AXI4URAMSwizzleMBS).expect(0x563412.U)
     }
   }
 

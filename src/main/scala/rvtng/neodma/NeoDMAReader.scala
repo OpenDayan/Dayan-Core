@@ -3,11 +3,16 @@ package rvtng.neodma
 import chisel3._
 import chisel3.util._
 import freechips.rocketchip.amba.axi4._
+import rvtng.bus.AXI4URAMUser
 import rvtng.neouram.URAMIf
 import xs.utils.sram.SRAMTemplate
 
 class NeoDMAReader(params: NeoDMAParams) extends Module {
-  private val axiParams = AXI4BundleParameters(params.addressBits, params.dataBits, params.log2MaxOutStanding)
+  private val axiParams = AXI4URAMUser.bundleParameters(
+    params.addressBits,
+    params.dataBits,
+    params.log2MaxOutStanding
+  )
 
   val readReq = IO(Flipped(Decoupled(new NeoDMAReadRequest(params))))
   val transactionOut = IO(Decoupled(new NeoDMAInputTransaction(params)))

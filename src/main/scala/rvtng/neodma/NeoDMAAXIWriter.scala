@@ -3,9 +3,14 @@ package rvtng.neodma
 import chisel3._
 import chisel3.util._
 import freechips.rocketchip.amba.axi4._
+import rvtng.bus.{AXI4URAMSwizzleMBS, AXI4URAMUser}
 
 class NeoDMAAXIWriter(params: NeoDMAParams) extends Module {
-  private val axiParams = AXI4BundleParameters(params.addressBits, params.dataBits, params.log2MaxOutStanding)
+  private val axiParams = AXI4URAMUser.bundleParameters(
+    params.addressBits,
+    params.dataBits,
+    params.log2MaxOutStanding
+  )
 
   val writeReq = IO(Flipped(Decoupled(new NeoDMAWriteRequest(params))))
   val completion = IO(Decoupled(UInt(params.log2MaxOutStanding.W)))
@@ -37,6 +42,11 @@ class NeoDMAAXIWriter(params: NeoDMAParams) extends Module {
   axi.aw.bits.cache := 0.U
   axi.aw.bits.prot := 0.U
   axi.aw.bits.qos := 0.U
+  axi.aw.bits.user(AXI4URAMSwizzleMBS) := Cat(
+    request.bits.swizzle.m,
+    request.bits.swizzle.b,
+    request.bits.swizzle.s
+  )
 
   axi.w.valid := request.valid && addressAccepted
   axi.w.bits.data := request.bits.data.asUInt

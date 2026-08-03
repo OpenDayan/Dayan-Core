@@ -3,9 +3,14 @@ package rvtng.neodma
 import chisel3._
 import chisel3.util._
 import freechips.rocketchip.amba.axi4._
+import rvtng.bus.{AXI4URAMSwizzleMBS, AXI4URAMUser}
 
 class NeoDMAAXIReader(params: NeoDMAParams) extends Module {
-  private val axiParams = AXI4BundleParameters(params.addressBits, params.dataBits, params.log2MaxOutStanding)
+  private val axiParams = AXI4URAMUser.bundleParameters(
+    params.addressBits,
+    params.dataBits,
+    params.log2MaxOutStanding
+  )
 
   val readReq = IO(Flipped(Decoupled(new NeoDMAPhysicalReadRequest(params))))
   val readOut = IO(Decoupled(new NeoDMARawReadTransaction(params)))
@@ -32,6 +37,11 @@ class NeoDMAAXIReader(params: NeoDMAParams) extends Module {
   axi.ar.bits.cache := 0.U
   axi.ar.bits.prot := 0.U
   axi.ar.bits.qos := 0.U
+  axi.ar.bits.user(AXI4URAMSwizzleMBS) := Cat(
+    readReq.bits.swizzle.m,
+    readReq.bits.swizzle.b,
+    readReq.bits.swizzle.s
+  )
 
   // 这里只保存总线突发请求的协议进度，不保存任何方阵或事务元信息。
   private val firstBeatDistance = Reg(Vec(params.maxOutStanding, UInt(params.burstLenBits.W)))

@@ -2,7 +2,7 @@ package rvtng.top
 
 import chisel3._
 import chisel3.util._
-import rvtng.bus.{AXI4ToURAM, DPIAXI4}
+import rvtng.bus.{AXI4ToURAM, AXI4URAMUser, DPIAXI4}
 import rvtng.flexvec.{FlexVecTop, VecParams}
 import rvtng.neomat.{MatParams, MatTop}
 import rvtng.neovec.{NeoVecTop, VecParams => NeoVecParams}
@@ -169,8 +169,10 @@ object RVTNGTop extends App {
   private val dmaParams = NeoDMAParams(uramParams = uramParams)
   private val vecParams = VecParams(uramParms = uramParams)
   private val macroParams = NeoVecParams(uramParms = uramParams)
-  private val axi4sParms = AXI4BundleParameters(
-    addrBits = dmaParams.addressBits, dataBits = dmaParams.dataBits, idBits = dmaParams.log2MaxOutStanding
+  private val axi4sParms = AXI4URAMUser.bundleParameters(
+    addrBits = dmaParams.addressBits,
+    dataBits = dmaParams.dataBits,
+    idBits = dmaParams.log2MaxOutStanding
   )
   ChiselStage.emitSystemVerilog(
     new RVTNGTop(matParams, dmaParams, vecParams, macroParams, axi4sParms, uramParams, config),
@@ -201,11 +203,15 @@ class RVTNGTestTop(config: RVTNGTopConfig) extends Module {
   private val vecParams = VecParams(uramParms = uramParams)
   private val macroParams = NeoVecParams(uramParms = uramParams)
   
-  private val axi4Parms = AXI4BundleParameters(
-    addrBits = dmaParams.addressBits, dataBits = dmaParams.dataBits, idBits = dmaParams.log2MaxOutStanding
+  private val axi4Parms = AXI4URAMUser.bundleParameters(
+    addrBits = dmaParams.addressBits,
+    dataBits = dmaParams.dataBits,
+    idBits = dmaParams.log2MaxOutStanding
   )
-  private val axi4sParms = AXI4BundleParameters(
-    addrBits = dmaParams.addressBits, dataBits = dmaParams.dataBits, idBits = dmaParams.log2MaxOutStanding
+  private val axi4sParms = AXI4URAMUser.bundleParameters(
+    addrBits = dmaParams.addressBits,
+    dataBits = dmaParams.dataBits,
+    idBits = dmaParams.log2MaxOutStanding
   )
   private val core = Module(new RVTNGTop(matParams, dmaParams, vecParams, macroParams, axi4sParms, uramParams, config))
 

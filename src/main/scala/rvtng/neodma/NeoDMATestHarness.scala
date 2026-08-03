@@ -3,11 +3,16 @@ package rvtng.neodma
 import chisel3._
 import chisel3.util._
 import freechips.rocketchip.amba.axi4._
+import rvtng.bus.AXI4URAMUser
 import rvtng.neouram.PartialURAM
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
 
 class NeoDMATestHarness(params: NeoDMAParams = NeoDMAParams()) extends Module {
-  private val axiParams = AXI4BundleParameters(params.addressBits, params.dataBits, params.log2MaxOutStanding)
+  private val axiParams = AXI4URAMUser.bundleParameters(
+    params.addressBits,
+    params.dataBits,
+    params.log2MaxOutStanding
+  )
 
   val instReq = IO(Flipped(Decoupled(new TensorInst)))
   val instResp = IO(Decoupled(new TensorResp))

@@ -3,12 +3,17 @@ package rvtng.neodma
 import chisel3._
 import chisel3.util._
 import freechips.rocketchip.amba.axi4._
+import rvtng.bus.AXI4URAMUser
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
 import rvtng.utils.{ControlStatusRegistersCore, InstScoreboard}
 import xs.utils.mbist.MbistPipeline
 
 class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
-  private val axiParams = AXI4BundleParameters(params.addressBits, params.dataBits, params.log2MaxOutStanding)
+  private val axiParams = AXI4URAMUser.bundleParameters(
+    params.addressBits,
+    params.dataBits,
+    params.log2MaxOutStanding
+  )
 
   val instReq = IO(Flipped(Decoupled(new TensorInst)))
   val instResp = IO(Decoupled(new TensorResp))
