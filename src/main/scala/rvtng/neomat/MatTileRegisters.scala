@@ -14,10 +14,12 @@ class MatTileRegisters(
   params: MatParams,
   log2CountXTile: Int,
   dataWidth: Int,
-  enableLaneMask: Boolean = true
+  enableLaneMask: Boolean = true,
+  blockRows: Int = 4
 ) extends Module {
   require(dataWidth % params.cK == 0,
     "MatTileRegisters dataWidth must be an integer number of K groups.")
+  require(blockRows > 0, "MatTileRegisters blockRows must be positive.")
   private val logicalRows = dataWidth / params.cK
   // 计算需要进行的请求数目
   val transactionCount = (dataWidth + (params.busChannel * params.channelWidth) - 1) / (params.busChannel * params.channelWidth)
@@ -212,6 +214,16 @@ class MatTileRegisters(
     }
   }
 
+  val maxReadDelay = (logicalRows - 1) / blockRows
+  val readValidByDelay = Wire(Vec(maxReadDelay + 1, Bool()))
+  val readRegIdByDelay = Wire(Vec(maxReadDelay + 1, UInt(log2CountXTile.W)))
+  readValidByDelay(0) := io.re
+  readRegIdByDelay(0) := io.regId
+  for(delay <- 1 to maxReadDelay) {
+    readValidByDelay(delay) := RegNext(readValidByDelay(delay - 1), false.B)
+    readRegIdByDelay(delay) := RegNext(readRegIdByDelay(delay - 1), 0.U)
+  }
+
   // 内部存储器结构: 1R1W
   val rawData = Wire(Vec(maxTransactionCount, Vec(params.busChannel, Vec(params.channelWidth, UInt(8.W)))))
   for(pos <- 0 until maxTransactionCount) {
@@ -226,8 +238,11 @@ class MatTileRegisters(
         hasMbist = true
       ))
 
-      storage.io.r.req.valid := io.re
-      storage.io.r.req.bits(io.regId)
+      val logicalRow = (pos / 2) * params.busChannel + c
+      val rowInRange = logicalRow < logicalRows
+      val readDelay = if (rowInRange) logicalRow / blockRows else 0
+      storage.io.r.req.valid := (if (rowInRange) readValidByDelay(readDelay) else false.B)
+      storage.io.r.req.bits(readRegIdByDelay(readDelay))
       rawData(pos)(c) := storage.io.r.resp.data(0)
 
       val responseRegId = if (enableLaneMask) respTxnRegId else respRegId(c)
