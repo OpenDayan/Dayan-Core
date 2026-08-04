@@ -24,7 +24,7 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   }
 
   private val taskQueue = Module(
-    new Queue(new NeoDMATask(params), entries = 2, pipe = true, flow = true)
+    new Queue(new NeoDMATask(params), entries = 2, pipe = false, flow = false)
   ).io
   taskQueue.enq <> taskIn
 
@@ -71,7 +71,10 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
     task.control.block === 0.U && task.control.blockPadding === 0.U
   private val dim0Remaining = (task.control.dim0 - dim0) +& 1.U
   private val blockRemaining = roundedRows - squareOffset
-  private val maxBatchRows = params.maxOutStanding.U(params.rowCountBits.W)
+  // 每个无转置批次按一个物理读突发的 ID 容量切分。这样后续批次可在当前批次
+  // 从 ROTB 输出时继续填充；非对齐输入预留一个额外的首/尾数据拍。
+  private val maxBatchTransactions = params.maxBurstLen.U(params.rowCountBits.W)
+  private val maxUnalignedRows = Math.max(1, params.maxBurstLen - 1)
   private val candidateSrcStride = Mux(useDim0Batch, task.control.inDim0Stride, task.control.inBlockStride)
   private val candidateDstStride = Mux(useDim0Batch, task.control.outDim0Stride, task.control.outBlockStride)
   private val candidateSrcBase = srcDimBase + Mux(useDim0Batch, 0.U, blockSrcOffset)
@@ -82,7 +85,11 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   private val candidateOffset = candidateSrcBase(params.byteOffsetBits - 1, 0)
   private val candidateUnaligned = candidateHasReal && candidateOffset.orR
   private val logicalRemaining = Mux(useDim0Batch, dim0Remaining, blockRemaining)
-  private val logicalLimit = Mux(logicalRemaining > maxBatchRows, maxBatchRows, logicalRemaining)
+  private val logicalLimit = Mux(
+    logicalRemaining > maxBatchTransactions,
+    maxBatchTransactions,
+    logicalRemaining
+  )
 
   // 非对齐输入多占一个物理标识符，且不能与本方阵中的填充行混用。
   private val realLimited = Mux(
@@ -90,7 +97,11 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
     realRemaining,
     logicalLimit
   )
-  private val physicalCapacity = maxBatchRows - candidateUnaligned.asUInt
+  private val physicalCapacity = Mux(
+    candidateUnaligned,
+    maxUnalignedRows.U,
+    maxBatchTransactions
+  )
   private val capacityLimited = Mux(realLimited > physicalCapacity, physicalCapacity, realLimited)
 
   // 非连续且非对齐的行无法共享首尾数据拍；步长会改变对齐时也逐行重新判定。
@@ -173,15 +184,23 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   srcDim0Stride := task.control.inDim0Stride
   dstDim0Stride := task.control.outDim0Stride
 
-  // 非末批只有 maxOutStanding 或 maxOutStanding-1 两种长度，用移位/减法跳过整批。
+  // 非末批只占一个最大突发；非对齐批次少一个逻辑行，为额外物理拍留出 ID。
   private val srcFullBatchAdvance = Wire(UInt(params.addressBits.W))
   private val dstFullBatchAdvance = Wire(UInt(params.addressBits.W))
   private val srcDim0FullBatchAdvance = Wire(UInt(params.addressBits.W))
   private val dstDim0FullBatchAdvance = Wire(UInt(params.addressBits.W))
-  srcFullBatchAdvance := srcBlockStride << params.log2MaxOutStanding
-  dstFullBatchAdvance := dstBlockStride << params.log2MaxOutStanding
-  srcDim0FullBatchAdvance := srcDim0Stride << params.log2MaxOutStanding
-  dstDim0FullBatchAdvance := dstDim0Stride << params.log2MaxOutStanding
+  private val srcUnalignedBatchAdvance = Wire(UInt(params.addressBits.W))
+  private val dstUnalignedBatchAdvance = Wire(UInt(params.addressBits.W))
+  private val srcDim0UnalignedBatchAdvance = Wire(UInt(params.addressBits.W))
+  private val dstDim0UnalignedBatchAdvance = Wire(UInt(params.addressBits.W))
+  srcFullBatchAdvance := srcBlockStride * params.maxBurstLen.U
+  dstFullBatchAdvance := dstBlockStride * params.maxBurstLen.U
+  srcDim0FullBatchAdvance := srcDim0Stride * params.maxBurstLen.U
+  dstDim0FullBatchAdvance := dstDim0Stride * params.maxBurstLen.U
+  srcUnalignedBatchAdvance := srcBlockStride * maxUnalignedRows.U
+  dstUnalignedBatchAdvance := dstBlockStride * maxUnalignedRows.U
+  srcDim0UnalignedBatchAdvance := srcDim0Stride * maxUnalignedRows.U
+  dstDim0UnalignedBatchAdvance := dstDim0Stride * maxUnalignedRows.U
 
   private val srcSideAdvance = Wire(UInt(params.addressBits.W))
   private val dstSideAdvance = Wire(UInt(params.addressBits.W))
@@ -199,7 +218,7 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
       Mux(
         splitsRealFromPadding,
         contiguousSplitAdvance,
-        Mux(candidateUnaligned, srcFullBatchAdvance - srcBlockStride, srcFullBatchAdvance)
+        Mux(candidateUnaligned, srcUnalignedBatchAdvance, srcFullBatchAdvance)
       )
     )
   )
@@ -212,19 +231,19 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
       Mux(
         splitsRealFromPadding,
         contiguousSplitAdvance,
-        Mux(candidateUnaligned, dstFullBatchAdvance - dstBlockStride, dstFullBatchAdvance)
+        Mux(candidateUnaligned, dstUnalignedBatchAdvance, dstFullBatchAdvance)
       )
     )
   )
   private val dim0SrcAdvance = Mux(
     forceSingleRow,
     srcDim0Stride,
-    Mux(candidateUnaligned, srcDim0FullBatchAdvance - srcDim0Stride, srcDim0FullBatchAdvance)
+    Mux(candidateUnaligned, srcDim0UnalignedBatchAdvance, srcDim0FullBatchAdvance)
   )
   private val dim0DstAdvance = Mux(
     forceSingleRow,
     dstDim0Stride,
-    Mux(candidateUnaligned, dstDim0FullBatchAdvance - dstDim0Stride, dstDim0FullBatchAdvance)
+    Mux(candidateUnaligned, dstDim0UnalignedBatchAdvance, dstDim0FullBatchAdvance)
   )
 
   when(taskQueue.deq.fire) {
@@ -276,8 +295,8 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
     when(useDim0Batch && !dim0Ends && !forceSingleRow) {
       assert(candidateRows === Mux(
         candidateUnaligned,
-        (params.maxOutStanding - 1).U,
-        params.maxOutStanding.U
+        maxUnalignedRows.U,
+        params.maxBurstLen.U
       ))
     }
     when(!useDim0Batch && !blockEnds && task.control.transpose === params.maxTranspose.U && !forceSingleRow) {
@@ -286,8 +305,8 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
       }.otherwise {
         assert(candidateRows === Mux(
           candidateUnaligned,
-          (params.maxOutStanding - 1).U,
-          params.maxOutStanding.U
+          maxUnalignedRows.U,
+          params.maxBurstLen.U
         ))
       }
     }

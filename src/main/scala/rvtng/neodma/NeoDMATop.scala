@@ -106,9 +106,56 @@ class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
   axiWriter.axi.r.valid := false.B
   axiWriter.axi.r.bits := DontCare
 
-  axi.ar <> reader.axi.ar
-  axi.r <> reader.axi.r
-  axi.aw <> axiWriter.axi.aw
-  axi.w <> axiWriter.axi.w
-  axi.b <> axiWriter.axi.b
+  // NeoDMA 的 AXI 边界不传播组合 ready/valid。两个表项既吸收短时反压，
+  // 又保持各通道每周期一拍的持续吞吐。
+  private val arQueue = Module(
+    new Queue(new AXI4BundleAR(axiParams), 2, pipe = false, flow = false)
+  ).io
+  private val rQueue = Module(
+    new Queue(new AXI4BundleR(axiParams), 2, pipe = false, flow = false)
+  ).io
+  private val awQueue = Module(
+    new Queue(new AXI4BundleAW(axiParams), 2, pipe = false, flow = false)
+  ).io
+  private val wQueue = Module(
+    new Queue(new AXI4BundleW(axiParams), 2, pipe = false, flow = false)
+  ).io
+  private val bQueue = Module(
+    new Queue(new AXI4BundleB(axiParams), 2, pipe = false, flow = false)
+  ).io
+
+  arQueue.enq <> reader.axi.ar
+  axi.ar <> arQueue.deq
+  rQueue.enq <> axi.r
+  reader.axi.r <> rQueue.deq
+  awQueue.enq <> axiWriter.axi.aw
+  wQueue.enq <> axiWriter.axi.w
+  bQueue.enq <> axi.b
+  axiWriter.axi.b <> bQueue.deq
+
+  // AW/W 在各自的寄存 FIFO 后仍保持地址先于数据。计数只记录已经在外部
+  // 握手、但尚未看到 WLAST 的 burst，避免外部 AW 反压时 W 越过对应地址。
+  private val acceptedWriteBursts = RegInit(0.U(log2Ceil(3).W))
+  private val canAcceptWriteAddress = acceptedWriteBursts =/= 2.U
+  private val hasAcceptedWriteAddress = acceptedWriteBursts =/= 0.U
+
+  axi.aw.valid := awQueue.deq.valid && canAcceptWriteAddress
+  axi.aw.bits := awQueue.deq.bits
+  awQueue.deq.ready := axi.aw.ready && canAcceptWriteAddress
+
+  // 首拍允许与对应 AW 同周期握手；AW 被反压时该拍仍停在 W FIFO 中。
+  private val writeAddressAvailable = hasAcceptedWriteAddress || axi.aw.fire
+  axi.w.valid := wQueue.deq.valid && writeAddressAvailable
+  axi.w.bits := wQueue.deq.bits
+  wQueue.deq.ready := axi.w.ready && writeAddressAvailable
+
+  private val writeBurstCompleted = axi.w.fire && axi.w.bits.last
+  switch(Cat(axi.aw.fire, writeBurstCompleted)) {
+    is("b10".U) { acceptedWriteBursts := acceptedWriteBursts + 1.U }
+    is("b01".U) { acceptedWriteBursts := acceptedWriteBursts - 1.U }
+  }
+
+  when(axi.w.fire) {
+    assert(writeAddressAvailable)
+  }
 }

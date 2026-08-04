@@ -164,9 +164,19 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       }
     }
 
-  private def physicalReadBurstCount(address: BigInt, rows: Int): Int = {
+  private def squareBatches(rows: Int, capacity: Int): Seq[(Int, Int)] = {
+    require(capacity > 0)
+    Iterator.iterate(0)(_ + capacity).takeWhile(_ < rows).map { firstRow =>
+      firstRow -> Math.min(capacity, rows - firstRow)
+    }.toSeq
+  }
+
+  private def realSquareCapacity(address: BigInt): Int =
+    params.maxBurstLen - (if (address % params.beatBytes == 0) 0 else 1)
+
+  private def physicalReadBurstCountForSquare(address: BigInt, rows: Int): Int = {
     var currentAddress = address - address % params.beatBytes
-    var beatsRemaining = rows + 1
+    var beatsRemaining = rows + (if (address % params.beatBytes == 0) 0 else 1)
     var bursts = 0
     while (beatsRemaining != 0) {
       val beatsToPage = ((4096 - currentAddress % 4096) / params.beatBytes).toInt
@@ -178,7 +188,22 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     bursts
   }
 
-  private def physicalWriteBurstCount(address: BigInt, rows: Int): Int = {
+  private def physicalReadBurstCount(address: BigInt, rows: Int): Int = {
+    val capacity = realSquareCapacity(address)
+    squareBatches(rows, capacity).map { case (firstRow, batchRows) =>
+      physicalReadBurstCountForSquare(address + firstRow * params.beatBytes, batchRows)
+    }.sum
+  }
+
+  private def physicalReadBeatCount(address: BigInt, rows: Int): Int = {
+    val capacity = realSquareCapacity(address)
+    squareBatches(rows, capacity).map { case (firstRow, batchRows) =>
+      val batchAddress = address + firstRow * params.beatBytes
+      batchRows + (if (batchAddress % params.beatBytes == 0) 0 else 1)
+    }.sum
+  }
+
+  private def physicalWriteBurstCountForSquare(address: BigInt, rows: Int): Int = {
     var outputRow = 0
     var bursts = 0
     while (outputRow != rows) {
@@ -186,10 +211,11 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       val alignedAddress = currentAddress - currentAddress % params.beatBytes
       val beatsToPage = ((4096 - alignedAddress % 4096) / params.beatBytes).toInt
       val maxPhysicalBeats = Math.min(beatsToPage, params.maxBurstLen)
-      val availableRows = maxPhysicalBeats - 1
+      val extraWriteBeat = if (currentAddress % params.beatBytes == 0) 0 else 1
+      val availableRows = maxPhysicalBeats - extraWriteBeat
       if (availableRows == 0) {
         outputRow += 1
-        bursts += 2
+        bursts += 1 + extraWriteBeat
       } else {
         outputRow += Math.min(rows - outputRow, availableRows)
         bursts += 1
@@ -197,6 +223,11 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
     bursts
   }
+
+  private def physicalWriteBurstCount(address: BigInt, rows: Int, squareCapacity: Int): Int =
+    squareBatches(rows, squareCapacity).map { case (firstRow, batchRows) =>
+      physicalWriteBurstCountForSquare(address + firstRow * params.beatBytes, batchRows)
+    }.sum
 
   private def alignedImageBytes(offset: Int, rows: Int): Int =
     ((offset + rows * params.beatBytes + params.beatBytes - 1) / params.beatBytes) * params.beatBytes
@@ -699,7 +730,11 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       assert(memory.writeResponses.isEmpty)
 
       val writeCycles = memory.writeData.map(_.cycle).toSeq
-      assert(writeCycles.zip(writeCycles.drop(1)).forall { case (left, right) => right == left + 1L })
+      assert(
+        writeCycles.zip(writeCycles.drop(1)).forall { case (left, right) => right == left + 1L },
+        s"write data was not continuous: ${writeCycles.mkString(", ")}; " +
+          s"AW cycles: ${memory.writeAddresses.map(_.cycle).mkString(", ")}"
+      )
 
       memory.writeAddresses.foreach { address =>
         val beats = memory.writeData.filter(_.id == address.id).toSeq
@@ -758,16 +793,25 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       )
     }
 
-    val physicalTransactions = transfers.map(_.paddedRows + 1).sum
-    val expectedReadBeats = transfers.map(_.realRows + 1).sum
+    val realSquareCounts = transfers.map { transfer =>
+      squareBatches(transfer.realRows, realSquareCapacity(transfer.source)).size
+    }
+    val physicalTransactions = transfers.zip(realSquareCounts).map {
+      case (transfer, realSquares) => transfer.paddedRows + realSquares
+    }.sum
+    val expectedReadBeats = transfers.map(transfer =>
+      physicalReadBeatCount(transfer.source, transfer.realRows)
+    ).sum
     val expectedReadBursts = transfers.map(transfer =>
       physicalReadBurstCount(transfer.source, transfer.realRows)
     ).sum
     val expectedWriteBursts = transfers.map { transfer =>
-      physicalWriteBurstCount(transfer.destination, transfer.realRows) +
+      val realCapacity = realSquareCapacity(transfer.source)
+      physicalWriteBurstCount(transfer.destination, transfer.realRows, realCapacity) +
         physicalWriteBurstCount(
           transfer.destination + transfer.realRows * params.beatBytes,
-          transfer.paddedRows - transfer.realRows
+          transfer.paddedRows - transfer.realRows,
+          params.maxBurstLen
         )
     }.sum
     require(physicalTransactions <= params.maxOutStanding)
@@ -841,7 +885,9 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         positions.last - positions.head + 1 > positions.size
       }, "no complete eight-beat burst was interrupted by another burst")
 
-      val transactionStarts = transfers.scanLeft(0)((start, transfer) => start + transfer.paddedRows + 1)
+      val transactionStarts = transfers.zip(realSquareCounts).scanLeft(0) {
+        case (start, (transfer, realSquares)) => start + transfer.paddedRows + realSquares
+      }
       def commandFor(id: Int): Int =
         transfers.indices.find(index => id >= transactionStarts(index) && id < transactionStarts(index + 1)).get
       val responseCommands = readIds.map(commandFor)
@@ -971,9 +1017,14 @@ class NeoDMATestHarnessSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     val paddingRows = paddedRows - realRows
     val expectedPaddingWriteBursts = physicalWriteBurstCount(
       destinationAddress + realRows * params.beatBytes,
-      paddingRows
+      paddingRows,
+      params.maxBurstLen
     )
-    val expectedWriteBursts = physicalWriteBurstCount(destinationAddress, realRows) +
+    val expectedWriteBursts = physicalWriteBurstCount(
+      destinationAddress,
+      realRows,
+      realSquareCapacity(sourceAddress)
+    ) +
       expectedPaddingWriteBursts
 
     val config = NeoDMAAXIMemoryModel.Config(

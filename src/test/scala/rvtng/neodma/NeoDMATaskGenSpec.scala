@@ -313,6 +313,145 @@ class NeoDMATaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
+  it should "allocate aligned dimension-zero batches at physical burst granularity" in {
+    simulate(new NeoDMATaskGen(params)) { dut =>
+      initialize(dut)
+      pokeTask(
+        dut,
+        transpose = 6,
+        block = 0,
+        blockPadding = 0,
+        dim0 = 19,
+        src = 0x1000,
+        dst = 0x8000
+      )
+
+      val squares = ArrayBuffer.empty[(Int, Int, Int, BigInt)]
+      val requests = ArrayBuffer.empty[(BigInt, Int, Int)]
+      runUntil(dut, 100)(squares.size == 3 && requests.size == 3) {
+        if (dut.squareOut.valid.peek().litToBoolean) {
+          squares += ((
+            dut.squareOut.bits.firstId.peek().litValue.toInt,
+            dut.squareOut.bits.rows.peek().litValue.toInt,
+            dut.squareOut.bits.transactionCount.peek().litValue.toInt,
+            dut.squareOut.bits.dstBase.peek().litValue
+          ))
+        }
+        if (dut.readOut.valid.peek().litToBoolean) {
+          requests += ((
+            dut.readOut.bits.addr.peek().litValue,
+            decodedReadBeats(dut),
+            dut.readOut.bits.firstTransactionId.peek().litValue.toInt
+          ))
+        }
+      }
+
+      assert(squares.toSeq == Seq(
+        (0, 8, 8, BigInt(0x8000)),
+        (8, 8, 8, BigInt(0x8200)),
+        (16, 4, 4, BigInt(0x8400))
+      ))
+      assert(requests.toSeq == Seq(
+        (BigInt(0x1000), 8, 0),
+        (BigInt(0x1200), 8, 8),
+        (BigInt(0x1400), 4, 16)
+      ))
+    }
+  }
+
+  it should "reserve the extra physical beat of every unaligned burst batch" in {
+    simulate(new NeoDMATaskGen(params)) { dut =>
+      initialize(dut)
+      pokeTask(
+        dut,
+        transpose = 6,
+        block = 0,
+        blockPadding = 0,
+        dim0 = 19,
+        src = 0x1001,
+        dst = 0x8001
+      )
+
+      val squares = ArrayBuffer.empty[(Int, Int, Int, BigInt)]
+      val requests = ArrayBuffer.empty[(BigInt, Int, Int, Int)]
+      runUntil(dut, 100)(squares.size == 3 && requests.size == 3) {
+        if (dut.squareOut.valid.peek().litToBoolean) {
+          squares += ((
+            dut.squareOut.bits.firstId.peek().litValue.toInt,
+            dut.squareOut.bits.rows.peek().litValue.toInt,
+            dut.squareOut.bits.transactionCount.peek().litValue.toInt,
+            dut.squareOut.bits.dstBase.peek().litValue
+          ))
+        }
+        if (dut.readOut.valid.peek().litToBoolean) {
+          requests += ((
+            dut.readOut.bits.addr.peek().litValue,
+            decodedReadBeats(dut),
+            dut.readOut.bits.firstTransactionId.peek().litValue.toInt,
+            dut.readOut.bits.meta.offset.peek().litValue.toInt
+          ))
+        }
+      }
+
+      assert(squares.toSeq == Seq(
+        (0, 7, 8, BigInt(0x8001)),
+        (8, 7, 8, BigInt(0x81c1)),
+        (16, 6, 7, BigInt(0x8381))
+      ))
+      assert(requests.toSeq == Seq(
+        (BigInt(0x1000), 8, 0, 1),
+        (BigInt(0x11c0), 8, 8, 1),
+        (BigInt(0x1380), 7, 16, 1)
+      ))
+    }
+  }
+
+  it should "preserve unaligned rows when the maximum burst length is one" in {
+    val singleBeatParams = params.copy(maxBurstLen = 1)
+    simulate(new NeoDMATaskGen(singleBeatParams)) { dut =>
+      initialize(dut)
+      pokeTask(
+        dut,
+        transpose = 6,
+        block = 1,
+        blockPadding = 1,
+        src = 0x1001,
+        dst = 0x8001
+      )
+
+      val squares = ArrayBuffer.empty[(Int, Int, Int, BigInt)]
+      val requests = ArrayBuffer.empty[(BigInt, Int, Int)]
+      runUntil(dut, 100)(squares.size == 2 && requests.size == 4) {
+        if (dut.squareOut.valid.peek().litToBoolean) {
+          squares += ((
+            dut.squareOut.bits.firstId.peek().litValue.toInt,
+            dut.squareOut.bits.rows.peek().litValue.toInt,
+            dut.squareOut.bits.transactionCount.peek().litValue.toInt,
+            dut.squareOut.bits.dstBase.peek().litValue
+          ))
+        }
+        if (dut.readOut.valid.peek().litToBoolean) {
+          requests += ((
+            dut.readOut.bits.addr.peek().litValue,
+            decodedReadBeats(dut),
+            dut.readOut.bits.firstTransactionId.peek().litValue.toInt
+          ))
+        }
+      }
+
+      assert(squares.toSeq == Seq(
+        (0, 1, 2, BigInt(0x8001)),
+        (2, 1, 2, BigInt(0x8041))
+      ))
+      assert(requests.toSeq == Seq(
+        (BigInt(0x1000), 1, 0),
+        (BigInt(0x1040), 1, 1),
+        (BigInt(0x1040), 1, 2),
+        (BigInt(0x1080), 1, 3)
+      ))
+    }
+  }
+
   it should "not batch dimension-zero rows when block padding is present" in {
     simulate(new NeoDMATaskGen(params)) { dut =>
       initialize(dut)
@@ -398,7 +537,7 @@ class NeoDMATaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       pokeTask(dut, transpose = 6, block = 9, blockPadding = 9, src = 0xf00)
 
       val requests = ArrayBuffer.empty[(BigInt, Int, Int)]
-      runUntil(dut, 100)(requests.size == 2) {
+      runUntil(dut, 100)(requests.size == 3) {
         if (dut.readOut.valid.peek().litToBoolean) {
           requests += ((
             dut.readOut.bits.addr.peek().litValue,
@@ -407,11 +546,15 @@ class NeoDMATaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
           ))
         }
       }
-      assert(requests.toSeq == Seq((BigInt(0xf00), 4, 0), (BigInt(0x1000), 6, 4)))
+      assert(requests.toSeq == Seq(
+        (BigInt(0xf00), 4, 0),
+        (BigInt(0x1000), 4, 4),
+        (BigInt(0x1100), 2, 8)
+      ))
     }
   }
 
-  it should "accept and expand one-square one-read tasks every cycle" in {
+  it should "sustain one-square one-read tasks every cycle behind the registered task FIFO" in {
     simulate(new NeoDMATaskGen(params)) { dut =>
       initialize(dut)
 
@@ -464,7 +607,7 @@ class NeoDMATaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       assert(isContinuous(taskCycles.toSeq), s"taskIn fire cycles: $taskCycles")
       assert(isContinuous(squareCycles.toSeq), s"squareOut fire cycles: $squareCycles")
       assert(isContinuous(readCycles.toSeq), s"readOut fire cycles: $readCycles")
-      assert(squareCycles.head == taskCycles.head + 1)
+      assert(squareCycles.head == taskCycles.head + 2)
       assert(readCycles.head == squareCycles.head + 1)
       assert(squareIds.toSeq == 0.until(taskCount))
       assert(readIds.toSeq == 0.until(taskCount))

@@ -148,9 +148,16 @@ class NeoDMATopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.clock.step()
       dut.axi.r.valid.poke(false.B)
 
-      waitFor(dut.axi.aw.valid.peek().litToBoolean && dut.axi.w.valid.peek().litToBoolean, dut)
+      dut.axi.aw.ready.poke(false.B)
+      waitFor(dut.axi.aw.valid.peek().litToBoolean, dut)
       dut.axi.aw.bits.addr.expect(0x2000.U)
       dut.axi.aw.bits.len.expect(0.U)
+      dut.axi.w.valid.expect(false.B)
+      dut.clock.step(2)
+      dut.axi.w.valid.expect(false.B)
+
+      dut.axi.aw.ready.poke(true.B)
+      dut.axi.w.valid.expect(true.B)
       dut.axi.w.bits.data.expect(data.U)
       dut.axi.w.bits.strb.expect(fullMask.U)
       dut.axi.w.bits.last.expect(true.B)
@@ -191,19 +198,19 @@ class NeoDMATopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       }
       dut.axi.r.valid.poke(false.B)
 
-      waitFor(dut.axi.aw.valid.peek().litToBoolean && dut.axi.w.valid.peek().litToBoolean, dut)
+      waitFor(dut.axi.aw.valid.peek().litToBoolean, dut)
       dut.axi.aw.bits.addr.expect(0x2000.U)
       dut.axi.aw.bits.id.expect(0.U)
       dut.axi.aw.bits.len.expect(2.U)
+      dut.axi.w.valid.expect(true.B)
 
-      val writes = ArrayBuffer.empty[(BigInt, BigInt, BigInt, Boolean)]
+      val writes = ArrayBuffer.empty[(BigInt, BigInt, Boolean)]
       var guard = 0
       while (writes.size < 3 && guard < 200) {
         if (dut.axi.w.valid.peek().litToBoolean) {
           writes += ((
             dut.axi.w.bits.data.peek().litValue,
             dut.axi.w.bits.strb.peek().litValue,
-            dut.axi.aw.bits.addr.peek().litValue,
             dut.axi.w.bits.last.peek().litToBoolean
           ))
         }
@@ -212,7 +219,7 @@ class NeoDMATopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       }
       assert(writes.size == 3)
       assert(writes.map(_._2).toSeq == Seq(fullMask ^ 1, fullMask, BigInt(1)))
-      assert(writes.map(_._4).toSeq == Seq(false, false, true))
+      assert(writes.map(_._3).toSeq == Seq(false, false, true))
       assert(writes(1)._1 == bytes(64 until 128))
       assert((writes(2)._1 & 0xff) == 128)
 

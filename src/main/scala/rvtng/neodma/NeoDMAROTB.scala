@@ -147,49 +147,88 @@ class NeoDMAROTB(params: NeoDMAParams) extends Module {
   private val runOffset = Reg(UInt(params.byteOffsetBits.W))
   private val runPhysicalIndex = RegInit(0.U(params.rowCountBits.W))
 
-  private val currentSquare = squareQueue.deq.bits
-  private val currentSquareReady = squareQueue.deq.valid &&
+  // 当前输出方阵单独锁存，使队列能够提前暴露下一项。当前方阵最后一次 bank read
+  // 发出时即可装载并规划已就绪的下一方阵，避免在方阵边界插入空拍。
+  private val activeSquare = Reg(new NeoDMASquare(params))
+  private val activeSquareValid = RegInit(false.B)
+  private val currentSquare = activeSquare
+  private val currentSquareReady = activeSquareValid &&
     leftTransactions(currentSquare.firstId) === 0.U
+
+  private class OutputRun extends Bundle {
+    val rows = UInt(params.rowCountBits.W)
+    val physicalBeats = UInt(params.rowCountBits.W)
+    val burstBeats = UInt(params.burstCountBits.W)
+    val baseAddress = UInt(params.addressBits.W)
+    val offset = UInt(params.byteOffsetBits.W)
+  }
+
+  private def planOutput(square: NeoDMASquare, row: UInt): OutputRun = {
+    val result = Wire(new OutputRun)
+    val rowsRemaining = square.rows - row
+    val address = square.dstBase + row * square.dstStride
+    val offset = address(params.byteOffsetBits - 1, 0)
+    val alignedAddress = Cat(
+      address(params.addressBits - 1, params.byteOffsetBits),
+      0.U(params.byteOffsetBits.W)
+    )
+    val beatsToPage = 64.U(7.W) - alignedAddress(11, params.byteOffsetBits)
+    val maxPhysicalBeats = Mux(
+      beatsToPage < params.maxBurstLen.U,
+      beatsToPage,
+      params.maxBurstLen.U
+    )
+    val extraWriteBeat =
+      (offset +& square.requestWriteSize >= params.beatBytes.U).asUInt
+    val continuousOutput = square.dstIsDram && square.dstStride === params.beatBytes.U
+    val roomAfterExtraBeat = Mux(
+      maxPhysicalBeats > extraWriteBeat,
+      maxPhysicalBeats - extraWriteBeat,
+      0.U
+    )
+    val continuousRows = Mux(rowsRemaining < roomAfterExtraBeat, rowsRemaining, roomAfterExtraBeat)
+    val selectedRows = Mux(continuousOutput && continuousRows =/= 0.U, continuousRows, 1.U)
+    val selectedPhysicalBeats = selectedRows + extraWriteBeat
+    val selectedFitsPage = selectedPhysicalBeats <= beatsToPage
+
+    result.rows := selectedRows
+    result.physicalBeats := selectedPhysicalBeats
+    result.burstBeats := Mux(
+      square.dstIsDram && selectedFitsPage,
+      selectedPhysicalBeats,
+      1.U
+    )
+    result.baseAddress := alignedAddress
+    result.offset := offset
+    result
+  }
+
   private val planningRow = Mux(outputState === sWait, outputRow, outputRow + runRows)
-  private val rowsRemaining = currentSquare.rows - planningRow
-  private val currentAddress = currentSquare.dstBase + planningRow * currentSquare.dstStride
-  private val currentOffset = currentAddress(params.byteOffsetBits - 1, 0)
-  private val alignedAddress = Cat(currentAddress(params.addressBits - 1, params.byteOffsetBits), 0.U(params.byteOffsetBits.W))
-  private val beatsToPage = 64.U(7.W) - alignedAddress(11, params.byteOffsetBits)
-  private val maxPhysicalBeats = Mux(
-    beatsToPage < params.maxBurstLen.U,
-    beatsToPage,
-    params.maxBurstLen.U
-  )
-  private val extraWriteBeat =
-    (currentOffset +& currentSquare.requestWriteSize >= params.beatBytes.U).asUInt
-  private val continuousOutput = currentSquare.dstIsDram && currentSquare.dstStride === params.beatBytes.U
-  private val roomAfterExtraBeat = Mux(
-    maxPhysicalBeats > extraWriteBeat,
-    maxPhysicalBeats - extraWriteBeat,
-    0.U
-  )
-  private val continuousRows = Mux(rowsRemaining < roomAfterExtraBeat, rowsRemaining, roomAfterExtraBeat)
-  private val selectedRows = Mux(continuousOutput && continuousRows =/= 0.U, continuousRows, 1.U)
-  private val selectedPhysicalBeats = selectedRows + extraWriteBeat
-  private val selectedFitsPage = selectedPhysicalBeats <= beatsToPage
-  private val selectedBurstBeats = Mux(
-    currentSquare.dstIsDram && selectedFitsPage,
-    selectedPhysicalBeats,
-    1.U
-  )
+  private val currentRun = planOutput(currentSquare, planningRow)
+  private val queuedSquare = squareQueue.deq.bits
+  private val queuedSquareReady = squareQueue.deq.valid &&
+    leftTransactions(queuedSquare.firstId) === 0.U
+  private val queuedRun = planOutput(queuedSquare, 0.U)
+
+  private def loadRun(run: OutputRun): Unit = {
+    runRows := run.rows
+    runPhysicalBeats := run.physicalBeats
+    runBurstBeats := run.burstBeats
+    runBaseAddress := run.baseAddress
+    runOffset := run.offset
+    runPhysicalIndex := 0.U
+  }
+
+  // 流水冷启动时若下一方阵已经入队，先等它收齐。这样首个方阵开始输出后，
+  // 下一方阵也能无缝接续；已分配的事务不依赖当前方阵释放 ID，因此不会死锁。
+  private val waitForLookahead = outputRow === 0.U && squareQueue.deq.valid && !queuedSquareReady
 
   // 每次先确定一个不跨页的输出突发，再逐数据拍读取存储体。
-  when(outputState === sWait && currentSquareReady) {
+  when(outputState === sWait && currentSquareReady && !waitForLookahead) {
     when(currentSquare.transpose =/= params.maxTranspose.U) {
-      assert(currentOffset === 0.U)
+      assert(currentRun.offset === 0.U)
     }
-    runRows := selectedRows
-    runPhysicalBeats := selectedPhysicalBeats
-    runBurstBeats := selectedBurstBeats
-    runBaseAddress := alignedAddress
-    runOffset := currentOffset
-    runPhysicalIndex := 0.U
+    loadRun(currentRun)
     outputState := sSend
   }
 
@@ -309,25 +348,46 @@ class NeoDMAROTB(params: NeoDMAParams) extends Module {
   release.valid := false.B
   release.bits := currentSquare.transactionCount
 
+  // 方阵进入活动寄存器后立即弹出队列，让下一描述符在当前方阵输出期间完成预取。
+  when(!activeSquareValid && squareQueue.deq.valid) {
+    activeSquare := queuedSquare
+    activeSquareValid := true.B
+    squareQueue.deq.ready := true.B
+    outputRow := 0.U
+    // 下一拍队列才会暴露后继描述符，统一由 sWait 的前瞻判定启动。
+    outputState := sWait
+  }
+
   when(bankRead) {
     when(runPhysicalIndex + 1.U === runPhysicalBeats) {
       val nextOutputRow = outputRow + runRows
       runPhysicalIndex := 0.U
       when(nextOutputRow === currentSquare.rows) {
         outputRow := 0.U
-        outputState := sWait
-        squareQueue.deq.ready := true.B
         release.valid := true.B
+        when(squareQueue.deq.valid) {
+          activeSquare := queuedSquare
+          activeSquareValid := true.B
+          squareQueue.deq.ready := true.B
+          when(queuedSquareReady) {
+            when(queuedSquare.transpose =/= params.maxTranspose.U) {
+              assert(queuedRun.offset === 0.U)
+            }
+            loadRun(queuedRun)
+            outputState := sSend
+          }.otherwise {
+            outputState := sWait
+          }
+        }.otherwise {
+          activeSquareValid := false.B
+          outputState := sWait
+        }
       }.otherwise {
         when(currentSquare.transpose =/= params.maxTranspose.U) {
-          assert(currentOffset === 0.U)
+          assert(currentRun.offset === 0.U)
         }
         outputRow := nextOutputRow
-        runRows := selectedRows
-        runPhysicalBeats := selectedPhysicalBeats
-        runBurstBeats := selectedBurstBeats
-        runBaseAddress := alignedAddress
-        runOffset := currentOffset
+        loadRun(currentRun)
         outputState := sSend
       }
     }.otherwise {

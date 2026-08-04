@@ -129,11 +129,11 @@ class AXI4ToURAM(
     io.axi4.aw.bits.burst
   )
 
-  // Small ingress queues decouple the independent AXI address/data channels;
-  // they do not cap the number of requests already accepted by URAM.
-  private val ar = Queue(io.axi4.ar, 2, pipe = true, flow = true)
-  private val aw = Queue(io.axi4.aw, 2, pipe = true, flow = true)
-  private val w = Queue(io.axi4.w, 2, pipe = true, flow = true)
+  // 两项入口 FIFO 同时切断 valid/data 与 ready 的组合传播；它们只解耦 AXI
+  // 独立通道，不限制已经被 URAM 接收的请求数量。
+  private val ar = Queue(io.axi4.ar, 2, pipe = false, flow = false)
+  private val aw = Queue(io.axi4.aw, 2, pipe = false, flow = false)
+  private val w = Queue(io.axi4.w, 2, pipe = false, flow = false)
 
   private val readBeat = RegInit(0.U(AXI4Parameters.lenBits.W))
   private val writeBeat = RegInit(0.U(AXI4Parameters.lenBits.W))
