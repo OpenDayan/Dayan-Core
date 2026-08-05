@@ -221,7 +221,7 @@ class FlexVecTop(params: VecParams) extends Module {
   scoreboard.io.instCommit := vfork.io.commit.fire
   scoreboard.io.sbComp <> io.sbComp
 
-  private val instRespArb = Module(new RRArbiter(new TensorResp, 2))
+  private val instRespArb = Module(new RRArbiter(new TensorResp, 2, initLastGrant = true))
   instRespArb.io.in(0) <> dispatch.io.instResp
   instRespArb.io.in(1) <> scoreboard.io.instResp
   io.instResp <> instRespArb.io.out
@@ -259,7 +259,7 @@ class FlexVecTop(params: VecParams) extends Module {
     groupTaskPtr := Mux(chosen === (params.maxVecGroup - 1).U, 0.U, chosen + 1.U)
   }
 
-  private val taskRespArb = Module(new RRArbiter(new VecVForkTaskResp(params), params.maxVecGroup))
+  private val taskRespArb = Module(new RRArbiter(new VecVForkTaskResp(params), params.maxVecGroup, initLastGrant = true))
   for (g <- 0 until params.maxVecGroup) {
     taskRespArb.io.in(g) <> groups(g).io.taskResp
   }
@@ -309,7 +309,7 @@ class FlexVecTop(params: VecParams) extends Module {
     uramIf.d.ready := groupUramResp.ready
   }
 
-  private val sparseReqArb = Module(new RRArbiter(new VecLSUSparseReq(params), params.maxVecGroup))
+  private val sparseReqArb = Module(new RRArbiter(new VecLSUSparseReq(params), params.maxVecGroup, initLastGrant = true))
   for (g <- 0 until params.maxVecGroup) {
     sparseReqArb.io.in(g) <> groups(g).io.sparseReq
   }

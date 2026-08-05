@@ -225,7 +225,7 @@ class AXI4ToURAM(
   // their beats; ResponseInfo travels with every request and demultiplexes the
   // globally ordered response stream without an outstanding table.
   private val requestArbiter = Module(
-    new RRArbiter(new URAMReq(uramChannelParams), 2)
+    new RRArbiter(new URAMReq(uramChannelParams), 2, initLastGrant = true)
   )
   requestArbiter.io.in(0) <> writeRequest
   requestArbiter.io.in(1) <> readRequest

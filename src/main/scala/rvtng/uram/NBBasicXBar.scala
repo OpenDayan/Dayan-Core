@@ -95,7 +95,7 @@ class NBBasicXBar[T <: Data](
     chisel3.assert(!(!io.outFlit(idx).ready && io.outFlit(idx).valid))
     // 仲裁器
     // TODO: 换用 XBar 联合仲裁器 XBarUnionArbiter，同一个 Channel 的 Request 尽可能同时响应
-//    val arb = Module(new RRArbiter(filteredIn(0).bits.cloneType, inCount)).io
+//    val arb = Module(new RRArbiter(filteredIn(0).bits.cloneType, inCount, initLastGrant = true)).io
     val arbM = Module(new XBarUnionArbiter(filteredIn(0).bits.cloneType, inCount))
     arbM.grantMask := (0 until inCount).map(_.asUInt > arbGrantId)
     val arb = arbM.io

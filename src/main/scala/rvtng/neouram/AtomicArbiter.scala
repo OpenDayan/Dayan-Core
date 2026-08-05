@@ -56,7 +56,7 @@ class AtomicArbiter[T <: Data](gen: T, N: Int) extends Module {
 
     // val arb = Module(new UniCtrlRRArbiter(gen, N))
     // arb.lastGrant := io.inGrantSel
-    val arb = Module(new RRArbiter(Bool(), N))
+    val arb = Module(new RRArbiter(Bool(), N, initLastGrant = true))
     for (i <- 0 until N) {
       arb.io.in(i).valid := validMask(i)
       arb.io.in(i).bits := 0.U

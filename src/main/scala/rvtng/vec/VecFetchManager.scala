@@ -37,7 +37,7 @@ class VecFetchManager(params: VecParams) extends Module {
   val endMark = IO(Output(new VecBlockEndPtrMark(params)))//输出一个记录的 block 结束位置（pc）
 
   // 这里不用聚合请求
-  private val arb = Module(new RRArbiter(fetchIn(0).bits.cloneType, params.maxThreadCount)).io
+  private val arb = Module(new RRArbiter(fetchIn(0).bits.cloneType, params.maxThreadCount, initLastGrant = true)).io
 
   arb.in <> fetchIn
 

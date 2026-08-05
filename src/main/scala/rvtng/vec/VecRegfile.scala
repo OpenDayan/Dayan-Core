@@ -105,8 +105,8 @@ class VecRegfile(params: VecParams, nbWPortCount: Int, bWPortCount: Int) extends
     bWPBank1s(i).bits.valid  := bWP(i).valid &  bWP(i).bits.wAddr(0)
     bWP(i).ready := bWPBank0s(i).fire | bWPBank1s(i).fire
   }
-  private val bWPBank0Arb = Module(new RRArbiter(new VecWData(params), bWPortCount)).io
-  private val bWPBank1Arb = Module(new RRArbiter(new VecWData(params), bWPortCount)).io
+  private val bWPBank0Arb = Module(new RRArbiter(new VecWData(params), bWPortCount, initLastGrant = true)).io
+  private val bWPBank1Arb = Module(new RRArbiter(new VecWData(params), bWPortCount, initLastGrant = true)).io
   bWPBank0Arb.in <> bWPBank0s
   bWPBank1Arb.in <> bWPBank1s
   bWPBank0Arb.out.ready := !nbWReqBank0.valid

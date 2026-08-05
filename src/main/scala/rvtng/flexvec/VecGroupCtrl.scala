@@ -89,8 +89,8 @@ class VecGroupCtrl(params: VecParams) extends Module {
         src1Conflict || src2Conflict || writeConflict || aluConflict
     }
 
-    private val issueArb = Module(new RRArbiter(new VecGroupIssueReq(params), params.maxThreadCount))
-    private val scalarIssueArb = Module(new RRArbiter(new VecGroupScalarIssueReq(params), params.maxThreadCount))
+    private val issueArb = Module(new RRArbiter(new VecGroupIssueReq(params), params.maxThreadCount, initLastGrant = true))
+    private val scalarIssueArb = Module(new RRArbiter(new VecGroupScalarIssueReq(params), params.maxThreadCount, initLastGrant = true))
     private val respArb = Module(new Arbiter(new VecVForkTaskResp(params), params.maxThreadCount))
     for (t <- 0 until params.maxThreadCount) {
         val structuralReady = !issueHasStructuralConflict(threads(t).io.issueReq.bits)

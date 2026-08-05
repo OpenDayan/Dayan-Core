@@ -113,7 +113,7 @@ class DMATop(params: DMAParams, useAxi: Boolean) extends Module {
                            (dramReadReq.ready        &  taskGen.readReq.bits.isDRAM)
 
   // Reader Arbiter
-  private val reader = Module(new RRArbiter(uramReader.readResp.bits.cloneType, 2)).io
+  private val reader = Module(new RRArbiter(uramReader.readResp.bits.cloneType, 2, initLastGrant = true)).io
   reader.in(0) <> dramReadResp
   reader.in(1) <> uramReader.readResp
 
@@ -122,7 +122,7 @@ class DMATop(params: DMAParams, useAxi: Boolean) extends Module {
   rotb.outStream <> pubWriter.inReqStream
 
   // Writer Arbiter
-  private val writer = Module(new RRArbiter(uramWriter.writeResp.bits.cloneType, 2)).io
+  private val writer = Module(new RRArbiter(uramWriter.writeResp.bits.cloneType, 2, initLastGrant = true)).io
   writer.in(0) <> dramWriteResp
   writer.in(1) <> uramWriter.writeResp
 

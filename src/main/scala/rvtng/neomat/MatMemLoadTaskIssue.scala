@@ -41,7 +41,7 @@ class MatMemLoadTaskIssue(params: MatParams, srcCount: Int, regIdWidth: Int, pos
     val busRAck = Output(Vec(srcCount, Bool()))
   })
   // 仲裁机制，仲裁内部 URAM 请求
-  val arb = Module(new RRArbiter(new MatInnerTileReadReq(params, regIdWidth, posWidth), srcCount)).io
+  val arb = Module(new RRArbiter(new MatInnerTileReadReq(params, regIdWidth, posWidth), srcCount, initLastGrant = true)).io
   arb.in <> io.busRReq
 
   io.uramIf.a.valid := arb.out.valid

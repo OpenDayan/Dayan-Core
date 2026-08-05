@@ -11,7 +11,7 @@ class RVTNGScoreBoard(queueSz: Int = 8, N: Int = 3) extends Module {
 
   private val Q = VecInit(sbComp.map(Queue(_, queueSz)))
 
-  private val arb = Module(new RRArbiter(sbComp(0).bits.cloneType, N)).io
+  private val arb = Module(new RRArbiter(sbComp(0).bits.cloneType, N, initLastGrant = true)).io
   arb.in <> Q
 
   instResp.bits.rd   := instReq.bits.instWord(11, 7)

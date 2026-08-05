@@ -65,7 +65,7 @@ class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
   scoreboard.io.instCommit := writeController.taskDone.valid
   scoreboard.io.sbComp <> sbComp
 
-  private val responseArbiter = Module(new RRArbiter(new TensorResp, 2))
+  private val responseArbiter = Module(new RRArbiter(new TensorResp, 2, initLastGrant = true))
   responseArbiter.io.in(0) <> csr.instResp
   responseArbiter.io.in(1) <> scoreboard.io.instResp
   instResp <> responseArbiter.io.out
@@ -88,7 +88,7 @@ class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
     uramWriter.writeReq.ready
   )
 
-  private val completionArbiter = Module(new RRArbiter(UInt(params.log2MaxOutStanding.W), 2))
+  private val completionArbiter = Module(new RRArbiter(UInt(params.log2MaxOutStanding.W), 2, initLastGrant = true))
   completionArbiter.io.in(0) <> axiWriter.completion
   completionArbiter.io.in(1) <> uramWriter.completion
   writeController.completion <> completionArbiter.io.out

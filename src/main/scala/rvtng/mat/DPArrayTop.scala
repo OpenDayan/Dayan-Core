@@ -188,7 +188,7 @@ class DPArrayTop(
 
   // RP1 Arbiter
   //  val uramRP1Arb = Module(new RRArbiter(new DPALoadStoreURAMMicroCommand(storageRatio, mnkWidth,
-  //    addressWidth, cMNK, idWidth), 2))
+  //    addressWidth, cMNK, idWidth), 2, initLastGrant = true))
   //  uramRP1Arb.io.in <> VecInit(Seq(aLoadTaskSpilter.cmdURAM, cLoadTaskSpilter.cmdURAM))
   //  val tileRP1ArbRdy = Wire(Bool())
   //  val tileRP1ArbVld = VecInit(Seq(aLoadTaskSpilter.cmdTile.valid, cLoadTaskSpilter.cmdTile.valid))(uramRP1Arb.io.chosen)
@@ -445,4 +445,3 @@ object DPArrayTop extends App {
     )
   )
 }
-

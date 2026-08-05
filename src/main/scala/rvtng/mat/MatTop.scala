@@ -108,7 +108,7 @@ class MatTop(params: MatParams) extends Module {
   chisel3.assert(!(instReq.valid & decodeIllegal))
 
   // Resp Arb
-  private val respArb = Module(new RRArbiter(instResp.bits.cloneType, 2)).io
+  private val respArb = Module(new RRArbiter(instResp.bits.cloneType, 2, initLastGrant = true)).io
   instResp <> respArb.out
   respArb.in(0) <> csr.instResp
   respArb.in(1) <> sb.instResp
@@ -189,5 +189,4 @@ object MatTestTop extends App {
     )
   )
 }
-
 

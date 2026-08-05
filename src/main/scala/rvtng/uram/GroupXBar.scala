@@ -51,7 +51,7 @@ class XnSwitch[T <: Data](log2N: Int, dstW: Int, rDstW: Int, packetPerPort: Int,
   }
 
   // selRoute: RRArbiter
-  val routeArb = Module(new RRArbiter(nextDst(0).cloneType, N))
+  val routeArb = Module(new RRArbiter(nextDst(0).cloneType, N, initLastGrant = true))
   routeArb.io.in <> VecInit.tabulate(N)(i => {
     val r = Wire(Decoupled(nextDst(0).cloneType))
     r.valid := curVld(i)
@@ -81,7 +81,7 @@ class XnSwitch[T <: Data](log2N: Int, dstW: Int, rDstW: Int, packetPerPort: Int,
     val activeMask = globalValidMap & routeMask
 //    val selData = PriorityMux(activeMask, curPld)
 //    fireVec(port) := PriorityEncoderOH(activeMask)
-    val arb = Module(new RRArbiter(curPld(0).cloneType, N))
+    val arb = Module(new RRArbiter(curPld(0).cloneType, N, initLastGrant = true))
     arb.io.in <> VecInit.tabulate(N)(i => {
       val r = Wire(Decoupled(curPld(0).cloneType))
       r.valid := activeMask(i)

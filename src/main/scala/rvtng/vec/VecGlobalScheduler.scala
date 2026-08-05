@@ -84,7 +84,7 @@ class VecGlobalScheduler(params: VecParams) extends Module{
     })
   }
 
-  private val s0RRArb = Module(new RRArbiter(Vec(4, new taggedVInst()), params.maxThreadCount / 4)).io
+  private val s0RRArb = Module(new RRArbiter(Vec(4, new taggedVInst()), params.maxThreadCount / 4, initLastGrant = true)).io
   s0RRArb.in <> s0Block
   s0RRArb.out.ready := 1.B
 

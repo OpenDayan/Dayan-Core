@@ -20,7 +20,7 @@ class MultiStageArbiter[T <: Data](gen: T, stages: Seq[Int], N: Int) extends Mod
 
     for (i <- 0 until arbCounts) {
         val curInputCount = (inputLeft + arbLeft - 1) / arbLeft
-        val arb = Module(new RRArbiter(gen, curInputCount))
+        val arb = Module(new RRArbiter(gen, curInputCount, initLastGrant = true))
         arb.io.in <> io.in.slice(N - inputLeft, N - inputLeft + curInputCount)
         arbOutputs(i) = Queue(arb.io.out, 1, true, false)
         inputLeft -= curInputCount
