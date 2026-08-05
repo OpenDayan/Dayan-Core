@@ -3,7 +3,7 @@
 	url = https://git.rvnpu.cn/rvnpu/DRAMsim3.git
 [submodule "dependencies/xs-utils"]
 	path = dependencies/xs-utils
-	url = https://github.com/OpenXiangShan-Nanhu/xs-utils
+	url = https://git.rvnpu.cn/rvnpu/xs-utils.git
 [submodule "dependencies/rocket-chip"]
 	path = dependencies/rocket-chip
 	url = https://github.com/OpenXiangShan-Nanhu/rocket-chip.git
