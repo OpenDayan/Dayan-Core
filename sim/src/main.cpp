@@ -61,6 +61,8 @@ std::unique_ptr<FstHistoryWriter> fst_writer;
 #endif
 uint64_t sim_time = 0;
 pid_t qemu_pid = -1;
+rvt_pack_t held_inst{};
+bool held_inst_valid = false;
 
 void cleanup_qemu() {
   if (qemu_pid > 0) {
@@ -132,10 +134,7 @@ void reset_dut() {
   dut->reset = 0;
 }
 
-void tick_qemu_frontend() {
-  rvt_pack_t inst{};
-  static int inst_count = 0;
-
+void tick_qemu_frontend(bool inst_req_fire) {
   dut->instResp_ready = 1;
 
   if (dut->instResp_valid) {
@@ -146,20 +145,21 @@ void tick_qemu_frontend() {
     backend_instruction_commit(fdMsg, 0, &commit);
   }
 
-  if (dut->instReq_valid && dut->instReq_ready) {
-    inst_count = 0;
+  if (inst_req_fire) {
+    held_inst_valid = false;
   }
 
-  if (inst_count == 0) {
-    inst_count = backend_instruction_fetch(fdInstReq, fdInstRsp, 0, &inst);
+  if (!held_inst_valid) {
+    held_inst_valid =
+        backend_instruction_fetch(fdInstReq, fdInstRsp, 0, &held_inst) != 0;
   }
 
-  if (inst_count != 0) {
+  if (held_inst_valid) {
     dut->instReq_valid = 1;
-    dut->instReq_bits_instWord = inst.inst;
-    dut->instReq_bits_rdData = inst.rd;
-    dut->instReq_bits_rs1Data = inst.rs1;
-    dut->instReq_bits_rs2Data = inst.rs2;
+    dut->instReq_bits_instWord = held_inst.inst;
+    dut->instReq_bits_rdData = held_inst.rd;
+    dut->instReq_bits_rs1Data = held_inst.rs1;
+    dut->instReq_bits_rs2Data = held_inst.rs2;
   } else {
     dut->instReq_valid = 0;
   }
@@ -277,9 +277,10 @@ extern "C" void DPIRamWrite(int id, int byte_enable, int address,
 void run_next_cycle(uint64_t n, bool print_progress) {
   const uint64_t total = n < 2 ? 2 : n;
   for (uint64_t i = 0; i < total; ++i) {
+    const bool inst_req_fire = dut->instReq_valid && dut->instReq_ready;
     dut->clock = 1;
     dut->eval();
-    tick_qemu_frontend();
+    tick_qemu_frontend(inst_req_fire);
     trace_dump();
     contextp->timeInc(1);
 
