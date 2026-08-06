@@ -119,16 +119,16 @@ class DMAReorderTransposeBuffer(params: DMAParams) extends Module {
   blockInfoQ.enq.bits.transpose := blockReqQ.bits.transpose
   blockInfoQ.enq.valid := transactionIssued & inCurIsFirst
 
-  MbistPipeline.PlaceMbistPipeline(1, "ControlBlock", true)
+  MbistPipeline.PlaceMbistPipeline(2, "ControlBlock", true)
 
   // DMA Buffer
   private val dmaBuffer = (0 until BANK).map(i => {
     Module(new DMA1R1WSRAM(log2MaxOutStanding, Vec(CN, genD)))
   })
 
-  MbistPipeline.PlaceMbistPipeline(1, "RTBuffer", true)
+  MbistPipeline.PlaceMbistPipeline(2, "RTBuffer", true)
 
-  MbistPipeline.PlaceMbistPipeline(5, "RVT_DMA", true)
+  MbistPipeline.PlaceMbistPipeline(3, "RVT_DMA", true)
 
   // Reorder Counter
   private val scoreboard = Module(new ReorderScoreboard(maxOutStanding, N))

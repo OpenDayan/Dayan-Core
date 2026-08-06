@@ -56,7 +56,7 @@ class SubRegisterFile(params:VecParams) extends Module{
             useBitmask = false
             ))
     }
-    MbistPipeline.PlaceMbistPipeline(1, "VecRegFile", true)
+    // MbistPipeline.PlaceMbistPipeline(1, "VecRegFile", true)
     private val bankBits = log2Ceil(bankCount)
     // val writeBank = writeReq.bits.addr(bankBits - 1, 0)
     // val writeEntry = writeReq.bits.addr(addrWidth - 1, bankBits)

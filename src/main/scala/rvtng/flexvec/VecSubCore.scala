@@ -19,7 +19,7 @@ class VecSubCore(params: VecParams, groupId: Int) extends Module {
     })
     private val issuePipeDepth = 8
     private val rf = Module(new SubRegisterFile(params))
-    private val mbistPipeline = MbistPipeline.PlaceMbistPipeline(2, s"G${groupId}_SubCore", true, instance = true).get
+    private val mbistPipeline = MbistPipeline.PlaceMbistPipeline(1, s"G${groupId}_SubCore", true, instance = true).get
     @public val mbistNode = mbistPipeline.myNode
     @public val mbistIO = IO(new MbistBus(mbistPipeline.nodeParams))
     mbistPipeline.mbist <> mbistIO

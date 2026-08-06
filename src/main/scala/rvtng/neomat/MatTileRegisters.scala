@@ -245,7 +245,7 @@ class MatTileRegisters(
       storage.io.w.req.bits(writeData, responseRegId, 1.U)
     }
   }
-  MbistPipeline.PlaceMbistPipeline(1, "TileRegFile", true)
+  // MbistPipeline.PlaceMbistPipeline(1, "TileRegFile", true)
 
   // Logical read views follow the Tile Register spec:
   //   data(row)     = group0 K bytes

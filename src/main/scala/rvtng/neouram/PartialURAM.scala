@@ -177,7 +177,7 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms])
 
   // 创建 MBIST 层次
   if (params.implTarget != "EMU") {
-    MbistPipeline.PlaceMbistPipeline(1, "RVT_URAM", true)
+    MbistPipeline.PlaceMbistPipeline(3, "RVT_URAM", true)
   }
 
   sramResp.zipWithIndex.foreach {

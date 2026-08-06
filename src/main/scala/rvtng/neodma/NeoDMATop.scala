@@ -36,8 +36,8 @@ class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
   private val axiWriter = Module(new NeoDMAAXIWriter(params))
   private val uramWriter = Module(new NeoDMAURAMWriter(params))
 
-  MbistPipeline.PlaceMbistPipeline(1, "ControlBlock", true)
-  MbistPipeline.PlaceMbistPipeline(5, "RVT_DMA", true)
+  MbistPipeline.PlaceMbistPipeline(2, "ControlBlock", true)
+  MbistPipeline.PlaceMbistPipeline(3, "RVT_DMA", true)
 
   val uram = IO(MixedVec(Seq(reader.uram.cloneType, uramWriter.uram.cloneType, dispatcher.uram.cloneType)))
 

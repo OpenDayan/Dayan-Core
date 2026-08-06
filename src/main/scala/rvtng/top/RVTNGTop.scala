@@ -155,7 +155,7 @@ class RVTNGTop(
   sb.instResp <> disp.sbResp
 
   perf := genPipe(RVTPerfPlacer.gen(), 4)(4)
-  MbistPipeline.PlaceMbistPipeline(6, "RVTNGTopMBist", true)
+  // MbistPipeline.PlaceMbistPipeline(6, "RVTNGTopMBist", true)
   SramHelper.sramCtrlQueue.enqueue(matRamctl)
   SramHelper.sramCtrlQueue.enqueue(dmaRamctl)
   SramHelper.sramCtrlQueue.enqueue(vecRamctl)

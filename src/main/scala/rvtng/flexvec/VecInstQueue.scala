@@ -34,7 +34,7 @@ class VecInstQueueBank(params: VecParams, entries: Int) extends Module {
         hasMbist = true,
         useBitmask = false
     ))
-    MbistPipeline.PlaceMbistPipeline(1, "VecInstQueue", true)
+    MbistPipeline.PlaceMbistPipeline(2, "VecInstQueue", true)
 
     instMem.io.w.req.valid := io.instReq.valid
     instMem.io.w.req.bits(io.instReq.bits.inst, io.instReq.bits.row, 1.U)

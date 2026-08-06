@@ -184,13 +184,13 @@ class FlexVecTop(params: VecParams) extends Module {
 
   private val dispatch = Module(new VecInstDispatch(params))
   private val instQueue = Module(new VecInstQueue(params))
-  MbistPipeline.PlaceMbistPipeline(3, "VecMisc", true)
+  // MbistPipeline.PlaceMbistPipeline(3, "VecMisc", true)
   val vecMiscRamctl = Wire(new SramCtrlBundle)
   vecMiscRamctl := DontCare
   SramHelper.genSramCtrlBundleTop() := vecMiscRamctl
   private val vfork = Module(new VecVFork(params))
   private val sparseMem = Module(new SparseMem(params))
-  MbistPipeline.PlaceMbistPipeline(3, "VecSparse", true)
+  // MbistPipeline.PlaceMbistPipeline(3, "VecSparse", true)
   val vecSparseRamctl = Wire(new SramCtrlBundle)
   vecSparseRamctl := DontCare
   SramHelper.genSramCtrlBundleTop() := vecSparseRamctl
@@ -339,5 +339,5 @@ class FlexVecTop(params: VecParams) extends Module {
   sparseResp.ready := Mux1H(
     (0 until params.maxVecGroup).map(g => (sparseRouteQ.io.deq.bits.group === g.U) -> groups(g).io.sparseResp.ready)
   )
-  MbistPipeline.PlaceMbistPipeline(5, "VecTop", true)
+  MbistPipeline.PlaceMbistPipeline(3, "VecTop", true)
 }

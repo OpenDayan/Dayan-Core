@@ -205,7 +205,7 @@ class SparseMem(params: VecParams) extends Module {
     bank.suggestName(s"bank_$b")
     bank
   }
-  MbistPipeline.PlaceMbistPipeline(1, "VecSparseMem", true)
+  MbistPipeline.PlaceMbistPipeline(2, "VecSparseMem", true)
 
   private val state = RegInit(idle)
   private val reqReg = Reg(new SparseMemReq(params))

@@ -58,7 +58,7 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
         Mbist.addInstance(mbist, subCoreDef.mbistNode, this, s"subCore_$i")
         mbist
     }
-    MbistPipeline.PlaceMbistPipeline(3, "Group", true)
+    MbistPipeline.PlaceMbistPipeline(2, "Group", true)
 
     subCores.foreach{c =>
         val ramctl = Wire(new SramCtrlBundle)

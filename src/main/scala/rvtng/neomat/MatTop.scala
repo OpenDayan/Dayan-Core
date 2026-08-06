@@ -246,7 +246,7 @@ class MatTop(params: MatParams) extends Module {
     decodeSetPtr |
     (decodeCsrReq    & csr.instReq.ready) |
     (decodeCompReq   & sb.instReq.ready) | decodeIllegal
-  MbistPipeline.PlaceMbistPipeline(5, "MatTopMbistPipeline", true)
+  MbistPipeline.PlaceMbistPipeline(3, "MatTopMbistPipeline", true)
 }
 
 

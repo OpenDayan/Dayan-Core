@@ -23,7 +23,7 @@ class NeoDMAROTB(params: NeoDMAParams) extends Module {
       hasMbist = true
     ))
   }
-  MbistPipeline.PlaceMbistPipeline(1, "RTBuffer", true)
+  MbistPipeline.PlaceMbistPipeline(2, "RTBuffer", true)
 
   // SRAM 保存 maxOutStanding 项；额外的单项输出 pipe 只承担预取。
   private val squareQueue = Module(new SramQueueV3(
