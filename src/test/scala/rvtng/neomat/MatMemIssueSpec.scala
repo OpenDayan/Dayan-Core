@@ -26,7 +26,7 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
     MNKWidth = 16,
     busChannel = 4,
     channelWidth = 8,
-    busWriteChannel = 2,
+    busWriteChannel = 4,
     uramParms = URAMParms(uramWord = 8)
   )
 
@@ -276,30 +276,43 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
   it should "preserve channel payload ordering on URAM write requests" in {
     simulate(new MatMemStoreTaskIssue(storeParams)) { dut =>
       dut.io.busWReq.foreach(_.valid.poke(false.B))
-      dut.io.uramIfs.foreach { ifc =>
-        ifc.a.ready.poke(true.B)
-        ifc.d.valid.poke(false.B)
-        ifc.d.bits.id.poke(0.U)
-      }
+      dut.io.uramIf.a.ready.poke(true.B)
+      dut.io.uramIf.d.valid.poke(false.B)
+      dut.io.uramIf.d.bits.id.poke(0.U)
 
-      val ch0Bytes = (0 until storeParams.channelWidth).map(i => (0x20 + i) & 0xff)
-      val ch1Bytes = (0 until storeParams.channelWidth).map(i => (0x40 + i) & 0xff)
-      val payloads = Seq(ch0Bytes, ch1Bytes)
+      val payloads = Seq.tabulate(storeParams.busWriteChannel) { ch =>
+        (0 until storeParams.channelWidth).map(i => (0x20 + ch * 0x20 + i) & 0xff)
+      }
 
       dut.io.busWReq.zipWithIndex.foreach { case (req, ch) =>
         req.bits.addr.poke((0x2000 + ch * 0x40).U)
         req.bits.swizzle.poke(0.U)
-        req.bits.last.poke((ch == 1).B)
+        req.bits.last.poke(true.B)
         req.bits.data.zip(payloads(ch)).foreach { case (byte, value) => byte.poke(value.U) }
-        req.valid.poke(true.B)
       }
 
-      dut.io.uramIfs.zipWithIndex.foreach { case (ifc, ch) =>
-        ifc.a.valid.expect(true.B)
-        ifc.a.bits.port(0).valid.expect(true.B)
-        ifc.a.bits.port(0).bits.address.expect((0x2000 + ch * 0x40).U)
+      // A partial group cannot retire into an atomic four-port request.
+      dut.io.busWReq.take(storeParams.busWriteChannel - 1).foreach(_.valid.poke(true.B))
+      dut.io.uramIf.a.valid.expect(false.B)
+      dut.io.busWReq.take(storeParams.busWriteChannel - 1).foreach(_.ready.expect(false.B))
+      dut.io.busWReq.last.ready.expect(true.B)
+
+      dut.io.busWReq.last.valid.poke(true.B)
+      dut.io.uramIf.a.valid.expect(true.B)
+      dut.io.busWReq.foreach(_.ready.expect(true.B))
+      dut.io.uramIf.a.bits.id.expect(1.U)
+      dut.io.uramIf.a.bits.port.zipWithIndex.foreach { case (port, ch) =>
+        port.valid.expect(true.B)
+        port.bits.address.expect((0x2000 + ch * 0x40).U)
         val expectedWord = BigInt(payloads(ch).reverse.map(v => f"$v%02x").mkString, 16)
-        ifc.a.bits.port(0).bits.data.get.expect(expectedWord.U)
+        port.bits.data.get.expect(expectedWord.U)
+      }
+
+      dut.io.uramIf.d.valid.poke(true.B)
+      dut.io.uramIf.d.bits.id.poke(1.U)
+      dut.io.busWResp.foreach { resp =>
+        resp.valid.expect(true.B)
+        resp.last.expect(true.B)
       }
     }
   }

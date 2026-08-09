@@ -6,13 +6,13 @@ import rvtng.utils.PartialAssign
 import rvtng.neouram.{URAMIf, URAMChannelParms, SwizzleAddr}
 
 class MatMemLoadTaskIssue(params: MatParams, srcCount: Int, regIdWidth: Int, posWidth: Int) extends Module {
-  val log2SrcCount = log2Ceil(srcCount)
+  private val srcWidth = math.max(1, log2Ceil(srcCount))
   private val log2ChannelBytes = log2Ceil(params.channelWidth)
   require((1 << log2ChannelBytes) == params.channelWidth, "MatMemLoadTaskIssue byteMode requires power-of-two channelWidth.")
 
   // Sideband Channel:
   class ExtInfo extends Bundle {
-    val src = UInt(log2Ceil(srcCount).W)
+    val src = UInt(srcWidth.W)
     val regId = UInt(regIdWidth.W)
     val position = UInt(posWidth.W) // 一个 Tile Register Fetch 请求，可能会切分为多个 transaction 去执行，此时用 position 区别。
     val last = Bool() // 最后一个请求

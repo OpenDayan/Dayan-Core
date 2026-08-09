@@ -22,7 +22,7 @@ case class MatParams(
   // 总线参数
   busChannel: Int = 8, channelWidth: Int = 32, idWidth: Int = 9,
   // 写总线异构参数
-  busWriteChannel: Int = 2,
+  busWriteChannel: Int = 4,
   // TCSR Bank 个数
   tcsrBanks: Int = 8,
   uramParms: URAMParms = URAMParms(),
@@ -61,16 +61,18 @@ class MatTop(params: MatParams) extends Module {
   private val bScalePositionWidth =
     MatScaleRegisters.positionWidth(params.cN, params.busChannel)
 
-  // URAM Switch-0 (A/C/A-scale Read)
-  private val us0 = Module(new MatMemLoadTaskIssue(params, 3, params.log2CountATile,
-    Seq(log2ATransactionCount, log2CTransactionCount, aScalePositionWidth).max)).io
-
-  // URAM Switch-1 (B/B-scale Read)
-  private val us1 = Module(new MatMemLoadTaskIssue(params, 2, params.log2CountBTile,
-    math.max(log2BTransactionCount, bScalePositionWidth))).io
-
-  // URAM Switch-2 (C Write)
-  private val us2 = Module(new MatMemStoreTaskIssue(params)).io
+  // Dedicated NeoMat URAM channels. A, B, and C reads no longer contend with
+  // each other. A-scale and B-scale share only the dedicated scale channel.
+  private val uramARead = Module(new MatMemLoadTaskIssue(
+    params, 1, params.log2CountATile, log2ATransactionCount)).io
+  private val uramBRead = Module(new MatMemLoadTaskIssue(
+    params, 1, params.log2CountBTile, log2BTransactionCount)).io
+  private val uramScaleRead = Module(new MatMemLoadTaskIssue(
+    params, 2, math.max(params.log2CountATile, params.log2CountBTile),
+    math.max(aScalePositionWidth, bScalePositionWidth))).io
+  private val uramCRead = Module(new MatMemLoadTaskIssue(
+    params, 1, params.log2CountCTile, log2CTransactionCount)).io
+  private val uramCWrite = Module(new MatMemStoreTaskIssue(params)).io
 
   val io = IO(new Bundle {
     val instReq = Flipped(Decoupled(new TensorInst))
@@ -79,10 +81,14 @@ class MatTop(params: MatParams) extends Module {
     val finish = Output(Bool())
 
     // URAM Ifs
+    // Stable ordering: A-read, B-read, Scale-read, C-read, C-write.
     val uramIfs = MixedVec(Seq(
-        us0.uramIf.cloneType,
-        us1.uramIf.cloneType,
-    ) ++ us2.uramIfs.map(_.cloneType))
+      uramARead.uramIf.cloneType,
+      uramBRead.uramIf.cloneType,
+      uramScaleRead.uramIf.cloneType,
+      uramCRead.uramIf.cloneType,
+      uramCWrite.uramIf.cloneType
+    ))
 
   })
 
@@ -220,27 +226,29 @@ class MatTop(params: MatParams) extends Module {
   pp.result  <> exe.result
 
   // mem connection
-  exe.busAReq  <> us0.busRReq(0)
-  exe.busAResp := us0.busRResp(0)
-  exe.busAAck  := us0.busRAck(0)
-  exe.busBReq  <> us1.busRReq(0)
-  exe.busBResp := us1.busRResp(0)
-  exe.busBAck  := us1.busRAck(0)
-  exe.busAScaleReq  <> us0.busRReq(2)
-  exe.busAScaleResp := us0.busRResp(2)
-  exe.busAScaleAck  := us0.busRAck(2)
-  exe.busBScaleReq  <> us1.busRReq(1)
-  exe.busBScaleResp := us1.busRResp(1)
-  exe.busBScaleAck  := us1.busRAck(1)
-  pp.busRReq   <> us0.busRReq(1)
-  pp.busRResp  := us0.busRResp(1)
-  pp.busWReq   <> us2.busWReq
-  pp.busWResp  := us2.busWResp
+  exe.busAReq  <> uramARead.busRReq(0)
+  exe.busAResp := uramARead.busRResp(0)
+  exe.busAAck  := uramARead.busRAck(0)
+  exe.busBReq  <> uramBRead.busRReq(0)
+  exe.busBResp := uramBRead.busRResp(0)
+  exe.busBAck  := uramBRead.busRAck(0)
+  exe.busAScaleReq  <> uramScaleRead.busRReq(0)
+  exe.busAScaleResp := uramScaleRead.busRResp(0)
+  exe.busAScaleAck  := uramScaleRead.busRAck(0)
+  exe.busBScaleReq  <> uramScaleRead.busRReq(1)
+  exe.busBScaleResp := uramScaleRead.busRResp(1)
+  exe.busBScaleAck  := uramScaleRead.busRAck(1)
+  pp.busRReq   <> uramCRead.busRReq(0)
+  pp.busRResp  := uramCRead.busRResp(0)
+  pp.busWReq   <> uramCWrite.busWReq
+  pp.busWResp  := uramCWrite.busWResp
 
   // uram connection
-  us0.uramIf <> io.uramIfs(0)
-  us1.uramIf <> io.uramIfs(1)
-  us2.uramIfs <> io.uramIfs.slice(2, io.uramIfs.length)
+  uramARead.uramIf <> io.uramIfs(0)
+  uramBRead.uramIf <> io.uramIfs(1)
+  uramScaleRead.uramIf <> io.uramIfs(2)
+  uramCRead.uramIf <> io.uramIfs(3)
+  uramCWrite.uramIf <> io.uramIfs(4)
 
   io.instReq.ready := (decodeTaskSplit & taskCmdReady) |
     decodeSetPtr |
@@ -274,7 +282,7 @@ object MatTestTop extends App {
     new MatTestTop(MatParams(
       addrWidth = uramParams.addrWidth, MNKWidth = 16, sM = 2, sN = 2, sK = 16, cM = 16, cN = 8, cK = 32,
       wE = 9, wF = 25, busChannel = 8, channelWidth = 32, idWidth = 9,
-      busWriteChannel = 2, tcsrBanks = 8, uramParms = uramParams
+      busWriteChannel = 4, tcsrBanks = 8, uramParms = uramParams
     )),
     firtoolOpts = Array(
       "-disable-all-randomization",
