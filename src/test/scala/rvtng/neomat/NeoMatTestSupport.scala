@@ -7,14 +7,16 @@
 package rvtng.neomat
 
 object NeoMatTestSupport {
+  // Smallest complete MatTop shape accepted by the 4x4, two-column systolic
+  // execution backend.  Smaller unit-level shapes belong in module tests.
   val smallMatTopParams: MatParams = MatParams(
     addrWidth = 20,
     MNKWidth = 16,
     sM = 2,
     sN = 2,
     sK = 2,
-    cM = 2,
-    cN = 2,
+    cM = 4,
+    cN = 8,
     cK = 32,
     busChannel = 2,
     channelWidth = 32,

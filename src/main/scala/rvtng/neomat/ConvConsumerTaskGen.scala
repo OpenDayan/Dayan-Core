@@ -150,6 +150,12 @@ class ConvConsumerTaskGen(params: MatParams) extends Module {
   io.cmdOut.bits.regA := selectedRegA
   io.cmdOut.bits.regB := selectedRegB
   io.cmdOut.bits.regC := (subWIdx << params.log2SN).asUInt | subCoIdx
+  io.cmdOut.bits.cSlotMask := VecInit.tabulate(params.countCTile) { slot =>
+    val wSlot = slot / params.sN
+    val coSlot = slot % params.sN
+    (activeWBlock > (wSlot * params.cM).U) &&
+      (activeCoBlock > (coSlot * params.cN).U)
+  }.asUInt
   io.cmdOut.bits.releaseA := lastCoTile & lastSubCo
   io.cmdOut.bits.releaseB := lastSubW
   io.cmdOut.bits.dataType := cmd.dataType

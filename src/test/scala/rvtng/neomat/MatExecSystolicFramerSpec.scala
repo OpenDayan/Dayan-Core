@@ -1,0 +1,345 @@
+package rvtng.neomat
+
+import chisel3._
+import chisel3.util._
+import chisel3.util.experimental.BoringUtils
+import chisel3.simulator.scalatest.ChiselSim
+import org.scalatest.flatspec.AnyFlatSpec
+
+class MatExecSystolicFramerHarness(params: MatParams) extends Module {
+  val inner = Module(new MatExec(params))
+  val post = Module(new MatPostProcess(params, useSystolicCollectorOrder = true))
+
+  val io = IO(new Bundle {
+    val calc = Flipped(Decoupled(new DPACalcCmd(params)))
+    val computeValid = Output(Bool())
+    val realWriteback = Output(Bool())
+    val dummyWriteback = Output(Bool())
+    val releaseA = Output(Bool())
+    val releaseB = Output(Bool())
+    val result = Valid(new MatResultRowBlock(params))
+    val cooldown = Output(UInt(8.W))
+    val physicalTransmit = Output(Bool())
+    val cohortLast = Output(Bool())
+    val routeResultToPp = Input(Bool())
+    val ppCmd = Flipped(Decoupled(new DPAPostProcessCmd(params)))
+    val ppAllocReady = Input(Bool())
+    val ppAllocValid = Output(Bool())
+    val ppBusWReq = Vec(params.busWriteChannel,
+      Decoupled(new MatInnerTileWriteReq(params)))
+    val ppBusWResp = Input(Vec(params.busWriteChannel,
+      new MatInnerTileChannelWriteResp))
+  })
+
+  inner.io.calc <> io.calc
+  inner.io.ldA.valid := false.B
+  inner.io.ldA.bits := 0.U.asTypeOf(inner.io.ldA.bits)
+  inner.io.ldB.valid := false.B
+  inner.io.ldB.bits := 0.U.asTypeOf(inner.io.ldB.bits)
+  inner.io.busAReq.ready := true.B
+  inner.io.busBReq.ready := true.B
+  inner.io.busAScaleReq.ready := true.B
+  inner.io.busBScaleReq.ready := true.B
+  inner.io.busAResp := 0.U.asTypeOf(inner.io.busAResp)
+  inner.io.busBResp := 0.U.asTypeOf(inner.io.busBResp)
+  inner.io.busAScaleResp := 0.U.asTypeOf(inner.io.busAScaleResp)
+  inner.io.busBScaleResp := 0.U.asTypeOf(inner.io.busBScaleResp)
+  inner.io.busAAck := false.B
+  inner.io.busBAck := false.B
+  inner.io.busAScaleAck := false.B
+  inner.io.busBScaleAck := false.B
+
+  io.computeValid := BoringUtils.tapAndRead(inner.computeValid)
+  io.realWriteback := BoringUtils.tapAndRead(inner.realWriteback)
+  io.dummyWriteback := BoringUtils.tapAndRead(inner.dummyWriteback)
+  io.releaseA := inner.io.ldARelease
+  io.releaseB := inner.io.ldBRelease
+  io.result := inner.io.result
+  io.cooldown := BoringUtils.tapAndRead(inner.collectorCooldown).pad(8)
+  io.physicalTransmit := BoringUtils.tapAndRead(inner.columnsTransmit)
+  io.cohortLast := BoringUtils.tapAndRead(inner.physicalCohortLast)
+
+  post.io.cmdIn <> io.ppCmd
+  post.io.ppAlloc.ready := io.ppAllocReady
+  io.ppAllocValid := post.io.ppAlloc.valid
+  post.io.result.valid := inner.io.result.valid && io.routeResultToPp
+  post.io.result.bits := inner.io.result.bits
+  post.io.busRReq.ready := true.B
+  post.io.busRResp := 0.U.asTypeOf(post.io.busRResp)
+  io.ppBusWReq <> post.io.busWReq
+  post.io.busWResp := io.ppBusWResp
+}
+
+class MatExecSystolicFramerSpec extends AnyFlatSpec with ChiselSim {
+  private val params = MatParams(
+    addrWidth = 12,
+    MNKWidth = 8,
+    sM = 2,
+    sN = 2,
+    sK = 5,
+    cM = 16,
+    cN = 8,
+    cK = 32,
+    busChannel = 8,
+    channelWidth = 32
+  )
+  private val physicalBlocksPerCohort = (params.cM / 4) * params.countCTile
+
+  behavior of "MatExec systolic four-phase framer"
+
+  it should "frame K1-K5 and every nonzero slot mask without dummy resource side effects" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
+    simulate(new MatExecSystolicFramerHarness(params)) { dut =>
+      dut.io.calc.valid.poke(false.B)
+      dut.io.routeResultToPp.poke(false.B)
+      dut.io.ppCmd.valid.poke(false.B)
+      dut.io.ppCmd.bits.addr.poke(0.U)
+      dut.io.ppCmd.bits.stride.poke(32.U)
+      dut.io.ppCmd.bits.swizzle.poke(0.U)
+      dut.io.ppCmd.bits.clear.poke(true.B)
+      dut.io.ppCmd.bits.last.poke(false.B)
+      dut.io.ppAllocReady.poke(false.B)
+      dut.io.ppBusWReq.foreach(_.ready.poke(true.B))
+      dut.io.ppBusWResp.foreach { resp =>
+        resp.valid.poke(false.B)
+        resp.last.poke(false.B)
+      }
+      dut.clock.step(8)
+
+      var computeCount = 0
+      var realWbCount = 0
+      var dummyWbCount = 0
+      var releaseACount = 0
+      var releaseBCount = 0
+      var results = Vector.empty[(Int, Int)]
+      var physicalBlockCount = 0
+      var cohortLastCount = 0
+      var ppWrites = Vector.empty[BigInt]
+      var ppAllocFireCount = 0
+      var ppCmdFireCount = 0
+
+      def sampleStep(): Unit = {
+        // Producer releases are delayed until the final spatial SRAM read;
+        // sample their pulse on the edge where the producer observes it.
+        val releaseABeforeEdge = dut.io.releaseA.peek().litToBoolean
+        val releaseBBeforeEdge = dut.io.releaseB.peek().litToBoolean
+        val ppWritesBeforeEdge = dut.io.ppBusWReq.collect {
+          case req if req.valid.peek().litToBoolean && req.ready.peek().litToBoolean =>
+            req.bits.addr.peek().litValue
+        }
+        val ppAllocFireBeforeEdge = dut.io.ppAllocValid.peek().litToBoolean &&
+          dut.io.ppAllocReady.peek().litToBoolean
+        val ppCmdFireBeforeEdge = dut.io.ppCmd.valid.peek().litToBoolean &&
+          dut.io.ppCmd.ready.peek().litToBoolean
+        dut.clock.step()
+        if (dut.io.computeValid.peek().litToBoolean) computeCount += 1
+        if (dut.io.realWriteback.peek().litToBoolean) realWbCount += 1
+        if (dut.io.dummyWriteback.peek().litToBoolean) dummyWbCount += 1
+        if (dut.io.physicalTransmit.peek().litToBoolean) {
+          val local = physicalBlockCount % physicalBlocksPerCohort
+          val last = dut.io.cohortLast.peek().litToBoolean
+          assert(last == (local == physicalBlocksPerCohort - 1),
+            s"MatExec physical cohort boundary mismatch at global block $physicalBlockCount")
+          if (last) cohortLastCount += 1
+          physicalBlockCount += 1
+        }
+        if (releaseABeforeEdge) releaseACount += 1
+        if (releaseBBeforeEdge) releaseBCount += 1
+        ppWrites ++= ppWritesBeforeEdge
+        if (ppAllocFireBeforeEdge) ppAllocFireCount += 1
+        if (ppCmdFireBeforeEdge) ppCmdFireCount += 1
+        if (dut.io.result.valid.peek().litToBoolean) {
+          results :+= (
+            dut.io.result.bits.rowBase.peek().litValue.toInt,
+            dut.io.result.bits.cSlot.peek().litValue.toInt)
+        }
+      }
+
+      def issueReal(slot: Int, mask: Int, clear: Boolean, writeback: Boolean): Unit = {
+        dut.io.calc.bits.regA.poke(0.U)
+        dut.io.calc.bits.regB.poke(0.U)
+        dut.io.calc.bits.regC.poke(slot.U)
+        dut.io.calc.bits.cSlotMask.poke(mask.U)
+        dut.io.calc.bits.releaseA.poke(true.B)
+        dut.io.calc.bits.releaseB.poke(true.B)
+        dut.io.calc.bits.dataType.poke(NeoMatDataType.bf16)
+        dut.io.calc.bits.bf16.poke(true.B)
+        dut.io.calc.bits.clear.poke(clear.B)
+        dut.io.calc.bits.writeback.poke(writeback.B)
+        dut.io.calc.valid.poke(true.B)
+        var guard = 0
+        while (!dut.io.calc.ready.peek().litToBoolean && guard < 200) {
+          sampleStep()
+          guard += 1
+        }
+        assert(guard < 200, s"slot $slot mask 0x${mask.toHexString} never became ready")
+        sampleStep()
+        dut.io.calc.valid.poke(false.B)
+      }
+
+      def reservePpSlot(): Unit = {
+        dut.io.ppAllocReady.poke(true.B)
+        var guard = 0
+        while (!dut.io.ppAllocValid.peek().litToBoolean && guard < 100) {
+          sampleStep()
+          guard += 1
+        }
+        assert(guard < 100, "post-process capacity did not become available")
+        sampleStep()
+        dut.io.ppAllocReady.poke(false.B)
+      }
+
+      def issuePpCmd(base: Int, last: Boolean): Unit = {
+        dut.io.ppCmd.bits.addr.poke(base.U)
+        dut.io.ppCmd.bits.stride.poke(32.U)
+        dut.io.ppCmd.bits.swizzle.poke(0.U)
+        dut.io.ppCmd.bits.clear.poke(true.B)
+        dut.io.ppCmd.bits.last.poke(last.B)
+        dut.io.ppCmd.valid.poke(true.B)
+        var guard = 0
+        while (!dut.io.ppCmd.ready.peek().litToBoolean && guard < 100) {
+          sampleStep()
+          guard += 1
+        }
+        assert(guard < 100, "post-process command did not become ready")
+        sampleStep()
+        dut.io.ppCmd.valid.poke(false.B)
+      }
+
+      def runCohort(mask: Int, kRounds: Int, stallAfterFirstFinalReal: Int = 0): Unit = {
+        val slots = (0 until 4).filter(slot => (mask & (1 << slot)) != 0)
+        val computeStart = computeCount
+        val realStart = realWbCount
+        val dummyStart = dummyWbCount
+        val releaseAStart = releaseACount
+        val releaseBStart = releaseBCount
+        val resultStart = results.size
+        val physicalStart = physicalBlockCount
+        val cohortLastStart = cohortLastCount
+
+        for (k <- 0 until kRounds) {
+          slots.zipWithIndex.foreach { case (slot, realIdx) =>
+            issueReal(slot, mask, clear = k == 0, writeback = k == kRounds - 1)
+            if (k == kRounds - 1 && realIdx == 0) {
+              for (_ <- 0 until stallAfterFirstFinalReal) sampleStep()
+            }
+          }
+          // Let trailing dummy phases cross the one-cycle MatExec boundary.
+          sampleStep()
+        }
+
+        val expectedResults = Integer.bitCount(mask) * (params.cM / 4)
+        var guard = 0
+        while ((results.size - resultStart < expectedResults ||
+          physicalBlockCount - physicalStart < physicalBlocksPerCohort) && guard < 300) {
+          sampleStep()
+          guard += 1
+        }
+        assert(guard < 300, s"mask 0x${mask.toHexString} did not drain expected row blocks")
+        assert(physicalBlockCount - physicalStart == physicalBlocksPerCohort)
+        assert(cohortLastCount - cohortLastStart == 1)
+        assert(computeCount - computeStart == Integer.bitCount(mask) * kRounds)
+        assert(realWbCount - realStart == Integer.bitCount(mask))
+        assert(dummyWbCount - dummyStart == 4 - Integer.bitCount(mask))
+        assert(releaseACount - releaseAStart == Integer.bitCount(mask) * kRounds)
+        assert(releaseBCount - releaseBStart == Integer.bitCount(mask) * kRounds)
+
+        val expectedOrder = (0 until params.cM by 4).reverse.flatMap { rowBase =>
+          slots.map(slot => (rowBase, slot))
+        }
+        assert(results.slice(resultStart, results.size) == expectedOrder,
+          s"mask 0x${mask.toHexString} row-block order mismatch")
+      }
+
+      runCohort(mask = 0xf, kRounds = 1, stallAfterFirstFinalReal = 20)
+      (2 to 5).foreach(k => runCohort(mask = 0xf, kRounds = k))
+      (1 to 15).foreach(mask => runCohort(mask, kRounds = 3))
+
+      // Boundary regression: admit the second final cohort on the first cycle
+      // collectorCooldown reaches zero while the first cohort's metadata and
+      // PP traffic are still live.  This catches queue replacement or
+      // off-by-one admission bugs hidden by tests that fully drain between
+      // cohorts.
+      dut.io.cooldown.expect(0.U)
+      dut.io.routeResultToPp.poke(true.B)
+      val firstPpBase = 0x400
+      val secondPpBase = 0x800
+      val ppAllocStart = ppAllocFireCount
+      val ppCmdStart = ppCmdFireCount
+      reservePpSlot()
+      reservePpSlot()
+      issuePpCmd(firstPpBase, last = false)
+      issuePpCmd(secondPpBase, last = true)
+
+      val computeStart = computeCount
+      val realStart = realWbCount
+      val dummyStart = dummyWbCount
+      val releaseAStart = releaseACount
+      val releaseBStart = releaseBCount
+      val resultStart = results.size
+      val physicalStart = physicalBlockCount
+      val cohortLastStart = cohortLastCount
+      val ppWriteStart = ppWrites.size
+
+      issueReal(slot = 0, mask = 0x1, clear = true, writeback = true)
+      for (_ <- 0 until 3) sampleStep()
+      dut.io.cooldown.expect(12.U)
+
+      dut.io.calc.bits.regA.poke(0.U)
+      dut.io.calc.bits.regB.poke(0.U)
+      dut.io.calc.bits.regC.poke(0.U)
+      dut.io.calc.bits.cSlotMask.poke("b0001".U)
+      dut.io.calc.bits.releaseA.poke(true.B)
+      dut.io.calc.bits.releaseB.poke(true.B)
+      dut.io.calc.bits.dataType.poke(NeoMatDataType.bf16)
+      dut.io.calc.bits.bf16.poke(true.B)
+      dut.io.calc.bits.clear.poke(true.B)
+      dut.io.calc.bits.writeback.poke(true.B)
+      dut.io.calc.valid.poke(true.B)
+      var blockedCycles = 0
+      while (!dut.io.calc.ready.peek().litToBoolean && blockedCycles < 100) {
+        assert(dut.io.cooldown.peek().litValue > 0,
+          "second final cohort stayed blocked after cooldown reached zero")
+        sampleStep()
+        blockedCycles += 1
+      }
+      assert(blockedCycles == 12,
+        s"second final cohort expected 12 blocked cycles, observed $blockedCycles")
+      dut.io.cooldown.expect(0.U)
+      sampleStep()
+      dut.io.calc.valid.poke(false.B)
+      for (_ <- 0 until 3) sampleStep()
+
+      val expectedPhysicalBlocks = physicalBlocksPerCohort * 2
+      val expectedRealBlocks = (params.cM / 4) * 2
+      val writesPerTile = (params.cM * params.cN * 4) / params.channelWidth
+      var guard = 0
+      while ((physicalBlockCount - physicalStart < expectedPhysicalBlocks ||
+        results.size - resultStart < expectedRealBlocks ||
+        ppWrites.size - ppWriteStart < writesPerTile * 2) && guard < 500) {
+        sampleStep()
+        guard += 1
+      }
+      assert(guard < 500, "back-to-back final cohorts did not drain through metadata and PP")
+      assert(physicalBlockCount - physicalStart == expectedPhysicalBlocks)
+      assert(cohortLastCount - cohortLastStart == 2)
+      assert(computeCount - computeStart == 2)
+      assert(realWbCount - realStart == 2)
+      assert(dummyWbCount - dummyStart == 6)
+      assert(releaseACount - releaseAStart == 2)
+      assert(releaseBCount - releaseBStart == 2)
+      assert(ppAllocFireCount - ppAllocStart == 2)
+      assert(ppCmdFireCount - ppCmdStart == 2)
+
+      val oneCohortOrder = (0 until params.cM by 4).reverse.map(rowBase => (rowBase, 0))
+      assert(results.slice(resultStart, results.size) == oneCohortOrder ++ oneCohortOrder,
+        "collector metadata did not preserve two back-to-back cohort boundaries")
+
+      val boundaryWrites = ppWrites.slice(ppWriteStart, ppWrites.size)
+      val firstExpected = (0 until writesPerTile).map(i => BigInt(firstPpBase + i * 32))
+      val secondExpected = (0 until writesPerTile).map(i => BigInt(secondPpBase + i * 32))
+      assert(boundaryWrites.sorted == (firstExpected ++ secondExpected).sorted,
+        "post-process writes did not preserve both cohort command/address owners")
+    }
+  }
+}

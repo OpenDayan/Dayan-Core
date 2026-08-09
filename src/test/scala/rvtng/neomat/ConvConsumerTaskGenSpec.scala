@@ -85,6 +85,7 @@ class ConvConsumerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.io.cmdOut.bits.regA.expect(regA.U)
         dut.io.cmdOut.bits.regB.expect(regB.U)
         dut.io.cmdOut.bits.regC.expect(regC.U)
+        dut.io.cmdOut.bits.cSlotMask.expect("b1111".U)
         dut.io.cmdOut.bits.releaseA.expect((if (releaseA) 1 else 0).B)
         dut.io.cmdOut.bits.releaseB.expect((if (releaseB) 1 else 0).B)
         dut.io.cmdOut.bits.clear.expect((if (clear) 1 else 0).B)
@@ -157,6 +158,7 @@ class ConvConsumerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.io.cmdOut.bits.regA.expect(regA.U)
         dut.io.cmdOut.bits.regB.expect(regB.U)
         dut.io.cmdOut.bits.regC.expect(regC.U)
+        dut.io.cmdOut.bits.cSlotMask.expect("b1111".U)
         dut.io.cmdOut.bits.releaseA.expect((if (releaseA) 1 else 0).B)
         dut.io.cmdOut.bits.releaseB.expect((if (releaseB) 1 else 0).B)
         dut.io.cmdOut.bits.clear.expect(true.B)
@@ -214,6 +216,7 @@ class ConvConsumerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
             dut.io.cmdOut.bits.regA.expect(regA.U)
             dut.io.cmdOut.bits.regB.expect(regB.U)
             dut.io.cmdOut.bits.regC.expect(0.U)
+            dut.io.cmdOut.bits.cSlotMask.expect("b0001".U)
             dut.io.cmdOut.bits.releaseA.expect(true.B)
             dut.io.cmdOut.bits.releaseB.expect(true.B)
             dut.io.cmdOut.bits.clear.expect((if (clear) 1 else 0).B)
@@ -235,4 +238,44 @@ class ConvConsumerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         }
       }
     }
+
+  it should "encode all Conv tail shapes as a stable four-slot cohort mask" in {
+    val shapes = Seq(
+      (8, 8, BigInt("0001", 2), Seq(0)),
+      (8, 16, BigInt("0011", 2), Seq(0, 1)),
+      (16, 8, BigInt("0101", 2), Seq(0, 2)),
+      (16, 16, BigInt("1111", 2), Seq(0, 1, 2, 3))
+    )
+
+    shapes.foreach { case (taskWo, taskCo, mask, expectedSlots) =>
+      simulate(new ConvConsumerTaskGen(realParams)) { dut =>
+        dut.io.cmdIn.bits.dataType.poke(NeoMatDataType.bf16)
+        dut.io.cmdIn.bits.bf16.poke(true.B)
+        dut.io.cmdIn.bits.taskCi.poke(32.U)
+        dut.io.cmdIn.bits.taskCo.poke(taskCo.U)
+        dut.io.cmdIn.bits.taskHk.poke(1.U)
+        dut.io.cmdIn.bits.taskWk.poke(1.U)
+        dut.io.cmdIn.bits.taskHo.poke(1.U)
+        dut.io.cmdIn.bits.taskWo.poke(taskWo.U)
+        dut.io.cmdOut.ready.poke(true.B)
+        dut.io.aAck.valid.poke(true.B)
+        dut.io.bAck.valid.poke(true.B)
+        dut.io.ppAlloc.valid.poke(true.B)
+        dut.io.aAck.bits.regId.poke(0.U)
+        dut.io.bAck.bits.regId.poke(0.U)
+        dut.io.cmdIn.valid.poke(true.B)
+        while (!dut.io.cmdIn.ready.peek().litToBoolean) dut.clock.step()
+        dut.clock.step()
+        dut.io.cmdIn.valid.poke(false.B)
+
+        expectedSlots.foreach { slot =>
+          dut.io.cmdOut.valid.expect(true.B)
+          dut.io.cmdOut.bits.regC.expect(slot.U)
+          dut.io.cmdOut.bits.cSlotMask.expect(mask.U)
+          dut.clock.step()
+        }
+        dut.io.cmdOut.valid.expect(false.B)
+      }
+    }
+  }
 }

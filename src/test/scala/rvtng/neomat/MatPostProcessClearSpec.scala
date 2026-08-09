@@ -9,6 +9,7 @@ package rvtng.neomat
 import chisel3._
 import chisel3.util._
 import chisel3.simulator.scalatest.ChiselSim
+import _root_.circt.stage.ChiselStage
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import rvtng.fpmath.signedFP.SignedFPFrom
@@ -20,15 +21,26 @@ class MatPostProcessClearProbe(params: MatParams) extends Module {
     val cmdIn = Flipped(Decoupled(new DPAPostProcessCmd(params)))
     val resultValid = Input(Bool())
     val resultFp32 = Input(Vec(params.cM * params.cN, UInt(32.W)))
+    val resultRowBase = Input(UInt(log2Ceil(params.cM).W))
+    val ppAllocReady = Input(Bool())
+    val ppAllocValid = Output(Bool())
     val finish = Output(Bool())
     val busWReq = Vec(params.busWriteChannel, Decoupled(new MatInnerTileWriteReq(params)))
     val busWResp = Input(Vec(params.busWriteChannel, new MatInnerTileChannelWriteResp))
   })
 
   inner.io.cmdIn <> io.cmdIn
-  inner.io.ppAlloc.ready := true.B
+  inner.io.ppAlloc.ready := io.ppAllocReady
+  io.ppAllocValid := inner.io.ppAlloc.valid
   inner.io.result.valid := io.resultValid
-  inner.io.result.bits := VecInit(io.resultFp32.map(SignedFPFrom(params.wE, params.wF, _)))
+  inner.io.result.bits.rowBase := io.resultRowBase
+  inner.io.result.bits.cSlot := 0.U
+  for (r <- 0 until 4; n <- 0 until params.cN) {
+    val flatIdx = ((io.resultRowBase + r.U) * params.cN.U + n.U)(
+      log2Ceil(params.cM * params.cN) - 1, 0)
+    inner.io.result.bits.data(r)(n) :=
+      SignedFPFrom(params.wE, params.wF, io.resultFp32(flatIdx))
+  }
   inner.io.busRReq.ready := true.B
   inner.io.busRResp := 0.U.asTypeOf(inner.io.busRResp)
   io.busWReq <> inner.io.busWReq
@@ -59,12 +71,26 @@ class MatPostProcessClearSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim w
     dut.io.cmdIn.bits.clear.poke(false.B)
     dut.io.cmdIn.bits.last.poke(false.B)
     dut.io.resultValid.poke(false.B)
+    dut.io.resultRowBase.poke(0.U)
+    dut.io.ppAllocReady.poke(false.B)
     dut.io.resultFp32.foreach(_.poke(fp32Zero.U))
-    dut.io.busWReq.foreach(_.ready.poke(true.B))
+    dut.io.busWReq.foreach(_.ready.poke(false.B))
     dut.io.busWResp.foreach { resp =>
       resp.valid.poke(false.B)
       resp.last.poke(false.B)
     }
+  }
+
+  private def reserveOneResultTile(dut: MatPostProcessClearProbe): Unit = {
+    var guard = 0
+    while (!dut.io.ppAllocValid.peek().litToBoolean && guard < 32) {
+      dut.clock.step()
+      guard += 1
+    }
+    require(guard < 32, "timed out waiting for post-process capacity")
+    dut.io.ppAllocReady.poke(true.B)
+    dut.clock.step()
+    dut.io.ppAllocReady.poke(false.B)
   }
 
   private def issueClearWrite(dut: MatPostProcessClearProbe, baseAddr: BigInt, stride: BigInt): Unit = {
@@ -116,8 +142,11 @@ class MatPostProcessClearSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim w
       val col = idx % params.cN
       elem.poke((if (row == localW && col == localCo) fp32One else fp32Zero).U)
     }
-    dut.io.resultValid.poke(true.B)
-    dut.clock.step()
+    (0 until params.cM by 4).reverse.foreach { rowBase =>
+      dut.io.resultRowBase.poke(rowBase.U)
+      dut.io.resultValid.poke(true.B)
+      dut.clock.step()
+    }
     dut.io.resultValid.poke(false.B)
     dut.io.resultFp32.foreach(_.poke(fp32Zero.U))
   }
@@ -126,6 +155,8 @@ class MatPostProcessClearSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim w
     var remain = (params.cM * params.cN * 4) / params.channelWidth
     var nonZeros = Vector.empty[(BigInt, BigInt)]
     var idleCycles = 0
+
+    dut.io.busWReq.foreach(_.ready.poke(true.B))
 
     while (remain > 0) {
       val fires = dut.io.busWReq.zipWithIndex.filter(_._1.valid.peek().litToBoolean)
@@ -149,7 +180,8 @@ class MatPostProcessClearSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim w
         idleCycles = 0
       } else {
         idleCycles += 1
-        require(idleCycles < 32, "timed out waiting for busWReq traffic")
+        require(idleCycles < 32,
+          s"timed out waiting for busWReq traffic: remaining=$remain, nonZeros=${nonZeros.size}")
       }
       dut.clock.step()
     }
@@ -159,10 +191,26 @@ class MatPostProcessClearSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim w
 
   behavior of "MatPostProcess clear writeback"
 
+  it should "elaborate sequential writeback without the systolic four-row constraint" in {
+    ChiselStage.emitSystemVerilog(new MatPostProcess(MatParams(
+      addrWidth = 20,
+      MNKWidth = 16,
+      sM = 2,
+      sN = 2,
+      sK = 16,
+      cM = 6,
+      cN = 8,
+      cK = 32,
+      busChannel = 2,
+      busWriteChannel = 2
+    )))
+  }
+
   it should "write a single onehot result to the expected address for subCo0 tiles" in {
     simulate(new MatPostProcessClearProbe(params)) { dut =>
       initIO(dut)
       issueClearWrite(dut, baseAddr = 0, stride = 64)
+      reserveOneResultTile(dut)
       driveOneHotResult(dut, localW = 3, localCo = 7)
 
       val nonZeros = collectNonZeroWrites(dut)
@@ -176,6 +224,7 @@ class MatPostProcessClearSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim w
     simulate(new MatPostProcessClearProbe(params)) { dut =>
       initIO(dut)
       issueClearWrite(dut, baseAddr = 32, stride = 64)
+      reserveOneResultTile(dut)
       driveOneHotResult(dut, localW = 3, localCo = 7)
 
       val nonZeros = collectNonZeroWrites(dut)
@@ -190,6 +239,7 @@ class MatPostProcessClearSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim w
       initIO(dut)
 
       issueClearWrite(dut, baseAddr = 0, stride = 64)
+      reserveOneResultTile(dut)
       driveOneHotResult(dut, localW = 0, localCo = 0)
       dut.clock.step(8)
 

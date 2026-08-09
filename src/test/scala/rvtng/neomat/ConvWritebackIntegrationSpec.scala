@@ -16,7 +16,7 @@ import rvtng.fpmath.signedFP.SignedFPFrom
 class ConvWritebackIntegrationProbe(params: MatParams) extends Module {
   val consumer = Module(new ConvConsumerTaskGen(params))
   val ppgen = Module(new ConvPostProcessTaskGen(params))
-  val post = Module(new MatPostProcess(params))
+  val post = Module(new MatPostProcess(params, useSystolicCollectorOrder = true))
 
   val io = IO(new Bundle {
     val cmdIn = Flipped(Decoupled(new ConvConsumerTaskGenCmd(params)))
@@ -25,6 +25,8 @@ class ConvWritebackIntegrationProbe(params: MatParams) extends Module {
     val bAck = Flipped(Decoupled(new MatProducerAck(params, params.log2CountBTile)))
     val resultValid = Input(Bool())
     val resultFp32 = Input(Vec(params.cM * params.cN, UInt(32.W)))
+    val resultRowBase = Input(UInt(log2Ceil(params.cM).W))
+    val resultCSlot = Input(UInt(params.log2CountCTile.W))
     val busWReq = Vec(params.busWriteChannel, Decoupled(new MatInnerTileWriteReq(params)))
     val busWResp = Input(Vec(params.busWriteChannel, new MatInnerTileChannelWriteResp))
 
@@ -44,7 +46,14 @@ class ConvWritebackIntegrationProbe(params: MatParams) extends Module {
 
   post.io.cmdIn <> ppgen.io.cmdOut
   post.io.result.valid := io.resultValid
-  post.io.result.bits := VecInit(io.resultFp32.map(SignedFPFrom(params.wE, params.wF, _)))
+  post.io.result.bits.rowBase := io.resultRowBase
+  post.io.result.bits.cSlot := io.resultCSlot
+  for (r <- 0 until 4; n <- 0 until params.cN) {
+    val flatIdx = ((io.resultRowBase + r.U) * params.cN.U + n.U)(
+      log2Ceil(params.cM * params.cN) - 1, 0)
+    post.io.result.bits.data(r)(n) :=
+      SignedFPFrom(params.wE, params.wF, io.resultFp32(flatIdx))
+  }
   post.io.busRReq.ready := true.B
   post.io.busRResp := 0.U.asTypeOf(post.io.busRResp)
   io.busWReq <> post.io.busWReq
@@ -81,8 +90,10 @@ class ConvWritebackIntegrationSpec extends AnyFlatSpec with rvtng.IsolatedChisel
     dut.io.aAck.valid.poke(true.B)
     dut.io.bAck.valid.poke(true.B)
     dut.io.resultValid.poke(false.B)
+    dut.io.resultRowBase.poke(0.U)
+    dut.io.resultCSlot.poke(0.U)
     dut.io.resultFp32.foreach(_.poke(fp32Zero.U))
-    dut.io.busWReq.foreach(_.ready.poke(true.B))
+    dut.io.busWReq.foreach(_.ready.poke(false.B))
     dut.io.busWResp.foreach { resp =>
       resp.valid.poke(false.B)
       resp.last.poke(false.B)
@@ -123,14 +134,24 @@ class ConvWritebackIntegrationSpec extends AnyFlatSpec with rvtng.IsolatedChisel
     dut.io.ppCmdIn.valid.poke(false.B)
   }
 
-  private def driveOneHotResult(dut: ConvWritebackIntegrationProbe, localW: Int, localCo: Int): Unit = {
+  private def driveFourOneHotResults(
+    dut: ConvWritebackIntegrationProbe,
+    localW: Int,
+    localCo: Int
+  ): Unit = {
     dut.io.resultFp32.zipWithIndex.foreach { case (elem, idx) =>
       val row = idx / params.cN
       val col = idx % params.cN
       elem.poke((if (row == localW && col == localCo) fp32One else fp32Zero).U)
     }
-    dut.io.resultValid.poke(true.B)
-    dut.clock.step()
+    (0 until params.cM by 4).reverse.foreach { rowBase =>
+      for (cSlot <- 0 until params.countCTile) {
+        dut.io.resultRowBase.poke(rowBase.U)
+        dut.io.resultCSlot.poke(cSlot.U)
+        dut.io.resultValid.poke(true.B)
+        dut.clock.step()
+      }
+    }
     dut.io.resultValid.poke(false.B)
     dut.io.resultFp32.foreach(_.poke(fp32Zero.U))
   }
@@ -140,6 +161,8 @@ class ConvWritebackIntegrationSpec extends AnyFlatSpec with rvtng.IsolatedChisel
     var remain = writesPerPpCmd * 4
     var nonZeros = Vector.empty[(BigInt, BigInt)]
     var idleCycles = 0
+
+    dut.io.busWReq.foreach(_.ready.poke(true.B))
 
     while (remain > 0) {
       val fires = dut.io.busWReq.filter(_.valid.peek().litToBoolean)
@@ -207,7 +230,7 @@ class ConvWritebackIntegrationSpec extends AnyFlatSpec with rvtng.IsolatedChisel
           dut.io.calcRegC.expect(expectedRegCs(wbIdx).U)
           val aReady = dut.io.aAck.ready.peek().litToBoolean
           val bReady = dut.io.bAck.ready.peek().litToBoolean
-          driveOneHotResult(dut, localW = 3, localCo = 7)
+          dut.clock.step()
           if (aReady) nextA = (nextA + 1) % params.countATile
           if (bReady) nextB = (nextB + 1) % params.countBTile
           wbIdx += 1
@@ -223,6 +246,7 @@ class ConvWritebackIntegrationSpec extends AnyFlatSpec with rvtng.IsolatedChisel
       ppIdx shouldBe 4
       wbIdx shouldBe 4
 
+      driveFourOneHotResults(dut, localW = 3, localCo = 7)
       val nonZeros = collectNonZeroWrites(dut)
       nonZeros should contain theSameElementsAs Seq(
         (BigInt("20dc", 16), fp32One),

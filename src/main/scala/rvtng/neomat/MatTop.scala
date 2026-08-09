@@ -97,7 +97,7 @@ class MatTop(params: MatParams) extends Module {
   val ctgen = Module(new ConvTaskGen(params)).io
 
   // Mat Post-Process
-  val pp = Module(new MatPostProcess(params)).io
+  val pp = Module(new MatPostProcess(params, useSystolicCollectorOrder = true)).io
 
   // Mat Exec
   val exe = Module(new MatExec(params)).io

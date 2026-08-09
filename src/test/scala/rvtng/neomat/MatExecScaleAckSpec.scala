@@ -18,14 +18,15 @@ class MatExecScaleAckSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     addrWidth = 12,
     MNKWidth = 8,
     sM = 2,
-    sN = 1,
+    sN = 2,
     sK = 2,
-    cM = 2,
-    cN = 2,
+    cM = 4,
+    cN = 8,
     cK = 32,
-    busChannel = 2,
+    busChannel = 8,
     channelWidth = 32
   )
+  private val allRowMask = (BigInt(1) << params.cM) - 1
 
   private case class ScaleRequest(
     regId: BigInt,
@@ -50,12 +51,12 @@ class MatExecScaleAckSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     load.bits.stride.poke(1.U)
     load.bits.swizzle.poke(0.U)
     load.bits.zeroPad.hiValid.poke(true.B)
-    load.bits.zeroPad.wiValidMask.poke("b11".U)
+    load.bits.zeroPad.wiValidMask.poke(allRowMask.U)
     load.bits.scale.enable.poke(scaleEnable.B)
     load.bits.scale.addr.poke(0x80.U)
     load.bits.scale.stride.poke(1.U)
     load.bits.scale.zeroPad.hiValid.poke(true.B)
-    load.bits.scale.zeroPad.wiValidMask.poke("b11".U)
+    load.bits.scale.zeroPad.wiValidMask.poke(allRowMask.U)
   }
 
   private def initResp[T <: MatInnerTileChannelReadResp](resp: Vec[T]): Unit = {
@@ -68,7 +69,7 @@ class MatExecScaleAckSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       r.dataType.poke(NeoMatDataType.bf16)
       r.wideK.poke(false.B)
       r.zeroPad.hiValid.poke(true.B)
-      r.zeroPad.wiValidMask.poke("b11".U)
+      r.zeroPad.wiValidMask.poke(allRowMask.U)
       r.last.poke(false.B)
       r.data.foreach(_.poke(0.U))
     }
@@ -85,12 +86,12 @@ class MatExecScaleAckSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.calc.bits.regA.poke(0.U)
     dut.io.calc.bits.regB.poke(0.U)
     dut.io.calc.bits.regC.poke(0.U)
+    dut.io.calc.bits.cSlotMask.poke("b0001".U)
     dut.io.calc.bits.releaseA.poke(false.B)
     dut.io.calc.bits.releaseB.poke(false.B)
     dut.io.calc.bits.clear.poke(true.B)
     dut.io.calc.bits.writeback.poke(false.B)
 
-    dut.io.result.ready.poke(true.B)
     dut.io.busAReq.ready.poke(true.B)
     dut.io.busBReq.ready.poke(true.B)
     dut.io.busAScaleReq.ready.poke(false.B)
@@ -177,7 +178,7 @@ class MatExecScaleAckSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       r.dataType.poke(req.dataType.U)
       r.wideK.poke(req.wideK.B)
       r.zeroPad.hiValid.poke(true.B)
-      r.zeroPad.wiValidMask.poke("b11".U)
+      r.zeroPad.wiValidMask.poke(allRowMask.U)
       r.last.poke(req.last.B)
       r.data(0).poke(byte.U)
     }
@@ -196,11 +197,13 @@ class MatExecScaleAckSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     resp.foreach { r =>
       r.valid.poke(true.B)
       r.regId.poke(regId.U)
-      r.position.poke(0.U)
+      if (r.position.getWidth > 0) {
+        r.position.poke(0.U)
+      }
       r.dataType.poke(dataType)
       r.wideK.poke(wideK.B)
       r.zeroPad.hiValid.poke(true.B)
-      r.zeroPad.wiValidMask.poke("b11".U)
+      r.zeroPad.wiValidMask.poke(allRowMask.U)
       r.last.poke(true.B)
     }
     clock.step()
@@ -253,13 +256,13 @@ class MatExecScaleAckSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       assert(scaleReqs.length == 1)
       assert(scaleReqs.head.regId == 1)
       assert(scaleReqs.head.dataType == NeoMatDataType.mxfp8E4M3.litValue)
-      assert(scaleReqs.head.portMask == 3)
+      assert(scaleReqs.head.portMask == 0x0f)
 
       drivePayloadCompletion(dut.io.busAResp, 1, NeoMatDataType.mxfp8E4M3,
         wideK = false, clock = dut.clock)
       expectNoAckFor(dut.io.ldAAck, dut.clock, cycles = 4)
       driveScaleResponse(dut.io.busAScaleResp, scaleReqs.head,
-        bytes = Seq(0x7f, 0x80), clock = dut.clock)
+        bytes = Seq(0x7f, 0x80, 0x81, 0x82), clock = dut.clock)
       waitForAck(dut.io.ldAAck, dut.clock)
       dut.clock.step()
       dut.io.ldAAck.expect(false.B)
@@ -278,7 +281,8 @@ class MatExecScaleAckSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       assert(scaleReqs.head.dataType == NeoMatDataType.mxfp8E4M3.litValue)
 
       driveScaleResponse(dut.io.busBScaleResp, scaleReqs.head,
-        bytes = Seq(0x7f, 0x80), clock = dut.clock)
+        bytes = Seq(0x7f, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86),
+        clock = dut.clock)
       expectNoAckFor(dut.io.ldBAck, dut.clock, cycles = 4)
       drivePayloadCompletion(dut.io.busBResp, 1, NeoMatDataType.mxfp8E4M3,
         wideK = false, clock = dut.clock)
@@ -313,11 +317,11 @@ class MatExecScaleAckSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         wideK = false, clock = dut.clock)
       expectNoAckFor(dut.io.ldAAck, dut.clock, cycles = 4)
       driveScaleResponse(dut.io.busAScaleResp, secondReqs.head,
-        bytes = Seq(0x81, 0x82), clock = dut.clock)
+        bytes = Seq(0x81, 0x82, 0x83, 0x84), clock = dut.clock)
       expectNoAckFor(dut.io.ldAAck, dut.clock, cycles = 4)
 
       driveScaleResponse(dut.io.busAScaleResp, firstReqs.head,
-        bytes = Seq(0x7f, 0x80), clock = dut.clock)
+        bytes = Seq(0x7f, 0x80, 0x81, 0x82), clock = dut.clock)
       waitForAck(dut.io.ldAAck, dut.clock)
       dut.clock.step()
       dut.io.ldAAck.expect(false.B)

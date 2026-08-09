@@ -8,7 +8,10 @@ import rvtng.fpmath.signedFP._
 // 注意：该模块用于矩阵乘法后处理，包括简单激活、反量化、累加等操作
 // 目前仅实现累加
 
-class MatPostProcess(params: MatParams) extends Module {
+class MatPostProcess(
+  params: MatParams,
+  useSystolicCollectorOrder: Boolean = false
+) extends Module {
   val cTileSize = params.cM * params.cN * 4
   val cReadTransactionCount = (cTileSize + (params.busChannel * params.channelWidth) - 1) /
     (params.busChannel * params.channelWidth)
@@ -16,14 +19,63 @@ class MatPostProcess(params: MatParams) extends Module {
   val cWriteTransactionCount = (cTileSize + (params.busWriteChannel * params.channelWidth) - 1) /
     (params.busWriteChannel * params.channelWidth)
   val log2CWriteTransactionCount = log2Ceil(cWriteTransactionCount)
+  private val collectorRowsPerBlock = 4
+  require(params.cN * 4 == params.channelWidth,
+    "MatPostProcess requires one FP32 C row per write channel.")
+
+  // The descending 4-row order is a contract of the systolic producer, not a
+  // general MatPostProcess restriction.  Keep its implementation constraints
+  // local to integrations which explicitly select that producer order.
+  private val collectorOrderFlipMask = if (useSystolicCollectorOrder) {
+    require(params.cM % collectorRowsPerBlock == 0,
+      "Systolic collector ordering requires complete 4-row blocks.")
+    require(collectorRowsPerBlock % params.busWriteChannel == 0,
+      "Systolic collector ordering requires write channels to divide a 4-row block.")
+    val collectorTransactionsPerBlock = collectorRowsPerBlock / params.busWriteChannel
+    val collectorRowGroupCount = params.cM / collectorRowsPerBlock
+    require(isPow2(collectorRowGroupCount) && isPow2(collectorTransactionsPerBlock) &&
+      isPow2(cWriteTransactionCount),
+      "Systolic collector ordering currently uses a power-of-two row permutation.")
+    (collectorRowGroupCount - 1) * collectorTransactionsPerBlock
+  } else {
+    0
+  }
+
+  /** Convert the PP's sequential transaction number into the physical row
+    * order emitted by the bottom of the systolic collector.  The collector
+    * drains 4-row groups from high to low while preserving the transaction
+    * order inside each group.  For the production cM=16/two-channel shape:
+    *
+    *   0,1,2,3,4,5,6,7 -> 6,7,4,5,2,3,0,1
+    *
+    * Keeping result, RMW-read, and write-address paths on this same mapping
+    * lets early row blocks return FIFO credit immediately without a reorder
+    * payload buffer.
+    */
+  private def writebackOrderedPosition(position: UInt): UInt =
+    if (useSystolicCollectorOrder) {
+      position ^ collectorOrderFlipMask.U(log2CWriteTransactionCount.W)
+    } else {
+      position
+    }
+
+  private def advanceWriteTransactionPosition(position: UInt, fire: Bool): Unit = {
+    if (isPow2(cWriteTransactionCount)) {
+      position := position + fire.asUInt
+    } else {
+      when(fire) {
+        position := Mux(position === (cWriteTransactionCount - 1).U, 0.U, position + 1.U)
+      }
+    }
+  }
   val io = IO(new Bundle {
     // 来自 Controller 的 Post-Process 指令
     val cmdIn = Flipped(Decoupled(new DPAPostProcessCmd(params)))
     // Post-Process 槽位分配接口
     val ppAlloc = Decoupled(Bool())
 
-    // 来自 MatExec 的执行结果流水，全速率
-    val result = Flipped(Decoupled(Vec(params.cM * params.cN, MatInnerSingedFP(params))))
+    // ppAlloc has already reserved one entry in every destination row queue.
+    val result = Flipped(Valid(new MatResultRowBlock(params)))
 
     // URAM 读取接口，全速率
     val busRReq = Decoupled(new MatInnerTileReadReq(params, params.log2CountCTile, log2CReadTransactionCount))
@@ -60,11 +112,12 @@ class MatPostProcess(params: MatParams) extends Module {
   for(i <- 0 until params.busWriteChannel) {
     val m = busReadQ(i)
     val curResultPos = RegInit(0.U(log2CWriteTransactionCount.W))
-    m.enq.valid := busReadInQ((i.U + curResultPos * params.busWriteChannel.U)(log2Ceil(params.cM) - 1, 0)).deq.valid
-    m.enq.bits := busReadInQ((i.U + curResultPos * params.busWriteChannel.U)(log2Ceil(params.cM) - 1, 0)).deq.bits
-    busReadInQ((i.U + curResultPos * params.busWriteChannel.U)(log2Ceil(params.cM) - 1, 0)).deq.ready := m.enq.ready
-    curResultPos := curResultPos +
-      busReadInQ((i.U + curResultPos * params.busWriteChannel.U)(log2Ceil(params.cM) - 1, 0)).deq.fire.asUInt
+    val orderedResultPos = writebackOrderedPosition(curResultPos)
+    val orderedRow = (i.U + orderedResultPos * params.busWriteChannel.U)(log2Ceil(params.cM) - 1, 0)
+    m.enq.valid := busReadInQ(orderedRow).deq.valid
+    m.enq.bits := busReadInQ(orderedRow).deq.bits
+    busReadInQ(orderedRow).deq.ready := m.enq.ready
+    advanceWriteTransactionPosition(curResultPos, busReadInQ(orderedRow).deq.fire)
   }
 
   // busQ 表项计数器
@@ -77,16 +130,44 @@ class MatPostProcess(params: MatParams) extends Module {
     busReadInQFree(idx) := cnt =/= 0.U
   })
 
-  // result 结果队列
-  io.result.ready := 1.B
+  // result 结果队列。The collector drains one 4-row block at a time; route
+  // it directly into the existing per-row FIFOs instead of reconstructing a
+  // complete 16x8 C tile in MatExec.
   val resultInQ = VecInit.tabulate(params.cM)(i => {
     val m = Module(new Queue(Vec(params.cN, MatInnerSingedFP(params)), params.sM * params.sN)).io
     m
   })
+
+  if (useSystolicCollectorOrder) {
+    val resultOrderValid = RegInit(false.B)
+    val previousRowBase = Reg(UInt(log2Ceil(params.cM).W))
+    val previousCSlot = Reg(UInt(params.log2CountCTile.W))
+    when(io.result.valid) {
+      when(resultOrderValid) {
+        val sameRowGroup = io.result.bits.rowBase === previousRowBase
+        val nextRowGroup = previousRowBase === io.result.bits.rowBase + collectorRowsPerBlock.U
+        val nextCohort = previousRowBase === 0.U &&
+          io.result.bits.rowBase === (params.cM - collectorRowsPerBlock).U
+        chisel3.assert(
+          (sameRowGroup && io.result.bits.cSlot > previousCSlot) ||
+            ((nextRowGroup || nextCohort) && io.result.bits.cSlot <= previousCSlot),
+          "MatPostProcess observed an out-of-order systolic row block.")
+      }
+      resultOrderValid := true.B
+      previousRowBase := io.result.bits.rowBase
+      previousCSlot := io.result.bits.cSlot
+    }
+  }
   for(i <- 0 until params.cM) {
     val m = resultInQ(i)
-    m.enq.valid := io.result.valid
-    m.enq.bits := io.result.bits.asTypeOf(Vec(params.cM, Vec(params.cN, MatInnerSingedFP(params))))(i)
+    val rowCompareWidth = log2Ceil(params.cM) + 1
+    val rowBaseExt = io.result.bits.rowBase.pad(rowCompareWidth)
+    val rowIndexExt = i.U(rowCompareWidth.W)
+    val rowLimitExt = rowBaseExt +& 4.U
+    val rowHit = rowIndexExt >= rowBaseExt && rowIndexExt < rowLimitExt
+    val rowOffset = (rowIndexExt - rowBaseExt)(1, 0)
+    m.enq.valid := io.result.valid && rowHit
+    m.enq.bits := io.result.bits.data(rowOffset)
     chisel3.assert(!(m.enq.valid & !m.enq.ready))
     m.deq.ready := 0.B
   }
@@ -99,11 +180,12 @@ class MatPostProcess(params: MatParams) extends Module {
   for(i <- 0 until params.busWriteChannel) {
     val m = resultQ(i)
     val curResultPos = RegInit(0.U(log2CWriteTransactionCount.W))
-    m.enq.valid := resultInQ((i.U + curResultPos * params.busWriteChannel.U)(log2Ceil(params.cM) - 1, 0)).deq.valid
-    m.enq.bits := resultInQ((i.U + curResultPos * params.busWriteChannel.U)(log2Ceil(params.cM) - 1, 0)).deq.bits
-    resultInQ((i.U + curResultPos * params.busWriteChannel.U)(log2Ceil(params.cM) - 1, 0)).deq.ready := m.enq.ready
-    curResultPos := curResultPos +
-      resultInQ((i.U + curResultPos * params.busWriteChannel.U)(log2Ceil(params.cM) - 1, 0)).deq.fire.asUInt
+    val orderedResultPos = writebackOrderedPosition(curResultPos)
+    val orderedRow = (i.U + orderedResultPos * params.busWriteChannel.U)(log2Ceil(params.cM) - 1, 0)
+    m.enq.valid := resultInQ(orderedRow).deq.valid
+    m.enq.bits := resultInQ(orderedRow).deq.bits
+    resultInQ(orderedRow).deq.ready := m.enq.ready
+    advanceWriteTransactionPosition(curResultPos, resultInQ(orderedRow).deq.fire)
   }
 
   // result 表项计数器
@@ -111,8 +193,21 @@ class MatPostProcess(params: MatParams) extends Module {
   val resultInQFreeCnt = RegInit(VecInit.tabulate(params.cM)(i => (params.sM * params.sN).U))
   resultInQFreeCnt.zipWithIndex.foreach(iter => {
     val (cnt, idx) = iter
-    cnt := cnt - io.ppAlloc.fire + resultInQ(idx).deq.fire.asUInt
-    resultInQFree(idx) := cnt =/= 0.U
+    val alloc = io.ppAlloc.fire
+    val release = resultInQ(idx).deq.fire
+    // A release can be consumed by a new allocation on the same edge.  This
+    // both removes a one-cycle bubble and avoids the UInt underflow that an
+    // unconditional `cnt - alloc + release` would create at cnt==0.
+    resultInQFree(idx) := cnt =/= 0.U || release
+    when(alloc && !release) {
+      chisel3.assert(cnt =/= 0.U,
+        "MatPostProcess allocated a result row without available credit.")
+      cnt := cnt - 1.U
+    }.elsewhen(!alloc && release) {
+      chisel3.assert(cnt =/= (params.sM * params.sN).U,
+        "MatPostProcess returned an unreserved result-row credit.")
+      cnt := cnt + 1.U
+    }
   })
   io.ppAlloc.valid := resultInQFree.reduceTree(_ & _)
   io.ppAlloc.bits := 0.B
@@ -210,8 +305,10 @@ class MatPostProcess(params: MatParams) extends Module {
   writeFinish := writeLast & busWriteAddrQFire
   busWriteAddrQ.zipWithIndex.foreach(iter => {
     val (q, idx) = iter
+    val orderedWritePosition = writebackOrderedPosition(curWritePosition)
     q.enq.valid := busWriteAddrQFire
-    q.enq.bits.addr := writeCmd.addr + (idx.U + curWritePosition * params.busWriteChannel.U) * writeCmd.stride
+    q.enq.bits.addr := writeCmd.addr +
+      (idx.U + orderedWritePosition * params.busWriteChannel.U) * writeCmd.stride
     q.enq.bits.swizzle := writeCmd.swizzle
     q.enq.bits.clear := writeCmd.clear
     q.enq.bits.last := writeCmd.last && writeLast

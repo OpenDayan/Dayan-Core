@@ -61,9 +61,12 @@ class MatTileRegistersSpec_Systolic extends AnyFlatSpec with rvtng.IsolatedChise
     dut: MatTileRegisters,
     regId: Int,
     lowBase: Int,
-    highBase: Int
+    highBase: Int,
+    logicalRows: Int = params.cM
   ): Unit = {
-    for (pos <- 0 until 4) {
+    val transactionCount = (logicalRows + params.busChannel - 1) / params.busChannel
+    val positionCount = transactionCount * 2
+    for (pos <- 0 until positionCount) {
       for (channel <- 0 until params.busChannel) {
         val row = (pos / 2) * params.busChannel + channel
         val value = if ((pos & 1) == 0) lowBase + row else highBase + row
@@ -75,7 +78,7 @@ class MatTileRegistersSpec_Systolic extends AnyFlatSpec with rvtng.IsolatedChise
         resp.wideK.poke(true.B)
         resp.zeroPad.hiValid.poke(true.B)
         resp.zeroPad.wiValidMask.poke(0xffff.U)
-        resp.last.poke((pos == 3).B)
+        resp.last.poke((pos == positionCount - 1).B)
         resp.data(0).poke(value.U)
       }
       dut.clock.step()
@@ -97,6 +100,7 @@ class MatTileRegistersSpec_Systolic extends AnyFlatSpec with rvtng.IsolatedChise
   }
 
   it should "blockRows4 skew read control and emit waveform" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatTileRegisters(
       params,
       log2CountXTile = 1,
@@ -127,6 +131,161 @@ class MatTileRegistersSpec_Systolic extends AnyFlatSpec with rvtng.IsolatedChise
 
       dut.io.re.poke(false.B)
       dut.clock.step(4)
+    }
+  }
+
+  it should "preserve legacy same-cycle reads when blockRows is zero" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
+    simulate(new MatTileRegisters(
+      params,
+      log2CountXTile = 1,
+      dataWidth = params.cM * params.cK,
+      enableLaneMask = true,
+      blockRows = 0
+    )) { dut =>
+      pokeIdle(dut)
+      dut.clock.step(2)
+
+      writeWideTile(dut, regId = 0, lowBase = 0x10, highBase = 0x80)
+      writeWideTile(dut, regId = 1, lowBase = 0x40, highBase = 0xc0)
+
+      for (regId <- Seq(0, 1, 0, 1)) {
+        dut.io.re.poke(true.B)
+        dut.io.regId.poke(regId.U)
+        dut.clock.step()
+        for (row <- 0 until params.cM) {
+          expectRow(dut, row, regId)
+        }
+      }
+    }
+  }
+
+  it should "skew an eight-row B tile by zero and one cycles" in {
+    val logicalRows = 8
+    NeomatSramTestUtils.resetSramProtoDefinitions()
+    simulate(new MatTileRegisters(
+      params,
+      log2CountXTile = 1,
+      dataWidth = logicalRows * params.cK,
+      enableLaneMask = false,
+      blockRows = 4
+    )) { dut =>
+      pokeIdle(dut)
+      dut.clock.step(2)
+
+      writeWideTile(dut, regId = 0, lowBase = 0x10, highBase = 0x80,
+        logicalRows = logicalRows)
+      writeWideTile(dut, regId = 1, lowBase = 0x40, highBase = 0xc0,
+        logicalRows = logicalRows)
+
+      val readSeq = Seq(0, 1, 0, 1)
+      for (cycle <- readSeq.indices) {
+        dut.io.re.poke(true.B)
+        dut.io.regId.poke(readSeq(cycle).U)
+        dut.clock.step()
+
+        for (row <- 0 until 4) {
+          expectRow(dut, row, readSeq(cycle))
+        }
+        if (cycle >= 1) {
+          for (row <- 4 until logicalRows) {
+            expectRow(dut, row, readSeq(cycle - 1))
+          }
+        }
+      }
+    }
+  }
+
+  it should "advance read bubbles in physical time without mixing wide-data history" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
+    simulate(new MatTileRegisters(
+      params,
+      log2CountXTile = 1,
+      dataWidth = params.cM * params.cK,
+      enableLaneMask = true,
+      blockRows = 4
+    )) { dut =>
+      pokeIdle(dut)
+      dut.clock.step(2)
+
+      writeWideTile(dut, regId = 0, lowBase = 0x10, highBase = 0x80)
+      writeWideTile(dut, regId = 1, lowBase = 0x40, highBase = 0xc0)
+
+      val requests = Seq(Some(0), None, Some(1), Some(0), None, Some(1), Some(0), None)
+      val heldRegId = Array.fill[Option[Int]](4)(None)
+      for (cycle <- requests.indices) {
+        dut.io.re.poke(requests(cycle).nonEmpty.B)
+        // Poison regId on a bubble so a mistakenly compressed or ungated delay
+        // chain cannot accidentally look like the preceding valid request.
+        dut.io.regId.poke(requests(cycle).getOrElse(1).U)
+        dut.clock.step()
+
+        for (segment <- 0 until 4) {
+          val sourceCycle = cycle - segment
+          if (sourceCycle >= 0) {
+            requests(sourceCycle).foreach { regId => heldRegId(segment) = Some(regId) }
+          }
+          heldRegId(segment).foreach { regId =>
+            for (row <- segment * 4 until (segment + 1) * 4) {
+              expectRow(dut, row, regId)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  it should "reject early same-slot refill and allow it after the skew chain drains" in {
+    val thrown = intercept[Exception] {
+      NeomatSramTestUtils.resetSramProtoDefinitions()
+      simulate(new MatTileRegisters(
+        params,
+        log2CountXTile = 1,
+        dataWidth = params.cM * params.cK,
+        enableLaneMask = true,
+        blockRows = 4
+      )) { dut =>
+        pokeIdle(dut)
+        dut.clock.step(2)
+
+        dut.io.re.poke(true.B)
+        dut.io.regId.poke(0.U)
+        dut.clock.step()
+        dut.io.re.poke(false.B)
+
+        // Delay tap 1 still owns slot 0 in this cycle.
+        dut.io.cmdIn.bits.regId.poke(0.U)
+        dut.io.cmdIn.valid.poke(true.B)
+        dut.io.cmdIn.ready.expect(true.B)
+        dut.clock.step()
+      }
+    }
+    assert(thrown.getMessage != null)
+
+    NeomatSramTestUtils.resetSramProtoDefinitions()
+    simulate(new MatTileRegisters(
+      params,
+      log2CountXTile = 1,
+      dataWidth = params.cM * params.cK,
+      enableLaneMask = true,
+      blockRows = 4
+    )) { dut =>
+      pokeIdle(dut)
+      dut.clock.step(2)
+
+      dut.io.re.poke(true.B)
+      dut.io.regId.poke(0.U)
+      dut.clock.step()
+      dut.io.re.poke(false.B)
+      dut.clock.step(3)
+
+      // maxReadDelay is three: after three physical bubbles no delayed SRAM
+      // bank can still be sampling the old slot owner.
+      dut.io.cmdIn.bits.regId.poke(0.U)
+      dut.io.cmdIn.valid.poke(true.B)
+      dut.io.cmdIn.ready.expect(true.B)
+      dut.clock.step()
+      dut.io.cmdIn.valid.poke(false.B)
     }
   }
 }

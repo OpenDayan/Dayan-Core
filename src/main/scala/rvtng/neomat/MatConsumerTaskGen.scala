@@ -16,6 +16,10 @@ class DPACalcCmd(params: MatParams) extends Bundle {
   val regA = UInt(params.log2CountATile.W)
   val regB = UInt(params.log2CountBTile.W)
   val regC = UInt(params.log2CountCTile.W)
+  // Real accumulator slots in the current four-phase systolic cohort.
+  // MatExec synthesizes the masked phases without consuming producer or PP
+  // resources.
+  val cSlotMask = UInt(params.countCTile.W)
   val releaseA = Bool() // 读出数据后立即释放一个 A Tile，可以提前释放以掩盖延迟
   val releaseB = Bool() // 读出数据后立即释放一个 B Tile，可以提前释放以掩盖延迟
   val dataType = UInt(NeoMatDataType.width.W)
@@ -150,6 +154,11 @@ class MatConsumerTaskGen(params: MatParams) extends Module {
   io.cmdOut.bits.regA := selectedRegA
   io.cmdOut.bits.regB := selectedRegB
   io.cmdOut.bits.regC := (curSubM << params.log2SN).asUInt | curSubN
+  io.cmdOut.bits.cSlotMask := VecInit.tabulate(params.countCTile) { slot =>
+    val mSlot = slot / params.sN
+    val nSlot = slot % params.sN
+    (curBaseM + mSlot.U <= cmd.mTile) && (curBaseN + nSlot.U <= cmd.nTile)
+  }.asUInt
   io.cmdOut.bits.releaseA := aRelease
   io.cmdOut.bits.releaseB := bRelease
   io.cmdOut.bits.dataType := Mux(cmd.bf16, NeoMatDataType.bf16, NeoMatDataType.fp32)

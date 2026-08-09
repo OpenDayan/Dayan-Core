@@ -31,7 +31,7 @@ class MatExecReductionProbe(params: MatParams) extends Module {
   })
 
   val exe = Module(new MatExec(params))
-  val pp = Module(new MatPostProcess(params))
+  val pp = Module(new MatPostProcess(params, useSystolicCollectorOrder = true))
 
   val Seq(
     sIdle, sLdA0, sLdA0Resp, sLdA1, sLdA1Resp,
@@ -130,6 +130,7 @@ class MatExecReductionProbe(params: MatParams) extends Module {
   exe.io.calc.bits.regA := calcRegA
   exe.io.calc.bits.regB := calcRegB
   exe.io.calc.bits.regC := 0.U
+  exe.io.calc.bits.cSlotMask := "b0001".U
   exe.io.calc.bits.releaseA := false.B
   exe.io.calc.bits.releaseB := false.B
   exe.io.calc.bits.dataType := NeoMatDataType.bf16
@@ -249,8 +250,8 @@ class MatExecReductionProbe(params: MatParams) extends Module {
 
   io.done := state === sDone
   io.cycle := scriptCycle
-  io.resultValid := exe.io.result.valid
-  io.resultR37 := FNFromSignedFP(exe.io.result.bits(3 * params.cN + 7))
+  io.resultValid := exe.io.result.valid && exe.io.result.bits.rowBase === 0.U
+  io.resultR37 := FNFromSignedFP(exe.io.result.bits.data(3)(7))
   io.ppCmdFire := pp.io.cmdIn.fire
   io.ppCmdAddr := pp.io.cmdIn.bits.addr
   io.busWFire := VecInit(pp.io.busWReq.map(_.fire))

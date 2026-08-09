@@ -71,6 +71,7 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
   exe.io.calc.bits.regA := 0.U
   exe.io.calc.bits.regB := 0.U
   exe.io.calc.bits.regC := io.regC
+  exe.io.calc.bits.cSlotMask := (1.U << io.regC)
   exe.io.calc.bits.releaseA := false.B
   exe.io.calc.bits.releaseB := false.B
   exe.io.calc.bits.dataType := NeoMatDataType.bf16
@@ -78,7 +79,6 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
   exe.io.calc.bits.clear := true.B
   exe.io.calc.bits.writeback := true.B
 
-  exe.io.result.ready := true.B
   exe.io.busAReq.ready := true.B
   exe.io.busBReq.ready := true.B
   exe.io.busAScaleReq.ready := true.B
@@ -138,14 +138,15 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
     }
   }
 
-  when(exe.io.result.fire) {
-    resultReg := VecInit(
-      exe.io.result.bits
-        .asTypeOf(Vec(params.cM, Vec(params.cN, MatInnerSingedFP(params))))
-        .map(row => VecInit(row.map(FNFromSignedFP(_))))
-    )
-    targetExpReg := exe.io.result.bits(3 * params.cN + 7).exp
-    targetFracReg := exe.io.result.bits(3 * params.cN + 7).frac
+  when(exe.io.result.valid) {
+    for (r <- 0 until 4; n <- 0 until params.cN) {
+      resultReg(exe.io.result.bits.rowBase + r.U)(n) :=
+        FNFromSignedFP(exe.io.result.bits.data(r)(n))
+    }
+    when(exe.io.result.bits.rowBase === 0.U) {
+      targetExpReg := exe.io.result.bits.data(3)(7).exp
+      targetFracReg := exe.io.result.bits.data(3)(7).frac
+    }
   }
 
   switch(state) {
@@ -168,7 +169,7 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
       when(exe.io.calc.fire) { state := sWait }
     }
     is(sWait) {
-      when(exe.io.result.fire) { state := sDone }
+      when(exe.io.result.valid && exe.io.result.bits.rowBase === 0.U) { state := sDone }
     }
     is(sDone) {
       when(!io.start) { state := sIdle }

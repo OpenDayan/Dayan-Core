@@ -15,12 +15,19 @@ class MatTileRegisters(
   log2CountXTile: Int,
   dataWidth: Int,
   enableLaneMask: Boolean = true,
-  blockRows: Int = 4
+  blockRows: Int = 0
 ) extends Module {
   require(dataWidth % params.cK == 0,
     "MatTileRegisters dataWidth must be an integer number of K groups.")
-  require(blockRows > 0, "MatTileRegisters blockRows must be positive.")
   private val logicalRows = dataWidth / params.cK
+  require(blockRows >= 0,
+    "MatTileRegisters blockRows must be zero (legacy no-skew) or positive.")
+  require(blockRows == 0 || blockRows <= logicalRows,
+    "MatTileRegisters blockRows cannot exceed the number of logical rows.")
+  // blockRows == 0 preserves the legacy behavior: every SRAM bank samples the
+  // same read request.  A positive value spatially staggers groups of rows for
+  // the systolic DPArray while retaining yyb's single shared delay chain.
+  private val effectiveBlockRows = if (blockRows == 0) logicalRows else blockRows
   // 计算需要进行的请求数目
   val transactionCount = (dataWidth + (params.busChannel * params.channelWidth) - 1) / (params.busChannel * params.channelWidth)
   val maxTransactionCount = transactionCount * 2
@@ -87,7 +94,8 @@ class MatTileRegisters(
         PriorityEncoder(fullLaneMask), 0.U)
     val chunkShift = reqBasePos * params.busChannel.U
     val chunkMask = Wire(UInt(params.busChannel.W))
-    chunkMask := (fullLaneMask >> chunkShift)(params.busChannel - 1, 0)
+    val paddedLaneMask = fullLaneMask.pad(transactionCount * params.busChannel)
+    chunkMask := (paddedLaneMask >> chunkShift)(params.busChannel - 1, 0)
     val chunkHasData = chunkMask.orR
     val chunkLaneBase = reqBasePos * params.busChannel.U
     val maskedBase = cmd.addr + chunkLaneBase * cmd.stride + reqGroupOffset
@@ -214,7 +222,7 @@ class MatTileRegisters(
     }
   }
 
-  val maxReadDelay = (logicalRows - 1) / blockRows
+  val maxReadDelay = (logicalRows - 1) / effectiveBlockRows
   val readValidByDelay = Wire(Vec(maxReadDelay + 1, Bool()))
   val readRegIdByDelay = Wire(Vec(maxReadDelay + 1, UInt(log2CountXTile.W)))
   readValidByDelay(0) := io.re
@@ -222,6 +230,20 @@ class MatTileRegisters(
   for(delay <- 1 to maxReadDelay) {
     readValidByDelay(delay) := RegNext(readValidByDelay(delay - 1), false.B)
     readRegIdByDelay(delay) := RegNext(readRegIdByDelay(delay - 1), 0.U)
+  }
+
+  // A slot cannot start being refilled until every spatially delayed SRAM read
+  // has sampled its old contents. MatExec delays the producer release by this
+  // same window; keep the lifetime contract executable at the storage boundary.
+  if (blockRows > 0) {
+    when(io.cmdIn.fire) {
+      for (delay <- 0 to maxReadDelay) {
+        when(readValidByDelay(delay)) {
+          chisel3.assert(io.cmdIn.bits.regId =/= readRegIdByDelay(delay),
+            "MatTileRegisters cannot refill a slot with an in-flight delayed read.")
+        }
+      }
+    }
   }
 
   // 内部存储器结构: 1R1W
@@ -240,7 +262,7 @@ class MatTileRegisters(
 
       val logicalRow = (pos / 2) * params.busChannel + c
       val rowInRange = logicalRow < logicalRows
-      val readDelay = if (rowInRange) logicalRow / blockRows else 0
+      val readDelay = if (rowInRange) logicalRow / effectiveBlockRows else 0
       storage.io.r.req.valid := (if (rowInRange) readValidByDelay(readDelay) else false.B)
       storage.io.r.req.bits(readRegIdByDelay(readDelay))
       rawData(pos)(c) := storage.io.r.resp.data(0)
@@ -255,9 +277,11 @@ class MatTileRegisters(
       val writeData = Mux(responseWideK, paddedRespData(c),
         if (pos % 2 == 0) processedRespData(c)(0) else processedRespData(c)(1))
 
-      storage.io.w.req.valid :=
+      val bankWriteValid =
         (if (enableLaneMask) respAny else respValid(c)) && storagePos === pos.U
+      storage.io.w.req.valid := bankWriteValid
       storage.io.w.req.bits(writeData, responseRegId, 1.U)
+
     }
   }
   // MbistPipeline.PlaceMbistPipeline(1, "TileRegFile", true)

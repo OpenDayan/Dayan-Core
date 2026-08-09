@@ -3,9 +3,8 @@ package rvtng.neomat
 import chisel3._
 import chisel3.util._
 import _root_.circt.stage.ChiselStage
-import rvtng.fpmath.DPArray.DPArray
+import rvtng.fpmath.DPArray.DPArrayTop
 import rvtng.fpmath.signedFP.SignedFP
-import rvtng.utils.genPipe
 import rvtng.utils.RVTPerfPlacer
 import xs.utils.mbist.MbistPipeline
 
@@ -66,6 +65,13 @@ class MatInnerTileChannelWriteResp extends Bundle {
   val last = Bool()
 }
 
+/** One physical 4-row slice drained by the systolic DPArray collector. */
+class MatResultRowBlock(params: MatParams) extends Bundle {
+  val rowBase = UInt(log2Ceil(params.cM).W)
+  val cSlot = UInt(params.log2CountCTile.W)
+  val data = Vec(4, Vec(params.cN, MatInnerSingedFP(params)))
+}
+
 /** Allocation-order record used to join payload and companion-scale loads.
   *
   * The producer-facing ack is intentionally still untagged because the legacy
@@ -97,8 +103,9 @@ class MatExec(params: MatParams) extends Module {
     val ldBRelease = Output(Bool())
     val calc = Flipped(Decoupled(new DPACalcCmd(params)))
 
-    // 结果流式输出
-    val result = Decoupled(Vec(params.cM * params.cN, MatInnerSingedFP(params)))
+    // ppAlloc reserves the complete C tile, so collector row blocks cannot be
+    // backpressured at this boundary.
+    val result = Valid(new MatResultRowBlock(params))
 
     // 简化总线接口
     val busAReq = Decoupled(new MatInnerTileReadReq(params, params.log2CountATile, log2ATransactionCount))
@@ -126,30 +133,43 @@ class MatExec(params: MatParams) extends Module {
   private val dpFracWidth = 32
   private val dpSumWidth = dpFracWidth + log2Ceil(dpCtrls)
   private val dpLatency = 7
-  // Protect DPUnit's internal C-bank RAW hazard, not the full result latency.
-  // A calc command reaches DPUnit input one cycle after fire, reads acc_reg at
-  // DPUnit s4 and writes it back at s6; with 4 round-robin C banks this must
-  // only block the same regC for the next three accepted calc commands.
-  private val cHazardDepth = 3
-  require(params.countCTile <= 4, "The new DPUnit accumulator exposes 4 C banks.")
+  private val dpBlockM = 4
+  private val dpBlockN = 4
+  private val dpTileRows = params.cM / dpBlockM
+  private val dpTileCols = params.cN / dpBlockN
+  private val collectorDrainCycles = dpTileRows * params.countCTile - params.countCTile
+  private val alignedHalfBlockBits = dpBlockM * dpBlockN * (params.wE + params.wF)
+  require(params.countCTile == 4, "The systolic collector protocol requires exactly four C slots.")
+  require(params.cM % dpBlockM == 0 && params.cN % dpBlockN == 0,
+    "MatExec systolic routing requires integral 4x4 DPTiles.")
+  require(dpTileCols == 2,
+    "MatExec row-block collector currently aligns exactly two 4-column DPTile columns.")
+  require(alignedHalfBlockBits <= 68 * 8,
+    "Column alignment may retain at most one converted 4x4 half-block.")
   require(params.cK == 32,
     "MatExec DPUnit input packing expects a 32B base K group; FP4 uses wideData as two consecutive groups.")
   require(params.channelWidth == params.cK,
     "MatExec tile payload path expects one K group per bus channel.")
 
-  val dpa = Module(new DPArray(
-    rows = params.cM,
-    cols = params.cN,
+  val dpa = Module(new DPArrayTop(
+    cM = params.cM,
+    cN = params.cN,
+    cK = params.cK,
+    bM = dpBlockM,
+    bN = dpBlockN,
     nPairs = dpPairs,
-    fracWidth = dpFracWidth
+    fracWidth = dpFracWidth,
+    dpLatency = dpLatency
   ))
 
   // Tile Register
   val aTile = Module(new MatTileRegisters(
-    params, params.log2CountATile, aTileSize, enableLaneMask = true))
+    params, params.log2CountATile, aTileSize,
+    enableLaneMask = true, blockRows = dpBlockM))
   MbistPipeline.PlaceMbistPipeline(2, "TileRegFileA", true)
   val bTile = Module(new MatTileRegisters(
-    params, params.log2CountBTile, bTileSize, enableLaneMask = false))
+    params, params.log2CountBTile, bTileSize,
+    enableLaneMask = false, blockRows = dpBlockN))
   MbistPipeline.PlaceMbistPipeline(2, "TileRegFileB", true)
   // MbistPipeline.PlaceMbistPipeline(2, "Mat", true)
   val aScaleTile = Module(new MatScaleRegisters(
@@ -189,6 +209,18 @@ class MatExec(params: MatParams) extends Module {
   val bPayloadReleasePulse = io.calc.fire && io.calc.bits.releaseB
   val aScaleReleasePulse = aPayloadReleasePulse && calcUsesScale
   val bScaleReleasePulse = bPayloadReleasePulse && calcUsesScale
+  // A Calc first reads row group 0.  The same logical A slot is read again by
+  // row groups 1..3 on the following three physical clocks; B has one delayed
+  // column group.  Keep the producer credit and companion scale owner live
+  // through the last SRAM request.
+  val aPayloadReleaseDelayed = ShiftRegister(aPayloadReleasePulse, dpTileRows - 1, false.B, true.B)
+  val bPayloadReleaseDelayed = ShiftRegister(bPayloadReleasePulse, dpTileCols - 1, false.B, true.B)
+  val aScaleReleaseDelayed = ShiftRegister(aScaleReleasePulse, dpTileRows - 1, false.B, true.B)
+  val bScaleReleaseDelayed = ShiftRegister(bScaleReleasePulse, dpTileCols - 1, false.B, true.B)
+  val aReleaseRegIdDelayed = ShiftRegister(io.calc.bits.regA, dpTileRows - 1,
+    0.U(params.log2CountATile.W), true.B)
+  val bReleaseRegIdDelayed = ShiftRegister(io.calc.bits.regB, dpTileCols - 1,
+    0.U(params.log2CountBTile.W), true.B)
 
   // Tile Command Interface
   val aJoinQ = Module(new Queue(new MatLoadJoinEntry(params.log2CountATile), params.countATile + 1,
@@ -246,8 +278,8 @@ class MatExec(params: MatParams) extends Module {
   // Cancellation is intentionally not exposed here: it would have to drain
   // payload, scale, join, and producer-credit state as one transaction.
   aScaleTile.io.flush := false.B
-  aScaleTile.io.release.valid := aScaleReleasePulse
-  aScaleTile.io.release.bits := io.calc.bits.regA
+  aScaleTile.io.release.valid := aScaleReleaseDelayed
+  aScaleTile.io.release.bits := aReleaseRegIdDelayed
   io.busAScaleReq.valid := aScaleTile.io.busReq.valid
   aScaleTile.io.busReq.ready := io.busAScaleReq.ready
   io.busAScaleReq.bits.regId := aScaleTile.io.busReq.bits.regId
@@ -316,8 +348,8 @@ class MatExec(params: MatParams) extends Module {
   io.busBReq.bits.last := bTileReq.bits.last
   bTile.io.busResp := io.busBResp
   bScaleTile.io.flush := false.B
-  bScaleTile.io.release.valid := bScaleReleasePulse
-  bScaleTile.io.release.bits := io.calc.bits.regB
+  bScaleTile.io.release.valid := bScaleReleaseDelayed
+  bScaleTile.io.release.bits := bReleaseRegIdDelayed
   io.busBScaleReq.valid := bScaleTile.io.busReq.valid
   bScaleTile.io.busReq.ready := io.busBScaleReq.ready
   io.busBScaleReq.bits.regId := bScaleTile.io.busReq.bits.regId
@@ -353,35 +385,125 @@ class MatExec(params: MatParams) extends Module {
     out
   }
 
-  // 时序模块，硬流水处理 TileRegister 同步读和 DPUnit 输出。
-  val calcCmdD1 = RegEnable(io.calc.bits, io.calc.fire)
-  val calcFireD1 = RegNext(io.calc.fire, false.B)
-  val delayedCmd = genPipe(calcCmdD1, dpLatency)
+  // -------------------------------------------------------------------------
+  // Four-phase C-slot framer
+  // -------------------------------------------------------------------------
+  // Every reduction cohort occupies physical phases C0..C3.  Real phases
+  // consume Calc commands; tail phases are local bubbles.  On the final round
+  // those bubbles become dummy collector tokens without touching Tile/Scale
+  // registers, producer credits, ppAlloc, or matExecEvent.
+  val slotPhase = RegInit(0.U(params.log2CountCTile.W))
+  val cohortActive = RegInit(false.B)
+  val cohortMaskReg = RegInit(0.U(params.countCTile.W))
+  val cohortWritebackReg = RegInit(false.B)
 
-  // Calc Handshake
-  class CRegPipeEntry extends Bundle {
-    val valid = Bool()
-    val regId = UInt(params.log2CountCTile.W)
+  val activeCohortMask = Mux(cohortActive, cohortMaskReg, io.calc.bits.cSlotMask)
+  val activeCohortWriteback = Mux(cohortActive, cohortWritebackReg, io.calc.bits.writeback)
+  val phaseIsReal = activeCohortMask(slotPhase)
+
+  // DPTile consumes four collector tokens in S0..S3, then drains through the
+  // remaining states.  A later writeback cohort may not reach the collector
+  // during this fixed tail; ordinary reduction work may continue.
+  val collectorCooldown = RegInit(0.U(math.max(1, log2Ceil(collectorDrainCycles + 1)).W))
+  val collectorMaskQ = Module(new Queue(UInt(params.countCTile.W), 4,
+    pipe = false, flow = false, useSyncReadMem = false, hasFlush = false))
+  val canStartCohort = !activeCohortWriteback ||
+    (collectorCooldown === 0.U && collectorMaskQ.io.enq.ready)
+  val realPhaseAdvance = phaseIsReal && io.calc.valid && (cohortActive || canStartCohort)
+  val dummyPhaseAdvance = !phaseIsReal &&
+    Mux(cohortActive, true.B, io.calc.valid && canStartCohort)
+  val slotAdvance = realPhaseAdvance || dummyPhaseAdvance
+
+  io.calc.ready := phaseIsReal && (cohortActive || canStartCohort)
+
+  when(!cohortActive && io.calc.valid) {
+    chisel3.assert(io.calc.bits.cSlotMask.orR,
+      "A systolic C-slot cohort must contain at least one real slot.")
   }
-  val cRegPipe = RegInit(VecInit(Seq.fill(cHazardDepth)(0.U.asTypeOf(new CRegPipeEntry))))
-  cRegPipe.foldLeft({
-    val initV = Wire(cRegPipe(0).cloneType)
-    initV.valid := io.calc.fire
-    initV.regId := io.calc.bits.regC
-    initV
-  })((l, r) => {
-    r := l
-    r
-  })
+  when(io.calc.fire) {
+    chisel3.assert(io.calc.bits.cSlotMask === activeCohortMask,
+      "All real Calc commands in a cohort must carry the same cSlotMask.")
+    chisel3.assert(io.calc.bits.writeback === activeCohortWriteback,
+      "All real Calc commands in a cohort must agree on writeback phase.")
+    chisel3.assert(io.calc.bits.regC === slotPhase,
+      "Real Calc command arrived out of fixed C0..C3 phase order.")
+    chisel3.assert(phaseIsReal, "A real Calc fired in a masked-off C phase.")
+  }
 
-  // Note: prevent C data raw hazard.
-  io.calc.ready := !VecInit(cRegPipe.map(iter => {
-    iter.valid & (iter.regId === io.calc.bits.regC)
-  })).reduceTree(_ | _)
+  when(!cohortActive && slotAdvance) {
+    cohortMaskReg := io.calc.bits.cSlotMask
+    cohortWritebackReg := io.calc.bits.writeback
+  }
+  when(slotAdvance) {
+    when(slotPhase === (params.countCTile - 1).U) {
+      slotPhase := 0.U
+      cohortActive := false.B
+    }.otherwise {
+      slotPhase := slotPhase + 1.U
+      cohortActive := true.B
+    }
+  }
 
-  // Early Release of Tile
-  io.ldARelease := aPayloadReleasePulse
-  io.ldBRelease := bPayloadReleasePulse
+  // Publish metadata at the first physical phase.  The four tokens may be
+  // separated by arbitrary real-command stalls and the first output can drain
+  // before phase 3 is admitted.
+  val finalCohortStart = !cohortActive && slotAdvance && activeCohortWriteback
+  val finalCohortEnd = slotAdvance &&
+    slotPhase === (params.countCTile - 1).U && activeCohortWriteback
+  collectorMaskQ.io.enq.valid := finalCohortStart
+  collectorMaskQ.io.enq.bits := activeCohortMask
+  chisel3.assert(!(collectorMaskQ.io.enq.valid && !collectorMaskQ.io.enq.ready),
+    "Collector metadata queue overflowed despite admission reservation.")
+  chisel3.assert(!(finalCohortStart && collectorCooldown =/= 0.U),
+    "A new collector cohort started during the previous drain window.")
+
+  when(finalCohortEnd) {
+    collectorCooldown := collectorDrainCycles.U
+  }.elsewhen(collectorCooldown =/= 0.U) {
+    collectorCooldown := collectorCooldown - 1.U
+  }
+
+  val collectorTokenCount = RegInit(0.U(log2Ceil(params.countCTile + 1).W))
+  when(slotAdvance && activeCohortWriteback) {
+    when(slotPhase === (params.countCTile - 1).U) {
+      chisel3.assert(collectorTokenCount === (params.countCTile - 1).U,
+        "A writeback cohort must contain exactly four collector tokens.")
+      collectorTokenCount := 0.U
+    }.otherwise {
+      collectorTokenCount := collectorTokenCount + 1.U
+    }
+  }
+
+  // This history advances every physical clock, including local dummy phases
+  // and upstream stalls.  It protects the four accumulator banks without
+  // compressing away bubbles.
+  class CFireHistory extends Bundle {
+    val valid = Bool()
+    val regC = UInt(params.log2CountCTile.W)
+  }
+  val cFireHistory = RegInit(VecInit(Seq.fill(3)(0.U.asTypeOf(new CFireHistory))))
+  for (idx <- cFireHistory.indices.reverse) {
+    if (idx == 0) {
+      cFireHistory(idx).valid := io.calc.fire
+      cFireHistory(idx).regC := io.calc.bits.regC
+    } else {
+      cFireHistory(idx) := cFireHistory(idx - 1)
+    }
+  }
+  chisel3.assert(!(io.calc.fire && VecInit(cFireHistory.map { old =>
+    old.valid && old.regC === io.calc.bits.regC
+  }).asUInt.orR), "A C bank was reused less than four physical clocks apart.")
+
+  // TileRegister and ScaleRegister are synchronous.  A real command reaches
+  // row/column zero one cycle after fire; a dummy follows the same boundary
+  // register but launches no computation.
+  val calcCmdD1 = RegEnable(io.calc.bits, io.calc.fire)
+  val computeValid = RegNext(io.calc.fire, false.B)
+  val realWriteback = computeValid && calcCmdD1.writeback
+  val dummyWriteback = RegNext(dummyPhaseAdvance && activeCohortWriteback, false.B)
+
+  io.ldARelease := aPayloadReleaseDelayed
+  io.ldBRelease := bPayloadReleaseDelayed
 
   aTile.io.re := io.calc.fire
   bTile.io.re := io.calc.fire
@@ -398,11 +520,13 @@ class MatExec(params: MatParams) extends Module {
   val calcModeINT4D1 = NeoMatDataType.isINT4(calcDataTypeD1)
   val calcModeSupportedD1 = calcModeTF32D1 || calcModeFP14D1 || calcModeFP4D1 || calcModeINT4D1
 
-  dpa.io.in_valid := calcFireD1 && calcModeSupportedD1
+  dpa.io.in_valid := computeValid && calcModeSupportedD1
   dpa.io.in_mode_tf32 := calcModeTF32D1
   dpa.io.in_mode_fp14 := calcModeFP14D1
   dpa.io.in_mode_fp4 := calcModeFP4D1
   dpa.io.in_mode_int4 := calcModeINT4D1
+  dpa.io.in_writeback := realWriteback
+  dpa.io.in_dummy_writeback := dummyWriteback
   dpa.io.in_acc_idx := calcCmdD1.regC.pad(2)(1, 0)
   dpa.io.in_acc_clear := calcCmdD1.clear
   RVTPerfPlacer("matExecEvent", dpa.io.in_valid)
@@ -411,45 +535,130 @@ class MatExec(params: MatParams) extends Module {
   val calcUsesMXFP4ScaleD1 = NeoMatDataType.isMXFP4(calcDataTypeD1)
   val identityScaleExp = 0.S(9.W)
   for (m <- 0 until params.cM) {
-    val u8ScaleExp = Mux(calcUsesMXFP8ScaleD1, aScaleTile.io.data(m)(0), identityScaleExp)
+    val spatialDelay = m / dpBlockM
     val tileWords = MatOperandPacker.wordsFromStorageBytes(aTileWideBytes(m), dpPairs)
     dpa.io.in_a(m) := tileWords
-    dpa.io.in_u8_scale_a(m) := ShiftRegister(u8ScaleExp, 4)
+
+    // Select with the current D1 mode before delaying.  Selecting a delayed
+    // scale with the current mode would mismatch adjacent datatypes.
+    val selectedU8 = Mux(calcUsesMXFP8ScaleD1,
+      aScaleTile.io.data(m)(0), identityScaleExp)
+    dpa.io.in_u8_scale_a(m) := ShiftRegister(selectedU8,
+      4 + spatialDelay, identityScaleExp, true.B)
     for (p <- 0 until dpPairs) {
-      dpa.io.in_u4_scale_a(m)(p) := Mux(calcUsesMXFP4ScaleD1,
+      val selectedU4 = Mux(calcUsesMXFP4ScaleD1,
         aScaleTile.io.data(m)(p / 2), identityScaleExp)
+      dpa.io.in_scale_a(m)(p) := ShiftRegister(selectedU4,
+        spatialDelay, identityScaleExp, true.B)
     }
   }
   for (n <- 0 until params.cN) {
-    val u8ScaleExp = Mux(calcUsesMXFP8ScaleD1, bScaleTile.io.data(n)(0), identityScaleExp)
+    val spatialDelay = n / dpBlockN
     val tileWords = MatOperandPacker.wordsFromStorageBytes(bTileWideBytes(n), dpPairs)
     dpa.io.in_b(n) := tileWords
-    dpa.io.in_u8_scale_b(n) := ShiftRegister(u8ScaleExp, 4)
+
+    val selectedU8 = Mux(calcUsesMXFP8ScaleD1,
+      bScaleTile.io.data(n)(0), identityScaleExp)
+    dpa.io.in_u8_scale_b(n) := ShiftRegister(selectedU8,
+      4 + spatialDelay, identityScaleExp, true.B)
     for (p <- 0 until dpPairs) {
-      dpa.io.in_u4_scale_b(n)(p) := Mux(calcUsesMXFP4ScaleD1,
+      val selectedU4 = Mux(calcUsesMXFP4ScaleD1,
         bScaleTile.io.data(n)(p / 2), identityScaleExp)
+      dpa.io.in_scale_b(n)(p) := ShiftRegister(selectedU4,
+        spatialDelay, identityScaleExp, true.B)
     }
   }
 
-  chisel3.assert(!calcFireD1 ||
+  chisel3.assert(!computeValid ||
     !(calcUsesMXFP8ScaleD1 || calcUsesMXFP4ScaleD1) ||
     (aScaleTile.io.readReady && bScaleTile.io.readReady),
     "Scaled Calc reached DPArray before companion ScaleRegister data was ready.")
+  chisel3.assert(!computeValid || calcModeSupportedD1,
+    "MatExec received a datatype unsupported by the DPUnit path.")
+  chisel3.assert(!(realWriteback && dummyWriteback),
+    "realWriteback and dummyWriteback must be mutually exclusive.")
+  chisel3.assert(!dummyWriteback || !computeValid,
+    "A dummy collector token must not launch a real computation.")
 
-  chisel3.assert(!calcFireD1 || calcModeSupportedD1,
-    "MatExec received a datatype unsupported by the new DPUnit path.")
+  // -------------------------------------------------------------------------
+  // Systolic collector: align the naturally-late second column and stream one
+  // 4x8 row block directly into MatPostProcess.
+  // -------------------------------------------------------------------------
+  val col0Converted = Wire(Vec(dpBlockM, Vec(dpBlockN, MatInnerSingedFP(params))))
+  for (r <- 0 until dpBlockM; n <- 0 until dpBlockN) {
+    col0Converted(r)(n) := dpOutToMatInner(dpa.io.out_exp(0)(r)(n), dpa.io.out_frac(0)(r)(n))
+  }
+  val col0Data = RegNext(col0Converted)
+  val col0Valid = RegNext(dpa.io.out_valid(0), 0.U.asTypeOf(dpa.io.out_valid(0)))
+  val col0Transmit = RegNext(dpa.io.out_transmit_valid(0), false.B)
+  val columnsTransmit = col0Transmit && dpa.io.out_transmit_valid(1)
 
-  val dpaOut = Wire(Vec(params.cM * params.cN, MatInnerSingedFP(params)))
-  for (m <- 0 until params.cM) {
-    for (n <- 0 until params.cN) {
-      dpaOut(m * params.cN + n) := dpOutToMatInner(dpa.io.out_exp(m)(n), dpa.io.out_frac(m)(n))
+  chisel3.assert(col0Transmit === dpa.io.out_transmit_valid(1),
+    "The systolic collector columns did not align after one-cycle compensation.")
+
+  private val physicalBlocksPerCohort = dpTileRows * params.countCTile
+  val physicalBlockIdx = RegInit(0.U(log2Ceil(physicalBlocksPerCohort).W))
+  val cSlotOut = physicalBlockIdx(params.log2CountCTile - 1, 0)
+  val rowGroup = (dpTileRows - 1).U -
+    (physicalBlockIdx >> params.log2CountCTile)
+  val rowBaseOut = (rowGroup << log2Ceil(dpBlockM))(log2Ceil(params.cM) - 1, 0)
+  val drainMask = Mux(collectorMaskQ.io.deq.valid, collectorMaskQ.io.deq.bits, 0.U)
+  val expectedRealBlock = drainMask(cSlotOut)
+  val physicalCohortLast = physicalBlockIdx === (physicalBlocksPerCohort - 1).U
+
+  collectorMaskQ.io.deq.ready := columnsTransmit && physicalCohortLast
+  when(columnsTransmit) {
+    chisel3.assert(collectorMaskQ.io.deq.valid,
+      "Systolic collector produced a row block without cohort metadata.")
+    when(physicalCohortLast) {
+      physicalBlockIdx := 0.U
+    }.otherwise {
+      physicalBlockIdx := physicalBlockIdx + 1.U
     }
   }
 
-  io.result.valid := dpa.io.out_valid(0)(0) & delayedCmd(dpLatency).writeback
-  io.result.bits := dpaOut
+  val alignedValid = Wire(Vec(dpBlockM, Vec(params.cN, Bool())))
+  for (r <- 0 until dpBlockM) {
+    for (n <- 0 until params.cN) {
+      val tileCol = n / dpBlockN
+      val localCol = n % dpBlockN
+      if (tileCol == 0) {
+        io.result.bits.data(r)(n) := col0Data(r)(localCol)
+        alignedValid(r)(n) := col0Valid(r)(localCol)
+      } else {
+        io.result.bits.data(r)(n) := dpOutToMatInner(
+          dpa.io.out_exp(tileCol)(r)(localCol), dpa.io.out_frac(tileCol)(r)(localCol))
+        alignedValid(r)(n) := dpa.io.out_valid(tileCol)(r)(localCol)
+      }
+    }
+  }
+  io.result.bits.rowBase := rowBaseOut
+  io.result.bits.cSlot := cSlotOut
+  io.result.valid := columnsTransmit && expectedRealBlock
 
-  chisel3.assert(!(io.result.valid & !io.result.ready))
+  val allPayloadValid = alignedValid.flatten.reduce(_ && _)
+  val anyPayloadValid = alignedValid.flatten.reduce(_ || _)
+  when(columnsTransmit) {
+    when(expectedRealBlock) {
+      chisel3.assert(allPayloadValid,
+        "A real collector row block contained invalid DP results.")
+    }.otherwise {
+      chisel3.assert(!anyPayloadValid,
+        "A dummy collector row block leaked a stale DP result.")
+    }
+  }
+
+  val realBlockCount = RegInit(0.U(log2Ceil(physicalBlocksPerCohort + 1).W))
+  when(columnsTransmit) {
+    val realBlockCountNext = realBlockCount + expectedRealBlock.asUInt
+    when(physicalCohortLast) {
+      chisel3.assert(realBlockCountNext === PopCount(drainMask) * dpTileRows.U,
+        "Collector emitted the wrong number of real row blocks.")
+      realBlockCount := 0.U
+    }.otherwise {
+      realBlockCount := realBlockCountNext
+    }
+  }
 }
 
 object MatExec extends App {

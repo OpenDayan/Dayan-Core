@@ -37,7 +37,7 @@ class MatExecPostProcessPairProbe(params: MatParams) extends Module {
   })
 
   val exe = Module(new MatExec(params))
-  val pp = Module(new MatPostProcess(params))
+  val pp = Module(new MatPostProcess(params, useSystolicCollectorOrder = true))
 
   val Seq(
     sIdle, sLdA0, sLdA0Resp, sLdA1, sLdA1Resp,
@@ -149,6 +149,7 @@ class MatExecPostProcessPairProbe(params: MatParams) extends Module {
   exe.io.calc.bits.regA := calcRegA
   exe.io.calc.bits.regB := calcRegB
   exe.io.calc.bits.regC := calcRegC
+  exe.io.calc.bits.cSlotMask := "b1111".U
   exe.io.calc.bits.releaseA := false.B
   exe.io.calc.bits.releaseB := false.B
   exe.io.calc.bits.dataType := NeoMatDataType.bf16
@@ -298,10 +299,10 @@ class MatExecPostProcessPairProbe(params: MatParams) extends Module {
 
   io.done := state === sDone
   io.cycle := scriptCycle
-  io.resultValid := exe.io.result.valid
-  io.resultR37 := FNFromSignedFP(exe.io.result.bits(3 * params.cN + 7))
-  io.ppResultValid := pp.io.result.valid
-  io.ppResultR37 := FNFromSignedFP(pp.io.result.bits(3 * params.cN + 7))
+  io.resultValid := exe.io.result.valid && exe.io.result.bits.rowBase === 0.U
+  io.resultR37 := FNFromSignedFP(exe.io.result.bits.data(3)(7))
+  io.ppResultValid := pp.io.result.valid && pp.io.result.bits.rowBase === 0.U
+  io.ppResultR37 := FNFromSignedFP(pp.io.result.bits.data(3)(7))
   io.ppCmdValid := pp.io.cmdIn.valid
   io.ppCmdReady := pp.io.cmdIn.ready
   io.ppCmdFire := pp.io.cmdIn.fire
