@@ -52,6 +52,12 @@ constexpr int kResetCycles = 20;
 constexpr int kUramBanks = 32;
 constexpr int kUramWordBytes = 32;
 constexpr int kUramWordsPerBank = kUramBytes / kUramBanks / kUramWordBytes;
+// Cosim-only cycle-window markers. Unit 15 and TCSR IDs 1022/1023 are outside
+// the architectural tensor instruction space. The START marker is write-like
+// (non-blocking in QEMU); END is read-like and returns the measured RTL cycles.
+constexpr uint32_t kCycleMarkerMask = 0xfffff07fU;
+constexpr uint32_t kCycleStartMarkerBase = 0x07ffc00bU;
+constexpr uint32_t kCycleEndMarkerBase = 0x07fff00bU;
 constexpr char kQemuLogPath[] = ".emu_log";
 
 std::unique_ptr<VerilatedContext> contextp;
@@ -61,8 +67,58 @@ std::unique_ptr<FstHistoryWriter> fst_writer;
 #endif
 uint64_t sim_time = 0;
 pid_t qemu_pid = -1;
+bool cycle_window_active = false;
+bool cycle_window_started = false;
+bool cycle_window_has_commit = false;
+uint64_t cycle_window_start = 0;
+uint64_t cycle_window_last_commit = 0;
 rvt_pack_t held_inst{};
 bool held_inst_valid = false;
+
+[[noreturn]] void cycle_marker_fail(const char* message) {
+  std::cerr << "NeoMat cycle marker error: " << message << std::endl;
+  exit(EXIT_FAILURE);
+}
+
+bool is_cycle_marker(uint64_t raw, uint32_t base) {
+  return (raw >> 32) == 0 &&
+         (static_cast<uint32_t>(raw) & kCycleMarkerMask) == base;
+}
+
+void begin_cycle_window(uint64_t raw) {
+  if (((raw >> 7) & 0x1fU) != 0) {
+    cycle_marker_fail("START marker must encode rd=x0");
+  }
+  if (cycle_window_active) {
+    cycle_marker_fail("nested START marker");
+  }
+  cycle_window_active = true;
+  cycle_window_started = false;
+  cycle_window_has_commit = false;
+}
+
+void commit_cycle_window(uint64_t raw) {
+  const uint64_t rd = (raw >> 7) & 0x1fU;
+  if (rd == 0) {
+    cycle_marker_fail("END marker encoded with rd=x0");
+  }
+  if (!cycle_window_active || !cycle_window_started ||
+      !cycle_window_has_commit) {
+    cycle_marker_fail("END marker without a complete RTL window");
+  }
+  if (cycle_window_last_commit < cycle_window_start) {
+    cycle_marker_fail("cycle window timestamps are not monotonic");
+  }
+
+  rvt_commit_t commit{};
+  commit.rd = rd;
+  commit.data = cycle_window_last_commit - cycle_window_start;
+  commit.timestamp = cycle_window_last_commit;
+  if (backend_instruction_commit(fdMsg, 0, &commit) != 1) {
+    cycle_marker_fail("failed to commit END marker");
+  }
+  cycle_window_active = false;
+}
 
 void cleanup_qemu() {
   if (qemu_pid > 0) {
@@ -142,16 +198,33 @@ void tick_qemu_frontend(bool inst_req_fire) {
     commit.data = dut->instResp_bits_data;
     commit.rd = dut->instResp_bits_rd;
     commit.timestamp = sim_time;
+    if (cycle_window_active && cycle_window_started) {
+      cycle_window_last_commit = sim_time;
+      cycle_window_has_commit = true;
+    }
     backend_instruction_commit(fdMsg, 0, &commit);
   }
 
   if (inst_req_fire) {
+    if (cycle_window_active && !cycle_window_started) {
+      cycle_window_start = sim_time;
+      cycle_window_started = true;
+    }
     held_inst_valid = false;
   }
 
   if (!held_inst_valid) {
     held_inst_valid =
         backend_instruction_fetch(fdInstReq, fdInstRsp, 0, &held_inst) != 0;
+    if (held_inst_valid &&
+        is_cycle_marker(held_inst.inst, kCycleStartMarkerBase)) {
+      begin_cycle_window(held_inst.inst);
+      held_inst_valid = false;
+    } else if (held_inst_valid &&
+               is_cycle_marker(held_inst.inst, kCycleEndMarkerBase)) {
+      commit_cycle_window(held_inst.inst);
+      held_inst_valid = false;
+    }
   }
 
   if (held_inst_valid) {
