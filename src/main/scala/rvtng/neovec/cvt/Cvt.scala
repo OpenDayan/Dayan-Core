@@ -102,13 +102,60 @@ object CvtUtils {
     (Mux(exp === 0.U, subnormalExp, normalExp), Mux(exp === 0.U, subnormalSig, Cat(1.U(1.W), frac)))
   }
 
-  private def maxScaleForBF16(in: UInt): SInt = {
+  private def bf16ScaleCandidate(in: UInt): SInt = {
     val exp = in(14, 7)
     val frac = in(6, 0)
     val isFiniteNonzero = exp =/= "hff".U && (exp =/= 0.U || frac =/= 0.U)
     val (unbiasedExp, sig) = normalizedBF16ExponentAndSig(in)
-    val needsMoreScale = sig > "he0".U
-    Mux(isFiniteNonzero, unbiasedExp - Mux(needsMoreScale, 7.S, 8.S), -128.S)
+    val candidate = unbiasedExp - Mux(sig > "he0".U, 7.S, 8.S)
+    Mux(isFiniteNonzero, candidate, -128.S)
+  }
+
+  def bf16BlockToE8M0(in: Vec[UInt]): UInt = {
+    val candidates = in.map(bf16ScaleCandidate)
+    val maxScale = candidates.reduce((a, b) => Mux(a > b, a, b))
+    val anyFiniteNonzero = in.map { x =>
+      x(14, 7) =/= "hff".U && (x(14, 7) =/= 0.U || x(6, 0) =/= 0.U)
+    }.reduce(_ || _)
+    val scale = Mux(!anyFiniteNonzero, 0.S,
+      Mux(maxScale > 127.S, 127.S,
+        Mux(maxScale < -127.S, -127.S, maxScale)))
+    (scale + 127.S).asUInt(7, 0)
+  }
+
+  def bf16ToFP8E4M3(in: UInt, e8m0: UInt, mode: UInt): UInt = {
+    val sign = in(15)
+    val exp = in(14, 7)
+    val frac = in(6, 0)
+    val isZero = exp === 0.U && frac === 0.U
+    val isInf = exp === "hff".U && frac === 0.U
+    val isNaN = exp === "hff".U && frac =/= 0.U
+    val (unbiasedExp, sig) = normalizedBF16ExponentAndSig(in)
+    val scale = Cat(0.U(1.W), e8m0).asSInt - 127.S
+    val scaledExp = unbiasedExp - scale
+
+    val normalRounded = roundIncrement(sig(7, 4), sig(3), sig(2, 0).orR, sign, mode)
+    val normalCarry = normalRounded(4)
+    val normalSig = Mux(normalCarry, "b1000".U(4.W), normalRounded(3, 0))
+    val normalExp = scaledExp + 7.S + normalCarry.zext
+    val normalOverflow = normalExp > 15.S || (normalExp === 15.S && normalSig(2, 0) === 7.U)
+    val normalOut = Mux(normalOverflow,
+      Cat(sign, "b1111110".U(7.W)),
+      Cat(sign, normalExp.asUInt(3, 0), normalSig(2, 0)))
+
+    val rawSubnormalShift = (-(scaledExp + 2.S)).asUInt
+    val subnormalShift = Mux(rawSubnormalShift > 8.U, 9.U(4.W), rawSubnormalShift(3, 0))
+    val subnormalRounded = roundedShiftRight(sig, subnormalShift, 4, sign, mode)
+    val subnormalOut = Mux(subnormalRounded >= 8.U,
+      Cat(sign, 1.U(4.W), 0.U(3.W)),
+      Cat(sign, 0.U(4.W), subnormalRounded(2, 0)))
+
+    MuxCase(subnormalOut, Seq(
+      isZero -> Cat(sign, 0.U(7.W)),
+      isNaN -> Cat(sign, "b1111111".U(7.W)),
+      (isInf || scaledExp > 8.S) -> Cat(sign, "b1111110".U(7.W)),
+      (scaledExp >= -6.S) -> normalOut
+    ))
   }
 
   def s4ToFP8E4M3(in: UInt): UInt = {
@@ -194,6 +241,14 @@ class CvtFP16_FP32 extends Module {
   val isNaN = io.in(14, 10).andR && io.in(9, 0).orR
   val quietPayload = (io.in(9, 0) << 13) | "h400000".U(23.W)
   io.out := Mux(isNaN, Cat(io.in(15), "hff".U(8.W), quietPayload), converted)
+}
+
+class CvtBF16_MXFP8 extends Module {
+  val io = IO(new CvtIO(32 * 16, 32 * 8 + 8))
+  val in = io.in.asTypeOf(Vec(32, UInt(16.W)))
+  val scale = CvtUtils.bf16BlockToE8M0(in)
+  val fp8 = VecInit(in.map(x => CvtUtils.bf16ToFP8E4M3(x, scale, io.mode)))
+  io.out := Cat(scale, fp8.asUInt)
 }
 
 class CvtS16_S32 extends Module {

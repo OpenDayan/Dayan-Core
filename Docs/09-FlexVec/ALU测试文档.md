@@ -126,4 +126,4 @@ Tests: succeeded 1, failed 0
 All tests passed.
 ```
 
-当前未测试由其他模块后续提供的4种转换：FP16转FP32、FP32转FP16、BF16转MXFP8和BF16转NVFP4。
+当前已覆盖 BF16 转 MXFP8 的 K32 block 转换及不同 `convertRatio` 下的写回。尚未覆盖的转换为 FP16 转 FP32、FP32 转 FP16 和 BF16 转 NVFP4。

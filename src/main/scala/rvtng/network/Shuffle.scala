@@ -29,13 +29,18 @@ class Shuffle[T <: Data](
         val control = Wire(Vec(layerCount, Vec(N / 2, UInt(2.W))))
         val isBroadcast = io.opcode(2, 1) === "b10".U
         val isRor = io.opcode(2, 1) === "b01".U
+        val isCompress = io.opcode(2, 1) === "b11".U
         for(stage <- 0 until layerCount) {
             val selectBit = io.amount(stage)
             for(sw <- 0 until N / 2) {
               control(stage)(sw) := Cat(isBroadcast, selectBit)
             }
         }
-        val generatedControl = Mux(isRor, RorControlLUT(N, io.amount), control.asUInt)
+        val generatedControl = Mux(
+            isCompress,
+            ButterFlyControlLUT.compress(N, io.amount),
+            Mux(isRor, ButterFlyControlLUT.ror(N, io.amount), control.asUInt)
+        )
         //butterfly
         val core = Module(new ButterflyNet(gen, params.laneWidth))
         core.io.inValid := io.inValid

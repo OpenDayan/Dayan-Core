@@ -815,24 +815,15 @@ class SFUGroup(params: VecParams) extends Module {
 }
 @instantiable
 class ConvertGroup(params: VecParams) extends Module {
+    require(params.subRegLaneWidth == 16, "MXFP8 conversion requires 16 lanes per SubCore")
+    require(params.subRegLaneWidth % 2 == 0, "Convert narrowing requires an even lane count")
     @public val io = IO(new Bundle {
       val req = Flipped(Valid(new VecALUReq(params)))
       val resp = Valid(new SubRegfileWriteReq(params))
     })
-    // MXFP8/NVFP4 remain unsupported until their scale and packing semantics
-    // are fully specified. All six scalar/FP16/BF16 conversions are handled.
-
     private val ratio = params.convertRatio
     private val unitCount = params.subRegLaneWidth / ratio
     private val slotWidth = math.max(1, log2Ceil(ratio))
-    private val laneIdxWidth = log2Ceil(params.subRegLaneWidth)
-    private def laneIdx(unit: Int, slot: UInt): UInt = {
-      val idx = Wire(UInt(laneIdxWidth.W))
-      val slotExt = Wire(UInt(laneIdxWidth.W))
-      slotExt := slot
-      idx := (unit * ratio).U(laneIdxWidth.W) + slotExt
-      idx
-    }
     val slot = RegInit(0.U(slotWidth.W))
     val regReq = RegInit(0.U.asTypeOf(Valid(new VecALUReq(params))))
 
@@ -859,20 +850,17 @@ class ConvertGroup(params: VecParams) extends Module {
     val isBF16ToFP32 = regReq.bits.cmd.groupOp === ConvertGroupOp.BF16ToFP32
     val isFP32ToFP16 = regReq.bits.cmd.groupOp === ConvertGroupOp.FP32ToFP16
     val isFP32ToBF16 = regReq.bits.cmd.groupOp === ConvertGroupOp.FP32ToBF16
+    val isBF16ToMXFP8 = regReq.bits.cmd.groupOp === ConvertGroupOp.BF16ToMXFP8
     val implementedOp = isS32ToFP32 || isFP32ToS32 || isFP16ToFP32 ||
-      isBF16ToFP32 || isFP32ToFP16 || isFP32ToBF16
+      isBF16ToFP32 || isFP32ToFP16 || isFP32ToBF16 || isBF16ToMXFP8
     when(regReq.valid) {
       assert(implementedOp, "Convert operation is not implemented")
       assert(regReq.bits.cmd.rm <= 4.U, "Convert rounding mode is reserved")
     }
 
-    val launchValid = regReq.valid  && implementedOp
+    val launchValid = regReq.valid && implementedOp
     val launchSlot = slot
     val launchLast = launchValid && lastLaunchSlot
-
-    val returnValid = launchValid
-    val returnSlot = launchSlot
-    val returnLast = launchLast
 
     val launchVrs1 = Wire(Vec(unitCount, UInt(32.W)))
     for (unit <- 0 until unitCount) {
@@ -882,8 +870,9 @@ class ConvertGroup(params: VecParams) extends Module {
         }
       )
     }
+    val laneResults = Wire(Vec(unitCount, UInt(32.W)))
+    val narrowResults = Wire(Vec(unitCount, UInt(16.W)))
     for (unit <- 0 until unitCount) {
-      val returnLane = laneIdx(unit, returnSlot)
       val input32 = launchVrs1(unit)
       val input16 = input32(15, 0)
       val s32ToFP32 = Module(new CvtS32_FP32)
@@ -916,37 +905,53 @@ class ConvertGroup(params: VecParams) extends Module {
       fp32ToFP16.io.mode := regReq.bits.cmd.rm
       fp32ToFP16.io.func := 0.U
 
-      def placeHalf(value: UInt): UInt =
-        Mux(returnLane(0), Cat(value, 0.U(16.W)), Cat(0.U(16.W), value))
-
-      val laneResult = WireDefault(0.U(32.W))
-      switch(regReq.bits.cmd.groupOp) {
-        is(ConvertGroupOp.S32ToFP32) {
-          laneResult := s32ToFP32.io.out
+      laneResults(unit) := Mux1H(Seq(
+        isS32ToFP32 -> s32ToFP32.io.out,
+        isFP32ToS32 -> fp32ToS32.io.out,
+        isFP16ToFP32 -> fp16ToFP32.io.out,
+        isBF16ToFP32 -> bf16ToFP32.io.out
+      ))
+      narrowResults(unit) := Mux(isFP32ToFP16, fp32ToFP16.io.out, fp32ToBF16.io.out)
+    }
+    val bf16ToMXFP8 = Module(new CvtBF16_MXFP8)
+    bf16ToMXFP8.io.in := regReq.bits.vrs1Data.asUInt
+    bf16ToMXFP8.io.mode := regReq.bits.cmd.rm
+    bf16ToMXFP8.io.func := 0.U
+    val isNarrow = isFP32ToFP16 || isFP32ToBF16
+    regResp.valid := false.B
+    when(launchValid) {
+      when(isBF16ToMXFP8) {
+        when(launchLast) {
+          for (word <- 0 until 8) {
+            regResp.bits.data(word) := bf16ToMXFP8.io.out(32 * word + 31, 32 * word)
+          }
+          regResp.bits.data(8) := bf16ToMXFP8.io.out(263, 256)
         }
-        is(ConvertGroupOp.FP32ToS32) {
-          laneResult := fp32ToS32.io.out
+      }.elsewhen(isNarrow) {
+        for (pair <- 0 until params.subRegLaneWidth / 2) {
+          val lowLane = 2 * pair
+          val highLane = lowLane + 1
+          val oldWord = regResp.bits.data(lowLane)
+          val lowHit = launchSlot === (lowLane % ratio).U
+          val highHit = launchSlot === (highLane % ratio).U
+          when(lowHit || highHit) {
+            val low = Mux(lowHit, narrowResults(lowLane / ratio), oldWord(15, 0))
+            val high = Mux(highHit, narrowResults(highLane / ratio), oldWord(31, 16))
+            regResp.bits.data(lowLane) := Cat(high, low)
+          }
         }
-        is(ConvertGroupOp.FP16ToFP32) {
-          laneResult := fp16ToFP32.io.out
+      }.otherwise {
+        for (sourceLane <- 0 until params.subRegLaneWidth) {
+          val unit = sourceLane / ratio
+          val sourceSlot = sourceLane % ratio
+          when(launchSlot === sourceSlot.U) {
+            regResp.bits.data(sourceLane) := laneResults(unit)
+          }
         }
-        is(ConvertGroupOp.BF16ToFP32) {
-          laneResult := bf16ToFP32.io.out
-        }
-        is(ConvertGroupOp.FP32ToFP16) {
-          laneResult := placeHalf(fp32ToFP16.io.out)
-        }
-        is(ConvertGroupOp.FP32ToBF16) {
-          laneResult := placeHalf(fp32ToBF16.io.out)
-        }
-      }
-      when(returnValid) {
-        regResp.bits.data(returnLane) := laneResult
       }
     }
-    regResp.valid := false.B
 
-    when(returnValid && returnLast) {
+    when(launchLast) {
       regResp.valid := true.B
       regResp.bits.addr := regReq.bits.cmd.dstAddr
     }

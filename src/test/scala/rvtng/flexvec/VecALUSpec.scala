@@ -45,6 +45,7 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   private sealed trait ExpectedValue
   private case class Exact(data: Vector[BigInt]) extends ExpectedValue
+  private case class Packed(data: Vector[BigInt]) extends ExpectedValue
   private case class Approx(data: Vector[Double], absTolerance: Double, relTolerance: Double)
       extends ExpectedValue
 
@@ -216,8 +217,11 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
-  private def placeHalf(value: BigInt, lane: Int): BigInt =
-    if ((lane & 1) == 0) value & 0xffff else (value & 0xffff) << 16
+  private def packHalves(values: Vector[BigInt]): Vector[BigInt] =
+    Vector.tabulate(values.length) { lane =>
+      if ((lane & 1) == 0) (values(lane) & 0xffff) | ((values(lane + 1) & 0xffff) << 16)
+      else BigInt(0)
+    }
 
   private def fp32ToS32(bits: BigInt, rm: Int): BigInt = {
     val x = u32(bits)
@@ -341,16 +345,14 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         }, absTolerance = 0.08, relTolerance = 0.08)
 
       case FlexVecALUGroup.ConvertId =>
-        Exact(request.a.zipWithIndex.map { case (a, lane) =>
-          request.op match {
-            case 0 => s32ToFp32(a, request.rm)
-            case 1 => fp32ToS32(a, request.rm)
-            case 2 => fp16ToFp32(a & 0xffff)
-            case 3 => u32((a & 0xffff) << 16)
-            case 4 => placeHalf(fp32ToFp16(a, request.rm), lane)
-            case 5 => placeHalf(fp32ToBf16(a, request.rm), lane)
-          }
-        })
+        request.op match {
+          case 0 => Exact(request.a.map(a => s32ToFp32(a, request.rm)))
+          case 1 => Exact(request.a.map(a => fp32ToS32(a, request.rm)))
+          case 2 => Exact(request.a.map(a => fp16ToFp32(a & 0xffff)))
+          case 3 => Exact(request.a.map(a => u32((a & 0xffff) << 16)))
+          case 4 => Packed(packHalves(request.a.map(a => fp32ToFp16(a, request.rm))))
+          case 5 => Packed(packHalves(request.a.map(a => fp32ToBf16(a, request.rm))))
+        }
     }
     Right(ExpectedWrite(request.group, request.dstAddr & addrMask, result,
       s"group=${request.group} op=${request.op}"))
@@ -394,6 +396,13 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     expected.zipWithIndex.foreach { case (exp, lane) =>
       val got = actual(lane).peek().litValue
       assert(got == u32(exp), s"$label lane $lane: got=0x${got.toString(16)} expected=0x${u32(exp).toString(16)}")
+    }
+  }
+
+  private def checkPacked(actual: Vec[UInt], expected: Vector[BigInt], label: String): Unit = {
+    expected.indices.filter(lane => (lane & 1) == 0).foreach { lane =>
+      val got = actual(lane).peek().litValue
+      assert(got == u32(expected(lane)), s"$label lane $lane: got=0x${got.toString(16)} expected=0x${u32(expected(lane)).toString(16)}")
     }
   }
 
@@ -442,6 +451,7 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
               assert(addr == expected.addr, s"cycle $cycle group $group: addr=$addr expected=${expected.addr}")
               expected.value match {
                 case Exact(data) => checkExact(dut.io.writeData(group).bits.data, data, s"cycle $cycle ${expected.label}")
+                case Packed(data) => checkPacked(dut.io.writeData(group).bits.data, data, s"cycle $cycle ${expected.label}")
                 case Approx(data, absTol, relTol) =>
                   checkApprox(dut.io.writeData(group).bits.data, data, absTol, relTol, s"cycle $cycle ${expected.label}")
               }
@@ -746,6 +756,81 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
               dut.io.resp.valid.expect(false.B, s"ratio=$ratio cycle=$observedCycle")
           }
         }
+      }
+    }
+  }
+
+  it should "pack adjacent FP32 narrowing results into even lanes for all ratios" in {
+    for (ratio <- Seq(1, 2, 4); op <- Seq(4, 5)) {
+      val ratioParams = params.copy(convertRatio = ratio)
+      simulate(new ConvertGroup(ratioParams)) { dut =>
+        dut.io.req.valid.poke(false.B)
+        dut.io.req.bits.poke(0.U.asTypeOf(new VecALUReq(ratioParams)))
+        dut.reset.poke(true.B)
+        dut.clock.step(2)
+        dut.reset.poke(false.B)
+
+        val input = Vector.tabulate(ratioParams.subRegLaneWidth) { lane =>
+          floatBits((lane - 7).toFloat / 4.0f)
+        }
+        val halves = input.map { bits =>
+          if (op == 4) fp32ToFp16(bits, 0) else fp32ToBf16(bits, 0)
+        }
+        val expected = packHalves(halves)
+        val latency = FlexVecTiming.convertResultLatency(ratio)
+
+        dut.io.req.valid.poke(true.B)
+        dut.io.req.bits.cmd.groupOp.poke(op.U)
+        dut.io.req.bits.cmd.rm.poke(0.U)
+        dut.io.req.bits.cmd.dstAddr.poke(9.U)
+        for (lane <- 0 until ratioParams.subRegLaneWidth) {
+          dut.io.req.bits.vrs1Data(lane).poke(input(lane).U)
+        }
+        dut.clock.step()
+        dut.io.req.valid.poke(false.B)
+
+        for (elapsed <- 1 until latency) {
+          dut.io.resp.valid.expect(false.B, s"ratio=$ratio op=$op cycle=$elapsed")
+          dut.clock.step()
+        }
+        dut.io.resp.valid.expect(true.B, s"ratio=$ratio op=$op cycle=$latency")
+        dut.io.resp.bits.addr.expect(9.U)
+        checkPacked(dut.io.resp.bits.data, expected, s"ratio=$ratio op=$op")
+      }
+    }
+  }
+
+  it should "convert one K32 BF16 block to MXFP8 for all ratios" in {
+    for (ratio <- Seq(1, 2, 4)) {
+      val ratioParams = params.copy(convertRatio = ratio)
+      simulate(new ConvertGroup(ratioParams)) { dut =>
+        dut.io.req.valid.poke(false.B)
+        dut.io.req.bits.poke(0.U.asTypeOf(new VecALUReq(ratioParams)))
+        dut.reset.poke(true.B)
+        dut.clock.step(2)
+        dut.reset.poke(false.B)
+
+        dut.io.req.valid.poke(true.B)
+        dut.io.req.bits.cmd.groupOp.poke(ConvertGroupOp.BF16ToMXFP8)
+        dut.io.req.bits.cmd.rm.poke(0.U)
+        dut.io.req.bits.cmd.dstAddr.poke(11.U)
+        for (lane <- 0 until ratioParams.subRegLaneWidth) {
+          dut.io.req.bits.vrs1Data(lane).poke("h3f803f80".U)
+        }
+        dut.clock.step()
+        dut.io.req.valid.poke(false.B)
+
+        val latency = FlexVecTiming.convertResultLatency(ratio)
+        for (elapsed <- 1 until latency) {
+          dut.io.resp.valid.expect(false.B, s"ratio=$ratio cycle=$elapsed")
+          dut.clock.step()
+        }
+        dut.io.resp.valid.expect(true.B, s"ratio=$ratio cycle=$latency")
+        dut.io.resp.bits.addr.expect(11.U)
+        for (lane <- 0 until 8) {
+          dut.io.resp.bits.data(lane).expect("h78787878".U)
+        }
+        dut.io.resp.bits.data(8).expect("h00000077".U)
       }
     }
   }

@@ -3,7 +3,7 @@ package rvtng.network
 import chisel3._
 import chisel3.util._
 
-object RorControlLUT {
+object ButterFlyControlLUT {
   private type Assignment = (Int, Int, Int)
 
   private def isPow2(value: Int): Boolean =
@@ -50,7 +50,7 @@ object RorControlLUT {
       }
   }
 
-  private def xorTagPath(n: Int, inputLane: Int, logicalOutputLane: Int): Seq[Assignment] = {
+  private def routePath(n: Int, inputLane: Int, logicalOutputLane: Int): Seq[Assignment] = {
     val numStages = log2Ceil(n)
     val tag = inputLane ^ logicalOutputLane
     val internalOutputLane = bitReverse(logicalOutputLane, numStages)
@@ -70,30 +70,21 @@ object RorControlLUT {
         else nextStageInputLane(n, stage, stageOutputLane)
     }
 
-    require(
-      lane == internalOutputLane,
-      s"ROR route ended at internal output $lane, expected $internalOutputLane"
-    )
-
+    require(lane == internalOutputLane, s"route ended at internal output $lane, expected $internalOutputLane")
     assignments.toSeq
   }
 
-  private def calculateRorRoute(n: Int, offset: Int): Seq[Seq[Int]] = {
-    require(isPow2(n), "N must be a power of two")
-    require(n >= 2, "N must be at least 2")
-
+  private def calculateRoute(n: Int, routes: Seq[(Int, Int)]): Seq[Seq[Int]] = {
     val numStages = log2Ceil(n)
     val switchesPerStage = n / 2
     val states = Array.fill(numStages, switchesPerStage)(-1)
-    val realOffset = offset % n
 
-    for (logicalOutputLane <- 0 until n) {
-      val inputLane = (logicalOutputLane + realOffset) % n
-      for ((stage, switchIdx, state) <- xorTagPath(n, inputLane, logicalOutputLane)) {
+    for ((inputLane, logicalOutputLane) <- routes) {
+      for ((stage, switchIdx, state) <- routePath(n, inputLane, logicalOutputLane)) {
         val currentState = states(stage)(switchIdx)
         require(
           currentState == -1 || currentState == state,
-          s"ROR route conflict at stage $stage switch $switchIdx"
+          s"route conflict at stage $stage switch $switchIdx"
         )
         states(stage)(switchIdx) = state
       }
@@ -115,13 +106,38 @@ object RorControlLUT {
     value
   }
 
-  def apply(n: Int, amount: UInt): UInt = {
-    require(isPow2(n), "RorControlLUT requires power-of-two N")
-    require(n >= 2, "RorControlLUT requires N >= 2")
+  private def controlValue(n: Int, routes: Seq[(Int, Int)]): BigInt =
+    statesToControlValue(calculateRoute(n, routes), n)
+
+  private def requireLaneCount(n: Int): Unit = {
+    require(isPow2(n), "ButterFlyControlLUT requires power-of-two N")
+    require(n >= 2, "ButterFlyControlLUT requires N >= 2")
+  }
+
+  def ror(n: Int, amount: UInt): UInt = {
+    requireLaneCount(n)
 
     val width = log2Ceil(n) * n
     val entries = (0 until n).map { offset =>
-      offset.U -> statesToControlValue(calculateRorRoute(n, offset), n).U(width.W)
+      val routes = (0 until n).map { logicalOutputLane =>
+        ((logicalOutputLane + offset) % n, logicalOutputLane)
+      }
+      offset.U -> controlValue(n, routes).U(width.W)
+    }
+
+    MuxLookup(amount, 0.U(width.W))(entries)
+  }
+
+  def compress(n: Int, amount: UInt): UInt = {
+    requireLaneCount(n)
+
+    val width = log2Ceil(n) * n
+    val groupSizes = Iterator.iterate(2)(_ * 2).takeWhile(_ < n).toSeq
+    val entries = groupSizes.map { groupSize =>
+      val routes = (0 until n / groupSize).map { logicalOutputLane =>
+        (logicalOutputLane * groupSize, logicalOutputLane)
+      }
+      log2Ceil(groupSize).U -> controlValue(n, routes).U(width.W)
     }
 
     MuxLookup(amount, 0.U(width.W))(entries)
