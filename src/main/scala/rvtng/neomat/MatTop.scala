@@ -55,7 +55,10 @@ class MatTop(params: MatParams) extends Module {
   private val bTransactionCount = (bTileSize * 2 + (params.busChannel * params.channelWidth) - 1) / (params.busChannel * params.channelWidth)
   private val log2BTransactionCount = log2Ceil(bTransactionCount)
   private val cTransactionCount = (cTileSize + (params.busChannel * params.channelWidth) - 1) / (params.busChannel * params.channelWidth)
-  private val log2CTransactionCount = log2Ceil(cTransactionCount)
+  private val cReadPairTransactionCount =
+    ((params.cM + 3) / 4) * ((params.countCTile + 1) / 2)
+  private val log2CTransactionCount =
+    math.max(1, log2Ceil(math.max(cTransactionCount, cReadPairTransactionCount)))
   private val aScalePositionWidth =
     MatScaleRegisters.positionWidth(params.cM, params.busChannel)
   private val bScalePositionWidth =
@@ -103,7 +106,7 @@ class MatTop(params: MatParams) extends Module {
   val ctgen = Module(new ConvTaskGen(params)).io
 
   // Mat Post-Process
-  val pp = Module(new MatPostProcess(params, useSystolicCollectorOrder = true)).io
+  val pp = Module(new MatPostProcess(params)).io
 
   // Mat Exec
   val exe = Module(new MatExec(params)).io

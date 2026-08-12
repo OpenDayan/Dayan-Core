@@ -31,7 +31,7 @@ class MatExecReductionProbe(params: MatParams) extends Module {
   })
 
   val exe = Module(new MatExec(params))
-  val pp = Module(new MatPostProcess(params, useSystolicCollectorOrder = true))
+  val pp = Module(new MatPostProcess(params))
 
   val Seq(
     sIdle, sLdA0, sLdA0Resp, sLdA1, sLdA1Resp,
@@ -147,16 +147,15 @@ class MatExecReductionProbe(params: MatParams) extends Module {
   pp.io.cmdIn.bits.swizzle := 0.U
   pp.io.cmdIn.bits.clear := true.B
   pp.io.cmdIn.bits.last := true.B
+  pp.io.cmdIn.bits.slotInCohort := 0.U
+  pp.io.cmdIn.bits.cohortLast := true.B
+  pp.io.cmdIn.bits.activeMask := 1.U
 
   pp.io.busRReq.ready := true.B
   pp.io.busRResp := 0.U.asTypeOf(pp.io.busRResp)
-  pp.io.busWReq.foreach(_.ready := true.B)
-  pp.io.busWResp := VecInit(pp.io.busWReq.map(req => {
-    val resp = Wire(new MatInnerTileChannelWriteResp)
-    resp.valid := RegNext(req.fire, false.B)
-    resp.last := RegNext(req.bits.last, false.B)
-    resp
-  }))
+  pp.io.busWReq.ready := true.B
+  pp.io.busWResp.valid := RegNext(pp.io.busWReq.fire, false.B)
+  pp.io.busWResp.last := RegNext(pp.io.busWReq.bits.last, false.B)
 
   pp.io.result <> exe.io.result
   pp.io.ppAlloc.ready := true.B
@@ -254,10 +253,10 @@ class MatExecReductionProbe(params: MatParams) extends Module {
   io.resultR37 := FNFromSignedFP(exe.io.result.bits.data(3)(7))
   io.ppCmdFire := pp.io.cmdIn.fire
   io.ppCmdAddr := pp.io.cmdIn.bits.addr
-  io.busWFire := VecInit(pp.io.busWReq.map(_.fire))
-  io.busWAddr := VecInit(pp.io.busWReq.map(_.bits.addr))
-  io.busWData := VecInit(pp.io.busWReq.map(_.bits.data.asUInt))
-  io.busWLast := VecInit(pp.io.busWReq.map(_.bits.last))
+  io.busWFire := VecInit(Seq.fill(params.busWriteChannel)(pp.io.busWReq.fire))
+  io.busWAddr := pp.io.busWReq.bits.addr
+  io.busWData := VecInit(pp.io.busWReq.bits.data.map(_.asUInt))
+  io.busWLast := VecInit(Seq.fill(params.busWriteChannel)(pp.io.busWReq.bits.last))
 }
 
 object MatExecReductionProbeEmit extends App {

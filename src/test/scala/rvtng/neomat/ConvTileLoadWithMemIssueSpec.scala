@@ -46,6 +46,8 @@ class ConvATileWithMemIssueProbe(params: MatParams) extends Module {
   issue.io.busRReq(0).bits.regId := tile.io.busReq.bits.regId
   issue.io.busRReq(0).bits.position := tile.io.busReq.bits.position
   issue.io.busRReq(0).bits.addr := tile.io.busReq.bits.addr
+  issue.io.busRReq(0).bits.addr1 := 0.U
+  issue.io.busRReq(0).bits.pairedAddr := false.B
   issue.io.busRReq(0).bits.stride := tile.io.busReq.bits.stride
   issue.io.busRReq(0).bits.swizzle := tile.io.busReq.bits.swizzle
   issue.io.busRReq(0).bits.portMask := tile.io.busReq.bits.portMask
@@ -107,6 +109,8 @@ class ConvBTileWithMemIssueProbe(params: MatParams) extends Module {
   issue.io.busRReq(0).bits.regId := tile.io.busReq.bits.regId
   issue.io.busRReq(0).bits.position := tile.io.busReq.bits.position
   issue.io.busRReq(0).bits.addr := tile.io.busReq.bits.addr
+  issue.io.busRReq(0).bits.addr1 := 0.U
+  issue.io.busRReq(0).bits.pairedAddr := false.B
   issue.io.busRReq(0).bits.stride := tile.io.busReq.bits.stride
   issue.io.busRReq(0).bits.swizzle := tile.io.busReq.bits.swizzle
   issue.io.busRReq(0).bits.portMask := tile.io.busReq.bits.portMask

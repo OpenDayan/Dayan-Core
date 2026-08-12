@@ -22,6 +22,9 @@ class DPAPostProcessCmd(params: MatParams) extends Bundle {
   val swizzle = UInt(24.W)
   val clear = Bool() // 是否需要加原始输入，区别 mm / mma
   val last = Bool() // 最后一项请求，结束后返回 Finish 信号
+  val slotInCohort = UInt(params.log2CountCTile.W)
+  val cohortLast = Bool()
+  val activeMask = UInt(params.countCTile.W)
 }
 
 /*
@@ -115,5 +118,12 @@ class MatPostProcessTaskGen(params: MatParams) extends Module {
   io.cmdOut.bits.stride := cmd.stride
   io.cmdOut.bits.addr := cmd.addr + cmd.stride * curM * params.cM.U + (4 * params.cN).U * curN
   io.cmdOut.bits.last := lastM & lastN & lastRepeat
+  io.cmdOut.bits.slotInCohort := (curSubM << params.log2SN).asUInt | curSubN
+  io.cmdOut.bits.cohortLast := (lastSubM | lastM) & (lastSubN | lastN)
+  io.cmdOut.bits.activeMask := VecInit.tabulate(params.countCTile) { slot =>
+    val mSlot = slot / params.sN
+    val nSlot = slot % params.sN
+    (curBaseM + mSlot.U <= cmd.mTile) && (curBaseN + nSlot.U <= cmd.nTile)
+  }.asUInt
 
 }

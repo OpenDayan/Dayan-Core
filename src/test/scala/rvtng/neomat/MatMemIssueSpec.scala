@@ -33,6 +33,8 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
   private val fullZeroPadMask = (BigInt(1) << loadParams.cM) - 1
 
   private def pokeDefaultReadMeta(req: MatInnerTileReadReq): Unit = {
+    req.addr1.poke(0.U)
+    req.pairedAddr.poke(false.B)
     req.dataType.poke(NeoMatDataType.bf16)
     req.wideK.poke(false.B)
     req.zeroPad.hiValid.poke(true.B)
@@ -271,12 +273,51 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
     }
   }
 
+  it should "map paired addresses onto two independent four-port streams" in {
+    val pairParams = loadParams.copy(busChannel = 8, channelWidth = 32)
+    simulate(new MatMemLoadTaskIssue(
+      pairParams, srcCount = 1, regIdWidth = 2, posWidth = 3)) { dut =>
+      dut.io.busRReq(0).valid.poke(false.B)
+      dut.io.uramIf.a.ready.poke(true.B)
+      dut.io.uramIf.d.valid.poke(false.B)
+      dut.io.uramIf.d.bits.id.poke(0.U)
+      dut.io.uramIf.d.bits.data.get.foreach(_.poke(0.U))
+
+      val req = dut.io.busRReq(0)
+      req.bits.regId.poke(0.U)
+      req.bits.position.poke(5.U)
+      req.bits.addr.poke("h1000".U)
+      req.bits.addr1.poke("h2000".U)
+      req.bits.pairedAddr.poke(true.B)
+      req.bits.stride.poke("h40".U)
+      req.bits.swizzle.poke(0.U)
+      req.bits.portMask.poke("hff".U)
+      req.bits.byteMode.poke(false.B)
+      req.bits.dataType.poke(NeoMatDataType.bf16)
+      req.bits.wideK.poke(false.B)
+      req.bits.zeroPad.hiValid.poke(true.B)
+      req.bits.zeroPad.wiValidMask.poke(fullZeroPadMask.U)
+      req.bits.last.poke(false.B)
+      req.valid.poke(true.B)
+
+      while (!dut.io.uramIf.a.valid.peek().litToBoolean) {
+        dut.clock.step()
+      }
+      val expected = Seq.tabulate(4)(i => 0x1000 + i * 0x40) ++
+        Seq.tabulate(4)(i => 0x2000 + i * 0x40)
+      dut.io.uramIf.a.bits.port.zip(expected).foreach { case (port, addr) =>
+        port.valid.expect(true.B)
+        port.bits.address.expect(addr.U)
+      }
+    }
+  }
+
   behavior of "MatMemStoreTaskIssue"
 
   it should "preserve channel payload ordering on URAM write requests" in {
     simulate(new MatMemStoreTaskIssue(storeParams)) { dut =>
-      dut.io.busWReq.foreach(_.valid.poke(false.B))
-      dut.io.uramIf.a.ready.poke(true.B)
+      dut.io.busWReq.valid.poke(false.B)
+      dut.io.uramIf.a.ready.poke(false.B)
       dut.io.uramIf.d.valid.poke(false.B)
       dut.io.uramIf.d.bits.id.poke(0.U)
 
@@ -284,22 +325,21 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
         (0 until storeParams.channelWidth).map(i => (0x20 + ch * 0x20 + i) & 0xff)
       }
 
-      dut.io.busWReq.zipWithIndex.foreach { case (req, ch) =>
-        req.bits.addr.poke((0x2000 + ch * 0x40).U)
-        req.bits.swizzle.poke(0.U)
-        req.bits.last.poke(true.B)
-        req.bits.data.zip(payloads(ch)).foreach { case (byte, value) => byte.poke(value.U) }
+      for (ch <- 0 until storeParams.busWriteChannel) {
+        dut.io.busWReq.bits.addr(ch).poke((0x2000 + ch * 0x40).U)
+        dut.io.busWReq.bits.data(ch).zip(payloads(ch)).foreach {
+          case (byte, value) => byte.poke(value.U)
+        }
       }
+      dut.io.busWReq.bits.swizzle.poke(0.U)
+      dut.io.busWReq.bits.last.poke(true.B)
 
-      // A partial group cannot retire into an atomic four-port request.
-      dut.io.busWReq.take(storeParams.busWriteChannel - 1).foreach(_.valid.poke(true.B))
-      dut.io.uramIf.a.valid.expect(false.B)
-      dut.io.busWReq.take(storeParams.busWriteChannel - 1).foreach(_.ready.expect(false.B))
-      dut.io.busWReq.last.ready.expect(true.B)
-
-      dut.io.busWReq.last.valid.poke(true.B)
+      dut.io.busWReq.valid.poke(true.B)
       dut.io.uramIf.a.valid.expect(true.B)
-      dut.io.busWReq.foreach(_.ready.expect(true.B))
+      dut.io.busWReq.ready.expect(false.B)
+
+      dut.io.uramIf.a.ready.poke(true.B)
+      dut.io.busWReq.ready.expect(true.B)
       dut.io.uramIf.a.bits.id.expect(1.U)
       dut.io.uramIf.a.bits.port.zipWithIndex.foreach { case (port, ch) =>
         port.valid.expect(true.B)
@@ -310,10 +350,8 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
 
       dut.io.uramIf.d.valid.poke(true.B)
       dut.io.uramIf.d.bits.id.poke(1.U)
-      dut.io.busWResp.foreach { resp =>
-        resp.valid.expect(true.B)
-        resp.last.expect(true.B)
-      }
+      dut.io.busWResp.valid.expect(true.B)
+      dut.io.busWResp.last.expect(true.B)
     }
   }
 }

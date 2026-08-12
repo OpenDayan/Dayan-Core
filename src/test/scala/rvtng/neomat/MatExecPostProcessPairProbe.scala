@@ -37,7 +37,7 @@ class MatExecPostProcessPairProbe(params: MatParams) extends Module {
   })
 
   val exe = Module(new MatExec(params))
-  val pp = Module(new MatPostProcess(params, useSystolicCollectorOrder = true))
+  val pp = Module(new MatPostProcess(params))
 
   val Seq(
     sIdle, sLdA0, sLdA0Resp, sLdA1, sLdA1Resp,
@@ -190,6 +190,9 @@ class MatExecPostProcessPairProbe(params: MatParams) extends Module {
   pp.io.cmdIn.bits.swizzle := 0.U
   pp.io.cmdIn.bits.clear := true.B
   pp.io.cmdIn.bits.last := ppLast
+  pp.io.cmdIn.bits.slotInCohort := ppPendingIdx
+  pp.io.cmdIn.bits.cohortLast := ppPendingIdx === 3.U
+  pp.io.cmdIn.bits.activeMask := "b1111".U
   when(pp.io.cmdIn.fire) {
     ppPending(ppPendingIdx) := false.B
   }
@@ -197,15 +200,11 @@ class MatExecPostProcessPairProbe(params: MatParams) extends Module {
   pp.io.busRReq.ready := true.B
   pp.io.busRResp := 0.U.asTypeOf(pp.io.busRResp)
 
-  pp.io.busWReq.foreach(_.ready := true.B)
+  pp.io.busWReq.ready := true.B
   val busWFire = Wire(Vec(params.busWriteChannel, Bool()))
-  busWFire := VecInit(pp.io.busWReq.map(_.fire))
-  pp.io.busWResp := VecInit(pp.io.busWReq.map(req => {
-    val resp = Wire(new MatInnerTileChannelWriteResp)
-    resp.valid := RegNext(req.fire, false.B)
-    resp.last := RegNext(req.bits.last, false.B)
-    resp
-  }))
+  busWFire := VecInit(Seq.fill(params.busWriteChannel)(pp.io.busWReq.fire))
+  pp.io.busWResp.valid := RegNext(pp.io.busWReq.fire, false.B)
+  pp.io.busWResp.last := RegNext(pp.io.busWReq.bits.last, false.B)
 
   pp.io.result <> exe.io.result
   pp.io.ppAlloc.ready := true.B
@@ -309,9 +308,9 @@ class MatExecPostProcessPairProbe(params: MatParams) extends Module {
   io.ppCmdAddr := pp.io.cmdIn.bits.addr
   io.ppCmdLast := pp.io.cmdIn.bits.last
   io.busWFire := busWFire
-  io.busWAddr := VecInit(pp.io.busWReq.map(_.bits.addr))
-  io.busWData := VecInit(pp.io.busWReq.map(_.bits.data.asUInt))
-  io.busWLast := VecInit(pp.io.busWReq.map(_.bits.last))
+  io.busWAddr := pp.io.busWReq.bits.addr
+  io.busWData := VecInit(pp.io.busWReq.bits.data.map(_.asUInt))
+  io.busWLast := VecInit(Seq.fill(params.busWriteChannel)(pp.io.busWReq.bits.last))
 }
 
 object MatExecPostProcessPairProbeEmit extends App {

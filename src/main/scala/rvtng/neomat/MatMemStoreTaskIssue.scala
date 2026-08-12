@@ -10,10 +10,8 @@ class MatMemStoreTaskIssue(params: MatParams) extends Module {
     "NeoMat C-write requires one dedicated four-port URAM channel.")
 
   val io = IO(new Bundle{
-    val busWReq = Vec(params.busWriteChannel,
-      Flipped(Decoupled(new MatInnerTileWriteReq(params)))
-    )
-    val busWResp = Output(Vec(params.busWriteChannel, new MatInnerTileChannelWriteResp))
+    val busWReq = Flipped(Decoupled(new MatAtomicCWriteReq(params)))
+    val busWResp = Output(new MatInnerTileChannelWriteResp)
 
     // 四个 32B 写端口组成一个原子 URAM channel。
     val uramIf = new URAMIf(URAMChannelParms(
@@ -22,27 +20,24 @@ class MatMemStoreTaskIssue(params: MatParams) extends Module {
     ))
   })
 
-  val allWriteReqValid = VecInit(io.busWReq.map(_.valid)).reduceTree(_ & _)
-  io.uramIf.a.valid := allWriteReqValid
-  io.uramIf.a.bits.id := io.busWReq(0).bits.last.asUInt
+  io.uramIf.a.valid := io.busWReq.valid
+  io.uramIf.a.bits.id := io.busWReq.bits.last.asUInt
+  io.busWReq.ready := io.uramIf.a.ready
   when(io.uramIf.a.fire) {
-    chisel3.assert(VecInit(io.busWReq.map(_.bits.last === io.busWReq(0).bits.last)).reduceTree(_ & _),
-      "NeoMat C-write lanes disagree on transaction completion metadata.")
+    chisel3.assert(io.busWReq.fire,
+      "NeoMat C-write atomic request and URAM request diverged.")
   }
 
   for(c <- 0 until params.busWriteChannel) {
-    val swizzledAddr = SwizzleAddr(io.busWReq(c).bits.addr, io.busWReq(c).bits.swizzle)
-    // No lane may retire before all four lanes can enter the atomic request.
-    io.busWReq(c).ready := io.uramIf.a.ready &&
-      VecInit(io.busWReq.zipWithIndex.collect { case (req, idx) if idx != c => req.valid }).reduceTree(_ & _)
+    val swizzledAddr = SwizzleAddr(io.busWReq.bits.addr(c), io.busWReq.bits.swizzle)
     io.uramIf.a.bits.port(c).valid := 1.B
     io.uramIf.a.bits.port(c).bits.address := swizzledAddr
     io.uramIf.a.bits.port(c).bits.byteEnable := VecInit.tabulate(params.channelWidth)(i => 1.B).asUInt
     io.uramIf.a.bits.port(c).bits.data.foreach(data =>
-      data := io.busWReq(c).bits.data.asUInt
+      data := io.busWReq.bits.data(c).asUInt
     )
-    io.busWResp(c).valid := io.uramIf.d.valid
-    io.busWResp(c).last  := io.uramIf.d.bits.id.asBool
   }
+  io.busWResp.valid := io.uramIf.d.valid
+  io.busWResp.last := io.uramIf.d.bits.id.asBool
   io.uramIf.d.ready := 1.B
 }

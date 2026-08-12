@@ -6,9 +6,9 @@ import chisel3.util.experimental.BoringUtils
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class MatExecSystolicFramerHarness(params: MatParams) extends Module {
+class MatExecPostProcessFramerHarness(params: MatParams) extends Module {
   val inner = Module(new MatExec(params))
-  val post = Module(new MatPostProcess(params, useSystolicCollectorOrder = true))
+  val post = Module(new MatPostProcess(params))
 
   val io = IO(new Bundle {
     val calc = Flipped(Decoupled(new DPACalcCmd(params)))
@@ -25,10 +25,8 @@ class MatExecSystolicFramerHarness(params: MatParams) extends Module {
     val ppCmd = Flipped(Decoupled(new DPAPostProcessCmd(params)))
     val ppAllocReady = Input(Bool())
     val ppAllocValid = Output(Bool())
-    val ppBusWReq = Vec(params.busWriteChannel,
-      Decoupled(new MatInnerTileWriteReq(params)))
-    val ppBusWResp = Input(Vec(params.busWriteChannel,
-      new MatInnerTileChannelWriteResp))
+    val ppBusWReq = Decoupled(new MatAtomicCWriteReq(params))
+    val ppBusWResp = Input(new MatInnerTileChannelWriteResp)
   })
 
   inner.io.calc <> io.calc
@@ -70,7 +68,7 @@ class MatExecSystolicFramerHarness(params: MatParams) extends Module {
   post.io.busWResp := io.ppBusWResp
 }
 
-class MatExecSystolicFramerSpec extends AnyFlatSpec with ChiselSim {
+class MatExecPostProcessFramerSpec extends AnyFlatSpec with ChiselSim {
   private val params = MatParams(
     addrWidth = 12,
     MNKWidth = 8,
@@ -85,11 +83,11 @@ class MatExecSystolicFramerSpec extends AnyFlatSpec with ChiselSim {
   )
   private val physicalBlocksPerCohort = (params.cM / 4) * params.countCTile
 
-  behavior of "MatExec systolic four-phase framer"
+  behavior of "MatExec four-phase post-process framer"
 
   it should "frame K1-K5 and every nonzero slot mask without dummy resource side effects" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatExecSystolicFramerHarness(params)) { dut =>
+    simulate(new MatExecPostProcessFramerHarness(params)) { dut =>
       dut.io.calc.valid.poke(false.B)
       dut.io.routeResultToPp.poke(false.B)
       dut.io.ppCmd.valid.poke(false.B)
@@ -98,12 +96,13 @@ class MatExecSystolicFramerSpec extends AnyFlatSpec with ChiselSim {
       dut.io.ppCmd.bits.swizzle.poke(0.U)
       dut.io.ppCmd.bits.clear.poke(true.B)
       dut.io.ppCmd.bits.last.poke(false.B)
+      dut.io.ppCmd.bits.slotInCohort.poke(0.U)
+      dut.io.ppCmd.bits.cohortLast.poke(true.B)
+      dut.io.ppCmd.bits.activeMask.poke(1.U)
       dut.io.ppAllocReady.poke(false.B)
-      dut.io.ppBusWReq.foreach(_.ready.poke(true.B))
-      dut.io.ppBusWResp.foreach { resp =>
-        resp.valid.poke(false.B)
-        resp.last.poke(false.B)
-      }
+      dut.io.ppBusWReq.ready.poke(true.B)
+      dut.io.ppBusWResp.valid.poke(false.B)
+      dut.io.ppBusWResp.last.poke(false.B)
       dut.clock.step(8)
 
       var computeCount = 0
@@ -111,7 +110,7 @@ class MatExecSystolicFramerSpec extends AnyFlatSpec with ChiselSim {
       var dummyWbCount = 0
       var releaseACount = 0
       var releaseBCount = 0
-      var results = Vector.empty[(Int, Int)]
+      var results = Vector.empty[(Int, Int, Boolean)]
       var physicalBlockCount = 0
       var cohortLastCount = 0
       var ppWrites = Vector.empty[BigInt]
@@ -123,10 +122,13 @@ class MatExecSystolicFramerSpec extends AnyFlatSpec with ChiselSim {
         // sample their pulse on the edge where the producer observes it.
         val releaseABeforeEdge = dut.io.releaseA.peek().litToBoolean
         val releaseBBeforeEdge = dut.io.releaseB.peek().litToBoolean
-        val ppWritesBeforeEdge = dut.io.ppBusWReq.collect {
-          case req if req.valid.peek().litToBoolean && req.ready.peek().litToBoolean =>
-            req.bits.addr.peek().litValue
-        }
+        val ppWritesBeforeEdge =
+          if (dut.io.ppBusWReq.valid.peek().litToBoolean &&
+            dut.io.ppBusWReq.ready.peek().litToBoolean) {
+            dut.io.ppBusWReq.bits.addr.map(_.peek().litValue)
+          } else {
+            Seq.empty
+          }
         val ppAllocFireBeforeEdge = dut.io.ppAllocValid.peek().litToBoolean &&
           dut.io.ppAllocReady.peek().litToBoolean
         val ppCmdFireBeforeEdge = dut.io.ppCmd.valid.peek().litToBoolean &&
@@ -151,7 +153,8 @@ class MatExecSystolicFramerSpec extends AnyFlatSpec with ChiselSim {
         if (dut.io.result.valid.peek().litToBoolean) {
           results :+= (
             dut.io.result.bits.rowBase.peek().litValue.toInt,
-            dut.io.result.bits.cSlot.peek().litValue.toInt)
+            dut.io.result.bits.cSlot.peek().litValue.toInt,
+            dut.io.result.bits.lastInGroup.peek().litToBoolean)
         }
       }
 
@@ -195,6 +198,9 @@ class MatExecSystolicFramerSpec extends AnyFlatSpec with ChiselSim {
         dut.io.ppCmd.bits.swizzle.poke(0.U)
         dut.io.ppCmd.bits.clear.poke(true.B)
         dut.io.ppCmd.bits.last.poke(last.B)
+        dut.io.ppCmd.bits.slotInCohort.poke(0.U)
+        dut.io.ppCmd.bits.cohortLast.poke(true.B)
+        dut.io.ppCmd.bits.activeMask.poke(1.U)
         dut.io.ppCmd.valid.poke(true.B)
         var guard = 0
         while (!dut.io.ppCmd.ready.peek().litToBoolean && guard < 100) {
@@ -245,7 +251,7 @@ class MatExecSystolicFramerSpec extends AnyFlatSpec with ChiselSim {
         assert(releaseBCount - releaseBStart == Integer.bitCount(mask) * kRounds)
 
         val expectedOrder = (0 until params.cM by 4).reverse.flatMap { rowBase =>
-          slots.map(slot => (rowBase, slot))
+          slots.map(slot => (rowBase, slot, slot == slots.last))
         }
         assert(results.slice(resultStart, results.size) == expectedOrder,
           s"mask 0x${mask.toHexString} row-block order mismatch")
@@ -261,6 +267,9 @@ class MatExecSystolicFramerSpec extends AnyFlatSpec with ChiselSim {
       // off-by-one admission bugs hidden by tests that fully drain between
       // cohorts.
       dut.io.cooldown.expect(0.U)
+      while (dut.io.result.valid.peek().litToBoolean) {
+        sampleStep()
+      }
       dut.io.routeResultToPp.poke(true.B)
       val firstPpBase = 0x400
       val secondPpBase = 0x800
@@ -331,7 +340,7 @@ class MatExecSystolicFramerSpec extends AnyFlatSpec with ChiselSim {
       assert(ppAllocFireCount - ppAllocStart == 2)
       assert(ppCmdFireCount - ppCmdStart == 2)
 
-      val oneCohortOrder = (0 until params.cM by 4).reverse.map(rowBase => (rowBase, 0))
+      val oneCohortOrder = (0 until params.cM by 4).reverse.map(rowBase => (rowBase, 0, true))
       assert(results.slice(resultStart, results.size) == oneCohortOrder ++ oneCohortOrder,
         "collector metadata did not preserve two back-to-back cohort boundaries")
 

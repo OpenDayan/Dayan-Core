@@ -145,5 +145,15 @@ class ConvPostProcessTaskGen(params: MatParams) extends Module {
   io.cmdOut.bits.swizzle := cmd.swizzle
   io.cmdOut.bits.clear := !cmd.accumulate && firstReduction
   io.cmdOut.bits.last := lastCmd
+  val subWIdx = curSubW / subWStep.U
+  val subCoIdx = curSubCo / subCoStep.U
+  io.cmdOut.bits.slotInCohort := (subWIdx << params.log2SN).asUInt | subCoIdx
+  io.cmdOut.bits.cohortLast := lastSubW && lastSubCo
+  io.cmdOut.bits.activeMask := VecInit.tabulate(params.countCTile) { slot =>
+    val wSlot = slot / params.sN
+    val coSlot = slot % params.sN
+    (activeWBlock > (wSlot * params.cM).U) &&
+      (activeCoBlock > (coSlot * params.cN).U)
+  }.asUInt
 
 }

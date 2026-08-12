@@ -18,6 +18,10 @@ class MatInnerTileReadReq(params: MatParams, regIdWidth: Int, posWidth: Int) ext
   val regId = UInt(regIdWidth.W)
   val position = UInt(posWidth.W) // 一个 Tile Register Fetch 请求，可能会切分为多个 transaction 去执行，此时用 position 区别。
   val addr = UInt(params.addrWidth.W)
+  // pairedAddr selects two four-port affine streams:
+  // ports 0..3 use addr, while ports 4..7 use addr1.
+  val addr1 = UInt(params.addrWidth.W)
+  val pairedAddr = Bool()
   val stride = UInt(params.addrWidth.W)
   val swizzle = UInt(24.W)
   val portMask = UInt(params.busChannel.W) // 允许 scale 合并读取只激活实际需要的 URAM ports。
@@ -60,15 +64,23 @@ class MatInnerTileWriteReq(params: MatParams) extends Bundle {
   val data = Vec(params.channelWidth, UInt(8.W))
 }
 
+class MatAtomicCWriteReq(params: MatParams) extends Bundle {
+  val addr = Vec(params.busWriteChannel, UInt(params.addrWidth.W))
+  val data = Vec(params.busWriteChannel, Vec(params.channelWidth, UInt(8.W)))
+  val swizzle = UInt(24.W)
+  val last = Bool()
+}
+
 class MatInnerTileChannelWriteResp extends Bundle {
   val valid = Bool()
   val last = Bool()
 }
 
-/** One physical 4-row slice drained by the systolic DPArray collector. */
+/** One physical 4-row slice drained by the DPArray collector. */
 class MatResultRowBlock(params: MatParams) extends Bundle {
   val rowBase = UInt(log2Ceil(params.cM).W)
   val cSlot = UInt(params.log2CountCTile.W)
+  val lastInGroup = Bool()
   val data = Vec(4, Vec(params.cN, MatInnerSingedFP(params)))
 }
 
@@ -266,6 +278,8 @@ class MatExec(params: MatParams) extends Module {
   io.busAReq.bits.regId := aTileReq.bits.regId
   io.busAReq.bits.position := aTileReq.bits.position
   io.busAReq.bits.addr := aTileReq.bits.addr
+  io.busAReq.bits.addr1 := 0.U
+  io.busAReq.bits.pairedAddr := false.B
   io.busAReq.bits.stride := aTileReq.bits.stride
   io.busAReq.bits.swizzle := aTileReq.bits.swizzle
   io.busAReq.bits.portMask := aTileReq.bits.portMask
@@ -285,6 +299,8 @@ class MatExec(params: MatParams) extends Module {
   io.busAScaleReq.bits.regId := aScaleTile.io.busReq.bits.regId
   io.busAScaleReq.bits.position := aScaleTile.io.busReq.bits.position
   io.busAScaleReq.bits.addr := aScaleTile.io.busReq.bits.addr
+  io.busAScaleReq.bits.addr1 := 0.U
+  io.busAScaleReq.bits.pairedAddr := false.B
   io.busAScaleReq.bits.stride := aScaleTile.io.busReq.bits.stride
   io.busAScaleReq.bits.swizzle := aScaleTile.io.busReq.bits.swizzle
   io.busAScaleReq.bits.portMask := aScaleTile.io.busReq.bits.portMask
@@ -338,6 +354,8 @@ class MatExec(params: MatParams) extends Module {
   io.busBReq.bits.regId := bTileReq.bits.regId
   io.busBReq.bits.position := bTileReq.bits.position
   io.busBReq.bits.addr := bTileReq.bits.addr
+  io.busBReq.bits.addr1 := 0.U
+  io.busBReq.bits.pairedAddr := false.B
   io.busBReq.bits.stride := bTileReq.bits.stride
   io.busBReq.bits.swizzle := bTileReq.bits.swizzle
   io.busBReq.bits.portMask := bTileReq.bits.portMask
@@ -355,6 +373,8 @@ class MatExec(params: MatParams) extends Module {
   io.busBScaleReq.bits.regId := bScaleTile.io.busReq.bits.regId
   io.busBScaleReq.bits.position := bScaleTile.io.busReq.bits.position
   io.busBScaleReq.bits.addr := bScaleTile.io.busReq.bits.addr
+  io.busBScaleReq.bits.addr1 := 0.U
+  io.busBScaleReq.bits.pairedAddr := false.B
   io.busBScaleReq.bits.stride := bScaleTile.io.busReq.bits.stride
   io.busBScaleReq.bits.swizzle := bScaleTile.io.busReq.bits.swizzle
   io.busBScaleReq.bits.portMask := bScaleTile.io.busReq.bits.portMask
@@ -634,6 +654,7 @@ class MatExec(params: MatParams) extends Module {
   }
   io.result.bits.rowBase := rowBaseOut
   io.result.bits.cSlot := cSlotOut
+  io.result.bits.lastInGroup := !(drainMask >> (cSlotOut +& 1.U)).orR
   io.result.valid := columnsTransmit && expectedRealBlock
 
   val allPayloadValid = alignedValid.flatten.reduce(_ && _)

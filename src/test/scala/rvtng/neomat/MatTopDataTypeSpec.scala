@@ -55,7 +55,7 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     cM = 4,
     cN = 8,
     cK = 32,
-    busChannel = 2,
+    busChannel = 8,
     channelWidth = 32,
     tcsrBanks = 8
   )

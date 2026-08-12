@@ -169,6 +169,8 @@ class MatScaleRegisters(
   io.busReq.bits.regId := issueCmd.regId
   io.busReq.bits.position := Cat(issueGeneration, issueTxn)
   io.busReq.bits.addr := issueTxnAddrs(issueTxn)
+  io.busReq.bits.addr1 := 0.U
+  io.busReq.bits.pairedAddr := false.B
   io.busReq.bits.stride := issueCmd.scale.stride
   io.busReq.bits.swizzle := 0.U
   io.busReq.bits.portMask := issuePortMask

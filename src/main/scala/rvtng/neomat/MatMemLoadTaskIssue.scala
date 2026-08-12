@@ -66,7 +66,18 @@ class MatMemLoadTaskIssue(params: MatParams, srcCount: Int, regIdWidth: Int, pos
     // zero so that an enabled higher-numbered port lands on address zero.  Do
     // address-width wrapping before swizzle; otherwise the temporary carry bit
     // could participate in the XOR and corrupt an otherwise valid address.
-    val rawAddrWide = arb.out.bits.addr + arb.out.bits.stride * c.U
+    val pairedHalf = c >= params.busChannel / 2
+    val streamBase = if (pairedHalf) {
+      Mux(arb.out.bits.pairedAddr, arb.out.bits.addr1, arb.out.bits.addr)
+    } else {
+      arb.out.bits.addr
+    }
+    val streamPort = if (pairedHalf) {
+      Mux(arb.out.bits.pairedAddr, (c - params.busChannel / 2).U, c.U)
+    } else {
+      c.U
+    }
+    val rawAddrWide = streamBase + arb.out.bits.stride * streamPort
     val rawAddr = rawAddrWide(params.addrWidth - 1, 0)
     val byteOffset = rawAddr(log2ChannelBytes - 1, 0)
     val alignedAddr = Cat(rawAddr(params.addrWidth - 1, log2ChannelBytes), 0.U(log2ChannelBytes.W))

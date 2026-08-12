@@ -85,21 +85,30 @@ class ConvPostProcessTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
       dut.io.cmdOut.bits.swizzle.expect(7.U)
       dut.io.cmdOut.bits.clear.expect(true.B)
       dut.io.cmdOut.bits.last.expect(false.B)
+      dut.io.cmdOut.bits.slotInCohort.expect(0.U)
+      dut.io.cmdOut.bits.cohortLast.expect(false.B)
+      dut.io.cmdOut.bits.activeMask.expect("b1111".U)
 
       dut.clock.step()
       dut.io.cmdOut.bits.addr.expect(108.U)
       dut.io.cmdOut.bits.clear.expect(true.B)
       dut.io.cmdOut.bits.last.expect(false.B)
+      dut.io.cmdOut.bits.slotInCohort.expect(1.U)
+      dut.io.cmdOut.bits.cohortLast.expect(false.B)
 
       dut.clock.step()
       dut.io.cmdOut.bits.addr.expect(140.U)
       dut.io.cmdOut.bits.clear.expect(true.B)
       dut.io.cmdOut.bits.last.expect(false.B)
+      dut.io.cmdOut.bits.slotInCohort.expect(2.U)
+      dut.io.cmdOut.bits.cohortLast.expect(false.B)
 
       dut.clock.step()
       dut.io.cmdOut.bits.addr.expect(148.U)
       dut.io.cmdOut.bits.clear.expect(true.B)
       dut.io.cmdOut.bits.last.expect(true.B)
+      dut.io.cmdOut.bits.slotInCohort.expect(3.U)
+      dut.io.cmdOut.bits.cohortLast.expect(true.B)
     }
   }
 
@@ -206,6 +215,9 @@ class ConvPostProcessTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
       dut.io.cmdOut.valid.expect(true.B)
       dut.io.cmdOut.bits.addr.expect(512.U)
       dut.io.cmdOut.bits.last.expect(true.B)
+      dut.io.cmdOut.bits.slotInCohort.expect(0.U)
+      dut.io.cmdOut.bits.cohortLast.expect(true.B)
+      dut.io.cmdOut.bits.activeMask.expect("b0001".U)
     }
   }
 
