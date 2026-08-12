@@ -4,6 +4,7 @@ import chisel3._
 import chisel3.util._
 import _root_.circt.stage.ChiselStage
 import rvtng.fpmath.signedFP._
+import rvtng.utils.WrappingCounter
 
 // 注意：该模块用于矩阵乘法后处理，包括简单激活、反量化、累加等操作
 // 目前仅实现累加
@@ -59,15 +60,6 @@ class MatPostProcess(
       position
     }
 
-  private def advanceWriteTransactionPosition(position: UInt, fire: Bool): Unit = {
-    if (isPow2(cWriteTransactionCount)) {
-      position := position + fire.asUInt
-    } else {
-      when(fire) {
-        position := Mux(position === (cWriteTransactionCount - 1).U, 0.U, position + 1.U)
-      }
-    }
-  }
   val io = IO(new Bundle {
     // 来自 Controller 的 Post-Process 指令
     val cmdIn = Flipped(Decoupled(new DPAPostProcessCmd(params)))
@@ -117,7 +109,8 @@ class MatPostProcess(
     m.enq.valid := busReadInQ(orderedRow).deq.valid
     m.enq.bits := busReadInQ(orderedRow).deq.bits
     busReadInQ(orderedRow).deq.ready := m.enq.ready
-    advanceWriteTransactionPosition(curResultPos, busReadInQ(orderedRow).deq.fire)
+    curResultPos := WrappingCounter.increment(
+      curResultPos, busReadInQ(orderedRow).deq.fire, cWriteTransactionCount)
   }
 
   // busQ 表项计数器
@@ -185,7 +178,8 @@ class MatPostProcess(
     m.enq.valid := resultInQ(orderedRow).deq.valid
     m.enq.bits := resultInQ(orderedRow).deq.bits
     resultInQ(orderedRow).deq.ready := m.enq.ready
-    advanceWriteTransactionPosition(curResultPos, resultInQ(orderedRow).deq.fire)
+    curResultPos := WrappingCounter.increment(
+      curResultPos, resultInQ(orderedRow).deq.fire, cWriteTransactionCount)
   }
 
   // result 表项计数器
