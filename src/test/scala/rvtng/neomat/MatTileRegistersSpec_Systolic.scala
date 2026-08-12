@@ -44,17 +44,8 @@ class MatTileRegistersSpec_Systolic extends AnyFlatSpec with rvtng.IsolatedChise
     dut.io.cmdIn.bits.scale.stride.poke(0.U)
     dut.io.cmdIn.bits.scale.zeroPad.hiValid.poke(true.B)
     dut.io.cmdIn.bits.scale.zeroPad.wiValidMask.poke(0xffff.U)
-    dut.io.busResp.foreach { resp =>
-      resp.valid.poke(false.B)
-      resp.regId.poke(0.U)
-      resp.position.poke(0.U)
-      resp.dataType.poke(NeoMatDataType.fp4)
-      resp.wideK.poke(true.B)
-      resp.zeroPad.hiValid.poke(true.B)
-      resp.zeroPad.wiValidMask.poke(0xffff.U)
-      resp.last.poke(false.B)
-      resp.data.foreach(_.poke(0.U))
-    }
+    dut.io.busResp.valid.poke(false.B)
+    dut.io.busResp.bits.poke(0.U.asTypeOf(dut.io.busResp.bits))
   }
 
   private def writeWideTile(
@@ -67,23 +58,24 @@ class MatTileRegistersSpec_Systolic extends AnyFlatSpec with rvtng.IsolatedChise
     val transactionCount = (logicalRows + params.busChannel - 1) / params.busChannel
     val positionCount = transactionCount * 2
     for (pos <- 0 until positionCount) {
+      val resp = dut.io.busResp
+      resp.valid.poke(true.B)
+      resp.bits.portMask.poke(((BigInt(1) << params.busChannel) - 1).U)
+      resp.bits.regId.poke(regId.U)
+      resp.bits.position.poke(pos.U)
+      resp.bits.dataType.poke(NeoMatDataType.fp4)
+      resp.bits.wideK.poke(true.B)
+      resp.bits.zeroPad.hiValid.poke(true.B)
+      resp.bits.zeroPad.wiValidMask.poke(0xffff.U)
+      resp.bits.last.poke((pos == positionCount - 1).B)
       for (channel <- 0 until params.busChannel) {
         val row = (pos / 2) * params.busChannel + channel
         val value = if ((pos & 1) == 0) lowBase + row else highBase + row
-        val resp = dut.io.busResp(channel)
-        resp.valid.poke(true.B)
-        resp.regId.poke(regId.U)
-        resp.position.poke(pos.U)
-        resp.dataType.poke(NeoMatDataType.fp4)
-        resp.wideK.poke(true.B)
-        resp.zeroPad.hiValid.poke(true.B)
-        resp.zeroPad.wiValidMask.poke(0xffff.U)
-        resp.last.poke((pos == positionCount - 1).B)
-        resp.data(0).poke(value.U)
+        resp.bits.data(channel)(0).poke(value.U)
       }
       dut.clock.step()
     }
-    dut.io.busResp.foreach(_.valid.poke(false.B))
+    dut.io.busResp.valid.poke(false.B)
     dut.clock.step()
   }
 

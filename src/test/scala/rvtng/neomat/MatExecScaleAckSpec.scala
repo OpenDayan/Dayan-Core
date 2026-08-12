@@ -59,20 +59,19 @@ class MatExecScaleAckSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     load.bits.scale.zeroPad.wiValidMask.poke(allRowMask.U)
   }
 
-  private def initResp[T <: MatInnerTileChannelReadResp](resp: Vec[T]): Unit = {
-    resp.foreach { r =>
-      r.valid.poke(false.B)
-      r.regId.poke(0.U)
-      if (r.position.getWidth > 0) {
-        r.position.poke(0.U)
-      }
-      r.dataType.poke(NeoMatDataType.bf16)
-      r.wideK.poke(false.B)
-      r.zeroPad.hiValid.poke(true.B)
-      r.zeroPad.wiValidMask.poke(allRowMask.U)
-      r.last.poke(false.B)
-      r.data.foreach(_.poke(0.U))
+  private def initResp(resp: DecoupledIO[MatTileReadResp]): Unit = {
+    resp.valid.poke(false.B)
+    resp.bits.portMask.poke(0.U)
+    resp.bits.regId.poke(0.U)
+    if (resp.bits.position.getWidth > 0) {
+      resp.bits.position.poke(0.U)
     }
+    resp.bits.dataType.poke(NeoMatDataType.bf16)
+    resp.bits.wideK.poke(false.B)
+    resp.bits.zeroPad.hiValid.poke(true.B)
+    resp.bits.zeroPad.wiValidMask.poke(allRowMask.U)
+    resp.bits.last.poke(false.B)
+    resp.bits.data.foreach(_.foreach(_.poke(0.U)))
   }
 
   private def initIO(dut: MatExec): Unit = {
@@ -96,10 +95,6 @@ class MatExecScaleAckSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.busBReq.ready.poke(true.B)
     dut.io.busAScaleReq.ready.poke(false.B)
     dut.io.busBScaleReq.ready.poke(false.B)
-    dut.io.busAAck.poke(false.B)
-    dut.io.busBAck.poke(false.B)
-    dut.io.busAScaleAck.poke(false.B)
-    dut.io.busBScaleAck.poke(false.B)
     initResp(dut.io.busAResp)
     initResp(dut.io.busBResp)
     initResp(dut.io.busAScaleResp)
@@ -160,8 +155,8 @@ class MatExecScaleAckSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     requests.toSeq
   }
 
-  private def driveScaleResponse[T <: MatInnerTileChannelReadResp](
-    resp: Vec[T],
+  private def driveScaleResponse(
+    resp: DecoupledIO[MatTileReadResp],
     req: ScaleRequest,
     bytes: Seq[Int],
     clock: Clock
@@ -170,42 +165,41 @@ class MatExecScaleAckSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     assert(bytes.length == activePorts.length,
       s"need ${activePorts.length} response bytes for portMask 0x${req.portMask.toString(16)}")
     initResp(resp)
+    resp.valid.poke(true.B)
+    resp.bits.portMask.poke(req.portMask.U)
+    resp.bits.regId.poke(req.regId.U)
+    resp.bits.position.poke(req.position.U)
+    resp.bits.dataType.poke(req.dataType.U)
+    resp.bits.wideK.poke(req.wideK.B)
+    resp.bits.zeroPad.hiValid.poke(true.B)
+    resp.bits.zeroPad.wiValidMask.poke(allRowMask.U)
+    resp.bits.last.poke(req.last.B)
     activePorts.zip(bytes).foreach { case (port, byte) =>
-      val r = resp(port)
-      r.valid.poke(true.B)
-      r.regId.poke(req.regId.U)
-      r.position.poke(req.position.U)
-      r.dataType.poke(req.dataType.U)
-      r.wideK.poke(req.wideK.B)
-      r.zeroPad.hiValid.poke(true.B)
-      r.zeroPad.wiValidMask.poke(allRowMask.U)
-      r.last.poke(req.last.B)
-      r.data(0).poke(byte.U)
+      resp.bits.data(port)(0).poke(byte.U)
     }
     clock.step()
     initResp(resp)
   }
 
-  private def drivePayloadCompletion[T <: MatInnerTileChannelReadResp](
-    resp: Vec[T],
+  private def drivePayloadCompletion(
+    resp: DecoupledIO[MatTileReadResp],
     regId: Int,
     dataType: UInt,
     wideK: Boolean,
     clock: Clock
   ): Unit = {
     initResp(resp)
-    resp.foreach { r =>
-      r.valid.poke(true.B)
-      r.regId.poke(regId.U)
-      if (r.position.getWidth > 0) {
-        r.position.poke(0.U)
-      }
-      r.dataType.poke(dataType)
-      r.wideK.poke(wideK.B)
-      r.zeroPad.hiValid.poke(true.B)
-      r.zeroPad.wiValidMask.poke(allRowMask.U)
-      r.last.poke(true.B)
+    resp.valid.poke(true.B)
+    resp.bits.portMask.poke(((BigInt(1) << params.busChannel) - 1).U)
+    resp.bits.regId.poke(regId.U)
+    if (resp.bits.position.getWidth > 0) {
+      resp.bits.position.poke(0.U)
     }
+    resp.bits.dataType.poke(dataType)
+    resp.bits.wideK.poke(wideK.B)
+    resp.bits.zeroPad.hiValid.poke(true.B)
+    resp.bits.zeroPad.wiValidMask.poke(allRowMask.U)
+    resp.bits.last.poke(true.B)
     clock.step()
     initResp(resp)
   }

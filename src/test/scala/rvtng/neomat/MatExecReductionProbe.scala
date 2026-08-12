@@ -12,9 +12,6 @@ import _root_.circt.stage.ChiselStage
 import rvtng.fpmath.signedFP.FNFromSignedFP
 
 class MatExecReductionProbe(params: MatParams) extends Module {
-  private val aRespT = new MatInnerTileChannelReadResp(params, params.log2CountATile, 1)
-  private val bRespT = new MatInnerTileChannelReadResp(params, params.log2CountBTile, 1)
-
   val io = IO(new Bundle {
     val start = Input(Bool())
     val done = Output(Bool())
@@ -44,22 +41,21 @@ class MatExecReductionProbe(params: MatParams) extends Module {
   val holdBResp = RegInit(false.B)
   val curLoadReg = RegInit(0.U(1.W))
 
-  val zeroAResp = 0.U.asTypeOf(Vec(params.busChannel, aRespT))
-  val zeroBResp = 0.U.asTypeOf(Vec(params.busChannel, bRespT))
-  exe.io.busAResp := zeroAResp
-  exe.io.busBResp := zeroBResp
+  exe.io.busAResp.valid := false.B
+  exe.io.busAResp.bits := 0.U.asTypeOf(exe.io.busAResp.bits)
+  exe.io.busBResp.valid := false.B
+  exe.io.busBResp.bits := 0.U.asTypeOf(exe.io.busBResp.bits)
   exe.io.busAReq.ready := true.B
   exe.io.busBReq.ready := true.B
   exe.io.busAScaleReq.ready := true.B
   exe.io.busBScaleReq.ready := true.B
-  exe.io.busAAck := false.B
-  exe.io.busBAck := false.B
-  exe.io.busAScaleAck := false.B
-  exe.io.busBScaleAck := false.B
-  exe.io.busAScaleResp := 0.U.asTypeOf(exe.io.busAScaleResp)
-  exe.io.busBScaleResp := 0.U.asTypeOf(exe.io.busBScaleResp)
+  exe.io.busAScaleResp.valid := false.B
+  exe.io.busAScaleResp.bits := 0.U.asTypeOf(exe.io.busAScaleResp.bits)
+  exe.io.busBScaleResp.valid := false.B
+  exe.io.busBScaleResp.bits := 0.U.asTypeOf(exe.io.busBScaleResp.bits)
 
-  private def driveBf16PayloadMeta(resp: MatInnerTileChannelReadResp): Unit = {
+  private def driveBf16PayloadMeta(resp: MatTileReadResp): Unit = {
+    resp.portMask := Fill(params.busChannel, 1.U(1.W))
     resp.dataType := NeoMatDataType.bf16
     resp.wideK := false.B
     resp.zeroPad.hiValid := true.B
@@ -152,7 +148,8 @@ class MatExecReductionProbe(params: MatParams) extends Module {
   pp.io.cmdIn.bits.activeMask := 1.U
 
   pp.io.busRReq.ready := true.B
-  pp.io.busRResp := 0.U.asTypeOf(pp.io.busRResp)
+  pp.io.busRResp.valid := false.B
+  pp.io.busRResp.bits := 0.U.asTypeOf(pp.io.busRResp.bits)
   pp.io.busWReq.ready := true.B
   pp.io.busWResp.valid := RegNext(pp.io.busWReq.fire, false.B)
   pp.io.busWResp.last := RegNext(pp.io.busWReq.bits.last, false.B)
@@ -161,12 +158,12 @@ class MatExecReductionProbe(params: MatParams) extends Module {
   pp.io.ppAlloc.ready := true.B
 
   when(holdAResp) {
+    exe.io.busAResp.valid := true.B
+    exe.io.busAResp.bits.regId := curLoadReg
+    exe.io.busAResp.bits.position := 0.U
+    driveBf16PayloadMeta(exe.io.busAResp.bits)
     for (c <- 0 until params.busChannel) {
-      exe.io.busAResp(c).valid := true.B
-      exe.io.busAResp(c).regId := curLoadReg
-      exe.io.busAResp(c).position := 0.U
-      driveBf16PayloadMeta(exe.io.busAResp(c))
-      exe.io.busAResp(c).data := VecInit.tabulate(params.channelWidth) { idx =>
+      exe.io.busAResp.bits.data(c) := VecInit.tabulate(params.channelWidth) { idx =>
         if (c == 3 && idx == 10) Mux(curLoadReg === 0.U, "h80".U(8.W), 0.U(8.W))
         else if (c == 3 && idx == 11) Mux(curLoadReg === 0.U, "h3f".U(8.W), 0.U(8.W))
         else 0.U(8.W)
@@ -175,12 +172,12 @@ class MatExecReductionProbe(params: MatParams) extends Module {
   }
 
   when(holdBResp) {
+    exe.io.busBResp.valid := true.B
+    exe.io.busBResp.bits.regId := curLoadReg
+    exe.io.busBResp.bits.position := 0.U
+    driveBf16PayloadMeta(exe.io.busBResp.bits)
     for (c <- 0 until params.busChannel) {
-      exe.io.busBResp(c).valid := true.B
-      exe.io.busBResp(c).regId := curLoadReg
-      exe.io.busBResp(c).position := 0.U
-      driveBf16PayloadMeta(exe.io.busBResp(c))
-      exe.io.busBResp(c).data := VecInit.tabulate(params.channelWidth) { idx =>
+      exe.io.busBResp.bits.data(c) := VecInit.tabulate(params.channelWidth) { idx =>
         if (c == 7 && idx == 10) Mux(curLoadReg === 0.U, "h80".U(8.W), 0.U(8.W))
         else if (c == 7 && idx == 11) Mux(curLoadReg === 0.U, "h3f".U(8.W), 0.U(8.W))
         else 0.U(8.W)

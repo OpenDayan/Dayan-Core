@@ -34,18 +34,14 @@ class MatExecScaleConnectHarness(params: MatParams) extends Module {
       params, params.log2CountATile, aScalePositionWidth))
     val busBScaleReq = Decoupled(new MatInnerTileReadReq(
       params, params.log2CountBTile, bScalePositionWidth))
-    val busAResp = Input(Vec(params.busChannel,
-      new MatInnerTileChannelReadResp(params, params.log2CountATile, 1)))
-    val busBResp = Input(Vec(params.busChannel,
-      new MatInnerTileChannelReadResp(params, params.log2CountBTile, 1)))
-    val busAScaleResp = Input(Vec(params.busChannel,
-      new MatInnerTileChannelReadResp(params, params.log2CountATile, aScalePositionWidth)))
-    val busBScaleResp = Input(Vec(params.busChannel,
-      new MatInnerTileChannelReadResp(params, params.log2CountBTile, bScalePositionWidth)))
-    val busAAck = Input(Bool())
-    val busBAck = Input(Bool())
-    val busAScaleAck = Input(Bool())
-    val busBScaleAck = Input(Bool())
+    val busAResp = Flipped(Decoupled(
+      new MatTileReadResp(params, params.log2CountATile, 1)))
+    val busBResp = Flipped(Decoupled(
+      new MatTileReadResp(params, params.log2CountBTile, 1)))
+    val busAScaleResp = Flipped(Decoupled(
+      new MatTileReadResp(params, params.log2CountATile, aScalePositionWidth)))
+    val busBScaleResp = Flipped(Decoupled(
+      new MatTileReadResp(params, params.log2CountBTile, bScalePositionWidth)))
   })
 
   inner.io <> io
@@ -135,18 +131,9 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     load.bits.scale.zeroPad.wiValidMask.poke(((BigInt(1) << params.cM) - 1).U)
   }
 
-  private def initResp[T <: MatInnerTileChannelReadResp](resp: Vec[T]): Unit = {
-    resp.foreach { r =>
-      r.valid.poke(false.B)
-      r.regId.poke(0.U)
-      r.position.poke(0.U)
-      r.dataType.poke(NeoMatDataType.bf16)
-      r.wideK.poke(false.B)
-      r.zeroPad.hiValid.poke(true.B)
-      r.zeroPad.wiValidMask.poke(((BigInt(1) << params.cM) - 1).U)
-      r.last.poke(false.B)
-      r.data.foreach(_.poke(0.U))
-    }
+  private def initResp(resp: DecoupledIO[MatTileReadResp]): Unit = {
+    resp.valid.poke(false.B)
+    resp.bits.poke(0.U.asTypeOf(resp.bits))
   }
 
   private def initIO(dut: MatExecScaleConnectHarness): Unit = {
@@ -170,10 +157,6 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.busBReq.ready.poke(true.B)
     dut.io.busAScaleReq.ready.poke(false.B)
     dut.io.busBScaleReq.ready.poke(false.B)
-    dut.io.busAAck.poke(false.B)
-    dut.io.busBAck.poke(false.B)
-    dut.io.busAScaleAck.poke(false.B)
-    dut.io.busBScaleAck.poke(false.B)
     initResp(dut.io.busAResp)
     initResp(dut.io.busBResp)
     initResp(dut.io.busAScaleResp)
@@ -233,8 +216,8 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     requests.toSeq
   }
 
-  private def driveScaleResponse[T <: MatInnerTileChannelReadResp](
-    resp: Vec[T],
+  private def driveScaleResponse(
+    resp: DecoupledIO[MatTileReadResp],
     req: ScaleRequest,
     bytes: Seq[Int],
     clock: Clock
@@ -243,17 +226,17 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     assert(bytes.length == activePorts.length,
       s"need ${activePorts.length} response bytes for portMask 0x${req.portMask.toString(16)}")
     initResp(resp)
+    resp.valid.poke(true.B)
+    resp.bits.portMask.poke(req.portMask.U)
+    resp.bits.regId.poke(req.regId.U)
+    resp.bits.position.poke(req.position.U)
+    resp.bits.dataType.poke(req.dataType.U)
+    resp.bits.wideK.poke(req.wideK.B)
+    resp.bits.zeroPad.hiValid.poke(true.B)
+    resp.bits.zeroPad.wiValidMask.poke(((BigInt(1) << params.cM) - 1).U)
+    resp.bits.last.poke(req.last.B)
     activePorts.zip(bytes).foreach { case (port, byte) =>
-      val r = resp(port)
-      r.valid.poke(true.B)
-      r.regId.poke(req.regId.U)
-      r.position.poke(req.position.U)
-      r.dataType.poke(req.dataType.U)
-      r.wideK.poke(req.wideK.B)
-      r.zeroPad.hiValid.poke(true.B)
-      r.zeroPad.wiValidMask.poke(((BigInt(1) << params.cM) - 1).U)
-      r.last.poke(req.last.B)
-      r.data(0).poke(byte.U)
+      resp.bits.data(port)(0).poke(byte.U)
     }
     clock.step()
     initResp(resp)
@@ -275,10 +258,10 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     assert(requests.map(_.position).distinct.length == expectedGroups)
   }
 
-  private def loadScaleSlot[T <: MatInnerTileChannelReadResp](
+  private def loadScaleSlot(
     load: DecoupledIO[DPALoadCmd],
     req: DecoupledIO[MatInnerTileReadReq],
-    resp: Vec[T],
+    resp: DecoupledIO[MatTileReadResp],
     clock: Clock,
     dataType: UInt,
     wideK: Boolean,
@@ -513,18 +496,9 @@ class MatExecScaleSpatialSkewSpec extends AnyFlatSpec with rvtng.IsolatedChiselS
     last: Boolean
   )
 
-  private def initResp[T <: MatInnerTileChannelReadResp](resp: Vec[T]): Unit = {
-    resp.foreach { r =>
-      r.valid.poke(false.B)
-      r.regId.poke(0.U)
-      if (r.position.getWidth > 0) r.position.poke(0.U)
-      r.dataType.poke(NeoMatDataType.bf16)
-      r.wideK.poke(false.B)
-      r.zeroPad.hiValid.poke(true.B)
-      r.zeroPad.wiValidMask.poke(allLaneMask.U)
-      r.last.poke(false.B)
-      r.data.foreach(_.poke(0.U))
-    }
+  private def initResp(resp: DecoupledIO[MatTileReadResp]): Unit = {
+    resp.valid.poke(false.B)
+    resp.bits.poke(0.U.asTypeOf(resp.bits))
   }
 
   private def pokeLoad(
@@ -559,10 +533,6 @@ class MatExecScaleSpatialSkewSpec extends AnyFlatSpec with rvtng.IsolatedChiselS
     dut.io.busBReq.ready.poke(true.B)
     dut.io.busAScaleReq.ready.poke(false.B)
     dut.io.busBScaleReq.ready.poke(false.B)
-    dut.io.busAAck.poke(false.B)
-    dut.io.busBAck.poke(false.B)
-    dut.io.busAScaleAck.poke(false.B)
-    dut.io.busBScaleAck.poke(false.B)
     initResp(dut.io.busAResp)
     initResp(dut.io.busBResp)
     initResp(dut.io.busAScaleResp)
@@ -570,10 +540,10 @@ class MatExecScaleSpatialSkewSpec extends AnyFlatSpec with rvtng.IsolatedChiselS
     dut.clock.step(4)
   }
 
-  private def loadScaleSlot[T <: MatInnerTileChannelReadResp](
+  private def loadScaleSlot(
     load: DecoupledIO[DPALoadCmd],
     req: DecoupledIO[MatInnerTileReadReq],
-    resp: Vec[T],
+    resp: DecoupledIO[MatTileReadResp],
     lanes: Int,
     slot: Int,
     dataType: UInt,
@@ -610,18 +580,18 @@ class MatExecScaleSpatialSkewSpec extends AnyFlatSpec with rvtng.IsolatedChiselS
       val group = ordinal / laneChunks
       val chunk = ordinal % laneChunks
       initResp(resp)
+      resp.valid.poke(true.B)
+      resp.bits.portMask.poke(captured.portMask.U)
+      resp.bits.regId.poke(slot.U)
+      resp.bits.position.poke(captured.position.U)
+      resp.bits.dataType.poke(dataType)
+      resp.bits.wideK.poke(wideK.B)
+      resp.bits.zeroPad.hiValid.poke(true.B)
+      resp.bits.zeroPad.wiValidMask.poke(allLaneMask.U)
+      resp.bits.last.poke(captured.last.B)
       for (port <- 0 until params.busChannel if captured.portMask.testBit(port)) {
         val lane = chunk * params.busChannel + port
-        val r = resp(port)
-        r.valid.poke(true.B)
-        r.regId.poke(slot.U)
-        r.position.poke(captured.position.U)
-        r.dataType.poke(dataType)
-        r.wideK.poke(wideK.B)
-        r.zeroPad.hiValid.poke(true.B)
-        r.zeroPad.wiValidMask.poke(allLaneMask.U)
-        r.last.poke(captured.last.B)
-        r.data(0).poke((127 + exponent(lane, group)).U)
+        resp.bits.data(port)(0).poke((127 + exponent(lane, group)).U)
       }
       req.ready.poke(true.B)
       clock.step()

@@ -48,11 +48,12 @@ class MatPostProcessClearProbe(params: MatParams) extends Module {
   val readRespValid = RegNext(inner.io.busRReq.fire, false.B)
   val readRespPosition = RegEnable(inner.io.busRReq.bits.position, inner.io.busRReq.fire)
   val readRespPortMask = RegEnable(inner.io.busRReq.bits.portMask, inner.io.busRReq.fire)
-  inner.io.busRResp := 0.U.asTypeOf(inner.io.busRResp)
-  inner.io.busRResp.zipWithIndex.foreach { case (resp, port) =>
-    resp.valid := readRespValid && readRespPortMask(port)
-    resp.position := readRespPosition
-  }
+  inner.io.busRResp.valid := readRespValid
+  inner.io.busRResp.bits := 0.U.asTypeOf(inner.io.busRResp.bits)
+  inner.io.busRResp.bits.position := readRespPosition
+  inner.io.busRResp.bits.validMask := Cat(
+    readRespPortMask(params.busChannel - 1, 4).orR,
+    readRespPortMask(3, 0).orR)
   io.busWReq <> inner.io.busWReq
   inner.io.busWResp := io.busWResp
   io.finish := inner.io.finish
@@ -308,7 +309,8 @@ class MatPostProcessClearSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim w
         issueClearWrite(dut, baseAddr = base, stride = 64, slot = slot,
           cohortLast = slot == params.countCTile - 1, activeMask = 0xf)
       }
-      (0 until 2 * params.countCTile).foreach(_ => reserveOneResultTile(dut))
+      val resultBlocksPerCommand = params.cM / 4
+      (0 until 32 / resultBlocksPerCommand).foreach(_ => reserveOneResultTile(dut))
       dut.io.ppAllocValid.expect(false.B)
 
       dut.io.busWReq.ready.poke(true.B)
@@ -347,7 +349,7 @@ class MatPostProcessClearSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim w
       }
 
       allocationCycles should have size params.countCTile
-      val blocksReservedPerCommand = params.cM / 4
+      val blocksReservedPerCommand = resultBlocksPerCommand
       allocationCycles.sliding(2).foreach { pair =>
         pair(1) - pair(0) shouldBe blocksReservedPerCommand
       }

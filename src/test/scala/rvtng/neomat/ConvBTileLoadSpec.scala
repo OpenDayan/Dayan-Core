@@ -18,8 +18,8 @@ class ConvBTileLoadProbe(params: MatParams) extends Module {
   val io = IO(new Bundle {
     val cmdIn = Flipped(Decoupled(new ConvBProducerTaskGenCmd(params)))
     val busReq = Decoupled(new MatTileReadReq(params, params.log2CountBTile, 1))
-    val busResp = Input(Vec(params.busChannel,
-      new MatInnerTileChannelReadResp(params, params.log2CountBTile, 1)))
+    val busResp = Flipped(Decoupled(
+      new MatTileReadResp(params, params.log2CountBTile, 1)))
     val tileRe = Input(Bool())
     val tileRegId = Input(UInt(params.log2CountBTile.W))
     val tileBytes = Output(Vec(params.cN, Vec(params.cK, UInt(8.W))))
@@ -32,7 +32,7 @@ class ConvBTileLoadProbe(params: MatParams) extends Module {
 
   tile.io.cmdIn <> producer.io.cmdOut
   tile.io.busReq <> io.busReq
-  tile.io.busResp := io.busResp
+  tile.io.busResp <> io.busResp
   tile.io.re := io.tileRe
   tile.io.regId := io.tileRegId
 
@@ -56,7 +56,7 @@ class ConvBTileLoadSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val packedBf16OneBytes = Seq(0x00, 0x04, 0x00, 0x00)
   private val fullZeroPadMask = (BigInt(1) << params.cM) - 1
 
-  private def pokeRespMeta(resp: MatInnerTileChannelReadResp, last: Boolean): Unit = {
+  private def pokeRespMeta(resp: MatTileReadResp, last: Boolean): Unit = {
     resp.dataType.poke(NeoMatDataType.bf16)
     resp.wideK.poke(false.B)
     resp.zeroPad.hiValid.poke(true.B)
@@ -69,13 +69,8 @@ class ConvBTileLoadSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.tileRe.poke(false.B)
     dut.io.tileRegId.poke(0.U)
     dut.io.busReq.ready.poke(true.B)
-    dut.io.busResp.foreach { resp =>
-      resp.valid.poke(false.B)
-      resp.regId.poke(0.U)
-      resp.position.poke(0.U)
-      pokeRespMeta(resp, last = false)
-      resp.data.foreach(_.poke(0.U))
-    }
+    dut.io.busResp.valid.poke(false.B)
+    dut.io.busResp.bits.poke(0.U.asTypeOf(dut.io.busResp.bits))
   }
 
   private def pokeFullTileCmd(dut: ConvBTileLoadProbe): Unit = {
@@ -98,12 +93,13 @@ class ConvBTileLoadSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     // A full, unmasked B-tile transaction returns all bus channels together.
     // Drive the complete transaction so every SRAM row checked below has been
     // initialized, with a one-hot BF16 payload only on the selected channel.
-    dut.io.busResp.zipWithIndex.foreach { case (resp, channelIdx) =>
-      resp.valid.poke(true.B)
-      resp.regId.poke(regId.U)
-      resp.position.poke(0.U)
-      pokeRespMeta(resp, last = true)
-      resp.data.zipWithIndex.foreach { case (byte, idx) =>
+    dut.io.busResp.valid.poke(true.B)
+    dut.io.busResp.bits.portMask.poke(((BigInt(1) << params.busChannel) - 1).U)
+    dut.io.busResp.bits.regId.poke(regId.U)
+    dut.io.busResp.bits.position.poke(0.U)
+    pokeRespMeta(dut.io.busResp.bits, last = true)
+    dut.io.busResp.bits.data.zipWithIndex.foreach { case (row, channelIdx) =>
+      row.zipWithIndex.foreach { case (byte, idx) =>
         val value =
           if (channelIdx == channel && idx == elemK * 2) (bf16One & 0xff).U
           else if (channelIdx == channel && idx == elemK * 2 + 1) ((bf16One >> 8) & 0xff).U
@@ -140,7 +136,7 @@ class ConvBTileLoadSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       driveOneHotRow(dut, regId = 0, channel = 7, elemK = 5)
       dut.clock.step()
 
-      dut.io.busResp.foreach(_.valid.poke(false.B))
+      dut.io.busResp.valid.poke(false.B)
       dut.io.tileRe.poke(true.B)
       dut.io.tileRegId.poke(0.U)
       dut.clock.step()
@@ -178,7 +174,7 @@ class ConvBTileLoadSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.busReq.bits.regId.expect(0.U)
       driveOneHotRow(dut, regId = 0, channel = 0, elemK = 0)
       dut.clock.step()
-      dut.io.busResp.foreach(_.valid.poke(false.B))
+      dut.io.busResp.valid.poke(false.B)
 
       while (!dut.io.busReq.valid.peek().litToBoolean || dut.io.busReq.bits.regId.peek().litValue != 1) {
         dut.clock.step()
@@ -192,7 +188,7 @@ class ConvBTileLoadSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       driveOneHotRow(dut, regId = 1, channel = 7, elemK = 5)
       dut.clock.step()
 
-      dut.io.busResp.foreach(_.valid.poke(false.B))
+      dut.io.busResp.valid.poke(false.B)
       dut.io.tileRe.poke(true.B)
       dut.io.tileRegId.poke(1.U)
       dut.clock.step()

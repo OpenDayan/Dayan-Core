@@ -62,8 +62,8 @@ class MatScaleRegisters(
   val io = IO(new Bundle {
     val cmdIn = Flipped(Decoupled(new DPALoadCmd(params, log2CountXTile)))
     val busReq = Decoupled(new MatInnerTileReadReq(params, log2CountXTile, posWidth))
-    val busResp = Input(Vec(params.busChannel,
-      new MatInnerTileChannelReadResp(params, log2CountXTile, posWidth)))
+    val busResp = Flipped(Decoupled(
+      new MatTileReadResp(params, log2CountXTile, posWidth)))
 
     val re = Input(Bool())
     val readSlot = Input(UInt(slotIdWidth.W))
@@ -182,10 +182,9 @@ class MatScaleRegisters(
 
   val issueAdvance = issueValid && (!issueTxnRequired || io.busReq.fire)
 
-  val respValidVec = VecInit(io.busResp.map(_.valid)).asUInt
-  val respAny = respValidVec.orR
-  val respPort = PriorityEncoder(respValidVec)
-  val resp = io.busResp(respPort)
+  io.busResp.ready := true.B
+  val respAny = io.busResp.fire
+  val resp = io.busResp.bits
   val respSlot = resp.regId
   val respGeneration = resp.position(posWidth - 1, txnIdWidth)
   val respTxn = resp.position(txnIdWidth - 1, 0)
@@ -201,16 +200,6 @@ class MatScaleRegisters(
   immediateCompletionConflict := respCompletesSlot && io.cmdIn.valid &&
     io.cmdIn.bits.scale.enable && !cmdExpectedTxnMask.orR
   io.staleResponseDrop := respAny && !respExpected
-
-  when(respAny) {
-    for (port <- 0 until params.busChannel) {
-      when(io.busResp(port).valid) {
-        assert(io.busResp(port).regId === resp.regId &&
-          io.busResp(port).position === resp.position,
-          "MatScaleRegisters composite response ports must share one owner token.")
-      }
-    }
-  }
 
   // One SRAM bank per (K32 group, 8-lane chunk). A transaction response writes
   // one complete bank word, avoiding RMW for padding and partial final chunks.
@@ -248,7 +237,7 @@ class MatScaleRegisters(
         // Conv boundary padding produces one contiguous valid range.  Those
         // lanes are compacted onto low URAM ports; rank the target bit to
         // scatter each byte back without a line-wide scan or raw buffer.
-        writeData(target) := VecInit(io.busResp.map(_.data(0)))(sourcePort)
+        writeData(target) := resp.data(sourcePort)(0)
       }
     }
 

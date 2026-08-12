@@ -12,9 +12,6 @@ import _root_.circt.stage.ChiselStage
 import rvtng.fpmath.signedFP.FNFromSignedFP
 
 class MatExecBF16OneHotProbe(params: MatParams) extends Module {
-  private val aRespT = new MatInnerTileChannelReadResp(params, params.log2CountATile, 1)
-  private val bRespT = new MatInnerTileChannelReadResp(params, params.log2CountBTile, 1)
-
   val io = IO(new Bundle {
     val start = Input(Bool())
     val regC = Input(UInt(params.log2CountCTile.W))
@@ -83,19 +80,17 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
   exe.io.busBReq.ready := true.B
   exe.io.busAScaleReq.ready := true.B
   exe.io.busBScaleReq.ready := true.B
-  exe.io.busAAck := false.B
-  exe.io.busBAck := false.B
-  exe.io.busAScaleAck := false.B
-  exe.io.busBScaleAck := false.B
+  exe.io.busAResp.valid := false.B
+  exe.io.busAResp.bits := 0.U.asTypeOf(exe.io.busAResp.bits)
+  exe.io.busBResp.valid := false.B
+  exe.io.busBResp.bits := 0.U.asTypeOf(exe.io.busBResp.bits)
+  exe.io.busAScaleResp.valid := false.B
+  exe.io.busAScaleResp.bits := 0.U.asTypeOf(exe.io.busAScaleResp.bits)
+  exe.io.busBScaleResp.valid := false.B
+  exe.io.busBScaleResp.bits := 0.U.asTypeOf(exe.io.busBScaleResp.bits)
 
-  val zeroAResp = 0.U.asTypeOf(Vec(params.busChannel, aRespT))
-  val zeroBResp = 0.U.asTypeOf(Vec(params.busChannel, bRespT))
-  exe.io.busAResp := zeroAResp
-  exe.io.busBResp := zeroBResp
-  exe.io.busAScaleResp := 0.U.asTypeOf(exe.io.busAScaleResp)
-  exe.io.busBScaleResp := 0.U.asTypeOf(exe.io.busBScaleResp)
-
-  private def driveBf16PayloadMeta(resp: MatInnerTileChannelReadResp): Unit = {
+  private def driveBf16PayloadMeta(resp: MatTileReadResp): Unit = {
+    resp.portMask := Fill(params.busChannel, 1.U(1.W))
     resp.dataType := NeoMatDataType.bf16
     resp.wideK := false.B
     resp.zeroPad.hiValid := true.B
@@ -111,12 +106,12 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
   }
 
   when(holdAResp) {
+    exe.io.busAResp.valid := true.B
+    exe.io.busAResp.bits.regId := 0.U
+    exe.io.busAResp.bits.position := 0.U
+    driveBf16PayloadMeta(exe.io.busAResp.bits)
     for (c <- 0 until params.busChannel) {
-      exe.io.busAResp(c).valid := true.B
-      exe.io.busAResp(c).regId := 0.U
-      exe.io.busAResp(c).position := 0.U
-      driveBf16PayloadMeta(exe.io.busAResp(c))
-      exe.io.busAResp(c).data := VecInit.tabulate(params.channelWidth) { idx =>
+      exe.io.busAResp.bits.data(c) := VecInit.tabulate(params.channelWidth) { idx =>
         if (c == 3 && idx == 10) io.aValue(7, 0)
         else if (c == 3 && idx == 11) io.aValue(15, 8)
         else 0.U(8.W)
@@ -125,12 +120,12 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
   }
 
   when(holdBResp) {
+    exe.io.busBResp.valid := true.B
+    exe.io.busBResp.bits.regId := 0.U
+    exe.io.busBResp.bits.position := 0.U
+    driveBf16PayloadMeta(exe.io.busBResp.bits)
     for (c <- 0 until params.busChannel) {
-      exe.io.busBResp(c).valid := true.B
-      exe.io.busBResp(c).regId := 0.U
-      exe.io.busBResp(c).position := 0.U
-      driveBf16PayloadMeta(exe.io.busBResp(c))
-      exe.io.busBResp(c).data := VecInit.tabulate(params.channelWidth) { idx =>
+      exe.io.busBResp.bits.data(c) := VecInit.tabulate(params.channelWidth) { idx =>
         if (c == 7 && idx == 10) io.bValue(7, 0)
         else if (c == 7 && idx == 11) io.bValue(15, 8)
         else 0.U(8.W)

@@ -25,7 +25,8 @@ class MatPostProcessCReadPairProbe(params: MatParams) extends Module {
 
   inner.io.cmdIn <> io.cmdIn
   io.busRReq <> inner.io.busRReq
-  inner.io.busRResp := 0.U.asTypeOf(inner.io.busRResp)
+  inner.io.busRResp.valid := false.B
+  inner.io.busRResp.bits := 0.U.asTypeOf(inner.io.busRResp.bits)
   inner.io.ppAlloc.ready := false.B
   inner.io.result.valid := false.B
   inner.io.result.bits := 0.U.asTypeOf(inner.io.result.bits)

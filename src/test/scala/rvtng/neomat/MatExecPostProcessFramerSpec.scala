@@ -38,14 +38,14 @@ class MatExecPostProcessFramerHarness(params: MatParams) extends Module {
   inner.io.busBReq.ready := true.B
   inner.io.busAScaleReq.ready := true.B
   inner.io.busBScaleReq.ready := true.B
-  inner.io.busAResp := 0.U.asTypeOf(inner.io.busAResp)
-  inner.io.busBResp := 0.U.asTypeOf(inner.io.busBResp)
-  inner.io.busAScaleResp := 0.U.asTypeOf(inner.io.busAScaleResp)
-  inner.io.busBScaleResp := 0.U.asTypeOf(inner.io.busBScaleResp)
-  inner.io.busAAck := false.B
-  inner.io.busBAck := false.B
-  inner.io.busAScaleAck := false.B
-  inner.io.busBScaleAck := false.B
+  inner.io.busAResp.valid := false.B
+  inner.io.busAResp.bits := 0.U.asTypeOf(inner.io.busAResp.bits)
+  inner.io.busBResp.valid := false.B
+  inner.io.busBResp.bits := 0.U.asTypeOf(inner.io.busBResp.bits)
+  inner.io.busAScaleResp.valid := false.B
+  inner.io.busAScaleResp.bits := 0.U.asTypeOf(inner.io.busAScaleResp.bits)
+  inner.io.busBScaleResp.valid := false.B
+  inner.io.busBScaleResp.bits := 0.U.asTypeOf(inner.io.busBScaleResp.bits)
 
   io.computeValid := BoringUtils.tapAndRead(inner.computeValid)
   io.realWriteback := BoringUtils.tapAndRead(inner.realWriteback)
@@ -63,7 +63,8 @@ class MatExecPostProcessFramerHarness(params: MatParams) extends Module {
   post.io.result.valid := inner.io.result.valid && io.routeResultToPp
   post.io.result.bits := inner.io.result.bits
   post.io.busRReq.ready := true.B
-  post.io.busRResp := 0.U.asTypeOf(post.io.busRResp)
+  post.io.busRResp.valid := false.B
+  post.io.busRResp.bits := 0.U.asTypeOf(post.io.busRResp.bits)
   io.ppBusWReq <> post.io.busWReq
   post.io.busWResp := io.ppBusWResp
 }

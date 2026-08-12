@@ -57,17 +57,8 @@ class MatScaleRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.cmdIn.bits.scale.zeroPad.hiValid.poke(true.B)
     dut.io.cmdIn.bits.scale.zeroPad.wiValidMask.poke(fullMask.U)
     dut.io.busReq.ready.poke(true.B)
-    dut.io.busResp.foreach { resp =>
-      resp.valid.poke(false.B)
-      resp.regId.poke(0.U)
-      resp.position.poke(0.U)
-      resp.dataType.poke(NeoMatDataType.mxfp8E4M3)
-      resp.wideK.poke(false.B)
-      resp.zeroPad.hiValid.poke(true.B)
-      resp.zeroPad.wiValidMask.poke(fullMask.U)
-      resp.last.poke(false.B)
-      resp.data.foreach(_.poke(0.U))
-    }
+    dut.io.busResp.valid.poke(false.B)
+    dut.io.busResp.bits.poke(0.U.asTypeOf(dut.io.busResp.bits))
     dut.io.re.poke(false.B)
     dut.io.readSlot.poke(0.U)
     dut.io.flush.poke(false.B)
@@ -144,22 +135,23 @@ class MatScaleRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     stale: Boolean = false
   ): Unit = {
     var rawIdx = 0
+    val resp = dut.io.busResp
+    resp.valid.poke(true.B)
+    resp.bits.portMask.poke(req.portMask.U)
+    resp.bits.regId.poke(req.regId.U)
+    resp.bits.position.poke(req.position.U)
+    resp.bits.dataType.poke(req.dataType.U)
+    resp.bits.wideK.poke(req.wideK.B)
+    resp.bits.zeroPad.hiValid.poke(true.B)
+    resp.bits.zeroPad.wiValidMask.poke(fullMask.U)
+    resp.bits.last.poke(req.last.B)
+    resp.bits.data.foreach(_.foreach(_.poke(0.U)))
     for (port <- 0 until params.busChannel) {
       val active = ((req.portMask >> port) & 1) != 0
-      val resp = dut.io.busResp(port)
-      resp.valid.poke(active.B)
-      resp.regId.poke(req.regId.U)
-      resp.position.poke(req.position.U)
-      resp.dataType.poke(req.dataType.U)
-      resp.wideK.poke(req.wideK.B)
-      resp.zeroPad.hiValid.poke(true.B)
-      resp.zeroPad.wiValidMask.poke(fullMask.U)
-      resp.last.poke(req.last.B)
-      resp.data.foreach(_.poke(0.U))
       if (active) {
         require(rawIdx < rawByActivePort.length)
         // MatMemLoadTaskIssue returns the selected byte in data(0) for byteMode.
-        resp.data(0).poke(rawByActivePort(rawIdx).U)
+        resp.bits.data(port)(0).poke(rawByActivePort(rawIdx).U)
         rawIdx += 1
       }
     }
@@ -168,7 +160,7 @@ class MatScaleRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   }
 
   private def clearResponse(dut: MatScaleRegisters): Unit = {
-    dut.io.busResp.foreach(_.valid.poke(false.B))
+    dut.io.busResp.valid.poke(false.B)
   }
 
   private def driveResponse(

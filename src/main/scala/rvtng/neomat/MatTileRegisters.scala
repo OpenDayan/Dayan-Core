@@ -38,8 +38,8 @@ class MatTileRegisters(
     val cmdIn = Flipped(Decoupled(new DPALoadCmd(params, log2CountXTile)))
     // URAM 或者其它总线接口
     val busReq = Decoupled(new MatTileReadReq(params, log2CountXTile, log2TransactionCount))
-    val busResp = Input(Vec(params.busChannel,
-      new MatInnerTileChannelReadResp(params, log2CountXTile, log2TransactionCount)))
+    val busResp = Flipped(Decoupled(
+      new MatTileReadResp(params, log2CountXTile, log2TransactionCount)))
     // 读取接口，单周期返回结果
     val re = Input(Bool())
     val regId = Input(UInt(log2CountXTile.W))
@@ -133,52 +133,20 @@ class MatTileRegisters(
   io.busReq.bits.last := curPos === activeLastPos
   io.busReq.bits.zeroPad := cmd.zeroPad
 
-  val respValid = RegNext(VecInit(io.busResp.map(_.valid)), VecInit(Seq.fill(params.busChannel)(false.B)))
-  val respRegId = RegNext(VecInit(io.busResp.map(_.regId)))
-  val respPosition = RegNext(VecInit(io.busResp.map(_.position)))
-  val respDataType = RegNext(VecInit(io.busResp.map(_.dataType)))
-  val respWideK = RegNext(VecInit(io.busResp.map(_.wideK)))
-  val respZeroPad = RegNext(VecInit(io.busResp.map(_.zeroPad)))
-  val respLast = RegNext(VecInit(io.busResp.map(_.last)))
-  val respData = RegNext(VecInit(io.busResp.map(_.data)))
-  val respAny = respValid.asUInt.orR
-  // A masked URAM transaction still returns all of its active ports together.
-  // Select its sideband once so clearing an inactive destination never relies
-  // on don't-care metadata carried by an invalid response channel.
-  val respTxnRegId = PriorityMux(respValid.zip(respRegId).map {
-    case (v, value) => v -> value
-  })
-  val respTxnPosition = PriorityMux(respValid.zip(respPosition).map {
-    case (v, value) => v -> value
-  })
-  val respTxnDataType = PriorityMux(respValid.zip(respDataType).map {
-    case (v, value) => v -> value
-  })
-  val respTxnWideK = PriorityMux(respValid.zip(respWideK).map {
-    case (v, value) => v -> value
-  })
-  val respTxnZeroPad = PriorityMux(respValid.zip(respZeroPad).map {
-    case (v, value) => v -> value
-  })
+  io.busResp.ready := true.B
+  val respValid = RegNext(io.busResp.fire, false.B)
+  val resp = RegEnable(io.busResp.bits, io.busResp.fire)
+  val respPortMask = resp.portMask
+  val respRegId = resp.regId
+  val respPosition = resp.position
+  val respDataType = resp.dataType
+  val respWideK = resp.wideK
+  val respZeroPad = resp.zeroPad
+  val respData = resp.data
 
-  val writeLast = Wire(Vec(params.busChannel, Bool()))
-  for(c <- 0 until params.busChannel) {
-    writeLast(c) := respValid(c) && respLast(c)
-  }
-  val writeLastAny = writeLast.asUInt.orR
-  val writeLastRegId = PriorityMux(writeLast.zip(respRegId).map {
-    case (valid, regId) => valid -> regId
-  })
-  io.ack := RegNext(writeLastAny, false.B)
-  io.ackRegId := RegEnable(writeLastRegId, 0.U(log2CountXTile.W), writeLastAny)
-  when(PopCount(writeLast) > 1.U) {
-    for (channel <- 1 until params.busChannel) {
-      when(writeLast(channel)) {
-        chisel3.assert(respRegId(channel) === writeLastRegId,
-          "MatTileRegisters last responses in one cycle must belong to one regId.")
-      }
-    }
-  }
+  val writeLast = respValid && resp.last
+  io.ack := RegNext(writeLast, false.B)
+  io.ackRegId := RegEnable(respRegId, 0.U(log2CountXTile.W), writeLast)
 
   // zeroPad all-valid 对原 GEMM/B-tile 无影响。
   val zeroChannel = 0.U.asTypeOf(Vec(params.channelWidth, UInt(8.W)))
@@ -190,10 +158,10 @@ class MatTileRegisters(
   val processedRespData = Wire(Vec(params.busChannel, Vec(2, Vec(params.channelWidth, UInt(8.W)))))
   val logicalLaneSlots = transactionCount * params.busChannel
   for(c <- 0 until params.busChannel) {
-    val pad = if (enableLaneMask) respTxnZeroPad else respZeroPad(c)
-    val position = if (enableLaneMask) respTxnPosition else respPosition(c)
-    val wideK = if (enableLaneMask) respTxnWideK else respWideK(c)
-    val dataType = if (enableLaneMask) respTxnDataType else respDataType(c)
+    val pad = respZeroPad
+    val position = respPosition
+    val wideK = respWideK
+    val dataType = respDataType
     val zeroPadActive = !(pad.hiValid && pad.wiValidMask.andR)
     val rowGroup = Mux(wideK, position >> 1, position)
     val laneIdx = rowGroup * params.busChannel.U + c.U
@@ -206,8 +174,8 @@ class MatTileRegisters(
 
     paddedRespData(c) := Mux(
       zeroPadActive,
-      Mux(pad.hiValid && laneValid && respValid(c), respData(c), zeroChannel),
-      Mux(respValid(c), respData(c), zeroChannel)
+      Mux(pad.hiValid && laneValid && respPortMask(c), respData(c), zeroChannel),
+      Mux(respPortMask(c), respData(c), zeroChannel)
     )
 
     if (params.channelWidth == 32) {
@@ -267,20 +235,18 @@ class MatTileRegisters(
       storage.io.r.req.bits(readRegIdByDelay(readDelay))
       rawData(pos)(c) := storage.io.r.resp.data(0)
 
-      val responseRegId = if (enableLaneMask) respTxnRegId else respRegId(c)
-      val responsePosition = if (enableLaneMask) respTxnPosition else respPosition(c)
-      val responseWideK = if (enableLaneMask) respTxnWideK else respWideK(c)
-      val wideStoragePos = responsePosition
+      val wideStoragePos = respPosition
       val nonWideStoragePos = Wire(UInt(log2TransactionCount.W))
-      nonWideStoragePos := (responsePosition << 1) | (pos & 1).U
-      val storagePos = Mux(responseWideK, wideStoragePos, nonWideStoragePos)
-      val writeData = Mux(responseWideK, paddedRespData(c),
+      nonWideStoragePos := (respPosition << 1) | (pos & 1).U
+      val storagePos = Mux(respWideK, wideStoragePos, nonWideStoragePos)
+      val writeData = Mux(respWideK, paddedRespData(c),
         if (pos % 2 == 0) processedRespData(c)(0) else processedRespData(c)(1))
 
       val bankWriteValid =
-        (if (enableLaneMask) respAny else respValid(c)) && storagePos === pos.U
+        respValid && (if (enableLaneMask) true.B else respPortMask(c)) &&
+          storagePos === pos.U
       storage.io.w.req.valid := bankWriteValid
-      storage.io.w.req.bits(writeData, responseRegId, 1.U)
+      storage.io.w.req.bits(writeData, respRegId, 1.U)
 
     }
   }

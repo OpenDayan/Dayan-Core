@@ -44,8 +44,8 @@ class MatPostProcess(params: MatParams) extends Module {
 
     // URAM 读取接口，全速率
     val busRReq = Decoupled(new MatInnerTileReadReq(params, params.log2CountCTile, log2CReadTransactionCount))
-    val busRResp = Input(Vec(params.busChannel, new MatInnerTileChannelReadResp(params,
-      params.log2CountCTile, log2CReadTransactionCount)))
+    val busRResp = Flipped(Decoupled(
+      new MatCReadPairResp(params, log2CReadTransactionCount)))
 
     // URAM 写回接口，低速率
     val busWReq = Decoupled(new MatAtomicCWriteReq(params))
@@ -57,7 +57,6 @@ class MatPostProcess(params: MatParams) extends Module {
 
   class CReadPairEntry extends Bundle {
     val validMask = UInt(2.W)
-    val position = UInt(log2CReadTransactionCount.W)
     val data = Vec(2, Vec(collectorRowsPerBlock, Vec(params.cN, UInt(32.W))))
   }
 
@@ -79,9 +78,9 @@ class MatPostProcess(params: MatParams) extends Module {
   class ResultBlockData extends Bundle {
     val data = Vec(collectorRowsPerBlock, Vec(params.cN, MatInnerSingedFP(params)))
   }
-  private val resultCreditMultiplier = 2
-  private val resultBlockQueueDepth =
-    resultCreditMultiplier * resultBlockCount * params.sM * params.sN
+  private val resultBlockQueueDepth = 32
+  require(resultBlockQueueDepth >= resultBlockCount,
+    "MatPostProcess result queue must reserve at least one complete result tile.")
   private val resultBlockCapacityWidth = log2Ceil(resultBlockQueueDepth + 1)
   val resultBlockQ =
     Module(new Queue(new ResultBlockEntry, resultBlockQueueDepth)).io
@@ -442,34 +441,18 @@ class MatPostProcess(params: MatParams) extends Module {
     }
   }
 
-  val cReadRespLow = VecInit(io.busRResp.take(collectorRowsPerBlock).map(_.valid))
-  val cReadRespHigh = VecInit(io.busRResp.drop(collectorRowsPerBlock).map(_.valid))
-  val cReadRespLowAny = cReadRespLow.asUInt.orR
-  val cReadRespHighAny = cReadRespHigh.asUInt.orR
-  val cReadResponseValid = cReadRespLowAny || cReadRespHighAny
-  val cReadResponseMask = Cat(cReadRespHighAny, cReadRespLowAny)
-  val cReadResponsePosition = Mux(cReadRespLowAny,
-    io.busRResp(0).position, io.busRResp(collectorRowsPerBlock).position)
-
-  cReadResponseTokenQ.deq.ready := cReadResponseValid
-  cReadPairQ.enq.valid := cReadResponseValid
-  cReadPairQ.enq.bits.validMask := cReadResponseMask
-  cReadPairQ.enq.bits.position := cReadResponsePosition
-  for (half <- 0 until 2; row <- 0 until collectorRowsPerBlock) {
-    cReadPairQ.enq.bits.data(half)(row) :=
-      io.busRResp(half * collectorRowsPerBlock + row).data
-        .asTypeOf(Vec(params.cN, UInt(32.W)))
-  }
-  when(cReadResponseValid) {
-    chisel3.assert((!cReadRespLowAny || cReadRespLow.asUInt.andR) &&
-      (!cReadRespHighAny || cReadRespHigh.asUInt.andR),
-      "MatPostProcess observed a partial four-row C-read half response.")
+  io.busRResp.ready := cReadPairQ.enq.ready && cReadResponseTokenQ.deq.valid
+  cReadResponseTokenQ.deq.ready := io.busRResp.fire
+  cReadPairQ.enq.valid := io.busRResp.valid && cReadResponseTokenQ.deq.valid
+  cReadPairQ.enq.bits.validMask := io.busRResp.bits.validMask
+  cReadPairQ.enq.bits.data := io.busRResp.bits.data
+  when(io.busRResp.valid) {
     chisel3.assert(cReadResponseTokenQ.deq.valid,
       "MatPostProcess observed a paired C-read response without a reservation token.")
-    chisel3.assert(cReadPairQ.enq.ready,
-      "MatPostProcess paired C-read response overflowed its reserved queue entry.")
-    chisel3.assert(cReadResponseTokenQ.deq.bits.position === cReadResponsePosition &&
-      cReadResponseTokenQ.deq.bits.validMask === cReadResponseMask,
+  }
+  when(io.busRResp.valid && cReadResponseTokenQ.deq.valid) {
+    chisel3.assert(cReadResponseTokenQ.deq.bits.position === io.busRResp.bits.position &&
+      cReadResponseTokenQ.deq.bits.validMask === io.busRResp.bits.validMask,
       "MatPostProcess paired C-read response order or mask mismatch.")
   }
 

@@ -56,7 +56,7 @@ class ConvATileWithMemIssueProbe(params: MatParams) extends Module {
   issue.io.busRReq(0).bits.wideK := tile.io.busReq.bits.wideK
   issue.io.busRReq(0).bits.zeroPad := tile.io.busReq.bits.zeroPad
   issue.io.busRReq(0).bits.last := tile.io.busReq.bits.last
-  tile.io.busResp := issue.io.busRResp(0)
+  tile.io.busResp <> issue.io.busRResp(0)
   tile.io.re := io.tileRe
   tile.io.regId := io.tileRegId
 
@@ -119,7 +119,7 @@ class ConvBTileWithMemIssueProbe(params: MatParams) extends Module {
   issue.io.busRReq(0).bits.wideK := tile.io.busReq.bits.wideK
   issue.io.busRReq(0).bits.zeroPad := tile.io.busReq.bits.zeroPad
   issue.io.busRReq(0).bits.last := tile.io.busReq.bits.last
-  tile.io.busResp := issue.io.busRResp(0)
+  tile.io.busResp <> issue.io.busRResp(0)
   tile.io.re := io.tileRe
   tile.io.regId := io.tileRegId
 

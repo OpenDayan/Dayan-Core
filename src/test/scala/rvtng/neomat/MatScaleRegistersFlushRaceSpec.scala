@@ -51,17 +51,8 @@ class MatScaleRegistersFlushRaceSpec extends AnyFlatSpec with rvtng.IsolatedChis
     dut.io.cmdIn.bits.scale.zeroPad.hiValid.poke(true.B)
     dut.io.cmdIn.bits.scale.zeroPad.wiValidMask.poke(fullMask.U)
     dut.io.busReq.ready.poke(true.B)
-    dut.io.busResp.foreach { resp =>
-      resp.valid.poke(false.B)
-      resp.regId.poke(0.U)
-      resp.position.poke(0.U)
-      resp.dataType.poke(NeoMatDataType.mxfp8E4M3)
-      resp.wideK.poke(false.B)
-      resp.zeroPad.hiValid.poke(true.B)
-      resp.zeroPad.wiValidMask.poke(fullMask.U)
-      resp.last.poke(false.B)
-      resp.data.foreach(_.poke(0.U))
-    }
+    dut.io.busResp.valid.poke(false.B)
+    dut.io.busResp.bits.poke(0.U.asTypeOf(dut.io.busResp.bits))
     dut.io.re.poke(false.B)
     dut.io.readSlot.poke(0.U)
     dut.io.flush.poke(false.B)
@@ -121,26 +112,27 @@ class MatScaleRegistersFlushRaceSpec extends AnyFlatSpec with rvtng.IsolatedChis
   ): Unit = {
     val raws = Seq(raw0, raw1)
     var rawIdx = 0
+    val resp = dut.io.busResp
+    resp.valid.poke(true.B)
+    resp.bits.portMask.poke(req.portMask.U)
+    resp.bits.regId.poke(req.regId.U)
+    resp.bits.position.poke(req.position.U)
+    resp.bits.dataType.poke(NeoMatDataType.mxfp8E4M3)
+    resp.bits.wideK.poke(false.B)
+    resp.bits.zeroPad.hiValid.poke(true.B)
+    resp.bits.zeroPad.wiValidMask.poke(fullMask.U)
+    resp.bits.last.poke(req.last.B)
+    resp.bits.data.foreach(_.foreach(_.poke(0.U)))
     for (port <- 0 until params.busChannel) {
       val active = ((req.portMask >> port) & 1) != 0
-      val resp = dut.io.busResp(port)
-      resp.valid.poke(active.B)
-      resp.regId.poke(req.regId.U)
-      resp.position.poke(req.position.U)
-      resp.dataType.poke(NeoMatDataType.mxfp8E4M3)
-      resp.wideK.poke(false.B)
-      resp.zeroPad.hiValid.poke(true.B)
-      resp.zeroPad.wiValidMask.poke(fullMask.U)
-      resp.last.poke(req.last.B)
-      resp.data.foreach(_.poke(0.U))
       if (active) {
-        resp.data(0).poke(raws(rawIdx).U)
+        resp.bits.data(port)(0).poke(raws(rawIdx).U)
         rawIdx += 1
       }
     }
     dut.io.staleResponseDrop.expect(stale.B)
     dut.clock.step()
-    dut.io.busResp.foreach(_.valid.poke(false.B))
+    dut.io.busResp.valid.poke(false.B)
   }
 
   private def clearAck(dut: MatScaleRegisters): Unit = {

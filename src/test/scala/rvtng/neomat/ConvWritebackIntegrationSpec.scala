@@ -56,7 +56,8 @@ class ConvWritebackIntegrationProbe(params: MatParams) extends Module {
       SignedFPFrom(params.wE, params.wF, io.resultFp32(flatIdx))
   }
   post.io.busRReq.ready := true.B
-  post.io.busRResp := 0.U.asTypeOf(post.io.busRResp)
+  post.io.busRResp.valid := false.B
+  post.io.busRResp.bits := 0.U.asTypeOf(post.io.busRResp.bits)
   io.busWReq <> post.io.busWReq
   post.io.busWResp := io.busWResp
 

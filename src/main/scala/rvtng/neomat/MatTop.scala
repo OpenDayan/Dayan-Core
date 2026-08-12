@@ -73,8 +73,8 @@ class MatTop(params: MatParams) extends Module {
   private val uramScaleRead = Module(new MatMemLoadTaskIssue(
     params, 2, math.max(params.log2CountATile, params.log2CountBTile),
     math.max(aScalePositionWidth, bScalePositionWidth))).io
-  private val uramCRead = Module(new MatMemLoadTaskIssue(
-    params, 1, params.log2CountCTile, log2CTransactionCount)).io
+  private val uramCRead = Module(new MatCReadTaskIssue(
+    params, log2CTransactionCount)).io
   private val uramCWrite = Module(new MatMemStoreTaskIssue(params)).io
 
   val io = IO(new Bundle {
@@ -230,19 +230,15 @@ class MatTop(params: MatParams) extends Module {
 
   // mem connection
   exe.busAReq  <> uramARead.busRReq(0)
-  exe.busAResp := uramARead.busRResp(0)
-  exe.busAAck  := uramARead.busRAck(0)
+  exe.busAResp <> uramARead.busRResp(0)
   exe.busBReq  <> uramBRead.busRReq(0)
-  exe.busBResp := uramBRead.busRResp(0)
-  exe.busBAck  := uramBRead.busRAck(0)
+  exe.busBResp <> uramBRead.busRResp(0)
   exe.busAScaleReq  <> uramScaleRead.busRReq(0)
-  exe.busAScaleResp := uramScaleRead.busRResp(0)
-  exe.busAScaleAck  := uramScaleRead.busRAck(0)
+  exe.busAScaleResp <> uramScaleRead.busRResp(0)
   exe.busBScaleReq  <> uramScaleRead.busRReq(1)
-  exe.busBScaleResp := uramScaleRead.busRResp(1)
-  exe.busBScaleAck  := uramScaleRead.busRAck(1)
-  pp.busRReq   <> uramCRead.busRReq(0)
-  pp.busRResp  := uramCRead.busRResp(0)
+  exe.busBScaleResp <> uramScaleRead.busRResp(1)
+  pp.busRReq   <> uramCRead.busRReq
+  pp.busRResp  <> uramCRead.busRResp
   pp.busWReq   <> uramCWrite.busWReq
   pp.busWResp  := uramCWrite.busWResp
 

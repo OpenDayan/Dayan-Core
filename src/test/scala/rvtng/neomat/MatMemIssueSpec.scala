@@ -46,6 +46,7 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
   it should "preserve port-to-channel payload ordering on URAM read responses" in {
     simulate(new MatMemLoadTaskIssue(loadParams, srcCount = 1, regIdWidth = 2, posWidth = 2)) { dut =>
       dut.io.busRReq(0).valid.poke(false.B)
+      dut.io.busRResp(0).ready.poke(true.B)
       dut.io.uramIf.a.ready.poke(true.B)
       dut.io.uramIf.d.valid.poke(false.B)
       dut.io.uramIf.d.bits.id.poke(0.U)
@@ -77,18 +78,19 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
       dut.io.uramIf.d.bits.data.get.zip(portWords).foreach { case (sink, word) => sink.poke(word.U) }
       dut.io.uramIf.d.valid.poke(true.B)
 
-      dut.io.busRAck(0).expect(true.B)
+      dut.io.busRResp(0).valid.expect(true.B)
+      dut.io.busRResp(0).bits.portMask
+        .expect(((BigInt(1) << loadParams.busChannel) - 1).U)
+      dut.io.busRResp(0).bits.regId.expect(1.U)
+      dut.io.busRResp(0).bits.position.expect(2.U)
+      dut.io.busRResp(0).bits.dataType.expect(NeoMatDataType.bf16)
+      dut.io.busRResp(0).bits.wideK.expect(false.B)
+      dut.io.busRResp(0).bits.zeroPad.hiValid.expect(true.B)
+      dut.io.busRResp(0).bits.zeroPad.wiValidMask.expect(fullZeroPadMask.U)
+      dut.io.busRResp(0).bits.last.expect(true.B)
       for (chan <- 0 until loadParams.busChannel) {
-        dut.io.busRResp(0)(chan).valid.expect(true.B)
-        dut.io.busRResp(0)(chan).regId.expect(1.U)
-        dut.io.busRResp(0)(chan).position.expect(2.U)
-        dut.io.busRResp(0)(chan).dataType.expect(NeoMatDataType.bf16)
-        dut.io.busRResp(0)(chan).wideK.expect(false.B)
-        dut.io.busRResp(0)(chan).zeroPad.hiValid.expect(true.B)
-        dut.io.busRResp(0)(chan).zeroPad.wiValidMask.expect(fullZeroPadMask.U)
-        dut.io.busRResp(0)(chan).last.expect(true.B)
         val expectedBytes = (0 until loadParams.channelWidth).map(byteIdx => ((chan + 1) * 16 + byteIdx) & 0xff)
-        dut.io.busRResp(0)(chan).data.zip(expectedBytes).foreach { case (got, exp) =>
+        dut.io.busRResp(0).bits.data(chan).zip(expectedBytes).foreach { case (got, exp) =>
           got.expect(exp.U)
         }
       }
@@ -109,6 +111,7 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
         pokeDefaultReadMeta(req.bits)
         req.bits.last.poke(false.B)
       }
+      dut.io.busRResp.foreach(_.ready.poke(true.B))
       dut.io.uramIf.a.ready.poke(true.B)
       dut.io.uramIf.d.valid.poke(false.B)
       dut.io.uramIf.d.bits.id.poke(0.U)
@@ -150,31 +153,24 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
       }
 
       pokeResponse(id1, base = 0x40)
-      dut.io.busRAck(0).expect(false.B)
-      dut.io.busRAck(1).expect(true.B)
-      for (chan <- 0 until loadParams.busChannel) {
-        dut.io.busRResp(0)(chan).valid.expect(false.B)
-        dut.io.busRResp(1)(chan).valid.expect(true.B)
-        dut.io.busRResp(1)(chan).regId.expect(5.U)
-        dut.io.busRResp(1)(chan).position.expect(3.U)
-      }
+      dut.io.busRResp(0).valid.expect(false.B)
+      dut.io.busRResp(1).valid.expect(true.B)
+      dut.io.busRResp(1).bits.regId.expect(5.U)
+      dut.io.busRResp(1).bits.position.expect(3.U)
       dut.clock.step()
 
       pokeResponse(id0, base = 0x80)
-      dut.io.busRAck(0).expect(true.B)
-      dut.io.busRAck(1).expect(false.B)
-      for (chan <- 0 until loadParams.busChannel) {
-        dut.io.busRResp(0)(chan).valid.expect(true.B)
-        dut.io.busRResp(0)(chan).regId.expect(2.U)
-        dut.io.busRResp(0)(chan).position.expect(1.U)
-        dut.io.busRResp(1)(chan).valid.expect(false.B)
-      }
+      dut.io.busRResp(0).valid.expect(true.B)
+      dut.io.busRResp(0).bits.regId.expect(2.U)
+      dut.io.busRResp(0).bits.position.expect(1.U)
+      dut.io.busRResp(1).valid.expect(false.B)
     }
   }
 
   it should "align byte-mode read ports and return selected bytes in data zero" in {
     simulate(new MatMemLoadTaskIssue(loadParams, srcCount = 1, regIdWidth = 2, posWidth = 2)) { dut =>
       dut.io.busRReq(0).valid.poke(false.B)
+      dut.io.busRResp(0).ready.poke(true.B)
       dut.io.uramIf.a.ready.poke(true.B)
       dut.io.uramIf.d.valid.poke(false.B)
       dut.io.uramIf.d.bits.id.poke(0.U)
@@ -213,15 +209,17 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
       dut.io.uramIf.d.bits.data.get.zip(portWords).foreach { case (sink, word) => sink.poke(word.U) }
       dut.io.uramIf.d.valid.poke(true.B)
 
-      dut.io.busRAck(0).expect(true.B)
+      dut.io.busRResp(0).valid.expect(true.B)
+      dut.io.busRResp(0).bits.portMask
+        .expect(((BigInt(1) << loadParams.busChannel) - 1).U)
+      dut.io.busRResp(0).bits.regId.expect(3.U)
+      dut.io.busRResp(0).bits.position.expect(1.U)
       for (chan <- 0 until loadParams.busChannel) {
         val byteOffset = expectedRawAddrs(chan) & (loadParams.channelWidth - 1)
-        dut.io.busRResp(0)(chan).valid.expect(true.B)
-        dut.io.busRResp(0)(chan).regId.expect(3.U)
-        dut.io.busRResp(0)(chan).position.expect(1.U)
-        dut.io.busRResp(0)(chan).data(0).expect((((chan + 1) * 16 + byteOffset) & 0xff).U)
+        dut.io.busRResp(0).bits.data(chan)(0)
+          .expect((((chan + 1) * 16 + byteOffset) & 0xff).U)
         for (byteIdx <- 1 until loadParams.channelWidth) {
-          dut.io.busRResp(0)(chan).data(byteIdx).expect(0.U)
+          dut.io.busRResp(0).bits.data(chan)(byteIdx).expect(0.U)
         }
       }
     }
@@ -230,6 +228,7 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
   it should "honor port masks and only mark active read response channels valid" in {
     simulate(new MatMemLoadTaskIssue(loadParams, srcCount = 1, regIdWidth = 2, posWidth = 2)) { dut =>
       dut.io.busRReq(0).valid.poke(false.B)
+      dut.io.busRResp(0).ready.poke(true.B)
       dut.io.uramIf.a.ready.poke(true.B)
       dut.io.uramIf.d.valid.poke(false.B)
       dut.io.uramIf.d.bits.id.poke(0.U)
@@ -265,11 +264,8 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
       dut.io.uramIf.d.bits.data.get.zip(words).foreach { case (sink, word) => sink.poke(word.U) }
       dut.io.uramIf.d.valid.poke(true.B)
 
-      dut.io.busRAck(0).expect(true.B)
-      dut.io.busRResp(0)(0).valid.expect(true.B)
-      dut.io.busRResp(0)(1).valid.expect(true.B)
-      dut.io.busRResp(0)(2).valid.expect(false.B)
-      dut.io.busRResp(0)(3).valid.expect(false.B)
+      dut.io.busRResp(0).valid.expect(true.B)
+      dut.io.busRResp(0).bits.portMask.expect("b0011".U)
     }
   }
 
@@ -278,6 +274,7 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
     simulate(new MatMemLoadTaskIssue(
       pairParams, srcCount = 1, regIdWidth = 2, posWidth = 3)) { dut =>
       dut.io.busRReq(0).valid.poke(false.B)
+      dut.io.busRResp(0).ready.poke(true.B)
       dut.io.uramIf.a.ready.poke(true.B)
       dut.io.uramIf.d.valid.poke(false.B)
       dut.io.uramIf.d.bits.id.poke(0.U)
@@ -308,6 +305,135 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
       dut.io.uramIf.a.bits.port.zip(expected).foreach { case (port, addr) =>
         port.valid.expect(true.B)
         port.bits.address.expect(addr.U)
+      }
+    }
+  }
+
+  it should "backpressure one atomic response without consuming the URAM transaction" in {
+    simulate(new MatMemLoadTaskIssue(
+      loadParams, srcCount = 1, regIdWidth = 2, posWidth = 2)) { dut =>
+      dut.io.busRReq(0).valid.poke(false.B)
+      dut.io.busRResp(0).ready.poke(false.B)
+      dut.io.uramIf.a.ready.poke(true.B)
+      dut.io.uramIf.d.valid.poke(true.B)
+      dut.io.uramIf.d.bits.id.poke(0.U)
+      dut.io.uramIf.d.bits.data.get.foreach(_.poke(0.U))
+
+      dut.io.busRResp(0).valid.expect(true.B)
+      dut.io.uramIf.d.ready.expect(false.B)
+      dut.clock.step(2)
+      dut.io.busRResp(0).valid.expect(true.B)
+
+      dut.io.busRResp(0).ready.poke(true.B)
+      dut.io.uramIf.d.ready.expect(true.B)
+    }
+  }
+
+  behavior of "MatCReadTaskIssue"
+
+  it should "return one atomic pair response and preserve backpressure" in {
+    val pairParams = loadParams.copy(busChannel = 8, channelWidth = 32)
+    simulate(new MatCReadTaskIssue(pairParams, posWidth = 3)) { dut =>
+      dut.io.busRReq.valid.poke(false.B)
+      dut.io.busRResp.ready.poke(false.B)
+      dut.io.uramIf.a.ready.poke(true.B)
+      dut.io.uramIf.d.valid.poke(false.B)
+      dut.io.uramIf.d.bits.id.poke(0.U)
+      dut.io.uramIf.d.bits.data.get.foreach(_.poke(0.U))
+
+      val req = dut.io.busRReq
+      req.bits.poke(0.U.asTypeOf(req.bits))
+      req.bits.position.poke(5.U)
+      req.bits.addr.poke("h1000".U)
+      req.bits.addr1.poke("h2000".U)
+      req.bits.pairedAddr.poke(true.B)
+      req.bits.stride.poke("h40".U)
+      req.bits.portMask.poke("hff".U)
+      req.valid.poke(true.B)
+
+      dut.io.uramIf.a.valid.expect(true.B)
+      val expectedAddresses = Seq.tabulate(4)(i => 0x1000 + i * 0x40) ++
+        Seq.tabulate(4)(i => 0x2000 + i * 0x40)
+      dut.io.uramIf.a.bits.port.zip(expectedAddresses).foreach { case (port, address) =>
+        port.valid.expect(true.B)
+        port.bits.address.expect(address.U)
+        port.bits.byteEnable.expect(((BigInt(1) << pairParams.channelWidth) - 1).U)
+      }
+      val capturedId = dut.io.uramIf.a.bits.id.peek().litValue
+      dut.clock.step()
+      req.valid.poke(false.B)
+
+      val portElements = Seq.tabulate(pairParams.busChannel) { port =>
+        Seq.tabulate(pairParams.cN)(n => 0x1000 + port * 0x100 + n)
+      }
+      val portWords = portElements.map { elements =>
+        elements.zipWithIndex.foldLeft(BigInt(0)) { case (word, (element, index)) =>
+          word | (BigInt(element) << (index * 32))
+        }
+      }
+      dut.io.uramIf.d.bits.id.poke(capturedId.U)
+      dut.io.uramIf.d.bits.data.get.zip(portWords).foreach {
+        case (sink, word) => sink.poke(word.U)
+      }
+      dut.io.uramIf.d.valid.poke(true.B)
+
+      dut.io.busRResp.valid.expect(true.B)
+      dut.io.busRResp.bits.position.expect(5.U)
+      dut.io.busRResp.bits.validMask.expect("b11".U)
+      dut.io.uramIf.d.ready.expect(false.B)
+      for (half <- 0 until 2; row <- 0 until 4; n <- 0 until pairParams.cN) {
+        dut.io.busRResp.bits.data(half)(row)(n)
+          .expect(portElements(half * 4 + row)(n).U)
+      }
+
+      dut.clock.step(2)
+      dut.io.busRResp.bits.position.expect(5.U)
+      dut.io.busRResp.bits.validMask.expect("b11".U)
+      dut.io.busRResp.ready.poke(true.B)
+      dut.io.uramIf.d.ready.expect(true.B)
+      dut.clock.step()
+      dut.io.uramIf.d.valid.poke(false.B)
+    }
+  }
+
+  it should "encode low-only and high-only C-read halves atomically" in {
+    val pairParams = loadParams.copy(busChannel = 8, channelWidth = 32)
+
+    Seq(
+      ("h0f", "b01", 0x1000, 0x2000),
+      ("hf0", "b10", 0x3000, 0x4000)
+    ).foreach { case (portMask, validMask, addr0, addr1) =>
+      simulate(new MatCReadTaskIssue(pairParams, posWidth = 3)) { dut =>
+        dut.io.busRReq.valid.poke(false.B)
+        dut.io.busRResp.ready.poke(true.B)
+        dut.io.uramIf.a.ready.poke(true.B)
+        dut.io.uramIf.d.valid.poke(false.B)
+        dut.io.uramIf.d.bits.id.poke(0.U)
+        dut.io.uramIf.d.bits.data.get.foreach(_.poke(0.U))
+
+        val req = dut.io.busRReq
+        req.bits.poke(0.U.asTypeOf(req.bits))
+        req.bits.position.poke(3.U)
+        req.bits.addr.poke(addr0.U)
+        req.bits.addr1.poke(addr1.U)
+        req.bits.pairedAddr.poke(true.B)
+        req.bits.stride.poke("h20".U)
+        req.bits.portMask.poke(portMask.U)
+        req.valid.poke(true.B)
+
+        val capturedId = dut.io.uramIf.a.bits.id.peek().litValue
+        dut.io.uramIf.a.bits.port.zipWithIndex.foreach { case (port, index) =>
+          port.valid.expect(((Integer.parseInt(portMask.drop(1), 16) >> index) & 1).B)
+        }
+        dut.clock.step()
+        req.valid.poke(false.B)
+
+        dut.io.uramIf.d.bits.id.poke(capturedId.U)
+        dut.io.uramIf.d.valid.poke(true.B)
+        dut.io.busRResp.valid.expect(true.B)
+        dut.io.busRResp.bits.position.expect(3.U)
+        dut.io.busRResp.bits.validMask.expect(validMask.U)
+        dut.io.uramIf.d.ready.expect(true.B)
       }
     }
   }

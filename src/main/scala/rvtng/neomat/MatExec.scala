@@ -46,15 +46,15 @@ class MatTileReadReq(params: MatParams, regIdWidth: Int, posWidth: Int) extends 
   val zeroPad = new ConvAZeroPadMask(params)
 }
 
-class MatInnerTileChannelReadResp(params: MatParams, regIdWidth: Int, posWidth: Int) extends Bundle {
-  val valid = Bool()
+class MatTileReadResp(params: MatParams, regIdWidth: Int, posWidth: Int) extends Bundle {
+  val portMask = UInt(params.busChannel.W)
   val regId = UInt(regIdWidth.W)
   val position = UInt(posWidth.W) // 一个 Tile Register Fetch 请求，可能会切分为多个 transaction 去执行，此时用 position 区别。
   val dataType = UInt(NeoMatDataType.width.W)
   val wideK = Bool()
   val zeroPad = new ConvAZeroPadMask(params)
   val last = Bool()
-  val data = Vec(params.channelWidth, UInt(8.W))
+  val data = Vec(params.busChannel, Vec(params.channelWidth, UInt(8.W)))
 }
 
 class MatInnerTileWriteReq(params: MatParams) extends Bundle {
@@ -124,19 +124,21 @@ class MatExec(params: MatParams) extends Module {
     val busBReq = Decoupled(new MatInnerTileReadReq(params, params.log2CountBTile, log2BTransactionCount))
     val busAScaleReq = Decoupled(new MatInnerTileReadReq(params, params.log2CountATile, aScalePositionWidth))
     val busBScaleReq = Decoupled(new MatInnerTileReadReq(params, params.log2CountBTile, bScalePositionWidth))
-    val busAResp = Input(Vec(params.busChannel, new MatInnerTileChannelReadResp(params, params.log2CountATile, log2ATransactionCount)))
-    val busBResp = Input(Vec(params.busChannel, new MatInnerTileChannelReadResp(params, params.log2CountBTile, log2BTransactionCount)))
-    val busAScaleResp = Input(Vec(params.busChannel, new MatInnerTileChannelReadResp(params, params.log2CountATile, aScalePositionWidth)))
-    val busBScaleResp = Input(Vec(params.busChannel, new MatInnerTileChannelReadResp(params, params.log2CountBTile, bScalePositionWidth)))
-    val busAAck = Input(Bool())
-    val busBAck = Input(Bool())
-    val busAScaleAck = Input(Bool())
-    val busBScaleAck = Input(Bool())
+    val busAResp = Flipped(Decoupled(
+      new MatTileReadResp(params, params.log2CountATile, log2ATransactionCount)))
+    val busBResp = Flipped(Decoupled(
+      new MatTileReadResp(params, params.log2CountBTile, log2BTransactionCount)))
+    val busAScaleResp = Flipped(Decoupled(
+      new MatTileReadResp(params, params.log2CountATile, aScalePositionWidth)))
+    val busBScaleResp = Flipped(Decoupled(
+      new MatTileReadResp(params, params.log2CountBTile, bScalePositionWidth)))
   })
 
   // BUS 2B View
-  val busDataA_2B = VecInit(io.busAResp.map(_.data)).asTypeOf(Vec(params.busChannel, Vec(params.channelWidth / 2, UInt(16.W))))
-  val busDataB_2B = VecInit(io.busBResp.map(_.data)).asTypeOf(Vec(params.busChannel, Vec(params.channelWidth / 2, UInt(16.W))))
+  val busDataA_2B = io.busAResp.bits.data
+    .asTypeOf(Vec(params.busChannel, Vec(params.channelWidth / 2, UInt(16.W))))
+  val busDataB_2B = io.busBResp.bits.data
+    .asTypeOf(Vec(params.busChannel, Vec(params.channelWidth / 2, UInt(16.W))))
   dontTouch(busDataA_2B)
   dontTouch(busDataB_2B)
 
@@ -288,7 +290,7 @@ class MatExec(params: MatParams) extends Module {
   io.busAReq.bits.wideK := aTileReq.bits.wideK
   io.busAReq.bits.zeroPad := aTileReq.bits.zeroPad
   io.busAReq.bits.last := aTileReq.bits.last
-  aTile.io.busResp := io.busAResp
+  aTile.io.busResp <> io.busAResp
   // Cancellation is intentionally not exposed here: it would have to drain
   // payload, scale, join, and producer-credit state as one transaction.
   aScaleTile.io.flush := false.B
@@ -309,7 +311,7 @@ class MatExec(params: MatParams) extends Module {
   io.busAScaleReq.bits.wideK := aScaleTile.io.busReq.bits.wideK
   io.busAScaleReq.bits.zeroPad := aScaleTile.io.busReq.bits.zeroPad
   io.busAScaleReq.bits.last := aScaleTile.io.busReq.bits.last
-  aScaleTile.io.busResp := io.busAScaleResp
+  aScaleTile.io.busResp <> io.busAScaleResp
 
   val bJoinQ = Module(new Queue(new MatLoadJoinEntry(params.log2CountBTile), params.countBTile + 1,
     pipe = false, flow = false, useSyncReadMem = false, hasFlush = false))
@@ -364,7 +366,7 @@ class MatExec(params: MatParams) extends Module {
   io.busBReq.bits.wideK := bTileReq.bits.wideK
   io.busBReq.bits.zeroPad := bTileReq.bits.zeroPad
   io.busBReq.bits.last := bTileReq.bits.last
-  bTile.io.busResp := io.busBResp
+  bTile.io.busResp <> io.busBResp
   bScaleTile.io.flush := false.B
   bScaleTile.io.release.valid := bScaleReleaseDelayed
   bScaleTile.io.release.bits := bReleaseRegIdDelayed
@@ -383,7 +385,7 @@ class MatExec(params: MatParams) extends Module {
   io.busBScaleReq.bits.wideK := bScaleTile.io.busReq.bits.wideK
   io.busBScaleReq.bits.zeroPad := bScaleTile.io.busReq.bits.zeroPad
   io.busBScaleReq.bits.last := bScaleTile.io.busReq.bits.last
-  bScaleTile.io.busResp := io.busBScaleResp
+  bScaleTile.io.busResp <> io.busBScaleResp
   aScaleTile.io.re := io.calc.fire && calcUsesScale
   aScaleTile.io.readSlot := io.calc.bits.regA
   bScaleTile.io.re := io.calc.fire && calcUsesScale

@@ -37,7 +37,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   )
 
   private def pokeRespMeta(
-    resp: MatInnerTileChannelReadResp,
+    resp: MatTileReadResp,
     dataType: UInt,
     wideK: Boolean,
     padMask: BigInt,
@@ -50,6 +50,11 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     resp.last.poke(last.B)
   }
 
+  private def clearResp(dut: MatTileRegisters): Unit = {
+    dut.io.busResp.valid.poke(false.B)
+    dut.io.busResp.bits.poke(0.U.asTypeOf(dut.io.busResp.bits))
+  }
+
   behavior of "MatTileRegisters"
 
   it should "apply wiValidMask to the upper transaction lanes as well" in {
@@ -59,13 +64,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.regId.poke(0.U)
       dut.io.cmdIn.valid.poke(false.B)
       dut.io.busReq.ready.poke(true.B)
-      dut.io.busResp.foreach { resp =>
-        resp.valid.poke(false.B)
-        resp.regId.poke(0.U)
-        resp.position.poke(0.U)
-        pokeRespMeta(resp, NeoMatDataType.bf16, wideK = false, padMask = 0xffff, last = false)
-        resp.data.foreach(_.poke(0.U))
-      }
+      clearResp(dut)
 
       dut.io.cmdIn.bits.regId.poke(0.U)
       dut.io.cmdIn.bits.dataType.poke(NeoMatDataType.bf16)
@@ -83,25 +82,26 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.clock.step()
       dut.io.cmdIn.valid.poke(false.B)
 
+      dut.io.busResp.valid.poke(true.B)
+      dut.io.busResp.bits.portMask.poke("hff".U)
+      dut.io.busResp.bits.regId.poke(0.U)
+      dut.io.busResp.bits.position.poke(0.U)
+      pokeRespMeta(dut.io.busResp.bits, NeoMatDataType.bf16,
+        wideK = false, padMask = 0x00ff, last = false)
       for (c <- 0 until params.busChannel) {
-        dut.io.busResp(c).valid.poke(true.B)
-        dut.io.busResp(c).regId.poke(0.U)
-        dut.io.busResp(c).position.poke(0.U)
-        pokeRespMeta(dut.io.busResp(c), NeoMatDataType.bf16, wideK = false, padMask = 0x00ff, last = false)
-        dut.io.busResp(c).data(0).poke((c + 1).U)
+        dut.io.busResp.bits.data(c)(0).poke((c + 1).U)
       }
       dut.clock.step()
 
+      dut.io.busResp.bits.position.poke(1.U)
+      pokeRespMeta(dut.io.busResp.bits, NeoMatDataType.bf16,
+        wideK = false, padMask = 0x00ff, last = true)
       for (c <- 0 until params.busChannel) {
-        dut.io.busResp(c).valid.poke(true.B)
-        dut.io.busResp(c).regId.poke(0.U)
-        dut.io.busResp(c).position.poke(1.U)
-        pokeRespMeta(dut.io.busResp(c), NeoMatDataType.bf16, wideK = false, padMask = 0x00ff, last = true)
-        dut.io.busResp(c).data(0).poke((c + 17).U)
+        dut.io.busResp.bits.data(c)(0).poke((c + 17).U)
       }
       dut.clock.step()
 
-      dut.io.busResp.foreach(_.valid.poke(false.B))
+      dut.io.busResp.valid.poke(false.B)
 
       dut.io.re.poke(true.B)
       dut.io.regId.poke(0.U)
@@ -123,14 +123,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.regId.poke(0.U)
       dut.io.cmdIn.valid.poke(false.B)
       dut.io.busReq.ready.poke(true.B)
-      dut.io.busResp.foreach { resp =>
-        resp.valid.poke(false.B)
-        resp.regId.poke(0.U)
-        resp.position.poke(0.U)
-        pokeRespMeta(resp, NeoMatDataType.fp8E4M3, wideK = false,
-          padMask = 0xffff, last = false)
-        resp.data.foreach(_.poke(0.U))
-      }
+      clearResp(dut)
 
       def issue(mask: BigInt, addr: BigInt): Unit = {
         dut.io.cmdIn.bits.regId.poke(0.U)
@@ -170,19 +163,21 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
           dut.io.busReq.bits.portMask.expect(localMask.U)
           val last = dut.io.busReq.bits.last.peek().litToBoolean
 
+          val resp = dut.io.busResp
+          resp.valid.poke(true.B)
+          resp.bits.portMask.poke(localMask.U)
+          resp.bits.regId.poke(0.U)
+          resp.bits.position.poke(chunk.U)
+          pokeRespMeta(resp.bits, NeoMatDataType.fp8E4M3, wideK = false,
+            padMask = mask, last = last)
           for (port <- 0 until params.busChannel) {
             val active = localMask.testBit(port)
-            val resp = dut.io.busResp(port)
-            resp.valid.poke(active.B)
-            resp.regId.poke(0.U)
-            resp.position.poke(chunk.U)
-            pokeRespMeta(resp, NeoMatDataType.fp8E4M3, wideK = false,
-              padMask = mask, last = last)
             // Invalid response channels carry poison even though valid is low.
-            resp.data(0).poke((if (active) valueBase + chunk * 8 + port else 0xee).U)
+            resp.bits.data(port)(0)
+              .poke((if (active) valueBase + chunk * 8 + port else 0xee).U)
           }
           dut.clock.step()
-          dut.io.busResp.foreach(_.valid.poke(false.B))
+          dut.io.busResp.valid.poke(false.B)
         }
 
         var guard = 0
@@ -220,13 +215,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.regId.poke(0.U)
       dut.io.cmdIn.valid.poke(false.B)
       dut.io.busReq.ready.poke(true.B)
-      dut.io.busResp.foreach { resp =>
-        resp.valid.poke(false.B)
-        resp.regId.poke(0.U)
-        resp.position.poke(0.U)
-        pokeRespMeta(resp, NeoMatDataType.fp4, wideK = true, padMask = 0xffff, last = false)
-        resp.data.foreach(_.poke(0.U))
-      }
+      clearResp(dut)
 
       dut.io.cmdIn.bits.regId.poke(1.U)
       dut.io.cmdIn.bits.dataType.poke(NeoMatDataType.fp4)
@@ -255,17 +244,18 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       for (pos <- expectedAddrs.indices) {
         val base = if (pos % 2 == 0) (pos / 2) * 16 else 100 + pos * 16
+        dut.io.busResp.valid.poke(true.B)
+        dut.io.busResp.bits.portMask.poke("hff".U)
+        dut.io.busResp.bits.regId.poke(1.U)
+        dut.io.busResp.bits.position.poke(pos.U)
+        pokeRespMeta(dut.io.busResp.bits, NeoMatDataType.fp4, wideK = true,
+          padMask = 0xffff, last = pos == expectedAddrs.length - 1)
         for (c <- 0 until params.busChannel) {
-          dut.io.busResp(c).valid.poke(true.B)
-          dut.io.busResp(c).regId.poke(1.U)
-          dut.io.busResp(c).position.poke(pos.U)
-          pokeRespMeta(dut.io.busResp(c), NeoMatDataType.fp4, wideK = true,
-            padMask = 0xffff, last = pos == expectedAddrs.length - 1)
-          dut.io.busResp(c).data(0).poke((base + c + 1).U)
+          dut.io.busResp.bits.data(c)(0).poke((base + c + 1).U)
         }
         dut.clock.step()
       }
-      dut.io.busResp.foreach(_.valid.poke(false.B))
+      dut.io.busResp.valid.poke(false.B)
       dut.io.ack.expect(false.B)
       dut.clock.step()
       dut.io.ack.expect(true.B)
@@ -299,13 +289,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.regId.poke(0.U)
       dut.io.cmdIn.valid.poke(false.B)
       dut.io.busReq.ready.poke(true.B)
-      dut.io.busResp.foreach { resp =>
-        resp.valid.poke(false.B)
-        resp.regId.poke(0.U)
-        resp.position.poke(0.U)
-        pokeRespMeta(resp, NeoMatDataType.fp4, wideK = true, padMask = 1, last = false)
-        resp.data.foreach(_.poke(0.U))
-      }
+      clearResp(dut)
 
       dut.io.cmdIn.bits.regId.poke(0.U)
       dut.io.cmdIn.bits.dataType.poke(NeoMatDataType.fp4)
@@ -336,23 +320,27 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.clock.step()
 
       for (k <- 0 until 32) {
-        dut.io.busResp(0).valid.poke(true.B)
-        dut.io.busResp(0).regId.poke(0.U)
-        dut.io.busResp(0).position.poke(0.U)
-        pokeRespMeta(dut.io.busResp(0), NeoMatDataType.fp4, wideK = true, padMask = 1, last = false)
-        dut.io.busResp(0).data(k).poke(k.U)
+        dut.io.busResp.valid.poke(true.B)
+        dut.io.busResp.bits.portMask.poke(1.U)
+        dut.io.busResp.bits.regId.poke(0.U)
+        dut.io.busResp.bits.position.poke(0.U)
+        pokeRespMeta(dut.io.busResp.bits, NeoMatDataType.fp4,
+          wideK = true, padMask = 1, last = false)
+        dut.io.busResp.bits.data(0)(k).poke(k.U)
       }
       dut.clock.step()
 
       for (k <- 0 until 32) {
-        dut.io.busResp(0).valid.poke(true.B)
-        dut.io.busResp(0).regId.poke(0.U)
-        dut.io.busResp(0).position.poke(1.U)
-        pokeRespMeta(dut.io.busResp(0), NeoMatDataType.fp4, wideK = true, padMask = 1, last = true)
-        dut.io.busResp(0).data(k).poke((64 + k).U)
+        dut.io.busResp.valid.poke(true.B)
+        dut.io.busResp.bits.portMask.poke(1.U)
+        dut.io.busResp.bits.regId.poke(0.U)
+        dut.io.busResp.bits.position.poke(1.U)
+        pokeRespMeta(dut.io.busResp.bits, NeoMatDataType.fp4,
+          wideK = true, padMask = 1, last = true)
+        dut.io.busResp.bits.data(0)(k).poke((64 + k).U)
       }
       dut.clock.step()
-      dut.io.busResp(0).valid.poke(false.B)
+      dut.io.busResp.valid.poke(false.B)
 
       dut.io.ack.expect(false.B)
       dut.clock.step()
@@ -378,13 +366,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.regId.poke(0.U)
       dut.io.cmdIn.valid.poke(false.B)
       dut.io.busReq.ready.poke(true.B)
-      dut.io.busResp.foreach { resp =>
-        resp.valid.poke(false.B)
-        resp.regId.poke(0.U)
-        resp.position.poke(0.U)
-        pokeRespMeta(resp, NeoMatDataType.bf16, wideK = false, padMask = 1, last = false)
-        resp.data.foreach(_.poke(0.U))
-      }
+      clearResp(dut)
 
       dut.io.cmdIn.bits.regId.poke(0.U)
       dut.io.cmdIn.bits.dataType.poke(NeoMatDataType.bf16)
@@ -408,16 +390,18 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.busReq.bits.last.expect(true.B)
       dut.clock.step()
 
-      dut.io.busResp(0).valid.poke(true.B)
-      dut.io.busResp(0).regId.poke(0.U)
-      dut.io.busResp(0).position.poke(0.U)
-      pokeRespMeta(dut.io.busResp(0), NeoMatDataType.bf16, wideK = false, padMask = 1, last = true)
+      dut.io.busResp.valid.poke(true.B)
+      dut.io.busResp.bits.portMask.poke(1.U)
+      dut.io.busResp.bits.regId.poke(0.U)
+      dut.io.busResp.bits.position.poke(0.U)
+      pokeRespMeta(dut.io.busResp.bits, NeoMatDataType.bf16,
+        wideK = false, padMask = 1, last = true)
       for (i <- 0 until 16) {
-        dut.io.busResp(0).data(i * 2).poke(0x80.U)
-        dut.io.busResp(0).data(i * 2 + 1).poke(0x3f.U)
+        dut.io.busResp.bits.data(0)(i * 2).poke(0x80.U)
+        dut.io.busResp.bits.data(0)(i * 2 + 1).poke(0x3f.U)
       }
       dut.clock.step()
-      dut.io.busResp(0).valid.poke(false.B)
+      dut.io.busResp.valid.poke(false.B)
 
       dut.io.ack.expect(false.B)
       dut.clock.step()
@@ -464,14 +448,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.regId.poke(0.U)
       dut.io.cmdIn.valid.poke(false.B)
       dut.io.busReq.ready.poke(true.B)
-      dut.io.busResp.foreach { resp =>
-        resp.valid.poke(false.B)
-        resp.regId.poke(0.U)
-        resp.position.poke(0.U)
-        pokeRespMeta(resp, NeoMatDataType.fp8E4M3,
-          wideK = false, padMask = 0xffff, last = false)
-        resp.data(0).poke(0.U)
-      }
+      clearResp(dut)
 
       def loadSlot(slot: Int, base: Int): Unit = {
         dut.io.cmdIn.bits.regId.poke(slot.U)
@@ -495,18 +472,19 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         for (position <- 0 until 2) {
           dut.io.busReq.valid.expect(true.B)
           dut.io.busReq.bits.position.expect(position.U)
+          dut.io.busResp.valid.poke(true.B)
+          dut.io.busResp.bits.portMask.poke("hff".U)
+          dut.io.busResp.bits.regId.poke(slot.U)
+          dut.io.busResp.bits.position.poke(position.U)
+          pokeRespMeta(dut.io.busResp.bits, NeoMatDataType.fp8E4M3,
+            wideK = false, padMask = 0xffff, last = position == 1)
           for (port <- 0 until skewParams.busChannel) {
-            val resp = dut.io.busResp(port)
-            resp.valid.poke(true.B)
-            resp.regId.poke(slot.U)
-            resp.position.poke(position.U)
-            pokeRespMeta(resp, NeoMatDataType.fp8E4M3,
-              wideK = false, padMask = 0xffff, last = position == 1)
-            resp.data(0).poke((base + position * skewParams.busChannel + port).U)
+            dut.io.busResp.bits.data(port)(0)
+              .poke((base + position * skewParams.busChannel + port).U)
           }
           dut.clock.step()
         }
-        dut.io.busResp.foreach(_.valid.poke(false.B))
+        dut.io.busResp.valid.poke(false.B)
         var guard = 0
         while (!dut.io.ack.peek().litToBoolean && guard < 20) {
           dut.clock.step()
