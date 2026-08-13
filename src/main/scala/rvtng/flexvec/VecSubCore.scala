@@ -6,6 +6,19 @@ import chisel3.util._
 import xs.utils.mbist.{MbistBus, MbistPipeline}
 import xs.utils.sram.{SramCtrlBundle, SramHelper}
 
+private class VecSubCoreIssueMeta(params: VecParams) extends Bundle {
+    val threadId = UInt(math.max(1, log2Ceil(params.maxThreadCount)).W)
+    val unit = UInt(2.W)
+    val aluGroup = UInt(3.W)
+    val aluOp = UInt(4.W)
+    val rm = UInt(3.W)
+    val imm = UInt(5.W)
+    val scalarMask = UInt(params.subRegLaneWidth.W)
+    val writeAddr = UInt((params.log2MaxThreadCount + params.log2VecRegCount).W)
+    val writesScalar = Bool()
+    val scalarWriteAddr = UInt(3.W)
+}
+
 @instantiable
 class VecSubCore(params: VecParams, groupId: Int) extends Module {
     @public val io = IO(new Bundle {
@@ -27,21 +40,30 @@ class VecSubCore(params: VecParams, groupId: Int) extends Module {
 
     private val aluDef = Definition(new VecALU(params))
     private val alu = Instance(aluDef)
-    private val issuePipe = Module(new Queue(new VecGroupIssueReq(params), issuePipeDepth, pipe = true, flow = false))
+    private val issuePipe = Module(new Queue(new VecSubCoreIssueMeta(params), issuePipeDepth, pipe = true, flow = false))
     private val issueNeedsRfRead =
         io.issueReq.bits.unit === VecGroupIssueUnit.subCore ||
         io.issueReq.bits.unit === VecGroupIssueUnit.lsu ||
         io.issueReq.bits.unit === VecGroupIssueUnit.shuffle
 
     issuePipe.io.enq.valid := io.issueReq.valid && issueNeedsRfRead
-    issuePipe.io.enq.bits  := io.issueReq.bits
+    issuePipe.io.enq.bits.threadId := io.issueReq.bits.threadId
+    issuePipe.io.enq.bits.unit := io.issueReq.bits.unit
+    issuePipe.io.enq.bits.aluGroup := io.issueReq.bits.aluGroup
+    issuePipe.io.enq.bits.aluOp := io.issueReq.bits.aluOp
+    issuePipe.io.enq.bits.rm := io.issueReq.bits.rm
+    issuePipe.io.enq.bits.imm := io.issueReq.bits.imm
+    issuePipe.io.enq.bits.scalarMask := io.issueReq.bits.scalarMask
+    issuePipe.io.enq.bits.writeAddr := io.issueReq.bits.writeAddr
+    issuePipe.io.enq.bits.writesScalar := io.issueReq.bits.writesScalar
+    issuePipe.io.enq.bits.scalarWriteAddr := io.issueReq.bits.inst.s2
     io.issueReq.ready      := Mux(issueNeedsRfRead, issuePipe.io.enq.ready, false.B)
 
     rf.readReq.valid := issuePipe.io.enq.fire
-    rf.readReq.bits.vrs1Addr := issuePipe.io.enq.bits.src1Addr
-    rf.readReq.bits.vrs1Valid := issuePipe.io.enq.bits.src1Valid
-    rf.readReq.bits.vrs2Addr := issuePipe.io.enq.bits.src2Addr
-    rf.readReq.bits.vrs2Valid := issuePipe.io.enq.bits.src2Valid
+    rf.readReq.bits.vrs1Addr := io.issueReq.bits.src1Addr
+    rf.readReq.bits.vrs1Valid := io.issueReq.bits.src1Valid
+    rf.readReq.bits.vrs2Addr := io.issueReq.bits.src2Addr
+    rf.readReq.bits.vrs2Valid := io.issueReq.bits.src2Valid
 
     private val deqIsAlu = issuePipe.io.deq.bits.unit === VecGroupIssueUnit.subCore
     private val deqIsExt = issuePipe.io.deq.bits.unit === VecGroupIssueUnit.lsu ||
@@ -69,7 +91,7 @@ class VecSubCore(params: VecParams, groupId: Int) extends Module {
     private val scalarWriteMetaQ = Module(new Queue(new VecGroupScalarWriteReq(params), issuePipeDepth, pipe = true, flow = false))
     scalarWriteMetaQ.io.enq.valid := alu.io.req.valid && issuePipe.io.deq.bits.writesScalar
     scalarWriteMetaQ.io.enq.bits.threadId := issuePipe.io.deq.bits.threadId
-    scalarWriteMetaQ.io.enq.bits.addr := issuePipe.io.deq.bits.inst.s2
+    scalarWriteMetaQ.io.enq.bits.addr := issuePipe.io.deq.bits.scalarWriteAddr
     scalarWriteMetaQ.io.enq.bits.data := 0.U
     scalarWriteMetaQ.io.deq.ready := alu.io.scalarResult.valid
 

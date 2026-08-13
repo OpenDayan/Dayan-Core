@@ -1,0 +1,272 @@
+package rvtng.flexvec
+
+import chisel3._
+import chisel3.simulator.PeekPokeAPI._
+
+import scala.collection.mutable
+
+private[flexvec] object VecGroupThroughputTestSupport {
+  final case class KernelInst(name: String, raw: BigInt, data: BigInt = 0)
+
+  final case class Task(base: Long, slotId: Int)
+
+  final case class RunResult(
+    taskCount: Int,
+    firstAcceptCycle: Int,
+    lastDoneCycle: Int,
+    totalCycles: Int,
+    acceptCycles: Vector[Int],
+    doneCycles: Vector[Int]
+  ) {
+    val tasksPerCycle: Double = taskCount.toDouble / totalCycles
+    val cyclesPerTask: Double = totalCycles.toDouble / taskCount
+
+    def summary(name: String): String =
+      f"$name tasks=$taskCount totalCycles=$totalCycles " +
+        f"tasks/cycle=$tasksPerCycle%.6f cycles/task=$cyclesPerTask%.3f"
+  }
+
+  final class UramModel(params: VecParams) {
+    private val wordMask = (BigInt(1) << 32) - 1
+    private val words = mutable.Map.empty[Long, BigInt].withDefaultValue(BigInt(0))
+
+    def writeVector(base: Long, values: Seq[BigInt]): Unit = {
+      require(values.length == params.laneWidth)
+      values.zipWithIndex.foreach { case (value, lane) =>
+        words(base + lane * 4L) = value & wordMask
+      }
+    }
+
+    def readVector(base: Long): Vector[BigInt] =
+      Vector.tabulate(params.laneWidth)(lane => words(base + lane * 4L))
+
+    def accept(
+      address: Long,
+      isWrite: Boolean,
+      mask: BigInt,
+      data: Vector[BigInt]
+    ): Vector[BigInt] = {
+      require(data.length == params.lsuBeatLaneWidth)
+      if (isWrite) {
+        data.zipWithIndex.foreach { case (value, lane) =>
+          if (mask.testBit(lane)) {
+            words(address + lane * 4L) = value & wordMask
+          }
+        }
+        Vector.fill(params.lsuBeatLaneWidth)(BigInt(0))
+      } else {
+        Vector.tabulate(params.lsuBeatLaneWidth)(lane => words(address + lane * 4L))
+      }
+    }
+  }
+
+  private final case class InstResponse(
+    dueCycle: Int,
+    ptr: Int,
+    threads: Vector[Int]
+  )
+
+  private final case class UramResponse(
+    dueCycle: Int,
+    id: BigInt,
+    data: Vector[BigInt]
+  )
+
+  private def clearInputs(dut: VecGroup, params: VecParams): Unit = {
+    dut.io.taskIn.valid.poke(false.B)
+    dut.io.taskIn.bits.poke(0.U.asTypeOf(new VecVForkTaskReq(params)))
+    dut.io.taskResp.ready.poke(true.B)
+    for (thread <- 0 until params.maxThreadCount) {
+      dut.io.instReq(thread).ready.poke(false.B)
+    }
+    dut.io.instResp.poke(
+      0.U.asTypeOf(Vec(params.instQueueBank, new VecInstFetchResp(params))))
+    dut.io.issueReq.ready.poke(true.B)
+    dut.io.issueResp.valid.poke(false.B)
+    dut.io.issueResp.bits.poke(0.U.asTypeOf(new VecGroupIssueResp(params)))
+    dut.io.uramReq.ready.poke(true.B)
+    dut.io.uramResp.valid.poke(false.B)
+    dut.io.uramResp.bits.poke(0.U.asTypeOf(new VecLSUUramResp(params)))
+    dut.io.sparseReq.ready.poke(false.B)
+    dut.io.sparseResp.valid.poke(false.B)
+    dut.io.sparseResp.bits.poke(0.U.asTypeOf(new VecLSUSparseResp(params)))
+  }
+
+  def runWorkload(
+    dut: VecGroup,
+    params: VecParams,
+    program: Vector[KernelInst],
+    tasks: Vector[Task],
+    memory: UramModel,
+    uramResponseLatency: Int = 1,
+    instResponseLatency: Int = 1,
+    maxCycles: Int = 200000
+  ): RunResult = {
+    require(program.nonEmpty)
+    require(program.length <= params.maxInstCount)
+    require(tasks.nonEmpty)
+    require(uramResponseLatency >= 1)
+    require(instResponseLatency >= 1)
+    require(tasks.forall(task => task.slotId >= 0 && task.slotId < params.maxInflightBlock))
+
+    clearInputs(dut, params)
+
+    val pendingInstResponses =
+      Array.fill(params.instQueueBank)(mutable.Queue.empty[InstResponse])
+    val pendingUramResponses = mutable.Queue.empty[UramResponse]
+    val acceptCycles = mutable.ArrayBuffer.empty[Int]
+    val doneCycles = mutable.ArrayBuffer.empty[Int]
+
+    val bankMask = params.instQueueBank - 1
+    var nextTask = 0
+    var completedTasks = 0
+    var cycle = 0
+
+    while (completedTasks < tasks.length) {
+      assert(cycle < maxCycles,
+        s"timed out after $cycle cycles with $completedTasks/${tasks.length} tasks complete")
+
+      dut.io.taskIn.valid.poke((nextTask < tasks.length).B)
+      dut.io.taskIn.bits.poke(0.U.asTypeOf(new VecVForkTaskReq(params)))
+      if (nextTask < tasks.length) {
+        val task = tasks(nextTask)
+        dut.io.taskIn.bits.slotId.poke(task.slotId.U)
+        dut.io.taskIn.bits.startSlot.poke(0.U)
+        dut.io.taskIn.bits.instCount.poke(program.length.U)
+        dut.io.taskIn.bits.cmd.raw.poke((BigInt(1) << 40).U)
+        for (iter <- 0 until 4) {
+          dut.io.taskIn.bits.sBase(iter).poke(task.base.U)
+          dut.io.taskIn.bits.vBase(iter).poke(task.base.U)
+        }
+      }
+
+      dut.io.instResp.poke(
+        0.U.asTypeOf(Vec(params.instQueueBank, new VecInstFetchResp(params))))
+      val drivenInstResponses = Array.fill(params.instQueueBank)(false)
+      for (bank <- 0 until params.instQueueBank) {
+        pendingInstResponses(bank).headOption
+          .filter(_.dueCycle <= cycle)
+          .foreach { response =>
+            val inst = program(response.ptr)
+            response.threads.foreach { thread =>
+              dut.io.instResp(bank).dst(thread).poke(true.B)
+            }
+            dut.io.instResp(bank).inst.raw.poke(inst.raw.U)
+            dut.io.instResp(bank).inst.data.poke(inst.data.U)
+            drivenInstResponses(bank) = true
+          }
+      }
+
+      for (thread <- 0 until params.maxThreadCount) {
+        dut.io.instReq(thread).ready.poke(false.B)
+      }
+      val acceptedInstRequests = mutable.ArrayBuffer.empty[(Int, Int, Vector[Int])]
+      for (bank <- 0 until params.instQueueBank) {
+        val candidates = (0 until params.maxThreadCount).filter { thread =>
+          dut.io.instReq(thread).valid.peek().litToBoolean &&
+            ((dut.io.instReq(thread).bits.ptr.peek().litValue.toInt & bankMask) == bank)
+        }
+        candidates.headOption.foreach { first =>
+          val ptr = dut.io.instReq(first).bits.ptr.peek().litValue.toInt
+          assert(ptr >= 0 && ptr < program.length,
+            s"thread $first requested instruction $ptr outside program length ${program.length}")
+          val mergedThreads = candidates.filter { thread =>
+            dut.io.instReq(thread).bits.ptr.peek().litValue.toInt == ptr
+          }.toVector
+          mergedThreads.foreach(thread => dut.io.instReq(thread).ready.poke(true.B))
+          acceptedInstRequests += ((bank, ptr, mergedThreads))
+        }
+      }
+
+      dut.io.uramReq.ready.poke(true.B)
+      dut.io.uramResp.valid.poke(false.B)
+      dut.io.uramResp.bits.poke(0.U.asTypeOf(new VecLSUUramResp(params)))
+      val driveUramResponse = pendingUramResponses.headOption.exists(_.dueCycle <= cycle)
+      if (driveUramResponse) {
+        val response = pendingUramResponses.front
+        dut.io.uramResp.valid.poke(true.B)
+        dut.io.uramResp.bits.id.poke(response.id.U)
+        response.data.zipWithIndex.foreach { case (word, lane) =>
+          dut.io.uramResp.bits.data(lane).poke(word.U)
+        }
+      }
+
+      dut.io.issueReq.ready.poke(true.B)
+      dut.io.issueResp.valid.poke(false.B)
+      dut.io.sparseReq.ready.poke(false.B)
+      dut.io.sparseResp.valid.poke(false.B)
+
+      val taskFire =
+        nextTask < tasks.length && dut.io.taskIn.ready.peek().litToBoolean
+      val taskRespFire =
+        dut.io.taskResp.valid.peek().litToBoolean && dut.io.taskResp.ready.peek().litToBoolean
+      val uramReqFire =
+        dut.io.uramReq.valid.peek().litToBoolean && dut.io.uramReq.ready.peek().litToBoolean
+      val uramRespFire =
+        driveUramResponse && dut.io.uramResp.ready.peek().litToBoolean
+
+      assert(!dut.io.issueReq.valid.peek().litToBoolean,
+        "operator benchmark emitted an unexpected external issue request")
+      assert(!dut.io.sparseReq.valid.peek().litToBoolean,
+        "operator benchmark emitted an unexpected SparseMem request")
+
+      val acceptedUramResponse = if (uramReqFire) {
+        val address = dut.io.uramReq.bits.address.peek().litValue.toLong
+        val isWrite = dut.io.uramReq.bits.isWrite.peek().litToBoolean
+        val mask = dut.io.uramReq.bits.mask.peek().litValue
+        val data = Vector.tabulate(params.lsuBeatLaneWidth) { lane =>
+          dut.io.uramReq.bits.data(lane).peek().litValue
+        }
+        Some(UramResponse(
+          dueCycle = cycle + uramResponseLatency,
+          id = dut.io.uramReq.bits.id.peek().litValue,
+          data = memory.accept(address, isWrite, mask, data)
+        ))
+      } else None
+
+      if (taskFire) {
+        acceptCycles += cycle
+        nextTask += 1
+      }
+      if (taskRespFire) {
+        dut.io.taskResp.bits.executedInsts.expect(program.length.U)
+        doneCycles += cycle
+        completedTasks += 1
+      }
+
+      dut.clock.step()
+
+      for (bank <- 0 until params.instQueueBank) {
+        if (drivenInstResponses(bank)) {
+          pendingInstResponses(bank).dequeue()
+        }
+      }
+      acceptedInstRequests.foreach { case (bank, ptr, threads) =>
+        pendingInstResponses(bank).enqueue(
+          InstResponse(cycle + instResponseLatency, ptr, threads))
+      }
+      if (uramRespFire) {
+        pendingUramResponses.dequeue()
+      }
+      acceptedUramResponse.foreach(pendingUramResponses.enqueue(_))
+      cycle += 1
+    }
+
+    assert(nextTask == tasks.length,
+      s"accepted $nextTask/${tasks.length} tasks")
+    assert(doneCycles.length == tasks.length,
+      s"completed ${doneCycles.length}/${tasks.length} tasks")
+    assert(acceptCycles.nonEmpty && doneCycles.nonEmpty)
+
+    val firstAcceptCycle = acceptCycles.head
+    val lastDoneCycle = doneCycles.last
+    RunResult(
+      taskCount = tasks.length,
+      firstAcceptCycle = firstAcceptCycle,
+      lastDoneCycle = lastDoneCycle,
+      totalCycles = lastDoneCycle - firstAcceptCycle,
+      acceptCycles = acceptCycles.toVector,
+      doneCycles = doneCycles.toVector
+    )
+  }
+}
