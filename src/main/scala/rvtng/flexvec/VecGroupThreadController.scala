@@ -150,6 +150,8 @@ class VecGroupThreadController(params: VecParams) extends Module {
     private val executedInsts = RegInit(0.U(64.W))
     private val instReg = Reg(new VecInst)
     private val decodedReg = Reg(new VecGroupDecodedInst)
+    private val issueReqReg = Reg(new VecGroupIssueReq(params))
+    private val issueDestQueueReg = Reg(UInt(1.W))
     private val writeHead = RegInit(VecInit(Seq.fill(2)(0.U(4.W))))
     private val trackValid = RegInit(VecInit(Seq.fill(2)(VecInit(Seq.fill(trackDepth)(false.B)))))
     private val trackVariable = RegInit(VecInit(Seq.fill(2)(VecInit(Seq.fill(trackDepth)(false.B)))))
@@ -250,11 +252,6 @@ class VecGroupThreadController(params: VecParams) extends Module {
     private val writeQueueReady = !decodedReg.writesVec || destOverflowDone
     private val variableReady = !decodedReg.variableLatency || hasVariableId
     private val vectorCanIssue = sourceReady && writeQueueReady && variableReady
-    private val issueIsStore =
-        decodedReg.unit === VecGroupIssueUnit.lsu &&
-        (decodedReg.subOp === VecGroupSubOp.lsuRegularStore ||
-            ((decodedReg.subOp === VecGroupSubOp.lsuSparseIndexed ||
-                decodedReg.subOp === VecGroupSubOp.lsuSparseDyn) && !decodedReg.writesVec))
     private val storeCompletes = issueRespForThread && io.issueResp.bits.isStore
     private val pendingVecWrite = VecInit((0 until 2).flatMap { b =>
         (0 until trackDepth).map { i => !trackDone(b)(i) }
@@ -273,9 +270,9 @@ class VecGroupThreadController(params: VecParams) extends Module {
     io.instReq.bits.ptr := fetchPtr
     io.instReq.bits.src := VecInit(UIntToOH(globalThreadId, params.totalThreadCount).asBools)
 
-    io.issueReq.valid := state === sIssue && vectorCanIssue
-    io.issueReq.bits.threadId := io.threadId
-    io.issueReq.bits.inst := instReg
+    private val preparedIssueReq = Wire(new VecGroupIssueReq(params))
+    preparedIssueReq.threadId := io.threadId
+    preparedIssueReq.inst := instReg
     private val issueIsRegularLoad = decodedReg.subOp === VecGroupSubOp.lsuRegularLoad
     private val issueIsRegularStore = decodedReg.subOp === VecGroupSubOp.lsuRegularStore
     private val regularLoadFromGlobal =
@@ -293,45 +290,51 @@ class VecGroupThreadController(params: VecParams) extends Module {
         (instReg.data +& task.vBase(regularLsuSelector) +&
             regularLsuD0Offset +& regularLsuD1Offset)(63, 0)
     when(regularLsuUsesIterator) {
-        io.issueReq.bits.inst.data := regularLsuAddress
+        preparedIssueReq.inst.data := regularLsuAddress
     }
-    io.issueReq.bits.unit := decodedReg.unit
-    io.issueReq.bits.aluGroup := decodedReg.aluGroup
-    io.issueReq.bits.aluOp := decodedReg.aluOp
+    preparedIssueReq.unit := decodedReg.unit
+    preparedIssueReq.aluGroup := decodedReg.aluGroup
+    preparedIssueReq.aluOp := decodedReg.aluOp
     private val issueIsConvert = decodedReg.aluGroup === VecGroupAluGroup.convert
-    io.issueReq.bits.rm := Mux(issueIsConvert, instReg.convert_rm, instReg.raw(9, 7))
+    preparedIssueReq.rm := Mux(issueIsConvert, instReg.convert_rm, instReg.raw(9, 7))
     private val issueIsShift = decodedReg.subOp(5, 3) === VecGroupSubOp.shiftBase(5, 3)
     private val issueIsCmp = decodedReg.subOp(5, 3) === VecGroupSubOp.cmpBase(5, 3)
     private val issueIsIntBitwise =
         decodedReg.aluGroup === VecGroupAluGroup.int &&
         decodedReg.aluOp === IntegerGroupOp.VvBitwise
-    io.issueReq.bits.imm := Mux(issueIsShift,
+    preparedIssueReq.imm := Mux(issueIsShift,
         instReg.shift_amount,
         Mux(issueIsCmp,
             instReg.raw(9, 7),
             Mux(issueIsIntBitwise, instReg.raw(10, 7), instReg.raw(14, 10))))
-    io.issueReq.bits.scalarMask := instReg.data(params.subRegLaneWidth - 1, 0)
-    io.issueReq.bits.subOp := decodedReg.subOp
-    io.issueReq.bits.src1Valid := decodedReg.src1Valid
-    io.issueReq.bits.src1Addr := src1Addr
-    io.issueReq.bits.src1Bank := src1Bank
-    io.issueReq.bits.src2Valid := decodedReg.src2Valid
-    io.issueReq.bits.src2Addr := src2Addr
-    io.issueReq.bits.src2Bank := src2Bank
-    io.issueReq.bits.writesVec := decodedReg.writesVec
-    io.issueReq.bits.writesScalar := decodedReg.writesScalar
-    io.issueReq.bits.writeAddr := writeAddr
-    io.issueReq.bits.writeBank := writeBank
-    io.issueReq.bits.fixedLatency := decodedReg.fixedLatency
+    preparedIssueReq.scalarMask := instReg.data(params.subRegLaneWidth - 1, 0)
+    preparedIssueReq.subOp := decodedReg.subOp
+    preparedIssueReq.src1Valid := decodedReg.src1Valid
+    preparedIssueReq.src1Addr := src1Addr
+    preparedIssueReq.src1Bank := src1Bank
+    preparedIssueReq.src2Valid := decodedReg.src2Valid
+    preparedIssueReq.src2Addr := src2Addr
+    preparedIssueReq.src2Bank := src2Bank
+    preparedIssueReq.writesVec := decodedReg.writesVec
+    preparedIssueReq.writesScalar := decodedReg.writesScalar
+    preparedIssueReq.writeAddr := writeAddr
+    preparedIssueReq.writeBank := writeBank
+    preparedIssueReq.fixedLatency := decodedReg.fixedLatency
     private val issueNeedsMuxScalar =
         decodedReg.subOp(5, 3) === VecGroupSubOp.muxBase(5, 3)
-    io.issueReq.bits.issueDelay := MuxCase(0.U, Seq(
+    preparedIssueReq.issueDelay := MuxCase(0.U, Seq(
         (decodedReg.subOp === VecGroupSubOp.lsuSparseDyn) -> 2.U,
         (issueNeedsMuxScalar || decodedReg.subOp === VecGroupSubOp.lsuSparseIndexed) -> 1.U
     ))
-    io.issueReq.bits.variableLatency := decodedReg.variableLatency
-    io.issueReq.bits.variableId := nextVariableId
-    io.issueReq.bits.uramRange := task.uramRange
+    // io.issueReq.bits.variableLatency := decodedReg.variableLatency
+    // io.issueReq.bits.variableId := nextVariableId
+    // io.issueReq.bits.uramRange := task.uramRange
+    preparedIssueReq.variableLatency := decodedReg.variableLatency
+    preparedIssueReq.variableId := nextVariableId
+    preparedIssueReq.uramRange := task.uramRange
+
+    io.issueReq.valid := state === sIssue
+    io.issueReq.bits := issueReqReg
 
     io.scalarIssueReq.valid := state === sScalerIssue
     io.scalarIssueReq.bits.threadId := io.threadId
@@ -469,6 +472,8 @@ class VecGroupThreadController(params: VecParams) extends Module {
         }.elsewhen(decodedReg.isScalar) {
             state := sScalerIssue
         }.elsewhen(vectorCanIssue) {
+            issueReqReg := preparedIssueReq
+            issueDestQueueReg := destQueue
             state := sIssue
         }
     }
@@ -476,10 +481,10 @@ class VecGroupThreadController(params: VecParams) extends Module {
     when(io.issueReq.fire) {
         executedInsts := executedInsts + 1.U
         pc := pc + 1.U
-        when(decodedReg.writesVec) {
-            writeHead(destQueue) := writeHead(destQueue) + 1.U
+        when(issueReqReg.writesVec) {
+            writeHead(issueDestQueueReg) := writeHead(issueDestQueueReg) + 1.U
         }
-        when(decodedReg.writesScalar) {
+        when(issueReqReg.writesScalar) {
             state := sVectorScalarWait
         }.otherwise {
             state := sFetch
@@ -492,7 +497,12 @@ class VecGroupThreadController(params: VecParams) extends Module {
         }
     }
 
-    private val storeIssues = io.issueReq.fire && issueIsStore
+    private val issuedReqIsStore =
+        issueReqReg.unit === VecGroupIssueUnit.lsu &&
+        (issueReqReg.subOp === VecGroupSubOp.lsuRegularStore ||
+            ((issueReqReg.subOp === VecGroupSubOp.lsuSparseIndexed ||
+                issueReqReg.subOp === VecGroupSubOp.lsuSparseDyn) && !issueReqReg.writesVec))
+    private val storeIssues = io.issueReq.fire && issuedReqIsStore
     when(storeIssues && !storeCompletes) {
         assert(pendingStoreCount < maxPendingStores.U,
             "VecGroupThreadController exceeded the VecLSU pending-store capacity")
@@ -552,7 +562,7 @@ class VecGroupThreadController(params: VecParams) extends Module {
     private val nextTrackVariableId = WireDefault(agedVariableId)
     private val nextTrackRemaining = WireDefault(agedRemaining)
     for (b <- 0 until 2) {
-        when(io.issueReq.fire && decodedReg.writesVec && destQueue === b.U) {
+        when(io.issueReq.fire && issueReqReg.writesVec && issueDestQueueReg === b.U) {
             for (i <- 1 until trackDepth) {
                 nextTrackValid(b)(i) := agedValid(b)(i - 1)
                 nextTrackVariable(b)(i) := agedVariable(b)(i - 1)
@@ -560,11 +570,11 @@ class VecGroupThreadController(params: VecParams) extends Module {
                 nextTrackRemaining(b)(i) := agedRemaining(b)(i - 1)
             }
             nextTrackValid(b)(0) := true.B
-            nextTrackVariable(b)(0) := decodedReg.variableLatency
-            nextTrackVariableId(b)(0) := nextVariableId
+            nextTrackVariable(b)(0) := issueReqReg.variableLatency
+            nextTrackVariableId(b)(0) := issueReqReg.variableId
             nextTrackRemaining(b)(0) :=
-                Mux(decodedReg.variableLatency, 0.U,
-                    decodedReg.fixedLatency + (subCoreRfReadLatency - 1).U + io.issueReq.bits.issueDelay)
+                Mux(issueReqReg.variableLatency, 0.U,
+                    issueReqReg.fixedLatency + (subCoreRfReadLatency - 1).U + issueReqReg.issueDelay)
         }
     }
 
