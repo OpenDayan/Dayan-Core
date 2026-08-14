@@ -3,6 +3,7 @@ package rvtng.top
 import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
+import rvtng.utils.Context
 
 class RVTNGInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "RVTNGInstDispatch"
@@ -18,6 +19,12 @@ class RVTNGInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   private def macroInst: BigInt =
     0x3f
+
+  private def contextInst(read: Boolean, rd: Int = 0): BigInt =
+    BigInt(Context.address) << 13 |
+      BigInt(if (read) 1 else 0) << 12 |
+      BigInt(rd) << 7 |
+      0x0b
 
   private def dmaInst(gatherTable: Boolean, scatterTable: Boolean): BigInt =
     (BigInt(4) << 25) |
@@ -96,6 +103,57 @@ class RVTNGInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         assert(instruction.testBit(23) == gatherTable)
         assert(instruction.testBit(14) == scatterTable)
       }
+    }
+  }
+
+  it should "atomically broadcast Context writes and answer Context reads locally" in {
+    simulate(new RVTNGInstDispatch) { dut =>
+      clearInputs(dut)
+
+      val contextData = BigInt("3210fedcba9876", 16)
+      dut.macroReq.ready.poke(false.B)
+      dut.instReq.valid.poke(true.B)
+      dut.instReq.bits.instWord.poke(contextInst(read = false).U)
+      dut.instReq.bits.rdData.poke(contextData.U)
+      dut.clock.step()
+      dut.instReq.valid.poke(false.B)
+
+      dut.matReq.valid.expect(false.B)
+      dut.dmaReq.valid.expect(false.B)
+      dut.vecReq.valid.expect(false.B)
+      dut.macroReq.valid.expect(true.B)
+
+      dut.clock.step(2)
+      dut.matReq.valid.expect(false.B)
+      dut.dmaReq.valid.expect(false.B)
+      dut.vecReq.valid.expect(false.B)
+
+      dut.macroReq.ready.poke(true.B)
+      dut.matReq.valid.expect(true.B)
+      dut.dmaReq.valid.expect(true.B)
+      dut.vecReq.valid.expect(true.B)
+      dut.macroReq.valid.expect(true.B)
+      dut.clock.step()
+
+      dut.instReq.valid.poke(true.B)
+      dut.instReq.bits.instWord.poke(contextInst(read = true, rd = 9).U)
+      dut.instReq.bits.rdData.poke(0.U)
+      dut.clock.step()
+      dut.instReq.valid.poke(false.B)
+
+      dut.matReq.valid.expect(false.B)
+      dut.dmaReq.valid.expect(false.B)
+      dut.vecReq.valid.expect(false.B)
+      dut.macroReq.valid.expect(false.B)
+
+      var cycles = 0
+      while (!dut.instResp.valid.peek().litToBoolean && cycles < 10) {
+        dut.clock.step()
+        cycles += 1
+      }
+      assert(dut.instResp.valid.peek().litToBoolean, "Context read response timed out")
+      dut.instResp.bits.rd.expect(9.U)
+      dut.instResp.bits.data.expect(contextData.U)
     }
   }
 }

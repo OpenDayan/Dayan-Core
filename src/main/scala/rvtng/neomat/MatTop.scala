@@ -5,7 +5,7 @@ import chisel3.util._
 import _root_.circt.stage.ChiselStage
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
 import rvtng.neouram.{PartialURAM, URAMParms, SwizzleAddr}
-import rvtng.utils.InstScoreboard
+import rvtng.utils.{Context, InstScoreboard}
 import xs.utils.mbist.MbistPipeline
 
 case class MatParams(
@@ -24,7 +24,7 @@ case class MatParams(
   // 写总线异构参数
   busWriteChannel: Int = 4,
   // TCSR Bank 个数
-  tcsrBanks: Int = 8,
+  tcsrBanks: Int = 16,
   uramParms: URAMParms = URAMParms(),
   implTarget: String = "ASIC" // ASIC / FPGA / EMU
 ) {
@@ -124,19 +124,26 @@ class MatTop(params: MatParams) extends Module {
   private val decodeSetPtr       = decodeMatTaskClass && decodeTaskFunc3 === 0b100.U
   private val decodeTaskSplit    = decodeMatTaskSplit | decodeConvTaskSplit
   private val decodeCsrReq       = io.instReq.bits.instWord(31, 23) === 0b000000010.U
-  private val decodeCompReq      = io.instReq.bits.instWord(31, 23) === 0b000000000.U
-  private val decodeIllegal      = !(decodeTaskSplit | decodeSetPtr | decodeCsrReq | decodeCompReq)
+  private val decodeContextReq   = io.instReq.bits.instWord(31, 23) === 0.U &&
+    io.instReq.bits.instWord(22, 13) === Context.address.U
+  private val decodeCompReq      = io.instReq.bits.instWord(31, 23) === 0.U &&
+    io.instReq.bits.instWord(22, 17) === 0.U
+  private val decodeIllegal      = !(decodeTaskSplit | decodeSetPtr | decodeCsrReq |
+    decodeContextReq | decodeCompReq)
 
   val scaleABasePtrs = RegInit(VecInit(Seq.fill(params.tcsrBanks)(0.U(params.addrWidth.W))))
   val scaleBBasePtrs = RegInit(VecInit(Seq.fill(params.tcsrBanks)(0.U(params.addrWidth.W))))
   private val setptrGroup = io.instReq.bits.instWord(27, 25)
+  private val physicalGroupBits = log2Ceil(params.tcsrBanks)
+  private val setptrPhysicalGroupWide = setptrGroup +& csr.context.matTMap.tcsrBase
+  private val setptrPhysicalGroup = setptrPhysicalGroupWide(physicalGroupBits - 1, 0)
   private val setptrFire = io.instReq.fire && decodeSetPtr
   // setptr publishes a pointer value for future task admissions.  Every
   // admitted task already carries an absolute scale address snapshot, so it
   // must not cancel or flush scale requests belonging to the live task.
   when(setptrFire) {
-    scaleABasePtrs(setptrGroup) := io.instReq.bits.rs1Data(params.addrWidth - 1, 0)
-    scaleBBasePtrs(setptrGroup) := io.instReq.bits.rs2Data(params.addrWidth - 1, 0)
+    scaleABasePtrs(setptrPhysicalGroup) := io.instReq.bits.rs1Data(params.addrWidth - 1, 0)
+    scaleBBasePtrs(setptrPhysicalGroup) := io.instReq.bits.rs2Data(params.addrWidth - 1, 0)
   }
 
   // SB
@@ -149,7 +156,7 @@ class MatTop(params: MatParams) extends Module {
 
   // CSR
   csr.instReq.bits  := io.instReq.bits
-  csr.instReq.valid := io.instReq.valid & decodeCsrReq
+  csr.instReq.valid := io.instReq.valid & (decodeCsrReq | decodeContextReq)
 
   chisel3.assert(!(io.instReq.valid & decodeIllegal))
 
@@ -170,7 +177,10 @@ class MatTop(params: MatParams) extends Module {
   private val matTaskN = csr.sel.ctrl.N + 1.U
   private val matTaskKBytes = Mux(curIsBF16, (csr.sel.ctrl.K << 1) + 2.U, csr.sel.ctrl.K + 1.U)
 
-  csr.sel.addr := io.instReq.bits.instWord(27, 25)
+  private val taskLogicalGroup = io.instReq.bits.instWord(27, 25)
+  private val taskPhysicalGroupWide = taskLogicalGroup +& csr.context.matTMap.tcsrBase
+  private val taskPhysicalGroup = taskPhysicalGroupWide(physicalGroupBits - 1, 0)
+  csr.sel.addr := taskLogicalGroup
   ctgen.cmdIn.valid := io.instReq.valid & decodeTaskSplit
   ctgen.cmdIn.bits.dataType := curDataType
   ctgen.cmdIn.bits.bf16 := curIsBF16
@@ -179,8 +189,8 @@ class MatTop(params: MatParams) extends Module {
   ctgen.cmdIn.bits.bBaseAddr := io.instReq.bits.rs2Data
   ctgen.cmdIn.bits.cBaseAddr := io.instReq.bits.rdData
   ctgen.cmdIn.bits.scaleEnable := curUsesScale
-  ctgen.cmdIn.bits.aScaleBaseAddr := scaleABasePtrs(csr.sel.addr)
-  ctgen.cmdIn.bits.bScaleBaseAddr := scaleBBasePtrs(csr.sel.addr)
+  ctgen.cmdIn.bits.aScaleBaseAddr := scaleABasePtrs(taskPhysicalGroup)
+  ctgen.cmdIn.bits.bScaleBaseAddr := scaleBBasePtrs(taskPhysicalGroup)
   ctgen.cmdIn.bits.scaleWiStride := csr.sel.ctrl.AScaleStride
   ctgen.cmdIn.bits.scaleHiStride := Mux(taskIsConv, csr.sel.ctrl.ScaleHiStride, 0.U)
   ctgen.cmdIn.bits.scaleWkStride := Mux(taskIsConv, csr.sel.ctrl.ScaleWkStride, 0.U)
@@ -251,7 +261,7 @@ class MatTop(params: MatParams) extends Module {
 
   io.instReq.ready := (decodeTaskSplit & taskCmdReady) |
     decodeSetPtr |
-    (decodeCsrReq    & csr.instReq.ready) |
+    ((decodeCsrReq | decodeContextReq) & csr.instReq.ready) |
     (decodeCompReq   & sb.instReq.ready) | decodeIllegal
   MbistPipeline.PlaceMbistPipeline(3, "MatTopMbistPipeline", true)
 }

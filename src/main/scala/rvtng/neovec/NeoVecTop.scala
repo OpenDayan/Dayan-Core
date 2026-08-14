@@ -4,13 +4,13 @@ import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
-import rvtng.utils.InstScoreboard
+import rvtng.utils.{Context, InstScoreboard}
 import rvtng.neouram.{URAMParms, URAMChannelParms, PartialURAM, URAMIf}
 
 case class VecParams(
     vecBytes: Int = 32,
     uramParms: URAMParms = URAMParms(),
-    tcsrBanks: Int = 8,
+    tcsrBanks: Int = 16,
     genCounts: Int = 4,
     sfuScale: Int = 8, // 8 Vec Lane == 1 SFU Unit
 ) {
@@ -61,9 +61,11 @@ class NeoVecTop(params: VecParams) extends Module {
     // 整体解码
     val instWord = instReq.bits.instWord
     val is_64b = instWord(6, 0) === 0b0111111.U(7.W)
-    val is_sb  = (instWord(31, 23) === 0b000000000.U(9.W)) && !is_64b
+    val is_context = (instWord(31, 23) === 0.U) &&
+        (instWord(22, 13) === Context.address.U) && !is_64b
+    val is_sb  = (instWord(31, 23) === 0.U) && (instWord(22, 17) === 0.U) && !is_64b
     val is_csr = (instWord(31, 23) === 0b000000100.U(9.W)) && !is_64b
-    val is_err = !(is_64b || is_sb || is_csr)
+    val is_err = !(is_64b || is_sb || is_csr || is_context)
 
     // 执行锁，上一条指令完全执行结束后才开始下一条指令执行
     val lock = RegInit(0.B)
@@ -82,11 +84,11 @@ class NeoVecTop(params: VecParams) extends Module {
     ctrl.instReq.bits := instReq.bits
     sb.instReq.valid   := is_sb & instReq.valid
     sb.instReq.bits := instReq.bits
-    csr.instReq.valid  := is_csr & instReq.valid
+    csr.instReq.valid  := (is_csr | is_context) & instReq.valid
     csr.instReq.bits := instReq.bits
     instReq.ready := (is_64b && !lock && ctrl.instReq.ready) ||
                         (is_sb  && sb.instReq.ready) ||
-                        (is_csr && csr.instReq.ready) ||
+                        ((is_csr || is_context) && csr.instReq.ready) ||
                          is_err
     chisel3.assert(!instReq.valid || !is_err)
 
@@ -150,4 +152,3 @@ object NeoVecHarness extends App {
     )
   )
 }
-

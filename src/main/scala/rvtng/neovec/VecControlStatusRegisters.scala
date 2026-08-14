@@ -4,7 +4,7 @@ import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
 import rvtng.top.{TensorInst, TensorResp}
-import rvtng.utils.ControlStatusRegistersCore
+import rvtng.utils.{Context, ControlStatusRegistersCore}
 
 class VecCSRStorage extends Bundle {
   val Dim0 = UInt(20.W)
@@ -38,7 +38,7 @@ class VecCSRStorage extends Bundle {
 }
 
 class VecCSRGroupFetchIF(params: VecParams) extends Bundle {
-  val addr = Input(UInt(log2Ceil(params.tcsrBanks).W))
+  val addr = Input(UInt(log2Ceil(Context.logicalTcsrGroups).W))
   val ctrl = Output(new VecCSRStorage)
 }
 
@@ -56,6 +56,7 @@ class VecControlStatusRegisters(params: VecParams) extends Module {
       val instReq = Flipped(Decoupled(new TensorInst()))
       val instResp = Decoupled(new TensorResp())
       val sel = new VecCSRGroupFetchIF(params)
+      val context = Output(new Context)
   })
 
   private val csr = Module(new ControlStatusRegistersCore(
@@ -69,4 +70,9 @@ class VecControlStatusRegisters(params: VecParams) extends Module {
 
   csr.groupCtrlAddr := io.sel.addr
   io.sel.ctrl := csr.groupCtrlOut
+  csr.contextTMapSelect.lsu := false.B
+  csr.contextTMapSelect.mat := false.B
+  csr.contextTMapSelect.vec := false.B
+  csr.contextTMapSelect.macroUnit := true.B
+  io.context := csr.context
 }

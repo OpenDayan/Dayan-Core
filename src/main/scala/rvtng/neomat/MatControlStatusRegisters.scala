@@ -3,7 +3,7 @@ package rvtng.neomat
 import chisel3._
 import chisel3.util._
 import rvtng.top.{TensorInst, TensorResp}
-import rvtng.utils.ControlStatusRegistersCore
+import rvtng.utils.{Context, ControlStatusRegistersCore}
 
 class MatCSRStorage(params: MatParams) extends Bundle {
   // spec Table 4.1 对应的新寄存器实现，用别名保留原有命名
@@ -78,7 +78,7 @@ class MatCSRStorage(params: MatParams) extends Bundle {
 }
 
 class MatCSRGroupFetchIF(params: MatParams) extends Bundle {
-  val addr = Input(UInt(log2Ceil(params.tcsrBanks).W))
+  val addr = Input(UInt(log2Ceil(Context.logicalTcsrGroups).W))
   val ctrl = Output(new MatCSRStorage(params))
 }
 
@@ -96,6 +96,7 @@ class MatControlStatusRegisters(params: MatParams) extends Module {
       val instReq = Flipped(Decoupled(new TensorInst()))
       val instResp = Decoupled(new TensorResp())
       val sel = new MatCSRGroupFetchIF(params)
+      val context = Output(new Context)
   })
 
   private val csr = Module(new ControlStatusRegistersCore(
@@ -109,5 +110,10 @@ class MatControlStatusRegisters(params: MatParams) extends Module {
 
   csr.groupCtrlAddr := io.sel.addr
   io.sel.ctrl := csr.groupCtrlOut
+  csr.contextTMapSelect.lsu := false.B
+  csr.contextTMapSelect.mat := true.B
+  csr.contextTMapSelect.vec := false.B
+  csr.contextTMapSelect.macroUnit := false.B
+  io.context := csr.context
 
 }

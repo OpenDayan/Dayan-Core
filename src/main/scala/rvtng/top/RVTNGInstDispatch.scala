@@ -2,8 +2,14 @@ package rvtng.top
 
 import chisel3._
 import chisel3.util._
+import rvtng.utils.Context
 
-class RVTNGInstDispatch extends Module {
+class RVTNGInstDispatch(
+  enableMat: Boolean = true,
+  enableLSU: Boolean = true,
+  enableVec: Boolean = true,
+  enableMacro: Boolean = true
+) extends Module {
 
   val instReq = IO(Flipped(Decoupled(new TensorInst)))
   val instResp = IO(Decoupled(new TensorResp))
@@ -25,12 +31,16 @@ class RVTNGInstDispatch extends Module {
   private val inst = instQ.bits.instWord
   private val decodeIsTCSRorScoreboard = inst(31, 27) === 0.U
   private val decodeUnit = inst(26, 23)
-  private val decodeUnitSb = inst(16, 13)
+  private val decodeUnitSb = inst(17, 13)
 
   private val decodeIs64B = inst(6, 0) === "h3f".U
   private val decodeIs32B = inst(6, 0) === "h0b".U
 
   private val decodeIsScoreboard = decodeIsTCSRorScoreboard && decodeUnit === 0.U && decodeUnitSb === 0.U && decodeIs32B
+  private val decodeIsContext = decodeIsTCSRorScoreboard && decodeUnit === 0.U &&
+    inst(22, 13) === Context.address.U && decodeIs32B
+  private val decodeIsContextRead = decodeIsContext && inst(12)
+  private val decodeIsContextWrite = decodeIsContext && !inst(12)
   private val decodeIsDmaTcsr = decodeIsTCSRorScoreboard && (decodeUnit === 1.U || decodeUnit === 0.U && decodeUnitSb === 1.U) && decodeIs32B
   private val decodeIsDmaInst = (inst & "hff00007f".U) === "h0800000b".U
   private val decodeIsDma = decodeIsDmaTcsr || decodeIsDmaInst
@@ -41,7 +51,7 @@ class RVTNGInstDispatch extends Module {
   private val decodeIsVecInst = decodeIs32B && !decodeIsTCSRorScoreboard && !decodeIsDma && !decodeIsMat
   private val decodeIsVec = decodeIsVecTcsr || decodeIsVecInst
   private val decodeIsMacro = (decodeIsTCSRorScoreboard && (decodeUnit === 4.U || decodeUnit === 0.U && decodeUnitSb === 4.U) && decodeIs32B) || decodeIs64B
-  private val illegal = !(decodeIsScoreboard | decodeIsMat | decodeIsDma | decodeIsVec | decodeIsMacro)
+  private val illegal = !(decodeIsScoreboard | decodeIsContext | decodeIsMat | decodeIsDma | decodeIsVec | decodeIsMacro)
   chisel3.assert(!(illegal & instQ.valid))
 
   sbReq.bits    := instQ.bits
@@ -49,24 +59,49 @@ class RVTNGInstDispatch extends Module {
   dmaReq.bits   := instQ.bits
   vecReq.bits   := instQ.bits
   macroReq.bits := instQ.bits
-  sbReq.valid  := instQ.valid & decodeIsScoreboard
-  matReq.valid := instQ.valid & decodeIsMat
-  dmaReq.valid := instQ.valid & decodeIsDma
-  vecReq.valid := instQ.valid & decodeIsVec
-  macroReq.valid := instQ.valid & decodeIsMacro
+  private val contextWriteValid = instQ.valid && decodeIsContextWrite
+  private val matContextReady = if (enableMat) matReq.ready else true.B
+  private val dmaContextReady = if (enableLSU) dmaReq.ready else true.B
+  private val vecContextReady = if (enableVec) vecReq.ready else true.B
+  private val macroContextReady = if (enableMacro) macroReq.ready else true.B
+  private val allContextTargetsReady = matContextReady && dmaContextReady &&
+    vecContextReady && macroContextReady
+
+  sbReq.valid := instQ.valid && decodeIsScoreboard
+  matReq.valid := instQ.valid && decodeIsMat ||
+    (if (enableMat) contextWriteValid && dmaContextReady && vecContextReady && macroContextReady else false.B)
+  dmaReq.valid := instQ.valid && decodeIsDma ||
+    (if (enableLSU) contextWriteValid && matContextReady && vecContextReady && macroContextReady else false.B)
+  vecReq.valid := instQ.valid && decodeIsVec ||
+    (if (enableVec) contextWriteValid && matContextReady && dmaContextReady && macroContextReady else false.B)
+  macroReq.valid := instQ.valid && decodeIsMacro ||
+    (if (enableMacro) contextWriteValid && matContextReady && dmaContextReady && vecContextReady else false.B)
+
+  private val contextReg = RegInit(Context.default)
+  private val contextResp = Wire(Decoupled(new TensorResp))
+  contextResp.valid := instQ.valid && decodeIsContextRead
+  contextResp.bits.rd := inst(11, 7)
+  contextResp.bits.data := Context.encode(contextReg)
 
   instQ.ready := (sbReq.ready  & decodeIsScoreboard) | (matReq.ready & decodeIsMat) |
                  (dmaReq.ready & decodeIsDma)        | (vecReq.ready & decodeIsVec)     |
                  (macroReq.ready & decodeIsMacro)    |
+                 (allContextTargetsReady & decodeIsContextWrite) |
+                 (contextResp.ready & decodeIsContextRead) |
                   illegal
 
+  when(instQ.fire && decodeIsContextWrite) {
+    contextReg := Context.decode(instQ.bits.rdData)
+  }
+
   // RR-Arbiter of write-back
-  private val arb = Module(new RRArbiter(instResp.bits.cloneType, 5, initLastGrant = true)).io
+  private val arb = Module(new RRArbiter(instResp.bits.cloneType, 6, initLastGrant = true)).io
   arb.in(0) <> sbResp
   arb.in(1) <> matResp
   arb.in(2) <> dmaResp
   arb.in(3) <> vecResp
   arb.in(4) <> macroResp
-  instResp <> arb.out
+  arb.in(5) <> contextResp
+  instResp <> Queue(arb.out, 2)
 
 }

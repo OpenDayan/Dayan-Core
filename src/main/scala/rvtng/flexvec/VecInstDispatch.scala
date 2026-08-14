@@ -3,6 +3,7 @@ package rvtng.flexvec
 import chisel3._
 import chisel3.util._
 import rvtng.top.{TensorInst, TensorResp}
+import rvtng.utils.Context
 
 /*
 * FlexVec 模块的 TCSR 定义
@@ -26,6 +27,10 @@ class FlexVecTCSR(params: VecParams) extends Bundle {
     val implDefHint = UInt(24.W)
     val s = Vec(4, new FlexVecIter(params))
     val v = Vec(4, new FlexVecIter(params))
+}
+
+object FlexVecTCSR {
+    val bankCount = 4
 }
 
 class VecInst extends Bundle {
@@ -110,6 +115,7 @@ class VecInstDispatch(params: VecParams) extends Module {
     require(params.maxInflightBlock > 0, "VecInstDispatch needs at least one inflight vFork block")
     private val countWidth = params.log2MaxInstCount + 1
     private val inflightWidth = log2Ceil(params.maxInflightBlock + 1)
+    private val tcsrBankBits = log2Ceil(FlexVecTCSR.bankCount)
     private val vecUnit = 3.U
 
     val io = IO(new Bundle {
@@ -124,6 +130,8 @@ class VecInstDispatch(params: VecParams) extends Module {
 
         // From VFork
         val vForkCommit = Flipped(Decoupled(UInt(countWidth.W))) // VFork 提交一组向量指令，顺带释放对应表项
+
+        val context = Output(new Context)
     })
 
     // 输入指令队列，2 项
@@ -139,23 +147,31 @@ class VecInstDispatch(params: VecParams) extends Module {
     val is_base = inst.op5 === 0.U
     val is_tcsr = is_base && inst.unit === vecUnit
     val is_sb   = is_base && inst.unit === 0.U && inst.tcsr_address === vecUnit
+    val is_context = is_base && inst.unit === 0.U && inst.tcsr_address === Context.address.U
     val is_tcsr_read = inst.tcsr_read
     val is_vec = !is_base
-    val illegal = is_base && !is_tcsr && !is_sb
+    val illegal = is_base && !is_tcsr && !is_sb && !is_context
     chisel3.assert(!(instQ.valid && illegal))
     // 特殊 TCSR 指令
     val is_ctrl = is_tcsr && inst.tcsr_address === 0.U
     val is_sync = is_tcsr && inst.tcsr_address === 1.U
 
-    // 例化 TCSR
-    val tcsr = RegInit(0.U.asTypeOf(new FlexVecTCSR(params)))
+    val tcsrContext = RegInit(Context.default)
+    io.context := tcsrContext
+
+    // FlexVec exposes one logical TCSR window selected from four physical banks.
+    val tcsrBanks = RegInit(VecInit(Seq.fill(FlexVecTCSR.bankCount)(
+        0.U.asTypeOf(new FlexVecTCSR(params))
+    )))
+    val activeTcsrBank = tcsrContext.vecTMap.tcsrBase(tcsrBankBits - 1, 0)
+    val activeTcsr = tcsrBanks(activeTcsrBank)
     def flattenFields(data: Data): Seq[Data] = data match {
         case vec: Vec[_] => vec.flatMap(elem => flattenFields(elem))
         case bundle: Record => bundle.elements.toSeq.reverse.flatMap { case (_, field) => flattenFields(field) }
         case bits: Bits => Seq(bits)
         case _ => Seq()
     }
-    val flatTcsr = flattenFields(tcsr)
+    val flatTcsr = flattenFields(activeTcsr)
     // 内部特殊状态寄存器：三组 Inst Queue Pointer
     // Write ptr, 新指令写入位置
     val iq_wptr = RegInit(0.U(params.log2MaxInstCount.W))
@@ -186,20 +202,20 @@ class VecInstDispatch(params: VecParams) extends Module {
     io.vForkReq.bits.startSlot := iq_iptr
     io.vForkReq.bits.instCount := vforkInstCount
     io.vForkReq.bits.cmd := vforkCmd
-    io.vForkReq.bits.csr := tcsr
+    io.vForkReq.bits.csr := activeTcsr
 
     io.vForkCommit.ready := true.B
 
     // TCSR 写操作
     instRespRaw.bits.rd   := inst.raw(11, 7)
     instRespRaw.bits.data := 0.U
-    instRespRaw.valid := instQ.valid && is_tcsr && is_tcsr_read
+    instRespRaw.valid := instQ.valid && (is_tcsr || is_context) && is_tcsr_read
     flatTcsr.zipWithIndex.foreach{ case(field, idx) => {
         when(instQ.valid && is_tcsr && inst.tcsr_address === (idx + 2).U) {
-            when(!is_tcsr_read) {
+            instRespRaw.bits.data := field
+            when(instQ.fire && !is_tcsr_read) {
                 field := inst.data
             }
-            instRespRaw.bits.data := field
         }
     }}
 
@@ -210,15 +226,23 @@ class VecInstDispatch(params: VecParams) extends Module {
     when(instQ.valid && is_sync) {
         instRespRaw.bits.data := iq_wait
     }
+    when(instQ.valid && is_context) {
+        instRespRaw.bits.data := Context.encode(tcsrContext)
+    }
 
     val readReady = !is_tcsr_read || instRespRaw.ready
     val ctrlWriteReady = is_tcsr_read || !vforkNonEmpty || !vforkCountValid || (canTrackVFork && io.vForkReq.ready)
     val syncWriteReady = is_tcsr_read || idle
     val tcsrReady = is_tcsr && readReady && Mux(is_ctrl, ctrlWriteReady, Mux(is_sync, syncWriteReady, true.B))
+    val contextReady = is_context && readReady
     val sbReady = is_sb && io.sbReq.ready
     val vecReady = is_vec && io.instQEnq.ready && iq_free =/= 0.U
 
-    instQ.ready := instQ.valid && (tcsrReady || sbReady || vecReady)
+    instQ.ready := instQ.valid && (tcsrReady || contextReady || sbReady || vecReady)
+
+    when(instQ.fire && is_context && !is_tcsr_read) {
+        tcsrContext := Context.decode(inst.data)
+    }
 
     val vecEnqFire = instQ.fire && is_vec
     val commitFire = io.vForkCommit.fire

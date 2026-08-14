@@ -3,6 +3,7 @@ package rvtng.flexvec
 import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
+import rvtng.utils.Context
 
 class VecInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "VecInstDispatch"
@@ -23,6 +24,22 @@ class VecInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       BigInt(if (read) 1 else 0) << 12 |
       BigInt(rd & 0x1f) << 7 |
       0x0b
+
+  private def contextInst(read: Boolean, rd: Int = 1): BigInt =
+    BigInt(Context.address) << 13 |
+      BigInt(if (read) 1 else 0) << 12 |
+      BigInt(rd & 0x1f) << 7 |
+      0x0b
+
+  private def contextWord(vecBase: Int): BigInt = {
+    def tMap(count: Int, base: Int): BigInt = BigInt(count) | (BigInt(base) << 4)
+
+    BigInt(48) << 8 |
+      tMap(count = 8, base = 0) << 16 |
+      tMap(count = 8, base = 0) << 26 |
+      tMap(count = 1, base = vecBase) << 36 |
+      tMap(count = 8, base = 0) << 46
+  }
 
   private def vforkPayload(epi0End: Int, dynamic: Boolean = false): BigInt =
     BigInt(if (dynamic) 1 else 0) << 40 | BigInt(epi0End & 0xff) << 32
@@ -54,6 +71,20 @@ class VecInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.instQEnq.bits.inst.expect(raw.U)
     dut.io.instQEnq.bits.data.expect(rdData.U)
     dut.clock.step()
+  }
+
+  private def executeWrite(dut: VecInstDispatch, raw: BigInt, data: BigInt): Unit = {
+    enqueue(dut, raw, data)
+    dut.clock.step()
+  }
+
+  private def executeRead(dut: VecInstDispatch, raw: BigInt): BigInt = {
+    enqueue(dut, raw)
+    dut.clock.step()
+    dut.io.instResp.valid.expect(true.B)
+    val data = dut.io.instResp.bits.data.peek().litValue
+    dut.clock.step()
+    data
   }
 
   it should "enqueue vector instructions, issue vFork, and reclaim committed slots" in {
@@ -125,6 +156,37 @@ class VecInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.instResp.valid.expect(true.B)
       dut.io.instResp.bits.rd.expect(6.U)
       dut.io.instResp.bits.data.expect(1.U)
+    }
+  }
+
+  it should "select four physical TCSR banks with the VEC TMap" in {
+    simulate(new VecInstDispatch(params)) { dut =>
+      clearInputs(dut)
+
+      dut.io.context.uramLo.expect(0.U)
+      dut.io.context.uramHi.expect(48.U)
+      dut.io.context.lsuTMap.tcsrCnt.expect(8.U)
+      dut.io.context.matTMap.tcsrCnt.expect(8.U)
+      dut.io.context.vecTMap.tcsrCnt.expect(1.U)
+      dut.io.context.vecTMap.tcsrBase.expect(0.U)
+      dut.io.context.macroTMap.tcsrCnt.expect(8.U)
+
+      for (bank <- 0 until FlexVecTCSR.bankCount) {
+        executeWrite(dut, contextInst(read = false), contextWord(vecBase = bank))
+        executeWrite(dut, tcsrInst(addr = 2, read = false), 0x100 + bank)
+      }
+
+      for (bank <- 0 until FlexVecTCSR.bankCount) {
+        executeWrite(dut, contextInst(read = false), contextWord(vecBase = bank))
+        assert(executeRead(dut, tcsrInst(addr = 2, read = true, rd = bank + 1)) == 0x100 + bank)
+      }
+
+      executeWrite(dut, contextInst(read = false), contextWord(vecBase = 2))
+      enqueue(dut, vecInst(1), 0x1111)
+      acceptVec(dut, vecInst(1), 0x1111)
+      enqueue(dut, tcsrInst(addr = 0, read = false), vforkPayload(epi0End = 1))
+      dut.io.vForkReq.valid.expect(true.B)
+      dut.io.vForkReq.bits.csr.dim0.expect(0x102.U)
     }
   }
 }

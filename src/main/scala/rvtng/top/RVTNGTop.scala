@@ -90,7 +90,12 @@ class RVTNGTop(
 
   override def desiredName: String = name
   // Instruction Dispatch logic
-  private val disp = Module(new RVTNGInstDispatch)
+  private val disp = Module(new RVTNGInstDispatch(
+    enableMat = config.enableMat,
+    enableLSU = config.enableLSU,
+    enableVec = config.enableVec,
+    enableMacro = config.enableMacro
+  ))
   disp.instReq  <> instReq
   disp.instResp <> instResp
   mat match {

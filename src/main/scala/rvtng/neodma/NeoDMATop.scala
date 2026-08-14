@@ -5,7 +5,7 @@ import chisel3.util._
 import freechips.rocketchip.amba.axi4._
 import rvtng.bus.AXI4URAMUser
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
-import rvtng.utils.{ControlStatusRegistersCore, InstScoreboard}
+import rvtng.utils.{Context, ControlStatusRegistersCore, InstScoreboard}
 import xs.utils.mbist.MbistPipeline
 
 class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
@@ -26,6 +26,10 @@ class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
     csrPrototype = new NeoDMAControl,
     enableCksum = false
   ))
+  csr.contextTMapSelect.lsu := true.B
+  csr.contextTMapSelect.mat := false.B
+  csr.contextTMapSelect.vec := false.B
+  csr.contextTMapSelect.macroUnit := false.B
   private val scoreboard = Module(new InstScoreboard(params.maxOutStanding))
   private val dispatcher = Module(new NeoDMATaskDispatcher(params))
   private val taskGen = Module(new NeoDMATaskGen(params))
@@ -44,8 +48,10 @@ class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
   private val instruction = instReq.bits.instWord
   private val decodeTask = instruction(31, 25) === 0b0000100.U
   private val decodeCsr = instruction(31, 23) === 0b000000001.U
-  private val decodeScoreboard = instruction(31, 23) === 0b000000000.U
-  private val decodeIllegal = !(decodeTask || decodeCsr || decodeScoreboard)
+  private val decodeScoreboard = instruction(31, 23) === 0b000000000.U && instruction(22, 17) === 0.U
+  private val decodeContext = instruction(31, 23) === 0.U &&
+    instruction(22, 13) === Context.address.U
+  private val decodeIllegal = !(decodeTask || decodeCsr || decodeScoreboard || decodeContext)
 
   dispatcher.instReq.bits := instReq.bits
   dispatcher.instReq.valid := instReq.valid && decodeTask
@@ -53,11 +59,11 @@ class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
   csr.groupCtrlAddr := instruction(params.tcsrBankBits + 19, 20)
 
   csr.instReq.bits := instReq.bits
-  csr.instReq.valid := instReq.valid && decodeCsr
+  csr.instReq.valid := instReq.valid && (decodeCsr || decodeContext)
   scoreboard.io.instReq.bits := instReq.bits
   scoreboard.io.instReq.valid := instReq.valid && decodeScoreboard
   instReq.ready := decodeTask && dispatcher.instReq.ready ||
-    decodeCsr && csr.instReq.ready ||
+    (decodeCsr || decodeContext) && csr.instReq.ready ||
     decodeScoreboard && scoreboard.io.instReq.ready || decodeIllegal
   assert(!(instReq.valid && decodeIllegal))
 
