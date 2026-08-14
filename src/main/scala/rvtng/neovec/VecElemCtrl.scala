@@ -3,6 +3,7 @@ package rvtng.neovec
 import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
+import rvtng.utils.URAMRange
 
 /*
 *    关于 Convert：
@@ -47,6 +48,7 @@ class VecElemReq(params: VecParams) extends Bundle {
     val dt = UInt(8.W) // Sfu Op, Convert 及 Elem 原始类型
     val rm = UInt(3.W)
     val csr = new VecCSRStorage
+    val uramRange = new URAMRange
     val baseA = UInt(32.W) // 也用于传递数据广播的 32-bit rs1
     val baseB = UInt(params.uramAddrBits.W) // 也用于 BF16 -> MXFP8 转换中的额外 Scale 存储
     val baseC = UInt(params.uramAddrBits.W)
@@ -385,6 +387,7 @@ class VecElemCtrl(params: VecParams) extends Module {
     io.cmdOut.bits.ldA.bits.req.addr := ldAAdr
     io.cmdOut.bits.ldA.bits.req.sz := Mux(cmd.is_broadcast, 4.U, params.vecBytes.U) // TODO: Optimize me
     io.cmdOut.bits.ldA.bits.req.swizzleMBS := cmd.csr.Src0SwizzleMBS
+    io.cmdOut.bits.ldA.bits.uramRange := cmd.uramRange
 
     io.cmdOut.bits.ldB.valid := decode.loopInMode =/= 1.U
     io.cmdOut.bits.ldB.bits.is_alu := false.B
@@ -394,6 +397,7 @@ class VecElemCtrl(params: VecParams) extends Module {
     io.cmdOut.bits.ldB.bits.req.addr := ldBAdr
     io.cmdOut.bits.ldB.bits.req.sz := params.vecBytes.U // TODO: Optimize me
     io.cmdOut.bits.ldB.bits.req.swizzleMBS := Mux(decode.loopInMode === 0.U, cmd.csr.Src0SwizzleMBS, cmd.csr.Src1SwizzleMBS)
+    io.cmdOut.bits.ldB.bits.uramRange := cmd.uramRange
 
     io.cmdOut.bits.stC.valid := true.B
     io.cmdOut.bits.stC.bits.last := realLast
@@ -406,6 +410,7 @@ class VecElemCtrl(params: VecParams) extends Module {
         params.vecBytes.U
     ), Mux(decode.loopOutMode === 1.U , 0.U, 1.U))
     io.cmdOut.bits.stC.bits.req1.swizzleMBS := Mux(decode.loopOutMode === 0.U, cmd.csr.Src0SwizzleMBS, cmd.csr.Src1SwizzleMBS)
+    io.cmdOut.bits.stC.bits.uramRange := cmd.uramRange
 
     realLast := last
     io.cmdIn.ready := !valid

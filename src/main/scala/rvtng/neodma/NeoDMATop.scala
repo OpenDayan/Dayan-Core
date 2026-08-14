@@ -24,12 +24,10 @@ class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
   private val csr = Module(new ControlStatusRegistersCore(
     tcsrBanks = params.tcsrBanks,
     csrPrototype = new NeoDMAControl,
+    tcsrAccessErrorName = "neodma_tcsr_access_error",
     enableCksum = false
   ))
-  csr.contextTMapSelect.lsu := true.B
-  csr.contextTMapSelect.mat := false.B
-  csr.contextTMapSelect.vec := false.B
-  csr.contextTMapSelect.macroUnit := false.B
+  csr.contextTMap := csr.context.lsuTMap
   private val scoreboard = Module(new InstScoreboard(params.maxOutStanding))
   private val dispatcher = Module(new NeoDMATaskDispatcher(params))
   private val taskGen = Module(new NeoDMATaskGen(params))
@@ -56,6 +54,7 @@ class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
   dispatcher.instReq.bits := instReq.bits
   dispatcher.instReq.valid := instReq.valid && decodeTask
   dispatcher.control := csr.groupCtrlOut
+  dispatcher.uramRange := csr.context.uramRange
   csr.groupCtrlAddr := instruction(params.tcsrBankBits + 19, 20)
 
   csr.instReq.bits := instReq.bits

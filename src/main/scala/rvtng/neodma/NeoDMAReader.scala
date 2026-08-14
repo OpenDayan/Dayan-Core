@@ -36,6 +36,7 @@ class NeoDMAReader(params: NeoDMAParams) extends Module {
   physicalRequest.beatsMinusOne := request.bits.beatsMinusOne
   physicalRequest.firstTransactionId := request.bits.firstTransactionId
   physicalRequest.swizzle := request.bits.swizzle
+  physicalRequest.uramRange := request.bits.uramRange
 
   axiReader.readReq.bits := physicalRequest
   uramReader.readReq.bits := physicalRequest

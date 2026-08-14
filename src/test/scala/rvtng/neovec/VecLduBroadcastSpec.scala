@@ -31,6 +31,8 @@ class VecLduBroadcastSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.cmdIn.bits.req.addr.poke(0.U)
     dut.io.cmdIn.bits.req.swizzleMBS.poke(0.U)
     dut.io.cmdIn.bits.req.sz.poke(0.U)
+    dut.io.cmdIn.bits.uramRange.lo.poke(0.U)
+    dut.io.cmdIn.bits.uramRange.hi.poke(48.U)
     dut.io.cmdIn.bits.is_alu.poke(false.B)
     dut.io.cmdIn.bits.is_broadcast.poke(false.B)
     dut.io.cmdIn.bits.is_data_broadcast.poke(false.B)
@@ -58,6 +60,8 @@ class VecLduBroadcastSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.cmdIn.bits.req.addr.poke(operand.U)
     dut.io.cmdIn.bits.req.swizzleMBS.poke(0.U)
     dut.io.cmdIn.bits.req.sz.poke(4.U)
+    dut.io.cmdIn.bits.uramRange.lo.poke(0.U)
+    dut.io.cmdIn.bits.uramRange.hi.poke(48.U)
     dut.io.cmdIn.bits.is_alu.poke(false.B)
     dut.io.cmdIn.bits.is_broadcast.poke(true.B)
     dut.io.cmdIn.bits.is_data_broadcast.poke(isDataBroadcast.B)
@@ -65,6 +69,7 @@ class VecLduBroadcastSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.cmdIn.valid.poke(true.B)
     dut.clock.step()
     dut.io.cmdIn.valid.poke(false.B)
+    dut.io.cmdIn.bits.uramRange.hi.poke(0.U)
   }
 
   private def expectRequest(

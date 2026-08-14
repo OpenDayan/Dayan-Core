@@ -102,6 +102,7 @@ class MatControlStatusRegisters(params: MatParams) extends Module {
   private val csr = Module(new ControlStatusRegistersCore(
     tcsrBanks = params.tcsrBanks,
     csrPrototype = new MatCSRStorage(params),
+    tcsrAccessErrorName = "neomat_tcsr_access_error",
     enableCksum = false
   ))
 
@@ -110,10 +111,7 @@ class MatControlStatusRegisters(params: MatParams) extends Module {
 
   csr.groupCtrlAddr := io.sel.addr
   io.sel.ctrl := csr.groupCtrlOut
-  csr.contextTMapSelect.lsu := false.B
-  csr.contextTMapSelect.mat := true.B
-  csr.contextTMapSelect.vec := false.B
-  csr.contextTMapSelect.macroUnit := false.B
+  csr.contextTMap := csr.context.matTMap
   io.context := csr.context
 
 }

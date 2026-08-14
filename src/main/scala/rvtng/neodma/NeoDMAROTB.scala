@@ -298,6 +298,7 @@ class NeoDMAROTB(params: NeoDMAParams) extends Module {
   requestedControl.burstBeats := Mux(runPhysicalIndex === 0.U, runBurstBeats, 1.U)
   requestedControl.isDram := currentSquare.dstIsDram
   requestedControl.swizzle := currentSquare.dstSwizzle
+  requestedControl.uramRange := currentSquare.uramRange
   requestedControl.last := currentSquare.last && outputRow + runRows === currentSquare.rows &&
     runPhysicalIndex + 1.U === runPhysicalBeats
 
@@ -340,6 +341,7 @@ class NeoDMAROTB(params: NeoDMAParams) extends Module {
   writeOut.bits.burstBeats := outputControl.deq.bits.burstBeats
   writeOut.bits.isDram := outputControl.deq.bits.isDram
   writeOut.bits.swizzle := outputControl.deq.bits.swizzle
+  writeOut.bits.uramRange := outputControl.deq.bits.uramRange
   writeOut.bits.last := outputControl.deq.bits.last
   outputRotate.out.ready := writeOut.ready && outputControl.deq.valid
   outputControl.deq.ready := writeOut.ready && outputRotate.out.valid

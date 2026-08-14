@@ -143,6 +143,7 @@ class ConvPostProcessTaskGen(params: MatParams) extends Module {
   io.cmdOut.bits.addr := curAddr
   io.cmdOut.bits.stride := cmd.woStride
   io.cmdOut.bits.swizzle := cmd.swizzle
+  io.cmdOut.bits.uramRange := cmd.uramRange
   io.cmdOut.bits.clear := !cmd.accumulate && firstReduction
   io.cmdOut.bits.last := lastCmd
   val subWIdx = curSubW / subWStep.U

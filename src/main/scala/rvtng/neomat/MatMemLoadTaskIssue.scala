@@ -2,9 +2,15 @@ package rvtng.neomat
 
 import chisel3._
 import chisel3.util._
-import rvtng.neouram.{URAMIf, URAMChannelParms, SwizzleAddr}
+import rvtng.neouram.{URAMAccessChecker, URAMIf, URAMChannelParms, SwizzleAddr}
 
-class MatMemLoadTaskIssue(params: MatParams, srcCount: Int, regIdWidth: Int, posWidth: Int) extends Module {
+class MatMemLoadTaskIssue(
+    params: MatParams,
+    srcCount: Int,
+    regIdWidth: Int,
+    posWidth: Int,
+    interruptSource: String = "neomat_uram_load"
+) extends Module {
   private val srcWidth = math.max(1, log2Ceil(srcCount))
   private val log2ChannelBytes = log2Ceil(params.channelWidth)
   require((1 << log2ChannelBytes) == params.channelWidth, "MatMemLoadTaskIssue byteMode requires power-of-two channelWidth.")
@@ -23,6 +29,11 @@ class MatMemLoadTaskIssue(params: MatParams, srcCount: Int, regIdWidth: Int, pos
     val zeroPad = new ConvAZeroPadMask(params)
   }
 
+  private val channelParams = URAMChannelParms(
+    params.busChannel, params.channelWidth, params.uramParms,
+    true, false, (new ExtInfo).getWidth, 8
+  )
+
   val io = IO(new Bundle {
     // URAM 读取内部接口，全速率
     val busRReq = Vec(srcCount, Flipped(Decoupled(new MatInnerTileReadReq(params, regIdWidth, posWidth))))
@@ -30,18 +41,19 @@ class MatMemLoadTaskIssue(params: MatParams, srcCount: Int, regIdWidth: Int, pos
       new MatTileReadResp(params, regIdWidth, posWidth)))
 
     // URAM 读取外部接口，全速率
-    val uramIf = new URAMIf(URAMChannelParms(
-      params.busChannel, params.channelWidth, params.uramParms,
-      true, false,
-      (new ExtInfo).getWidth, 8
-    ))
+    val uramIf = new URAMIf(channelParams)
   })
+  private val uramChecker = Module(new URAMAccessChecker(channelParams, interruptSource))
+  io.uramIf <> uramChecker.io.out
+  private val checkedUram = uramChecker.io.in
+
   // 仲裁机制，仲裁内部 URAM 请求
   val arb = Module(new RRArbiter(new MatInnerTileReadReq(params, regIdWidth, posWidth), srcCount, initLastGrant = true)).io
   arb.in <> io.busRReq
+  uramChecker.io.range := arb.out.bits.uramRange
 
-  io.uramIf.a.valid := arb.out.valid
-  arb.out.ready := io.uramIf.a.ready
+  checkedUram.a.valid := arb.out.valid
+  arb.out.ready := checkedUram.a.ready
 
   val inInfo = Wire(new ExtInfo())
 
@@ -56,8 +68,8 @@ class MatMemLoadTaskIssue(params: MatParams, srcCount: Int, regIdWidth: Int, pos
   inInfo.zeroPad := arb.out.bits.zeroPad
 
   // Req -> A
-  io.uramIf.a.bits.id := inInfo.asUInt
-  io.uramIf.a.bits.port.zipWithIndex.foreach{case(port, c) => {
+  checkedUram.a.bits.id := inInfo.asUInt
+  checkedUram.a.bits.port.zipWithIndex.foreach{case(port, c) => {
     // MatTileRegisters may deliberately bias a masked request base below lane
     // zero so that an enabled higher-numbered port lands on address zero.  Do
     // address-width wrapping before swizzle; otherwise the temporary carry bit
@@ -84,10 +96,10 @@ class MatMemLoadTaskIssue(params: MatParams, srcCount: Int, regIdWidth: Int, pos
     port.bits.byteEnable := Mux(arb.out.bits.byteMode, byteMask, VecInit.tabulate(params.channelWidth)(i => 1.B).asUInt)
   }}
 
-  val outInfo = io.uramIf.d.bits.id.asTypeOf(new ExtInfo)
+  val outInfo = checkedUram.d.bits.id.asTypeOf(new ExtInfo)
   for(s <- 0 until srcCount) {
     val resp = io.busRResp(s)
-    resp.valid := io.uramIf.d.valid && outInfo.src === s.U
+    resp.valid := checkedUram.d.valid && outInfo.src === s.U
     resp.bits.portMask := outInfo.portMask
     resp.bits.regId := outInfo.regId
     resp.bits.position := outInfo.position
@@ -96,17 +108,17 @@ class MatMemLoadTaskIssue(params: MatParams, srcCount: Int, regIdWidth: Int, pos
     resp.bits.zeroPad := outInfo.zeroPad
     resp.bits.last := outInfo.last
     resp.bits.data.zipWithIndex.foreach { case (data, idx) =>
-      val rawData = io.uramIf.d.bits.data.map(_(idx)).getOrElse(0.U).asTypeOf(Vec(params.channelWidth, UInt(8.W)))
+      val rawData = checkedUram.d.bits.data.map(_(idx)).getOrElse(0.U).asTypeOf(Vec(params.channelWidth, UInt(8.W)))
       val byteData = Wire(Vec(params.channelWidth, UInt(8.W)))
       byteData := 0.U.asTypeOf(byteData)
       byteData(0) := rawData(outInfo.byteOffsets(idx))
       data := Mux(outInfo.byteMode, byteData, rawData)
     }
   }
-  io.uramIf.d.ready := Mux1H((0 until srcCount).map { source =>
+  checkedUram.d.ready := Mux1H((0 until srcCount).map { source =>
     (outInfo.src === source.U) -> io.busRResp(source).ready
   })
-  when(io.uramIf.d.valid) {
+  when(checkedUram.d.valid) {
     chisel3.assert(outInfo.src < srcCount.U,
       "MatMemLoadTaskIssue response source is out of range.")
   }
@@ -119,7 +131,11 @@ class MatCReadPairResp(params: MatParams, posWidth: Int) extends Bundle {
   val data = Vec(2, Vec(4, Vec(params.cN, UInt(32.W))))
 }
 
-class MatCReadTaskIssue(params: MatParams, posWidth: Int) extends Module {
+class MatCReadTaskIssue(
+    params: MatParams,
+    posWidth: Int,
+    interruptSource: String = "neomat_uram_c_read"
+) extends Module {
   private val rowsPerHalf = 4
   require(params.busChannel == rowsPerHalf * 2,
     "MatCReadTaskIssue requires two four-port C-read halves.")
@@ -131,19 +147,24 @@ class MatCReadTaskIssue(params: MatParams, posWidth: Int) extends Module {
     val validMask = UInt(2.W)
   }
 
+  private val channelParams = URAMChannelParms(
+    params.busChannel, params.channelWidth, params.uramParms,
+    true, false, (new ExtInfo).getWidth, 8
+  )
+
   val io = IO(new Bundle {
     val busRReq = Flipped(Decoupled(
       new MatInnerTileReadReq(params, params.log2CountCTile, posWidth)))
     val busRResp = Decoupled(new MatCReadPairResp(params, posWidth))
-    val uramIf = new URAMIf(URAMChannelParms(
-      params.busChannel, params.channelWidth, params.uramParms,
-      true, false,
-      (new ExtInfo).getWidth, 8
-    ))
+    val uramIf = new URAMIf(channelParams)
   })
+  private val uramChecker = Module(new URAMAccessChecker(channelParams, interruptSource))
+  io.uramIf <> uramChecker.io.out
+  uramChecker.io.range := io.busRReq.bits.uramRange
+  private val checkedUram = uramChecker.io.in
 
-  io.uramIf.a.valid := io.busRReq.valid
-  io.busRReq.ready := io.uramIf.a.ready
+  checkedUram.a.valid := io.busRReq.valid
+  io.busRReq.ready := checkedUram.a.ready
 
   val lowMask = io.busRReq.bits.portMask(rowsPerHalf - 1, 0)
   val highMask = io.busRReq.bits.portMask(params.busChannel - 1, rowsPerHalf)
@@ -151,8 +172,8 @@ class MatCReadTaskIssue(params: MatParams, posWidth: Int) extends Module {
   inInfo.position := io.busRReq.bits.position
   inInfo.validMask := Cat(highMask.orR, lowMask.orR)
 
-  io.uramIf.a.bits.id := inInfo.asUInt
-  io.uramIf.a.bits.port.zipWithIndex.foreach { case (port, index) =>
+  checkedUram.a.bits.id := inInfo.asUInt
+  checkedUram.a.bits.port.zipWithIndex.foreach { case (port, index) =>
     val highHalf = index >= rowsPerHalf
     val streamBase = if (highHalf) io.busRReq.bits.addr1 else io.busRReq.bits.addr
     val streamPort = if (highHalf) index - rowsPerHalf else index
@@ -173,14 +194,14 @@ class MatCReadTaskIssue(params: MatParams, posWidth: Int) extends Module {
       "MatCReadTaskIssue requires each four-port half to be atomic.")
   }
 
-  val outInfo = io.uramIf.d.bits.id.asTypeOf(new ExtInfo)
-  io.busRResp.valid := io.uramIf.d.valid
-  io.uramIf.d.ready := io.busRResp.ready
+  val outInfo = checkedUram.d.bits.id.asTypeOf(new ExtInfo)
+  io.busRResp.valid := checkedUram.d.valid
+  checkedUram.d.ready := io.busRResp.ready
   io.busRResp.bits.position := outInfo.position
   io.busRResp.bits.validMask := outInfo.validMask
   for (half <- 0 until 2; row <- 0 until rowsPerHalf) {
     io.busRResp.bits.data(half)(row) :=
-      io.uramIf.d.bits.data.get(half * rowsPerHalf + row)
+      checkedUram.d.bits.data.get(half * rowsPerHalf + row)
         .asTypeOf(Vec(params.cN, UInt(32.W)))
   }
 }

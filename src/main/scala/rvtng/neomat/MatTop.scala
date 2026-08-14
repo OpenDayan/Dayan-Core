@@ -67,15 +67,19 @@ class MatTop(params: MatParams) extends Module {
   // Dedicated NeoMat URAM channels. A, B, and C reads no longer contend with
   // each other. A-scale and B-scale share only the dedicated scale channel.
   private val uramARead = Module(new MatMemLoadTaskIssue(
-    params, 1, params.log2CountATile, log2ATransactionCount)).io
+    params, 1, params.log2CountATile, log2ATransactionCount,
+    "neomat_uram_a_read")).io
   private val uramBRead = Module(new MatMemLoadTaskIssue(
-    params, 1, params.log2CountBTile, log2BTransactionCount)).io
+    params, 1, params.log2CountBTile, log2BTransactionCount,
+    "neomat_uram_b_read")).io
   private val uramScaleRead = Module(new MatMemLoadTaskIssue(
     params, 2, math.max(params.log2CountATile, params.log2CountBTile),
-    math.max(aScalePositionWidth, bScalePositionWidth))).io
+    math.max(aScalePositionWidth, bScalePositionWidth),
+    "neomat_uram_scale_read")).io
   private val uramCRead = Module(new MatCReadTaskIssue(
-    params, log2CTransactionCount)).io
-  private val uramCWrite = Module(new MatMemStoreTaskIssue(params)).io
+    params, log2CTransactionCount, "neomat_uram_c_read")).io
+  private val uramCWrite = Module(new MatMemStoreTaskIssue(
+    params, "neomat_uram_c_write")).io
 
   val io = IO(new Bundle {
     val instReq = Flipped(Decoupled(new TensorInst))
@@ -224,6 +228,7 @@ class MatTop(params: MatParams) extends Module {
   ctgen.cmdIn.bits.ASwizzleMBS := csr.sel.ctrl.ASwizzleMBS
   ctgen.cmdIn.bits.BSwizzleMBS := csr.sel.ctrl.BSwizzleMBS
   ctgen.cmdIn.bits.CSwizzleMBS := csr.sel.ctrl.CSwizzleMBS
+  ctgen.cmdIn.bits.uramRange := csr.context.uramRange
   ctgen.cmdIn.bits.persistentMode := 0.U
 
   // task generator connection

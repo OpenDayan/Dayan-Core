@@ -4,21 +4,18 @@ import chisel3._
 import chisel3.util._
 import rvtng.top.{TensorInst, TensorResp}
 
+class URAMRange extends Bundle {
+  val lo = UInt(8.W)
+  val hi = UInt(8.W)
+}
+
 class ContextTCSRMap extends Bundle {
   val tcsrCnt = UInt(4.W)
   val tcsrBase = UInt(6.W)
 }
 
-class ContextTMapSelect extends Bundle {
-  val lsu = Bool()
-  val mat = Bool()
-  val vec = Bool()
-  val macroUnit = Bool()
-}
-
 class Context extends Bundle {
-  val uramLo = UInt(8.W)
-  val uramHi = UInt(8.W)
+  val uramRange = new URAMRange
   val lsuTMap = new ContextTCSRMap
   val matTMap = new ContextTCSRMap
   val vecTMap = new ContextTCSRMap
@@ -46,8 +43,8 @@ object Context {
   def decode(data: UInt): Context = {
     require(data.getWidth >= width, s"Context write data must be at least $width bits")
     val context = Wire(new Context)
-    context.uramLo := data(7, 0)
-    context.uramHi := data(15, 8)
+    context.uramRange.lo := data(7, 0)
+    context.uramRange.hi := data(15, 8)
     context.lsuTMap.tcsrCnt := data(19, 16)
     context.lsuTMap.tcsrBase := data(25, 20)
     context.matTMap.tcsrCnt := data(29, 26)
@@ -69,8 +66,8 @@ object Context {
     context.matTMap.tcsrCnt,
     context.lsuTMap.tcsrBase,
     context.lsuTMap.tcsrCnt,
-    context.uramHi,
-    context.uramLo
+    context.uramRange.hi,
+    context.uramRange.lo
   )
 }
 
@@ -78,12 +75,14 @@ object Context {
   * Generic Control Status Registers module
   * @param tcsrBanks Number of physical TCSR banks
   * @param csrPrototype CSR storage bundle prototype
+  * @param tcsrAccessErrorName Interrupt source name for out-of-range TCSR reads
   * @param enableCksum Enable checksum register at subAddr 31
   * @tparam T Type of CSR storage bundle
   */
 class ControlStatusRegistersCore[T <: Bundle](
   val tcsrBanks: Int,
   val csrPrototype: T,
+  val tcsrAccessErrorName: String,
   val enableCksum: Boolean = false
 ) extends Module {
   require(tcsrBanks >= Context.logicalTcsrGroups && tcsrBanks <= 64)
@@ -98,19 +97,11 @@ class ControlStatusRegistersCore[T <: Bundle](
   val groupCtrlAddr = IO(Input(UInt(logicalGroupBits.W)))
   val groupCtrlOut = IO(Output(csrPrototype.cloneType))
 
-  val contextTMapSelect = IO(Input(new ContextTMapSelect))
+  val contextTMap = IO(Input(new ContextTCSRMap))
   val context = IO(Output(new Context))
 
   private val contextReg = RegInit(Context.default)
   context := contextReg
-
-  private val selectedTMap = Mux1H(Seq(
-    contextTMapSelect.lsu -> contextReg.lsuTMap,
-    contextTMapSelect.mat -> contextReg.matTMap,
-    contextTMapSelect.vec -> contextReg.vecTMap,
-    contextTMapSelect.macroUnit -> contextReg.macroTMap
-  ))
-  chisel3.assert(PopCount(contextTMapSelect.asUInt) === 1.U)
 
   private val instRespRaw = Wire(DecoupledIO(new TensorResp))
   instResp <> Queue(instRespRaw, 2, false, false)
@@ -121,19 +112,26 @@ class ControlStatusRegistersCore[T <: Bundle](
   private val logicalGroup = addr(7, 5)
   private val subAddr = addr(4, 0)
   private val isContext = instReq.bits.instWord(26, 23) === 0.U && addr === Context.address.U
+  private val tcsrReadOutOfRange = read && !isContext && logicalGroup >= contextTMap.tcsrCnt
   private val writeFire = instReq.fire && !read
   private val tcsrWriteFire = writeFire && !isContext
 
-  private val requestPhysicalGroupWide = logicalGroup +& selectedTMap.tcsrBase
+  RVTIntPlacer(
+    tcsrAccessErrorName,
+    instReq.fire && tcsrReadOutOfRange,
+    instReq.bits.instWord(31, 0)
+  )
+
+  private val requestPhysicalGroupWide = logicalGroup +& contextTMap.tcsrBase
   private val requestPhysicalGroup = requestPhysicalGroupWide(physicalGroupBits - 1, 0)
-  private val fetchPhysicalGroupWide = groupCtrlAddr +& selectedTMap.tcsrBase
+  private val fetchPhysicalGroupWide = groupCtrlAddr +& contextTMap.tcsrBase
   private val fetchPhysicalGroup = fetchPhysicalGroupWide(physicalGroupBits - 1, 0)
 
-  instReq.ready := !read || instRespRaw.ready
+  instReq.ready := !read || tcsrReadOutOfRange || instRespRaw.ready
 
   instRespRaw.bits.rd := rd
   instRespRaw.bits.data := 0.U
-  instRespRaw.valid := instReq.valid && read
+  instRespRaw.valid := instReq.valid && read && !tcsrReadOutOfRange
 
   when(isContext) {
     instRespRaw.bits.data := Context.encode(contextReg)

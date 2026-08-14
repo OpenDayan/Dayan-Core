@@ -328,6 +328,7 @@ class ConvAProducerTaskGen(params: MatParams) extends Module {
   io.cmdOut.bits.addr := Mux(wiValidMask.orR, payloadAffineAddr, safePayloadAddr)
   io.cmdOut.bits.stride := payloadLaneStep
   io.cmdOut.bits.swizzle := cmd.swizzle
+  io.cmdOut.bits.uramRange := cmd.uramRange
   io.cmdOut.bits.zeroPad.hiValid := hiValid
   io.cmdOut.bits.zeroPad.wiValidMask := wiValidMask
   io.cmdOut.bits.scale.enable := cmd.scaleEnable

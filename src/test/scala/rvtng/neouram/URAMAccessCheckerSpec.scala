@@ -5,7 +5,7 @@ import chisel3.simulator.scalatest.ChiselSim
 import chisel3.util._
 import org.scalatest.flatspec.AnyFlatSpec
 import rvtng.top.{TensorInst, TensorResp}
-import rvtng.utils.{Context, RVTIntHandler, RVTIntPlacer}
+import rvtng.utils.{RVTIntHandler, RVTIntPlacer, URAMRange}
 
 class URAMAccessCheckerHarness(params: URAMChannelParms) extends Module {
   RVTIntPlacer.clear()
@@ -13,7 +13,7 @@ class URAMAccessCheckerHarness(params: URAMChannelParms) extends Module {
   val io = IO(new Bundle {
     val in = Flipped(new URAMIf(params))
     val out = new URAMIf(params)
-    val context = Input(new Context)
+    val range = Input(new URAMRange)
     val intReq = Flipped(Decoupled(new TensorInst))
     val intResp = Decoupled(new TensorResp)
     val interrupt = Output(Bool())
@@ -22,7 +22,7 @@ class URAMAccessCheckerHarness(params: URAMChannelParms) extends Module {
   private val checker = Module(new URAMAccessChecker(params, "test_uram"))
   checker.io.in <> io.in
   io.out <> checker.io.out
-  checker.io.context := io.context
+  checker.io.range := io.range
 
   private val handler = Module(new RVTIntHandler(pipelineStages = 0))
   handler.instReq <> io.intReq
@@ -58,17 +58,8 @@ class URAMAccessCheckerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.intReq.bits.poke(0.U.asTypeOf(new TensorInst))
     dut.io.intResp.ready.poke(true.B)
 
-    dut.io.context.uramLo.poke(4.U)
-    dut.io.context.uramHi.poke(8.U)
-    Seq(
-      dut.io.context.lsuTMap,
-      dut.io.context.matTMap,
-      dut.io.context.vecTMap,
-      dut.io.context.macroTMap
-    ).foreach { tMap =>
-      tMap.tcsrCnt.poke(0.U)
-      tMap.tcsrBase.poke(0.U)
-    }
+    dut.io.range.lo.poke(4.U)
+    dut.io.range.hi.poke(8.U)
   }
 
   private def driveRequest(

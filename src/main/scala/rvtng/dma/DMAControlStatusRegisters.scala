@@ -54,6 +54,7 @@ class DMAControlStatusRegisters(params: DMAParams) extends Module {
   private val csr = Module(new ControlStatusRegistersCore(
     tcsrBanks = params.tcsrBanks,
     csrPrototype = new DMACSRStorage,
+    tcsrAccessErrorName = "dma_tcsr_access_error",
     enableCksum = false
   ))
 
@@ -62,9 +63,6 @@ class DMAControlStatusRegisters(params: DMAParams) extends Module {
 
   csr.groupCtrlAddr := io.sel.addr
   io.sel.ctrl := csr.groupCtrlOut
-  csr.contextTMapSelect.lsu := true.B
-  csr.contextTMapSelect.mat := false.B
-  csr.contextTMapSelect.vec := false.B
-  csr.contextTMapSelect.macroUnit := false.B
+  csr.contextTMap := csr.context.lsuTMap
   io.context := csr.context
 }

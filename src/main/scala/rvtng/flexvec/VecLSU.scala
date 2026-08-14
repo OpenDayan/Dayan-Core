@@ -2,6 +2,7 @@ package rvtng.flexvec
 
 import chisel3._
 import chisel3.util._
+import rvtng.utils.URAMRange
 object VecLSUOp extends ChiselEnum {
       val uramLoad     = Value
       val uramStore    = Value
@@ -26,6 +27,7 @@ class VecLSUCmd(params: VecParams) extends Bundle {
     val scalar = UInt(64.W)
 
     val mask = UInt(params.laneWidth.W)
+    val uramRange = new URAMRange
 }
 class VecLSURFData(params: VecParams) extends Bundle {
       val vrs1Data = Vec(params.subRegLaneWidth, UInt(32.W))
@@ -42,6 +44,7 @@ class VecLSUUramReq(params: VecParams) extends Bundle {
     val address = UInt(params.uramAddrBits.W)
     val mask = UInt(params.lsuBeatLaneWidth.W)
     val data = Vec(params.lsuBeatLaneWidth, UInt(32.W))
+    val uramRange = new URAMRange
 }
 
 class VecLSUUramResp(params: VecParams) extends Bundle {
@@ -235,6 +238,7 @@ class VecLSU(params: VecParams) extends Module {
             io.uramReq.bits.address := beatAddr(active.cmd.scalar, sendBeat)
             io.uramReq.bits.mask := beatMask(active.cmd.mask, sendBeat)
             io.uramReq.bits.data := beatData(vrs1Vec, sendBeat)  
+            io.uramReq.bits.uramRange := active.cmd.uramRange
 
             when(io.uramReq.fire) {
                 when(sendBeat === (params.lsuBeatCount - 1).U) {

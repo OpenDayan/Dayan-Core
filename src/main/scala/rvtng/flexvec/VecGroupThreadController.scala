@@ -3,6 +3,7 @@ package rvtng.flexvec
 import chisel3._
 import chisel3.experimental.hierarchy.{instantiable, public}
 import chisel3.util._
+import rvtng.utils.URAMRange
 
 object VecGroupIssueUnit {
     val subCore = 0.U(2.W)
@@ -37,6 +38,7 @@ class VecGroupIssueReq(params: VecParams) extends Bundle {
     val issueDelay = UInt(2.W)
     val variableLatency = Bool()
     val variableId = UInt(math.max(1, log2Ceil(params.vecWriteQueueTrackDepth)).W)
+    val uramRange = new URAMRange
 }
 
 class VecGroupIssueResp(params: VecParams) extends Bundle {
@@ -329,6 +331,7 @@ class VecGroupThreadController(params: VecParams) extends Module {
     ))
     io.issueReq.bits.variableLatency := decodedReg.variableLatency
     io.issueReq.bits.variableId := nextVariableId
+    io.issueReq.bits.uramRange := task.uramRange
 
     io.scalarIssueReq.valid := state === sScalerIssue
     io.scalarIssueReq.bits.threadId := io.threadId

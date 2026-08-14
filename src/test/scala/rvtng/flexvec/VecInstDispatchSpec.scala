@@ -31,13 +31,13 @@ class VecInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       BigInt(rd & 0x1f) << 7 |
       0x0b
 
-  private def contextWord(vecBase: Int): BigInt = {
+  private def contextWord(vecBase: Int, vecCount: Int = 1): BigInt = {
     def tMap(count: Int, base: Int): BigInt = BigInt(count) | (BigInt(base) << 4)
 
     BigInt(48) << 8 |
       tMap(count = 8, base = 0) << 16 |
       tMap(count = 8, base = 0) << 26 |
-      tMap(count = 1, base = vecBase) << 36 |
+      tMap(count = vecCount, base = vecBase) << 36 |
       tMap(count = 8, base = 0) << 46
   }
 
@@ -180,8 +180,8 @@ class VecInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     simulate(new VecInstDispatch(params)) { dut =>
       clearInputs(dut)
 
-      dut.io.context.uramLo.expect(0.U)
-      dut.io.context.uramHi.expect(48.U)
+      dut.io.context.uramRange.lo.expect(0.U)
+      dut.io.context.uramRange.hi.expect(48.U)
       dut.io.context.lsuTMap.tcsrCnt.expect(8.U)
       dut.io.context.matTMap.tcsrCnt.expect(8.U)
       dut.io.context.vecTMap.tcsrCnt.expect(1.U)
@@ -204,6 +204,22 @@ class VecInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       enqueue(dut, tcsrInst(addr = 0, read = false), vforkPayload(epi0End = 1))
       dut.io.vForkReq.valid.expect(true.B)
       dut.io.vForkReq.bits.csr.dim0.expect(0x102.U)
+    }
+  }
+
+  it should "interrupt and discard TCSR reads beyond the VEC TMap count" in {
+    simulate(new VecInstDispatch(params)) { dut =>
+      clearInputs(dut)
+      assert(RVTIntPlacer.placed.contains("flexvec_tcsr_access_error"))
+
+      executeWrite(dut, contextInst(read = false), contextWord(vecBase = 0, vecCount = 0))
+      enqueue(dut, tcsrInst(addr = 2, read = true))
+      dut.io.instResp.valid.expect(false.B)
+      dut.clock.step()
+      dut.io.instResp.valid.expect(false.B)
+
+      executeWrite(dut, contextInst(read = false), contextWord(vecBase = 0))
+      assert(executeRead(dut, tcsrInst(addr = 2, read = true)) == 0)
     }
   }
 }

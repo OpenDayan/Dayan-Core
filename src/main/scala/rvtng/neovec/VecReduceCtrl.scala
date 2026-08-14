@@ -3,6 +3,7 @@ package rvtng.neovec
 import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
+import rvtng.utils.URAMRange
 
 // 注意0: Reduce 及 Pool 目前设计中，仅支持 FP32 / INT32 等 32 位数据格式。
 class VecReduceReq(params: VecParams) extends Bundle {
@@ -12,6 +13,7 @@ class VecReduceReq(params: VecParams) extends Bundle {
     val dt = UInt(8.W)
     val rm = UInt(3.W) // Rounding Mode
     val csr = new VecCSRStorage
+    val uramRange = new URAMRange
     val baseA = UInt(params.uramAddrBits.W)
     val baseC = UInt(params.uramAddrBits.W)
     val baseE = UInt(params.uramAddrBits.W)
@@ -27,6 +29,7 @@ class VecReduceSliceReq(params: VecParams) extends Bundle {
     val group = UInt(3.W)   // 选择运算器集群
     val groupOp = UInt(7.W) // 运算器集群内运算器类型选择信号
     val rm = UInt(3.W) // Rounding Mode
+    val uramRange = new URAMRange
     // 输入基地址
     val baseA = UInt(params.uramAddrBits.W)
     val swizzleA = UInt(24.W) // 负责配置执行 Swizzle 的参数
@@ -214,6 +217,7 @@ class VecReduceSlicer(params: VecParams) extends Module {
         io.cmdOut.bits.groupOp := Cat(unitDt, Mux(cmd.op === VecOPCode.ADD, 0.U(1.W), 1.U(1.W)))
     }
     io.cmdOut.bits.rm := cmd.rm
+    io.cmdOut.bits.uramRange := cmd.uramRange
     io.cmdOut.bits.swizzleA := cmd.csr.Src0SwizzleMBS
     io.cmdOut.bits.swizzleC := cmd.csr.DstSwizzleMBS
     io.cmdOut.bits.swizzleE := cmd.csr.Src1SwizzleMBS
@@ -404,6 +408,7 @@ class VecReduceSliceExec(params: VecParams) extends Module {
     io.cmdOut.bits.ldA.bits.req.addr := ldAAdr
     io.cmdOut.bits.ldA.bits.req.swizzleMBS := cmd.swizzleA
     io.cmdOut.bits.ldA.bits.req.sz := Mux(cmd.is_pool || lastC, cbSz, params.vecBytes.U)
+    io.cmdOut.bits.ldA.bits.uramRange := cmd.uramRange
 
     // B 始终有效
     io.cmdOut.bits.ldB.valid := 1.B
@@ -413,6 +418,7 @@ class VecReduceSliceExec(params: VecParams) extends Module {
     io.cmdOut.bits.ldB.bits.paddingValue := cmd.paddingValue
     io.cmdOut.bits.ldB.bits.req.addr := 0.U
     io.cmdOut.bits.ldB.bits.req.swizzleMBS := 0.U
+    io.cmdOut.bits.ldB.bits.uramRange := cmd.uramRange
     // 如果前一条指令写入了，则读取有效，否之忽略读取
     io.cmdOut.bits.ldB.bits.req.sz := Mux(reduceHistory(0).writeB,
         Mux(reduceHistory(params.log2Lane32Count - 1).first, (params.vecBytes - 4).U, params.vecBytes.U),
@@ -428,6 +434,7 @@ class VecReduceSliceExec(params: VecParams) extends Module {
     poolStC.bits.req1.addr := stEAdr
     poolStC.bits.req1.swizzleMBS := cmd.swizzleE
     poolStC.bits.req1.sz := Mux(cmd.has_index, cbSz, 0.U)
+    poolStC.bits.uramRange := cmd.uramRange
 
     // C 在执行 Reduce 时，仅最后一拍有效
     reduceStCDly.valid := reduceHistory(params.log2Lane32Count - 1).last
@@ -438,6 +445,7 @@ class VecReduceSliceExec(params: VecParams) extends Module {
     reduceStCDly.bits.req1.addr := reduceHistory(params.log2Lane32Count - 1).adrE
     reduceStCDly.bits.req1.swizzleMBS := cmd.swizzleE
     reduceStCDly.bits.req1.sz := Mux(cmd.has_index, 4.U, 0.U) // 仅写入一个元素
+    reduceStCDly.bits.uramRange := cmd.uramRange
 
     io.cmdOut.bits.stC := Mux(cmd.is_pool, poolStC, reduceStCDly)
     realLast := Mux(cmd.is_dummy, reduceHistory(params.log2Lane32Count - 1).valid && !any_reduce, last)

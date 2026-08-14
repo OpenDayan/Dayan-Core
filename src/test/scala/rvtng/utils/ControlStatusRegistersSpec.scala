@@ -2,10 +2,43 @@ package rvtng.utils
 
 import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
+import chisel3.util._
 import org.scalatest.flatspec.AnyFlatSpec
+import rvtng.top.{TensorInst, TensorResp}
 
 class ContextCSRStorage extends Bundle {
   val value = UInt(64.W)
+}
+
+class ControlStatusRegistersHarness extends Module {
+  RVTIntPlacer.clear()
+
+  val instReq = IO(Flipped(Decoupled(new TensorInst)))
+  val instResp = IO(Decoupled(new TensorResp))
+  val groupCtrlAddr = IO(Input(UInt(3.W)))
+  val groupCtrlOut = IO(Output(new ContextCSRStorage))
+  val context = IO(Output(new Context))
+  val intReq = IO(Flipped(Decoupled(new TensorInst)))
+  val intResp = IO(Decoupled(new TensorResp))
+  val interrupt = IO(Output(Bool()))
+
+  private val csr = Module(new ControlStatusRegistersCore(
+    tcsrBanks = 16,
+    csrPrototype = new ContextCSRStorage,
+    tcsrAccessErrorName = "test_tcsr_access_error",
+    enableCksum = false
+  ))
+  csr.instReq <> instReq
+  csr.instResp <> instResp
+  csr.groupCtrlAddr := groupCtrlAddr
+  groupCtrlOut := csr.groupCtrlOut
+  csr.contextTMap := csr.context.lsuTMap
+  context := csr.context
+
+  private val intHandler = Module(new RVTIntHandler(pipelineStages = 0))
+  intHandler.instReq <> intReq
+  intHandler.instResp <> intResp
+  interrupt := intHandler.interrupt
 }
 
 class ControlStatusRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
@@ -47,7 +80,7 @@ class ControlStatusRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
   }
 
   private def write(
-    dut: ControlStatusRegistersCore[ContextCSRStorage],
+    dut: ControlStatusRegistersHarness,
     instruction: BigInt,
     data: BigInt
   ): Unit = {
@@ -64,7 +97,7 @@ class ControlStatusRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
   }
 
   private def read(
-    dut: ControlStatusRegistersCore[ContextCSRStorage],
+    dut: ControlStatusRegistersHarness,
     instruction: BigInt
   ): BigInt = {
     dut.instReq.valid.poke(true.B)
@@ -89,22 +122,38 @@ class ControlStatusRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
     data
   }
 
+  private def readInterrupt(
+    dut: ControlStatusRegistersHarness,
+    address: Int
+  ): BigInt = {
+    dut.intReq.valid.poke(true.B)
+    dut.intReq.bits.instWord.poke(((BigInt(address) << 13) | (BigInt(1) << 12)).U)
+    dut.intReq.bits.rs1Data.poke(0.U)
+    dut.intReq.bits.rs2Data.poke(0.U)
+    dut.intReq.bits.rdData.poke(0.U)
+    dut.clock.step()
+    dut.intReq.valid.poke(false.B)
+    var cycles = 0
+    while (!dut.intResp.valid.peek().litToBoolean && cycles < 10) {
+      dut.clock.step()
+      cycles += 1
+    }
+    assert(dut.intResp.valid.peek().litToBoolean, "interrupt CSR read timed out")
+    val data = dut.intResp.bits.data.peek().litValue
+    dut.clock.step()
+    data
+  }
+
   it should "store Context fields and remap request and fetch groups with the selected TMap" in {
-    simulate(new ControlStatusRegistersCore(
-      tcsrBanks = 16,
-      csrPrototype = new ContextCSRStorage,
-      enableCksum = false
-    )) { dut =>
+    simulate(new ControlStatusRegistersHarness) { dut =>
       dut.instReq.valid.poke(false.B)
       dut.instResp.ready.poke(true.B)
       dut.groupCtrlAddr.poke(0.U)
-      dut.contextTMapSelect.lsu.poke(true.B)
-      dut.contextTMapSelect.mat.poke(false.B)
-      dut.contextTMapSelect.vec.poke(false.B)
-      dut.contextTMapSelect.macroUnit.poke(false.B)
+      dut.intReq.valid.poke(false.B)
+      dut.intResp.ready.poke(true.B)
 
-      dut.context.uramLo.expect(0.U)
-      dut.context.uramHi.expect(48.U)
+      dut.context.uramRange.lo.expect(0.U)
+      dut.context.uramRange.hi.expect(48.U)
       dut.context.lsuTMap.tcsrCnt.expect(8.U)
       dut.context.lsuTMap.tcsrBase.expect(0.U)
       dut.context.matTMap.tcsrCnt.expect(8.U)
@@ -127,8 +176,8 @@ class ControlStatusRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
       )
       write(dut, contextInstruction(read = false), baseEightContext)
 
-      dut.context.uramLo.expect(3.U)
-      dut.context.uramHi.expect(11.U)
+      dut.context.uramRange.lo.expect(3.U)
+      dut.context.uramRange.hi.expect(11.U)
       dut.context.lsuTMap.tcsrCnt.expect(8.U)
       dut.context.lsuTMap.tcsrBase.expect(8.U)
       dut.context.matTMap.tcsrCnt.expect(4.U)
@@ -156,6 +205,35 @@ class ControlStatusRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
 
       val contextRead = read(dut, contextInstruction(read = true, rd = 7))
       assert(contextRead == baseZeroContext)
+    }
+  }
+
+  it should "interrupt and discard TCSR reads at or beyond TCFGCNT" in {
+    simulate(new ControlStatusRegistersHarness) { dut =>
+      dut.instReq.valid.poke(false.B)
+      dut.instResp.ready.poke(true.B)
+      dut.groupCtrlAddr.poke(0.U)
+      dut.intReq.valid.poke(false.B)
+      dut.intResp.ready.poke(true.B)
+
+      write(dut, contextInstruction(read = false), contextWord(lsuCount = 2))
+
+      val invalidRead = tcsrInstruction(unit = 1, group = 2, read = true, rd = 3)
+      dut.instReq.valid.poke(true.B)
+      dut.instReq.bits.instWord.poke(invalidRead.U)
+      dut.instReq.bits.rs1Data.poke(0.U)
+      dut.instReq.bits.rs2Data.poke(0.U)
+      dut.instReq.bits.rdData.poke(0.U)
+      dut.instReq.ready.expect(true.B)
+      dut.clock.step()
+      dut.instReq.valid.poke(false.B)
+
+      dut.instResp.valid.expect(false.B)
+      dut.interrupt.expect(true.B)
+      assert(
+        readInterrupt(dut, RVTIntHandler.EarliestBaseAddress) ==
+          (invalidRead & BigInt("ffffffff", 16))
+      )
     }
   }
 }

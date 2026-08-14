@@ -9,6 +9,7 @@ package rvtng.neomat
 import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import rvtng.neouram.URAMParms
+import rvtng.utils.RVTIntPlacer
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -39,6 +40,8 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
     req.wideK.poke(false.B)
     req.zeroPad.hiValid.poke(true.B)
     req.zeroPad.wiValidMask.poke(fullZeroPadMask.U)
+    req.uramRange.lo.poke(0.U)
+    req.uramRange.hi.poke(48.U)
   }
 
   behavior of "MatMemLoadTaskIssue"
@@ -294,6 +297,8 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
       req.bits.wideK.poke(false.B)
       req.bits.zeroPad.hiValid.poke(true.B)
       req.bits.zeroPad.wiValidMask.poke(fullZeroPadMask.U)
+      req.bits.uramRange.lo.poke(0.U)
+      req.bits.uramRange.hi.poke(48.U)
       req.bits.last.poke(false.B)
       req.valid.poke(true.B)
 
@@ -343,6 +348,7 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
 
       val req = dut.io.busRReq
       req.bits.poke(0.U.asTypeOf(req.bits))
+      req.bits.uramRange.hi.poke(48.U)
       req.bits.position.poke(5.U)
       req.bits.addr.poke("h1000".U)
       req.bits.addr1.poke("h2000".U)
@@ -403,6 +409,7 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
       ("h0f", "b01", 0x1000, 0x2000),
       ("hf0", "b10", 0x3000, 0x4000)
     ).foreach { case (portMask, validMask, addr0, addr1) =>
+      RVTIntPlacer.clear()
       simulate(new MatCReadTaskIssue(pairParams, posWidth = 3)) { dut =>
         dut.io.busRReq.valid.poke(false.B)
         dut.io.busRResp.ready.poke(true.B)
@@ -413,6 +420,7 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
 
         val req = dut.io.busRReq
         req.bits.poke(0.U.asTypeOf(req.bits))
+        req.bits.uramRange.hi.poke(48.U)
         req.bits.position.poke(3.U)
         req.bits.addr.poke(addr0.U)
         req.bits.addr1.poke(addr1.U)
@@ -458,6 +466,8 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
         }
       }
       dut.io.busWReq.bits.swizzle.poke(0.U)
+      dut.io.busWReq.bits.uramRange.lo.poke(0.U)
+      dut.io.busWReq.bits.uramRange.hi.poke(48.U)
       dut.io.busWReq.bits.last.poke(true.B)
 
       dut.io.busWReq.valid.poke(true.B)

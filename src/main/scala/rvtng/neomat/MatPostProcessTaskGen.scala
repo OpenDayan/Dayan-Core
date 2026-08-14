@@ -3,12 +3,14 @@ package rvtng.neomat
 import chisel3._
 import chisel3.util._
 import _root_.circt.stage.ChiselStage
+import rvtng.utils.URAMRange
 
 // Post Process 指令，用于触发一组 Post-Processing 任务
 class MatPostProcessTaskGenCmd(params: MatParams) extends Bundle {
   val addr    = UInt(params.addrWidth.W) // A 地址
   val stride  = UInt(params.addrWidth.W)
   val swizzle = UInt(24.W)
+  val uramRange = new URAMRange
   val mTile = UInt(params.MNKWidth.W) // M Tile Count dec 1
   val nTile = UInt(params.MNKWidth.W) // N Tile Count dec 1
   val repeat = UInt(params.MNKWidth.W) // K Tile Count / sK dec 1
@@ -20,6 +22,7 @@ class DPAPostProcessCmd(params: MatParams) extends Bundle {
   val addr = UInt(params.addrWidth.W)
   val stride = UInt(params.addrWidth.W)
   val swizzle = UInt(24.W)
+  val uramRange = new URAMRange
   val clear = Bool() // 是否需要加原始输入，区别 mm / mma
   val last = Bool() // 最后一项请求，结束后返回 Finish 信号
   val slotInCohort = UInt(params.log2CountCTile.W)
@@ -115,6 +118,7 @@ class MatPostProcessTaskGen(params: MatParams) extends Module {
   io.cmdOut.valid := valid
   io.cmdOut.bits.clear := !cmd.accumulate & (curRepeat === 0.U)
   io.cmdOut.bits.swizzle := cmd.swizzle
+  io.cmdOut.bits.uramRange := cmd.uramRange
   io.cmdOut.bits.stride := cmd.stride
   io.cmdOut.bits.addr := cmd.addr + cmd.stride * curM * params.cM.U + (4 * params.cN).U * curN
   io.cmdOut.bits.last := lastM & lastN & lastRepeat

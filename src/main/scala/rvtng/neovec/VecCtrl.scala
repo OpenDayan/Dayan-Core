@@ -77,6 +77,7 @@ class VecCtrl(params: VecParams) extends Module {
     elemCtl.cmdIn.bits.dt := hiWord(7, 0)
     elemCtl.cmdIn.bits.rm := rm
     elemCtl.cmdIn.bits.csr := io.csrIf.ctrl
+    elemCtl.cmdIn.bits.uramRange := io.csrIf.uramRange
     elemCtl.cmdIn.bits.baseA := io.instReq.bits.rs1Data(31, 0)
     elemCtl.cmdIn.bits.baseB := io.instReq.bits.rs2Data
     elemCtl.cmdIn.bits.baseC := io.instReq.bits.rdData
@@ -90,6 +91,7 @@ class VecCtrl(params: VecParams) extends Module {
     reduceCtl.cmdIn.bits.dt := hiWord(7, 0)
     reduceCtl.cmdIn.bits.rm := rm
     reduceCtl.cmdIn.bits.csr := io.csrIf.ctrl
+    reduceCtl.cmdIn.bits.uramRange := io.csrIf.uramRange
     reduceCtl.cmdIn.bits.baseA := io.instReq.bits.rs1Data
     reduceCtl.cmdIn.bits.baseE := io.instReq.bits.rs2Data
     reduceCtl.cmdIn.bits.baseC := io.instReq.bits.rdData

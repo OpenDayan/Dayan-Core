@@ -5,7 +5,7 @@ import chisel3.util._
 import _root_.circt.stage.ChiselStage
 import rvtng.fpmath.DPArray.DPArrayTop
 import rvtng.fpmath.signedFP.SignedFP
-import rvtng.utils.RVTPerfPlacer
+import rvtng.utils.{RVTPerfPlacer, URAMRange}
 import xs.utils.mbist.MbistPipeline
 
 // 内部浮点数
@@ -24,6 +24,7 @@ class MatInnerTileReadReq(params: MatParams, regIdWidth: Int, posWidth: Int) ext
   val pairedAddr = Bool()
   val stride = UInt(params.addrWidth.W)
   val swizzle = UInt(24.W)
+  val uramRange = new URAMRange
   val portMask = UInt(params.busChannel.W) // 允许 scale 合并读取只激活实际需要的 URAM ports。
   val byteMode = Bool() // byte-granular lane loads; response byte is returned in data(0).
   val dataType = UInt(NeoMatDataType.width.W)
@@ -39,6 +40,7 @@ class MatTileReadReq(params: MatParams, regIdWidth: Int, posWidth: Int) extends 
   val addr = UInt(params.addrWidth.W)
   val stride = UInt(params.addrWidth.W)
   val swizzle = UInt(24.W)
+  val uramRange = new URAMRange
   val portMask = UInt(params.busChannel.W)
   val dataType = UInt(NeoMatDataType.width.W)
   val wideK = Bool()
@@ -60,6 +62,7 @@ class MatTileReadResp(params: MatParams, regIdWidth: Int, posWidth: Int) extends
 class MatInnerTileWriteReq(params: MatParams) extends Bundle {
   val addr = UInt(params.addrWidth.W)
   val swizzle = UInt(24.W)
+  val uramRange = new URAMRange
   val last = Bool()
   val data = Vec(params.channelWidth, UInt(8.W))
 }
@@ -68,6 +71,7 @@ class MatAtomicCWriteReq(params: MatParams) extends Bundle {
   val addr = Vec(params.busWriteChannel, UInt(params.addrWidth.W))
   val data = Vec(params.busWriteChannel, Vec(params.channelWidth, UInt(8.W)))
   val swizzle = UInt(24.W)
+  val uramRange = new URAMRange
   val last = Bool()
 }
 
@@ -284,6 +288,7 @@ class MatExec(params: MatParams) extends Module {
   io.busAReq.bits.pairedAddr := false.B
   io.busAReq.bits.stride := aTileReq.bits.stride
   io.busAReq.bits.swizzle := aTileReq.bits.swizzle
+  io.busAReq.bits.uramRange := aTileReq.bits.uramRange
   io.busAReq.bits.portMask := aTileReq.bits.portMask
   io.busAReq.bits.byteMode := false.B
   io.busAReq.bits.dataType := aTileReq.bits.dataType
@@ -305,6 +310,7 @@ class MatExec(params: MatParams) extends Module {
   io.busAScaleReq.bits.pairedAddr := false.B
   io.busAScaleReq.bits.stride := aScaleTile.io.busReq.bits.stride
   io.busAScaleReq.bits.swizzle := aScaleTile.io.busReq.bits.swizzle
+  io.busAScaleReq.bits.uramRange := aScaleTile.io.busReq.bits.uramRange
   io.busAScaleReq.bits.portMask := aScaleTile.io.busReq.bits.portMask
   io.busAScaleReq.bits.byteMode := aScaleTile.io.busReq.bits.byteMode
   io.busAScaleReq.bits.dataType := aScaleTile.io.busReq.bits.dataType
@@ -360,6 +366,7 @@ class MatExec(params: MatParams) extends Module {
   io.busBReq.bits.pairedAddr := false.B
   io.busBReq.bits.stride := bTileReq.bits.stride
   io.busBReq.bits.swizzle := bTileReq.bits.swizzle
+  io.busBReq.bits.uramRange := bTileReq.bits.uramRange
   io.busBReq.bits.portMask := bTileReq.bits.portMask
   io.busBReq.bits.byteMode := false.B
   io.busBReq.bits.dataType := bTileReq.bits.dataType
@@ -379,6 +386,7 @@ class MatExec(params: MatParams) extends Module {
   io.busBScaleReq.bits.pairedAddr := false.B
   io.busBScaleReq.bits.stride := bScaleTile.io.busReq.bits.stride
   io.busBScaleReq.bits.swizzle := bScaleTile.io.busReq.bits.swizzle
+  io.busBScaleReq.bits.uramRange := bScaleTile.io.busReq.bits.uramRange
   io.busBScaleReq.bits.portMask := bScaleTile.io.busReq.bits.portMask
   io.busBScaleReq.bits.byteMode := bScaleTile.io.busReq.bits.byteMode
   io.busBScaleReq.bits.dataType := bScaleTile.io.busReq.bits.dataType

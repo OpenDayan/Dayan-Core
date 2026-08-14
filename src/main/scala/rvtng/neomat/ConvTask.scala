@@ -1,6 +1,7 @@
 package rvtng.neomat
 
 import chisel3._
+import rvtng.utils.URAMRange
 
 object NeoMatOpType {
   val width = 2
@@ -86,6 +87,7 @@ class ConvTask(params: MatParams) extends Bundle {
   val ASwizzleMBS = UInt(24.W)
   val BSwizzleMBS = UInt(24.W)
   val CSwizzleMBS = UInt(24.W)
+  val uramRange = new URAMRange
   val persistentMode = UInt(2.W)
 }
 
@@ -106,6 +108,7 @@ class ConvAProducerTaskGenCmd(params: MatParams) extends Bundle {
   val hiStride = UInt(params.addrWidth.W)
   val wiStride = UInt(params.addrWidth.W)
   val swizzle = UInt(24.W)
+  val uramRange = new URAMRange
 
   val taskHi = UInt(params.MNKWidth.W)
   val taskWi = UInt(params.MNKWidth.W)
@@ -136,6 +139,7 @@ class ConvBProducerTaskGenCmd(params: MatParams) extends Bundle {
   val hkStride = UInt(params.addrWidth.W)
   val wkStride = UInt(params.addrWidth.W)
   val swizzle = UInt(24.W)
+  val uramRange = new URAMRange
 
   val taskCi = UInt(params.MNKWidth.W)
   val taskCo = UInt(params.MNKWidth.W)
@@ -163,6 +167,7 @@ class ConvPostProcessTaskGenCmd(params: MatParams) extends Bundle {
   val hoStride = UInt(params.addrWidth.W)
   val woStride = UInt(params.addrWidth.W)
   val swizzle = UInt(24.W)
+  val uramRange = new URAMRange
 
   val taskCi = UInt(params.MNKWidth.W)
   val taskCo = UInt(params.MNKWidth.W)

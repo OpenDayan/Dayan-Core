@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.util._
 import _root_.circt.stage.ChiselStage
 import rvtng.fpmath.signedFP._
-import rvtng.utils.WrappingCounter
+import rvtng.utils.{URAMRange, WrappingCounter}
 
 // 注意：该模块用于矩阵乘法后处理，包括简单激活、反量化、累加等操作
 // 目前仅实现累加
@@ -159,6 +159,7 @@ class MatPostProcess(params: MatParams) extends Module {
   class BusWriteBlockMeta extends Bundle {
     val addr = Vec(params.busWriteChannel, UInt(params.addrWidth.W))
     val swizzle = UInt(24.W)
+    val uramRange = new URAMRange
     val clear = Bool()
     val last = Bool()
     val pendingIdx = UInt(pendingStorePtrWidth.W)
@@ -175,6 +176,7 @@ class MatPostProcess(params: MatParams) extends Module {
     val addr = UInt(params.addrWidth.W)
     val stride = UInt(params.addrWidth.W)
     val swizzle = UInt(24.W)
+    val uramRange = new URAMRange
     val clear = Bool()
   }
 
@@ -182,6 +184,7 @@ class MatPostProcess(params: MatParams) extends Module {
     val addr = UInt(params.addrWidth.W)
     val stride = UInt(params.addrWidth.W)
     val swizzle = UInt(24.W)
+    val uramRange = new URAMRange
     val clear = Bool()
     val last = Bool()
   }
@@ -272,6 +275,7 @@ class MatPostProcess(params: MatParams) extends Module {
   incomingCReadCmd.addr := io.cmdIn.bits.addr
   incomingCReadCmd.stride := io.cmdIn.bits.stride
   incomingCReadCmd.swizzle := io.cmdIn.bits.swizzle
+  incomingCReadCmd.uramRange := io.cmdIn.bits.uramRange
   incomingCReadCmd.clear := io.cmdIn.bits.clear
   val assembledCReadCmds = WireInit(cReadAssemblyCmds)
   assembledCReadCmds(io.cmdIn.bits.slotInCohort) := incomingCReadCmd
@@ -322,6 +326,7 @@ class MatPostProcess(params: MatParams) extends Module {
     storeCommandTable(pendingStoreTail).addr := io.cmdIn.bits.addr
     storeCommandTable(pendingStoreTail).stride := io.cmdIn.bits.stride
     storeCommandTable(pendingStoreTail).swizzle := io.cmdIn.bits.swizzle
+    storeCommandTable(pendingStoreTail).uramRange := io.cmdIn.bits.uramRange
     storeCommandTable(pendingStoreTail).clear := io.cmdIn.bits.clear
     storeCommandTable(pendingStoreTail).last := io.cmdIn.bits.last
     when(!storeAssemblyValid) {
@@ -376,6 +381,7 @@ class MatPostProcess(params: MatParams) extends Module {
   when(cReadCohortQ.deq.valid && readHalf0Active && readHalf1Active) {
     chisel3.assert(readCmd0.stride === readCmd1.stride &&
       readCmd0.swizzle === readCmd1.swizzle &&
+      readCmd0.uramRange.asUInt === readCmd1.uramRange.asUInt &&
       readCmd0.clear === readCmd1.clear,
       "MatPostProcess paired C-read commands disagree on shared attributes.")
   }
@@ -401,6 +407,7 @@ class MatPostProcess(params: MatParams) extends Module {
   io.busRReq.bits.pairedAddr := true.B
   io.busRReq.bits.stride := Mux(readHalf0Valid, readCmd0.stride, readCmd1.stride)
   io.busRReq.bits.swizzle := Mux(readHalf0Valid, readCmd0.swizzle, readCmd1.swizzle)
+  io.busRReq.bits.uramRange := Mux(readHalf0Valid, readCmd0.uramRange, readCmd1.uramRange)
   io.busRReq.bits.portMask := Cat(
     Fill(collectorRowsPerBlock, readHalf1Valid),
     Fill(collectorRowsPerBlock, readHalf0Valid))
@@ -515,6 +522,7 @@ class MatPostProcess(params: MatParams) extends Module {
   }
   busWriteAddrQ.enq.valid := selectedStoreValid
   busWriteAddrQ.enq.bits.swizzle := selectedStoreCmd.swizzle
+  busWriteAddrQ.enq.bits.uramRange := selectedStoreCmd.uramRange
   busWriteAddrQ.enq.bits.clear := selectedCmdClear
   busWriteAddrQ.enq.bits.last := selectedStoreCmd.last &&
     writeStreamLast
@@ -553,6 +561,7 @@ class MatPostProcess(params: MatParams) extends Module {
     (busWriteAddrQ.deq.bits.clear || busReadQ.deq.valid)
   atomicWriteIn.valid := arithmeticInputsValid
   atomicWriteIn.bits.req.swizzle := busWriteAddrQ.deq.bits.swizzle
+  atomicWriteIn.bits.req.uramRange := busWriteAddrQ.deq.bits.uramRange
   atomicWriteIn.bits.req.last := busWriteAddrQ.deq.bits.last
   atomicWriteIn.bits.pendingIdx := busWriteAddrQ.deq.bits.pendingIdx
   for (lane <- 0 until params.busWriteChannel) {

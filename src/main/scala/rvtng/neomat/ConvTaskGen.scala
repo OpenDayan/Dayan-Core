@@ -49,6 +49,7 @@ class ConvTaskGen(params: MatParams) extends Module {
   aCmd.bits.hiStride := io.cmdIn.bits.hiStride
   aCmd.bits.wiStride := io.cmdIn.bits.wiStride
   aCmd.bits.swizzle := io.cmdIn.bits.ASwizzleMBS
+  aCmd.bits.uramRange := io.cmdIn.bits.uramRange
   aCmd.bits.taskHi := io.cmdIn.bits.taskHi
   aCmd.bits.taskWi := io.cmdIn.bits.taskWi
   aCmd.bits.taskCi := io.cmdIn.bits.taskCi
@@ -77,6 +78,7 @@ class ConvTaskGen(params: MatParams) extends Module {
   bCmd.bits.hkStride := io.cmdIn.bits.hkStride
   bCmd.bits.wkStride := io.cmdIn.bits.wkStride
   bCmd.bits.swizzle := io.cmdIn.bits.BSwizzleMBS
+  bCmd.bits.uramRange := io.cmdIn.bits.uramRange
   bCmd.bits.taskCi := io.cmdIn.bits.taskCi
   bCmd.bits.taskCo := io.cmdIn.bits.taskCo
   bCmd.bits.taskHk := io.cmdIn.bits.taskHk
@@ -102,6 +104,7 @@ class ConvTaskGen(params: MatParams) extends Module {
   ppCmd.bits.hoStride := io.cmdIn.bits.hoStride
   ppCmd.bits.woStride := io.cmdIn.bits.woStride
   ppCmd.bits.swizzle := io.cmdIn.bits.CSwizzleMBS
+  ppCmd.bits.uramRange := io.cmdIn.bits.uramRange
   ppCmd.bits.taskCi := io.cmdIn.bits.taskCi
   ppCmd.bits.taskCo := io.cmdIn.bits.taskCo
   ppCmd.bits.taskHk := io.cmdIn.bits.taskHk

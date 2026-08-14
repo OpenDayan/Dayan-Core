@@ -213,6 +213,7 @@ class ConvBProducerTaskGen(params: MatParams) extends Module {
   io.cmdOut.bits.addr := loadAddr
   io.cmdOut.bits.stride := cmd.coStride
   io.cmdOut.bits.swizzle := cmd.swizzle
+  io.cmdOut.bits.uramRange := cmd.uramRange
   io.cmdOut.bits.zeroPad.hiValid := true.B
   io.cmdOut.bits.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
   io.cmdOut.bits.scale.enable := cmd.scaleEnable

@@ -2,8 +2,9 @@ package rvtng.neodma
 
 import chisel3._
 import chisel3.util._
-import rvtng.neouram.{URAMChannelParms, URAMIf}
+import rvtng.neouram.{URAMAccessChecker, URAMChannelParms, URAMIf}
 import rvtng.top.TensorInst
+import rvtng.utils.URAMRange
 
 class NeoDMATaskDispatcher(params: NeoDMAParams) extends Module {
   private val tablePortCount = 1
@@ -23,11 +24,20 @@ class NeoDMATaskDispatcher(params: NeoDMAParams) extends Module {
 
   val instReq = IO(Flipped(Decoupled(new TensorInst)))
   val control = IO(Input(new NeoDMAControl))
+  val uramRange = IO(Input(new URAMRange))
   val taskOut = IO(Decoupled(new NeoDMATask(params)))
   val uram = IO(new URAMIf(tableChannelParams))
 
+  private val uramChecker = Module(new URAMAccessChecker(
+    tableChannelParams,
+    "neodma_uram_table"
+  ))
+  uram <> uramChecker.io.out
+  private val checkedUram = uramChecker.io.in
+
   private class DispatchCommand extends Bundle {
     val control = new NeoDMATaskControl
+    val uramRange = new URAMRange
     val tableSize = UInt(24.W)
     val tableStride = UInt(28.W)
     val src = UInt(params.addressBits.W)
@@ -45,6 +55,7 @@ class NeoDMATaskDispatcher(params: NeoDMAParams) extends Module {
   commandQueue.enq.bits.control.elements.foreach { case (name, field) =>
     field := control.elements(name)
   }
+  commandQueue.enq.bits.uramRange := uramRange
   commandQueue.enq.bits.tableSize := control.tableSize
   commandQueue.enq.bits.tableStride := control.tableStride
   commandQueue.enq.bits.src := instReq.bits.rs1Data
@@ -77,15 +88,17 @@ class NeoDMATaskDispatcher(params: NeoDMAParams) extends Module {
   private val scatterPackets = Module(
     new Queue(UInt((tablePortBytes * 8).W), 2, pipe = true, flow = false)
   ).io
-  private val responseScatter = uram.d.bits.id(0)
+  uramChecker.io.range := command.bits.uramRange
 
-  gatherPackets.enq.valid := uram.d.valid && !responseScatter
-  gatherPackets.enq.bits := uram.d.bits.data.get(0)
-  scatterPackets.enq.valid := uram.d.valid && responseScatter
-  scatterPackets.enq.bits := uram.d.bits.data.get(0)
-  uram.d.ready := Mux(responseScatter, scatterPackets.enq.ready, gatherPackets.enq.ready)
+  private val responseScatter = checkedUram.d.bits.id(0)
 
-  when(uram.d.valid) {
+  gatherPackets.enq.valid := checkedUram.d.valid && !responseScatter
+  gatherPackets.enq.bits := checkedUram.d.bits.data.get(0)
+  scatterPackets.enq.valid := checkedUram.d.valid && responseScatter
+  scatterPackets.enq.bits := checkedUram.d.bits.data.get(0)
+  checkedUram.d.ready := Mux(responseScatter, scatterPackets.enq.ready, gatherPackets.enq.ready)
+
+  when(checkedUram.d.valid) {
     assert(command.valid && usesTable)
     assert(Mux(responseScatter, scatterTable, gatherTable))
   }
@@ -123,13 +136,13 @@ class NeoDMATaskDispatcher(params: NeoDMAParams) extends Module {
     params.log2MaxOutStanding - 2,
     0
   )
-  uram.a.valid := command.valid && usesTable && requestRemaining
-  uram.a.bits.id := Cat(requestPacketId, selectedScatter)
-  uram.a.bits.port(0).valid := usesTable
-  uram.a.bits.port(0).bits.address := Mux(selectedScatter, command.bits.dst, command.bits.src) +
+  checkedUram.a.valid := command.valid && usesTable && requestRemaining
+  checkedUram.a.bits.id := Cat(requestPacketId, selectedScatter)
+  checkedUram.a.bits.port(0).valid := usesTable
+  checkedUram.a.bits.port(0).bits.address := Mux(selectedScatter, command.bits.dst, command.bits.src) +
     (requestElement << 3)
-  uram.a.bits.port(0).bits.byteEnable := Fill(tablePortBytes, 1.U)
-  when(uram.a.fire) {
+  checkedUram.a.bits.port(0).bits.byteEnable := Fill(tablePortBytes, 1.U)
+  when(checkedUram.a.fire) {
     when(gatherTable && scatterTable && !requestScatter) {
       requestScatter := true.B
     }.otherwise {
@@ -160,6 +173,7 @@ class NeoDMATaskDispatcher(params: NeoDMAParams) extends Module {
   taskQueue.enq.bits.dstIsDram := command.bits.dstIsDram
   taskQueue.enq.bits.notifyCompletion := lastIteration
   taskQueue.enq.bits.control := command.bits.control
+  taskQueue.enq.bits.uramRange := command.bits.uramRange
 
   gatherPointers.deq.ready := taskQueue.enq.fire && gatherTable
   scatterPointers.deq.ready := taskQueue.enq.fire && scatterTable

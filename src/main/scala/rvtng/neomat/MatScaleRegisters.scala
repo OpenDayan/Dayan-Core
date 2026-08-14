@@ -173,6 +173,7 @@ class MatScaleRegisters(
   io.busReq.bits.pairedAddr := false.B
   io.busReq.bits.stride := issueCmd.scale.stride
   io.busReq.bits.swizzle := 0.U
+  io.busReq.bits.uramRange := issueCmd.uramRange
   io.busReq.bits.portMask := issuePortMask
   io.busReq.bits.byteMode := true.B
   io.busReq.bits.dataType := issueCmd.dataType

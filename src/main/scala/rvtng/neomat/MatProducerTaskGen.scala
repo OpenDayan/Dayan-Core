@@ -3,6 +3,7 @@ package rvtng.neomat
 import chisel3._
 import chisel3.util._
 import _root_.circt.stage.ChiselStage
+import rvtng.utils.URAMRange
 
 // Producer 指令，用于触发一组 Load/Store 任务
 class MatProducerTaskGenCmd(params: MatParams) extends Bundle {
@@ -10,6 +11,7 @@ class MatProducerTaskGenCmd(params: MatParams) extends Bundle {
   val addr    = UInt(params.addrWidth.W)
   val stride  = UInt(params.addrWidth.W)
   val swizzle = UInt(24.W)
+  val uramRange = new URAMRange
   val major  = UInt(params.MNKWidth.W) // Major dec 1
   val repeat = UInt(params.MNKWidth.W) // Repeat dec 1
   val minor  = UInt(params.MNKWidth.W) // Minor dec 1
@@ -33,6 +35,7 @@ class DPALoadCmd(params: MatParams, log2CountXTile: Int) extends Bundle {
   val addr = UInt(params.addrWidth.W)
   val stride = UInt(params.addrWidth.W)
   val swizzle = UInt(24.W)
+  val uramRange = new URAMRange
 
   val zeroPad = new ConvAZeroPadMask(params)
   val scale = new DPAScaleLoadInfo(params)
@@ -190,6 +193,7 @@ class MatProducerTaskGen(params: MatParams, log2CountXTile: Int, sMajor: Int, sM
   io.cmdOut.bits.dataType := cmd.dataType
   io.cmdOut.bits.wideK := false.B
   io.cmdOut.bits.swizzle := cmd.swizzle
+  io.cmdOut.bits.uramRange := cmd.uramRange
   io.cmdOut.bits.stride := cmd.stride
   io.cmdOut.bits.addr := cmd.addr + cmd.stride * curMajor * majorStride.U + minorStride.U * curMinor
 

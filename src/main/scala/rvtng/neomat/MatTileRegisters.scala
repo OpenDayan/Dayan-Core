@@ -127,6 +127,7 @@ class MatTileRegisters(
   }
   io.busReq.bits.stride := cmd.stride
   io.busReq.bits.swizzle := cmd.swizzle
+  io.busReq.bits.uramRange := cmd.uramRange
   io.busReq.bits.position := curPos
   io.busReq.bits.dataType := cmd.dataType
   io.busReq.bits.wideK := cmd.wideK

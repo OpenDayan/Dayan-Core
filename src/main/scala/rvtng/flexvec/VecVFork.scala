@@ -3,6 +3,7 @@ package rvtng.flexvec
 import chisel3._
 import chisel3.util._
 import rvtng.neovec.LoopGenerator
+import rvtng.utils.URAMRange
 
 /*
 * FlexVec 模块，执行向量 Fork 的单元
@@ -14,6 +15,7 @@ class VecVForkReq(params: VecParams) extends Bundle {
     val instCount = UInt((params.log2MaxInstCount + 1).W)
     val cmd = new VecVForkCmd
     val csr = new FlexVecTCSR(params)
+    val uramRange = new URAMRange
 }
 
 class VecVForkCoord extends Bundle {
@@ -29,6 +31,7 @@ class VecVForkTaskReq(params: VecParams) extends Bundle {
     val instCount = UInt((params.log2MaxInstCount + 1).W)
     val cmd = new VecVForkCmd
     val csr = new FlexVecTCSR(params)
+    val uramRange = new URAMRange
     val coord = new VecVForkCoord
     // Current iterator bases after folding in the outer d2..d5 coordinates.
     // Keep these at 64 bits so address generation matches the cmodel instead
@@ -136,6 +139,7 @@ class VecVFork(params: VecParams) extends Module {
     io.taskReq.bits.instCount := dispatchReq.instCount
     io.taskReq.bits.cmd := dispatchReq.cmd
     io.taskReq.bits.csr := dispatchReq.csr
+    io.taskReq.bits.uramRange := dispatchReq.uramRange
     io.taskReq.bits.coord.d2 := taskIters(0)
     io.taskReq.bits.coord.d3 := taskIters(1)
     io.taskReq.bits.coord.d4 := taskIters(2)

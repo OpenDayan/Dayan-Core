@@ -71,6 +71,8 @@ class NeoDMAURAMWriterSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.writeReq.bits.swizzle.m.poke(swizzleM.U)
     dut.writeReq.bits.swizzle.b.poke(swizzleB.U)
     dut.writeReq.bits.swizzle.s.poke(swizzleS.U)
+    dut.writeReq.bits.uramRange.lo.poke(0.U)
+    dut.writeReq.bits.uramRange.hi.poke(1.U)
 
     var guard = 0
     while (!dut.writeReq.ready.peek().litToBoolean && guard < 100) {
@@ -109,6 +111,8 @@ class NeoDMAURAMWriterSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.readReq.bits.swizzle.m.poke(swizzleM.U)
     dut.readReq.bits.swizzle.b.poke(swizzleB.U)
     dut.readReq.bits.swizzle.s.poke(swizzleS.U)
+    dut.readReq.bits.uramRange.lo.poke(0.U)
+    dut.readReq.bits.uramRange.hi.poke(1.U)
 
     var guard = 0
     while (!dut.readReq.ready.peek().litToBoolean && guard < 100) {

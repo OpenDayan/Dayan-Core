@@ -6,7 +6,7 @@ import chisel3.experimental.hierarchy.{instantiable, public}
 import chisel3.util._
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
 import rvtng.utils.InstScoreboard
-import rvtng.neouram.{URAMChannelParms, URAMIf, URAMParms}
+import rvtng.neouram.{URAMAccessChecker, URAMChannelParms, URAMIf, URAMParms}
 import xs.utils.mbist.MbistPipeline
 import xs.utils.sram.SramCtrlBundle
 import xs.utils.sram.SramHelper
@@ -293,20 +293,24 @@ class FlexVecTop(params: VecParams) extends Module {
     val groupUramReq = groups(g).io.uramReq
     val groupUramResp = groups(g).io.uramResp
     val uramIf = io.uramIfs(g)
+    val uramChecker = Module(new URAMAccessChecker(uramChannelParams, s"flexvec_uram_group_$g"))
+    uramIf <> uramChecker.io.out
+    val checkedUram = uramChecker.io.in
+    uramChecker.io.range := groupUramReq.bits.uramRange
 
-    groupUramReq.ready := uramIf.a.ready
-    uramIf.a.valid := groupUramReq.valid
-    uramIf.a.bits.id := groupUramReq.bits.id
-    uramIf.a.bits.port(0).valid := true.B
-    uramIf.a.bits.port(0).bits.address := groupUramReq.bits.address
-    uramIf.a.bits.port(0).bits.byteEnable := FillInterleaved(4, groupUramReq.bits.mask)
-    uramIf.a.bits.port(0).bits.writeEnable.get := groupUramReq.bits.isWrite
-    uramIf.a.bits.port(0).bits.data.get := groupUramReq.bits.data.asUInt
+    groupUramReq.ready := checkedUram.a.ready
+    checkedUram.a.valid := groupUramReq.valid
+    checkedUram.a.bits.id := groupUramReq.bits.id
+    checkedUram.a.bits.port(0).valid := true.B
+    checkedUram.a.bits.port(0).bits.address := groupUramReq.bits.address
+    checkedUram.a.bits.port(0).bits.byteEnable := FillInterleaved(4, groupUramReq.bits.mask)
+    checkedUram.a.bits.port(0).bits.writeEnable.get := groupUramReq.bits.isWrite
+    checkedUram.a.bits.port(0).bits.data.get := groupUramReq.bits.data.asUInt
 
-    groupUramResp.valid := uramIf.d.valid
-    groupUramResp.bits.id := uramIf.d.bits.id
-    groupUramResp.bits.data := uramIf.d.bits.data.get(0).asTypeOf(Vec(params.lsuBeatLaneWidth, UInt(32.W)))
-    uramIf.d.ready := groupUramResp.ready
+    groupUramResp.valid := checkedUram.d.valid
+    groupUramResp.bits.id := checkedUram.d.bits.id
+    groupUramResp.bits.data := checkedUram.d.bits.data.get(0).asTypeOf(Vec(params.lsuBeatLaneWidth, UInt(32.W)))
+    checkedUram.d.ready := groupUramResp.ready
   }
 
   private val sparseReqArb = Module(new RRArbiter(new VecLSUSparseReq(params), params.maxVecGroup, initLastGrant = true))

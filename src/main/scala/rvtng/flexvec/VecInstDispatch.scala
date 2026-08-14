@@ -158,6 +158,9 @@ class VecInstDispatch(params: VecParams) extends Module {
 
     val tcsrContext = RegInit(Context.default)
     io.context := tcsrContext
+    val tcsrReadOutOfRange = is_tcsr && is_tcsr_read &&
+        inst.tcsr_address(7, 5) >= tcsrContext.vecTMap.tcsrCnt
+    RVTIntPlacer("flexvec_tcsr_access_error", instQ.fire && tcsrReadOutOfRange, inst.raw)
 
     // FlexVec exposes one logical TCSR window selected from four physical banks.
     val tcsrBanks = RegInit(VecInit(Seq.fill(FlexVecTCSR.bankCount)(
@@ -203,13 +206,15 @@ class VecInstDispatch(params: VecParams) extends Module {
     io.vForkReq.bits.instCount := vforkInstCount
     io.vForkReq.bits.cmd := vforkCmd
     io.vForkReq.bits.csr := activeTcsr
+    io.vForkReq.bits.uramRange := tcsrContext.uramRange
 
     io.vForkCommit.ready := true.B
 
     // TCSR 写操作
     instRespRaw.bits.rd   := inst.raw(11, 7)
     instRespRaw.bits.data := 0.U
-    instRespRaw.valid := instQ.valid && (is_tcsr || is_context) && is_tcsr_read
+    instRespRaw.valid := instQ.valid && (is_tcsr || is_context) && is_tcsr_read &&
+        !tcsrReadOutOfRange
     flatTcsr.zipWithIndex.foreach{ case(field, idx) => {
         when(instQ.valid && is_tcsr && inst.tcsr_address === (idx + 2).U) {
             instRespRaw.bits.data := field
@@ -230,7 +235,7 @@ class VecInstDispatch(params: VecParams) extends Module {
         instRespRaw.bits.data := Context.encode(tcsrContext)
     }
 
-    val readReady = !is_tcsr_read || instRespRaw.ready
+    val readReady = !is_tcsr_read || tcsrReadOutOfRange || instRespRaw.ready
     val ctrlWriteReady = is_tcsr_read || !vforkNonEmpty || !vforkCountValid || (canTrackVFork && io.vForkReq.ready)
     val syncWriteReady = is_tcsr_read || idle
     val tcsrReady = is_tcsr && readReady && Mux(is_ctrl, ctrlWriteReady, Mux(is_sync, syncWriteReady, true.B))

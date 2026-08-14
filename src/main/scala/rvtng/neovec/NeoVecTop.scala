@@ -29,14 +29,14 @@ class NeoVecTop(params: VecParams) extends Module {
     val ctrl = Module(new VecCtrl(params)).io
 
     // 执行 Ldu
-    val lda = Module(new VecLdu(params)).io
-    val ldb = Module(new VecLdu(params)).io
+    val lda = Module(new VecLdu(params, "neovec_uram_lda")).io
+    val ldb = Module(new VecLdu(params, "neovec_uram_ldb")).io
 
     // 执行 ALU
     val alu = Module(new VecALU(params)).io
 
     // 执行 Stu
-    val stu = Module(new VecStu(params)).io
+    val stu = Module(new VecStu(params, "neovec_uram_store")).io
 
     // ScoreBoard
     val sb = Module(new InstScoreboard(16)).io

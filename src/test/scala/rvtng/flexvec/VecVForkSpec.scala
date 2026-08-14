@@ -35,7 +35,9 @@ class VecVForkSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       s0Base: BigInt = 10,
       s0Dim5Stride: BigInt = 0,
       v0Base: BigInt = 100,
-      v0Dim5Stride: BigInt = 0): Unit = {
+      v0Dim5Stride: BigInt = 0,
+      uramLo: Int = 0,
+      uramHi: Int = 48): Unit = {
     dut.io.req.valid.poke(true.B)
     dut.io.req.bits.poke(0.U.asTypeOf(new VecVForkReq(params)))
     dut.io.req.bits.startSlot.poke(startSlot.U)
@@ -52,6 +54,8 @@ class VecVForkSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.req.bits.csr.v(0).dim2Stride.poke(3.U)
     dut.io.req.bits.csr.v(0).dim3Stride.poke(30.U)
     dut.io.req.bits.csr.v(0).dim5Stride.poke(v0Dim5Stride.U)
+    dut.io.req.bits.uramRange.lo.poke(uramLo.U)
+    dut.io.req.bits.uramRange.hi.poke(uramHi.U)
     dut.io.req.ready.expect(true.B)
     dut.clock.step()
     dut.io.req.valid.poke(false.B)
@@ -67,7 +71,8 @@ class VecVForkSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       s0Base: Option[Int] = None,
       v0Base: Option[Int] = None,
       s0TaskBase: Option[BigInt] = None,
-      v0TaskBase: Option[BigInt] = None): Unit = {
+      v0TaskBase: Option[BigInt] = None,
+      uramRange: Option[(Int, Int)] = None): Unit = {
     dut.io.taskReq.valid.expect(true.B)
     dut.io.taskReq.bits.slotId.expect(slotId.U)
     dut.io.taskReq.bits.coord.d2.expect(d2.U)
@@ -78,6 +83,10 @@ class VecVForkSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     v0Base.foreach(base => dut.io.taskReq.bits.csr.v(0).base.expect(base.U))
     s0TaskBase.foreach(base => dut.io.taskReq.bits.sBase(0).expect(base.U))
     v0TaskBase.foreach(base => dut.io.taskReq.bits.vBase(0).expect(base.U))
+    uramRange.foreach { case (lo, hi) =>
+      dut.io.taskReq.bits.uramRange.lo.expect(lo.U)
+      dut.io.taskReq.bits.uramRange.hi.expect(hi.U)
+    }
     dut.clock.step()
   }
 
@@ -141,6 +150,35 @@ class VecVForkSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.commit.bits.expect(1.U)
       dut.clock.step()
       dut.io.commit.valid.expect(false.B)
+    }
+  }
+
+  it should "retain the URAM range captured with an accepted block" in {
+    simulate(new VecVFork(params)) { dut =>
+      clearInputs(dut)
+
+      enqueueBlock(
+        dut,
+        startSlot = 0,
+        instCount = 1,
+        dim2 = 0,
+        dim3 = 0,
+        uramLo = 3,
+        uramHi = 9
+      )
+      dut.io.req.bits.uramRange.lo.poke(12.U)
+      dut.io.req.bits.uramRange.hi.poke(13.U)
+      dut.clock.step()
+
+      expectTask(
+        dut,
+        slotId = 0,
+        d2 = 0,
+        d3 = 0,
+        d4 = 0,
+        d5 = 0,
+        uramRange = Some(3 -> 9)
+      )
     }
   }
 

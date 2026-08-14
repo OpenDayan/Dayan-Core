@@ -163,6 +163,7 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
         selectedLsuReq.inst.data
     )
     lsuInput.cmd.mask := lsuMask(selectedLsuReq, activeLsuMask)
+    lsuInput.cmd.uramRange := selectedLsuReq.uramRange
     lsuInput.rfData := 0.U.asTypeOf(lsuInput.rfData)
 
     private val lsuCanAccept = lsu.io.cmdCredit =/= 0.U

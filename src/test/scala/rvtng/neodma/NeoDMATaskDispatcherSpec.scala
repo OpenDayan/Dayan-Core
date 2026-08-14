@@ -3,6 +3,7 @@ package rvtng.neodma
 import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
+import rvtng.utils.RVTIntPlacer
 
 import scala.collection.mutable.ArrayBuffer
 
@@ -19,6 +20,8 @@ class NeoDMATaskDispatcherSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
     dut.uram.d.valid.poke(false.B)
     dut.uram.d.bits.id.poke(0.U)
     dut.uram.d.bits.data.get.foreach(_.poke(0.U))
+    dut.uramRange.lo.poke(0.U)
+    dut.uramRange.hi.poke(48.U)
     dut.clock.step(2)
   }
 
@@ -95,6 +98,8 @@ class NeoDMATaskDispatcherSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
 
       // 后续 TCSR 改写不能影响已经握手的指令快照。
       pokeControl(dut, tableSize = 0, tableStride = 0x20)
+      dut.uramRange.lo.poke(12.U)
+      dut.uramRange.hi.poke(13.U)
 
       val tasks = ArrayBuffer.empty[(BigInt, BigInt, Boolean)]
       var guard = 0
@@ -105,6 +110,8 @@ class NeoDMATaskDispatcherSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
             dut.taskOut.bits.dst.peek().litValue,
             dut.taskOut.bits.notifyCompletion.peek().litToBoolean
           ))
+          dut.taskOut.bits.uramRange.lo.expect(0.U)
+          dut.taskOut.bits.uramRange.hi.expect(48.U)
         }
         assert(!dut.uram.a.valid.peek().litToBoolean)
         dut.clock.step()
@@ -213,6 +220,7 @@ class NeoDMATaskDispatcherSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
 
   it should "combine either table side with a direct strided address" in {
     Seq((true, false), (false, true)).foreach { case (gatherTable, scatterTable) =>
+      RVTIntPlacer.clear()
       simulate(new NeoDMATaskDispatcher(params)) { dut =>
         initialize(dut)
         dut.taskOut.ready.poke(false.B)

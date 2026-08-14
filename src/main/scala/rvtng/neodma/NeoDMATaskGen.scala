@@ -3,6 +3,7 @@ package rvtng.neodma
 import chisel3._
 import chisel3.util._
 import rvtng.neovec.LoopGenerator
+import rvtng.utils.URAMRange
 
 class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   val taskIn = IO(Flipped(Decoupled(new NeoDMATask(params))))
@@ -21,6 +22,7 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
     val srcStride = UInt(28.W)
     val srcIsDram = Bool()
     val srcSwizzle = new NeoDMASwizzle
+    val uramRange = new URAMRange
   }
 
   private val taskQueue = Module(
@@ -154,6 +156,7 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   squareOut.bits.dstSwizzle.s := task.control.uramWriteSwizzle(7, 0)
   squareOut.bits.dstSwizzle.b := task.control.uramWriteSwizzle(15, 8)
   squareOut.bits.dstSwizzle.m := task.control.uramWriteSwizzle(23, 16)
+  squareOut.bits.uramRange := task.uramRange
   squareOut.bits.last := candidateLast && task.notifyCompletion
 
   readContextQueue.enq.valid := squareOut.fire
@@ -169,6 +172,7 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   readContextQueue.enq.bits.srcSwizzle.s := task.control.uramReadSwizzle(7, 0)
   readContextQueue.enq.bits.srcSwizzle.b := task.control.uramReadSwizzle(15, 8)
   readContextQueue.enq.bits.srcSwizzle.m := task.control.uramReadSwizzle(23, 16)
+  readContextQueue.enq.bits.uramRange := task.uramRange
 
   private val squareIssue = squareOut.fire
   private val taskFinishes = squareIssue && candidateLast
@@ -360,6 +364,7 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   readOut.bits.meta.offset := runOffset
   readOut.bits.source := Mux(context.bits.srcIsDram, NeoDMAReadSource.dram, NeoDMAReadSource.uram)
   readOut.bits.swizzle := context.bits.srcSwizzle
+  readOut.bits.uramRange := context.bits.uramRange
 
   when(hasPaddingRead) {
     readOut.bits.addr := 0.U

@@ -2,7 +2,7 @@ package rvtng.neouram
 
 import chisel3._
 import chisel3.util._
-import rvtng.utils.{Context, RVTComplexIntRequest, RVTIntHandler}
+import rvtng.utils.{RVTComplexIntRequest, RVTIntHandler, URAMRange}
 
 /**
   * Checks one URAM A channel without changing its handshake timing.
@@ -11,7 +11,6 @@ import rvtng.utils.{Context, RVTComplexIntRequest, RVTIntHandler}
   */
 class URAMAccessChecker(params: URAMChannelParms, interruptSource: String) extends Module {
   require(interruptSource.nonEmpty, "URAM interrupt source name must not be empty")
-  require(params.uramParams.addrWidth > 20, "URAM range checking requires address bit 20")
   require(
     params.uramParams.addrWidth <= RVTIntHandler.InfoWidth,
     s"URAM fault address must fit in ${RVTIntHandler.InfoWidth} interrupt info bits"
@@ -20,7 +19,7 @@ class URAMAccessChecker(params: URAMChannelParms, interruptSource: String) exten
   val io = IO(new Bundle {
     val in = Flipped(new URAMIf(params))
     val out = new URAMIf(params)
-    val context = Input(new Context)
+    val range = Input(new URAMRange)
   })
 
   private val portRangeErrors = Wire(Vec(params.portCount, Bool()))
@@ -28,8 +27,12 @@ class URAMAccessChecker(params: URAMChannelParms, interruptSource: String) exten
 
   for (index <- 0 until params.portCount) {
     val port = io.in.a.bits.port(index)
-    val rangeIndex = port.bits.address(20, 15).pad(io.context.uramLo.getWidth)
-    val inRange = rangeIndex >= io.context.uramLo && rangeIndex < io.context.uramHi
+    val rangeIndex = if (params.uramParams.addrWidth <= 15) {
+      0.U(io.range.lo.getWidth.W)
+    } else {
+      (port.bits.address >> 15).pad(io.range.lo.getWidth)
+    }
+    val inRange = rangeIndex >= io.range.lo && rangeIndex < io.range.hi
     val aligned = if (params.log2PortBytes == 0) {
       true.B
     } else {
