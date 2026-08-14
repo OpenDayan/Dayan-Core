@@ -3,7 +3,7 @@ package rvtng.neodma
 import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
-import rvtng.utils.RVTIntPlacer
+import rvtng.utils.{Context, RVTIntPlacer}
 
 import scala.collection.mutable.ArrayBuffer
 
@@ -49,6 +49,12 @@ class NeoDMATopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private def tcsrInstruction(bank: Int, offset: Int, read: Boolean = false, rd: Int = 0): BigInt =
     (BigInt(1) << 23) |
       (BigInt(bank * 32 + offset) << 13) |
+      (BigInt(if (read) 1 else 0) << 12) |
+      (BigInt(rd) << 7) |
+      0x0b
+
+  private def contextInstruction(read: Boolean, rd: Int = 0): BigInt =
+    (BigInt(Context.address) << 13) |
       (BigInt(if (read) 1 else 0) << 12) |
       (BigInt(rd) << 7) |
       0x0b
@@ -270,6 +276,14 @@ class NeoDMATopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       dut.clock.step()
       dut.instReq.valid.poke(false.B)
+
+      pushInstruction(dut, contextInstruction(read = false), rdData = Context.defaultValue)
+      pushInstruction(dut, contextInstruction(read = true, rd = 5))
+      for (_ <- 0 until 4) {
+        dut.instResp.valid.expect(false.B)
+        dut.taskDone.valid.expect(false.B)
+        dut.clock.step()
+      }
     }
   }
 }

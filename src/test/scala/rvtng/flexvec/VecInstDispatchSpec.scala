@@ -216,4 +216,21 @@ class VecInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       assert(executeRead(dut, tcsrInst(addr = 2, read = true)) == 0x123)
     }
   }
+
+  it should "treat Context as write-only without producing a local response" in {
+    simulate(new VecInstDispatch(params)) { dut =>
+      clearInputs(dut)
+
+      executeWrite(dut, contextInst(read = false), contextWord(vecBase = 2))
+      dut.io.context.vecTMap.tcsrBase.expect(2.U)
+
+      enqueue(dut, contextInst(read = true, rd = 7))
+      for (_ <- 0 until 4) {
+        dut.io.instResp.valid.expect(false.B)
+        dut.io.instQEnq.valid.expect(false.B)
+        dut.clock.step()
+      }
+      dut.io.context.vecTMap.tcsrBase.expect(2.U)
+    }
+  }
 }

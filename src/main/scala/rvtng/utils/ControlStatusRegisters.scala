@@ -113,6 +113,7 @@ class ControlStatusRegistersCore[T <: Bundle](
   private val logicalGroup = addr(7, 5)
   private val subAddr = addr(4, 0)
   private val isContext = instReq.bits.instWord(26, 23) === 0.U && addr === Context.address.U
+  private val isContextWrite = isContext && !read
   private val tcsrAccessOutOfRange = !isContext && logicalGroup >= contextTMap.tcsrCnt
   private val groupCtrlOutOfRange = groupCtrlAddr >= contextTMap.tcsrCnt
   private val instAccessError = instReq.fire && tcsrAccessOutOfRange
@@ -131,17 +132,13 @@ class ControlStatusRegistersCore[T <: Bundle](
   private val fetchPhysicalGroupWide = groupCtrlAddr +& contextTMap.tcsrBase
   private val fetchPhysicalGroup = fetchPhysicalGroupWide(physicalGroupBits - 1, 0)
 
-  instReq.ready := !read || instRespRaw.ready
+  instReq.ready := !read || isContext || instRespRaw.ready
 
   instRespRaw.bits.rd := rd
   instRespRaw.bits.data := 0.U
-  instRespRaw.valid := instReq.valid && read
+  instRespRaw.valid := instReq.valid && read && !isContext
 
-  when(isContext) {
-    instRespRaw.bits.data := Context.encode(contextReg)
-  }
-
-  when(writeFire && isContext) {
+  when(instReq.fire && isContextWrite) {
     contextReg := Context.decode(instReq.bits.rdData)
   }
 

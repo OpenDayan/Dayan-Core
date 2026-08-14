@@ -206,9 +206,40 @@ class ControlStatusRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
       assert(read(dut, tcsrInstruction(unit = 1, group = 1, read = true, rd = 6)) == 0xaa)
       dut.groupCtrlAddr.poke(1.U)
       dut.groupCtrlOut.value.expect(0xaa.U)
+    }
+  }
 
-      val contextRead = read(dut, contextInstruction(read = true, rd = 7))
-      assert(contextRead == baseZeroContext)
+  it should "treat Context as write-only without producing a local read response" in {
+    simulate(new ControlStatusRegistersHarness) { dut =>
+      dut.instReq.valid.poke(false.B)
+      dut.instResp.ready.poke(true.B)
+      dut.groupCtrlAddr.poke(0.U)
+      dut.groupCtrlRead.valid.poke(false.B)
+      dut.groupCtrlRead.bits.poke(0.U)
+      dut.intReq.valid.poke(false.B)
+      dut.intResp.ready.poke(true.B)
+
+      val contextData = contextWord(uramHi = 9, lsuBase = 3)
+      write(dut, contextInstruction(read = false), contextData)
+      dut.context.uramRange.hi.expect(9.U)
+      dut.context.lsuTMap.tcsrBase.expect(3.U)
+
+      dut.instReq.valid.poke(true.B)
+      dut.instReq.bits.instWord.poke(contextInstruction(read = true, rd = 7).U)
+      dut.instReq.bits.rs1Data.poke(0.U)
+      dut.instReq.bits.rs2Data.poke(0.U)
+      dut.instReq.bits.rdData.poke(0.U)
+      dut.instReq.ready.expect(true.B)
+      dut.clock.step()
+      dut.instReq.valid.poke(false.B)
+
+      for (_ <- 0 until 4) {
+        dut.instResp.valid.expect(false.B)
+        dut.interrupt.expect(false.B)
+        dut.clock.step()
+      }
+      dut.context.uramRange.hi.expect(9.U)
+      dut.context.lsuTMap.tcsrBase.expect(3.U)
     }
   }
 

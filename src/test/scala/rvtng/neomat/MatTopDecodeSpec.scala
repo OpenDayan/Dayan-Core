@@ -10,6 +10,7 @@ import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 import rvtng.top.TensorInst
+import rvtng.utils.Context
 
 class MatTopDecodeProbe extends Module {
   val io = IO(new Bundle {
@@ -19,6 +20,7 @@ class MatTopDecodeProbe extends Module {
     val decodeSetPtr = Output(Bool())
     val decodeTaskSplit = Output(Bool())
     val decodeCsrReq = Output(Bool())
+    val decodeContextWrite = Output(Bool())
     val decodeCompReq = Output(Bool())
     val decodeIllegal = Output(Bool())
     val tgenCmdFire = Output(Bool())
@@ -32,15 +34,20 @@ class MatTopDecodeProbe extends Module {
   private val decodeSetPtr = decodeMatTaskClass && decodeTaskFunc3 === 0b100.U
   private val decodeTaskSplit = decodeMatTaskSplit || decodeConvTaskSplit
   private val decodeCsrReq = io.inst.instWord(31, 23) === 0b000000010.U
-  private val decodeCompReq = io.inst.instWord(31, 23) === 0b000000000.U
+  private val decodeContextWrite = io.inst.instWord(31, 23) === 0.U &&
+    io.inst.instWord(22, 13) === Context.address.U && !io.inst.instWord(12)
+  private val decodeCompReq = io.inst.instWord(31, 23) === 0.U &&
+    io.inst.instWord(22, 17) === 0.U
 
   io.decodeMatTaskSplit := decodeMatTaskSplit
   io.decodeConvTaskSplit := decodeConvTaskSplit
   io.decodeSetPtr := decodeSetPtr
   io.decodeTaskSplit := decodeTaskSplit
   io.decodeCsrReq := decodeCsrReq
+  io.decodeContextWrite := decodeContextWrite
   io.decodeCompReq := decodeCompReq
-  io.decodeIllegal := !(decodeTaskSplit || decodeSetPtr || decodeCsrReq || decodeCompReq)
+  io.decodeIllegal := !(decodeTaskSplit || decodeSetPtr || decodeCsrReq ||
+    decodeContextWrite || decodeCompReq)
   io.tgenCmdFire := decodeMatTaskSplit
   io.ctgenCmdFire := decodeConvTaskSplit
 }
@@ -108,6 +115,20 @@ class MatTopDecodeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.decodeIllegal.expect(false.B)
       dut.io.tgenCmdFire.expect(false.B)
       dut.io.ctgenCmdFire.expect(false.B)
+    }
+  }
+
+  it should "accept Context writes but reject Context reads locally" in {
+    simulate(new MatTopDecodeProbe) { dut =>
+      val contextBase = BigInt(Context.address) << 13 | 0x0b
+
+      pokeInst(dut, contextBase)
+      dut.io.decodeContextWrite.expect(true.B)
+      dut.io.decodeIllegal.expect(false.B)
+
+      pokeInst(dut, contextBase | (BigInt(1) << 12))
+      dut.io.decodeContextWrite.expect(false.B)
+      dut.io.decodeIllegal.expect(true.B)
     }
   }
 }

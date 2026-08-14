@@ -47,9 +47,9 @@ class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
   private val decodeTask = instruction(31, 25) === 0b0000100.U
   private val decodeCsr = instruction(31, 23) === 0b000000001.U
   private val decodeScoreboard = instruction(31, 23) === 0b000000000.U && instruction(22, 17) === 0.U
-  private val decodeContext = instruction(31, 23) === 0.U &&
-    instruction(22, 13) === Context.address.U
-  private val decodeIllegal = !(decodeTask || decodeCsr || decodeScoreboard || decodeContext)
+  private val decodeContextWrite = instruction(31, 23) === 0.U &&
+    instruction(22, 13) === Context.address.U && !instruction(12)
+  private val decodeIllegal = !(decodeTask || decodeCsr || decodeScoreboard || decodeContextWrite)
 
   dispatcher.instReq.bits := instReq.bits
   dispatcher.instReq.valid := instReq.valid && decodeTask
@@ -60,11 +60,11 @@ class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
   csr.groupCtrlRead.bits := instruction(31, 0)
 
   csr.instReq.bits := instReq.bits
-  csr.instReq.valid := instReq.valid && (decodeCsr || decodeContext)
+  csr.instReq.valid := instReq.valid && (decodeCsr || decodeContextWrite)
   scoreboard.io.instReq.bits := instReq.bits
   scoreboard.io.instReq.valid := instReq.valid && decodeScoreboard
   instReq.ready := decodeTask && dispatcher.instReq.ready ||
-    (decodeCsr || decodeContext) && csr.instReq.ready ||
+    (decodeCsr || decodeContextWrite) && csr.instReq.ready ||
     decodeScoreboard && scoreboard.io.instReq.ready || decodeIllegal
   RVTIntPlacer("neodma_decode_error", instReq.fire && decodeIllegal, instruction(31, 0))
 

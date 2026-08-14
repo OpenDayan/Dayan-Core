@@ -147,10 +147,11 @@ class VecInstDispatch(params: VecParams) extends Module {
     val is_base = inst.op5 === 0.U
     val is_tcsr = is_base && inst.unit === vecUnit
     val is_sb   = is_base && inst.unit === 0.U && inst.tcsr_address === vecUnit
-    val is_context = is_base && inst.unit === 0.U && inst.tcsr_address === Context.address.U
     val is_tcsr_read = inst.tcsr_read
+    val is_context_write = is_base && inst.unit === 0.U &&
+        inst.tcsr_address === Context.address.U && !is_tcsr_read
     val is_vec = !is_base
-    val illegal = is_base && !is_tcsr && !is_sb && !is_context
+    val illegal = is_base && !is_tcsr && !is_sb && !is_context_write
     RVTIntPlacer("flexvec_decode_error", instQ.fire && illegal, inst.raw)
     // 特殊 TCSR 指令
     val is_ctrl = is_tcsr && inst.tcsr_address === 0.U
@@ -210,7 +211,7 @@ class VecInstDispatch(params: VecParams) extends Module {
     // TCSR 写操作
     instRespRaw.bits.rd   := inst.raw(11, 7)
     instRespRaw.bits.data := 0.U
-    instRespRaw.valid := instQ.valid && (is_tcsr || is_context) && is_tcsr_read
+    instRespRaw.valid := instQ.valid && is_tcsr && is_tcsr_read
     flatTcsr.zipWithIndex.foreach{ case(field, idx) => {
         when(instQ.valid && is_tcsr && inst.tcsr_address === (idx + 2).U) {
             instRespRaw.bits.data := field
@@ -227,21 +228,17 @@ class VecInstDispatch(params: VecParams) extends Module {
     when(instQ.valid && is_sync) {
         instRespRaw.bits.data := iq_wait
     }
-    when(instQ.valid && is_context) {
-        instRespRaw.bits.data := Context.encode(tcsrContext)
-    }
-
     val readReady = !is_tcsr_read || instRespRaw.ready
     val ctrlWriteReady = is_tcsr_read || !vforkNonEmpty || !vforkCountValid || (canTrackVFork && io.vForkReq.ready)
     val syncWriteReady = is_tcsr_read || idle
     val tcsrReady = is_tcsr && readReady && Mux(is_ctrl, ctrlWriteReady, Mux(is_sync, syncWriteReady, true.B))
-    val contextReady = is_context && readReady
+    val contextReady = is_context_write
     val sbReady = is_sb && io.sbReq.ready
     val vecReady = is_vec && io.instQEnq.ready && iq_free =/= 0.U
 
     instQ.ready := instQ.valid && (tcsrReady || contextReady || sbReady || vecReady || illegal)
 
-    when(instQ.fire && is_context && !is_tcsr_read) {
+    when(instQ.fire && is_context_write) {
         tcsrContext := Context.decode(inst.data)
     }
 

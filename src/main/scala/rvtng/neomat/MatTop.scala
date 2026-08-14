@@ -128,12 +128,13 @@ class MatTop(params: MatParams) extends Module {
   private val decodeSetPtr       = decodeMatTaskClass && decodeTaskFunc3 === 0b100.U
   private val decodeTaskSplit    = decodeMatTaskSplit | decodeConvTaskSplit
   private val decodeCsrReq       = io.instReq.bits.instWord(31, 23) === 0b000000010.U
-  private val decodeContextReq   = io.instReq.bits.instWord(31, 23) === 0.U &&
-    io.instReq.bits.instWord(22, 13) === Context.address.U
+  private val decodeContextWrite = io.instReq.bits.instWord(31, 23) === 0.U &&
+    io.instReq.bits.instWord(22, 13) === Context.address.U &&
+    !io.instReq.bits.instWord(12)
   private val decodeCompReq      = io.instReq.bits.instWord(31, 23) === 0.U &&
     io.instReq.bits.instWord(22, 17) === 0.U
   private val decodeIllegal      = !(decodeTaskSplit | decodeSetPtr | decodeCsrReq |
-    decodeContextReq | decodeCompReq)
+    decodeContextWrite | decodeCompReq)
 
   val scaleABasePtrs = RegInit(VecInit(Seq.fill(params.tcsrBanks)(0.U(params.addrWidth.W))))
   val scaleBBasePtrs = RegInit(VecInit(Seq.fill(params.tcsrBanks)(0.U(params.addrWidth.W))))
@@ -160,7 +161,7 @@ class MatTop(params: MatParams) extends Module {
 
   // CSR
   csr.instReq.bits  := io.instReq.bits
-  csr.instReq.valid := io.instReq.valid & (decodeCsrReq | decodeContextReq)
+  csr.instReq.valid := io.instReq.valid & (decodeCsrReq | decodeContextWrite)
 
   RVTIntPlacer(
     "neomat_decode_error",
@@ -272,7 +273,7 @@ class MatTop(params: MatParams) extends Module {
 
   io.instReq.ready := (decodeTaskSplit & taskCmdReady) |
     decodeSetPtr |
-    ((decodeCsrReq | decodeContextReq) & csr.instReq.ready) |
+    ((decodeCsrReq | decodeContextWrite) & csr.instReq.ready) |
     (decodeCompReq   & sb.instReq.ready) | decodeIllegal
   MbistPipeline.PlaceMbistPipeline(3, "MatTopMbistPipeline", true)
 }
