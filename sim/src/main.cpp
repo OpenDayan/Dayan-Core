@@ -74,6 +74,7 @@ uint64_t cycle_window_start = 0;
 uint64_t cycle_window_last_commit = 0;
 rvt_pack_t held_inst{};
 bool held_inst_valid = false;
+bool qemu_interrupt_level = false;
 
 [[noreturn]] void cycle_marker_fail(const char* message) {
   std::cerr << "NeoMat cycle marker error: " << message << std::endl;
@@ -192,6 +193,12 @@ void reset_dut() {
 
 void tick_qemu_frontend(bool inst_req_fire) {
   dut->instResp_ready = 1;
+
+  const bool interrupt_level = dut->__SYM__interrupt != 0;
+  if (interrupt_level != qemu_interrupt_level) {
+    backend_interrupt_update(fdMsg, 0, interrupt_level);
+    qemu_interrupt_level = interrupt_level;
+  }
 
   if (dut->instResp_valid) {
     rvt_commit_t commit{};

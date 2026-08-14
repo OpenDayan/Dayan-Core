@@ -40,6 +40,8 @@ class MatTopConvPackProbe(params: MatParams) extends Module {
   csr.instReq.bits := io.instReq.bits
   csr.instResp.ready := true.B
   csr.sel.addr := io.instReq.bits.instWord(27, 25)
+  csr.sel.read := io.instReq.fire && decodeTaskSplit
+  csr.sel.info := io.instReq.bits.instWord(31, 0)
 
   io.instReq.ready := decodeCsrReq || decodeTaskSplit || decodeCompReq
   io.csrAddr := csr.sel.addr

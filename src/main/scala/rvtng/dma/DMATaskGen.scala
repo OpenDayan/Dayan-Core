@@ -115,7 +115,10 @@ class DMATaskGen(params: DMAParams) extends Module {
   mergeInstQ.enq.bits.dstDRAM := instReq.bits.instWord(12).asBool
   mergeInstQ.enq.valid := instReq.valid
   instReq.ready := mergeInstQ.enq.ready
+  private val decodeTask = instReq.bits.instWord(31, 25) === 0b0000100.U
   groupCtrlIf.addr := instReq.bits.instWord(22, 20)
+  groupCtrlIf.read := instReq.fire && decodeTask
+  groupCtrlIf.info := instReq.bits.instWord(31, 0)
 
   // Main Loop: Address Generator
   private val curInfo  = RegEnable(mergeInstQ.deq.bits, mergeInstQ.deq.fire)

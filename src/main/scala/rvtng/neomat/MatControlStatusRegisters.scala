@@ -79,6 +79,8 @@ class MatCSRStorage(params: MatParams) extends Bundle {
 
 class MatCSRGroupFetchIF(params: MatParams) extends Bundle {
   val addr = Input(UInt(log2Ceil(Context.logicalTcsrGroups).W))
+  val read = Input(Bool())
+  val info = Input(UInt(32.W))
   val ctrl = Output(new MatCSRStorage(params))
 }
 
@@ -110,6 +112,8 @@ class MatControlStatusRegisters(params: MatParams) extends Module {
   io.instResp <> csr.instResp
 
   csr.groupCtrlAddr := io.sel.addr
+  csr.groupCtrlRead.valid := io.sel.read
+  csr.groupCtrlRead.bits := io.sel.info
   io.sel.ctrl := csr.groupCtrlOut
   csr.contextTMap := csr.context.matTMap
   io.context := csr.context

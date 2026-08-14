@@ -245,14 +245,8 @@ class MatTopScaleContextSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       pokeTaskForSnapshot(dut, convTaskInstWord(bank = 1))
       dut.ctgenScaleEnable.expect(false.B)
-    }
 
-    NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatTopScaleContextHarness(params)) { dut =>
-      initIO(dut)
       writeCsr(dut, bank = 1, subAddr = 18, data = NeoMatDataType.mxfp4.litValue)
-      sendSetPtr(dut, bank = 1, aBase = 0x11000, bBase = 0x12000)
-
       pokeTaskForSnapshot(dut, convTaskInstWord(bank = 1))
       dut.ctgenScaleEnable.expect(true.B)
     }

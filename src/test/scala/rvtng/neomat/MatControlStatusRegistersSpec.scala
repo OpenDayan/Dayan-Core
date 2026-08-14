@@ -52,6 +52,8 @@ class MatControlStatusRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChise
     simulate(new MatControlStatusRegisters(params)) { dut =>
       dut.io.instReq.valid.poke(false.B)
       dut.io.sel.addr.poke(0.U)
+      dut.io.sel.read.poke(false.B)
+      dut.io.sel.info.poke(0.U)
       dut.clock.step()
 
       writeCsr(dut, bank = 0, subAddr = 0, data = 11)      // C / K
@@ -89,6 +91,8 @@ class MatControlStatusRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChise
   it should "keep per-bank CSR contents isolated" in {
     simulate(new MatControlStatusRegisters(params)) { dut =>
       dut.io.instReq.valid.poke(false.B)
+      dut.io.sel.read.poke(false.B)
+      dut.io.sel.info.poke(0.U)
 
       writeCsr(dut, bank = 1, subAddr = 0, data = 101)
       writeCsr(dut, bank = 2, subAddr = 0, data = 202)

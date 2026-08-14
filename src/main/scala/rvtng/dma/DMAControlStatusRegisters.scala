@@ -31,6 +31,8 @@ class DMACSRStorage extends Bundle {
 
 class DMACSRGroupFetchIF(params: DMAParams) extends Bundle {
   val addr = Input(UInt(log2Ceil(Context.logicalTcsrGroups).W))
+  val read = Input(Bool())
+  val info = Input(UInt(32.W))
   val ctrl = Output(new DMACSRStorage)
 }
 
@@ -62,6 +64,8 @@ class DMAControlStatusRegisters(params: DMAParams) extends Module {
   io.instResp <> csr.instResp
 
   csr.groupCtrlAddr := io.sel.addr
+  csr.groupCtrlRead.valid := io.sel.read
+  csr.groupCtrlRead.bits := io.sel.info
   io.sel.ctrl := csr.groupCtrlOut
   csr.contextTMap := csr.context.lsuTMap
   io.context := csr.context

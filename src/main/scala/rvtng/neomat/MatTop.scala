@@ -189,6 +189,8 @@ class MatTop(params: MatParams) extends Module {
   private val taskPhysicalGroupWide = taskLogicalGroup +& csr.context.matTMap.tcsrBase
   private val taskPhysicalGroup = taskPhysicalGroupWide(physicalGroupBits - 1, 0)
   csr.sel.addr := taskLogicalGroup
+  csr.sel.read := io.instReq.fire && decodeTaskSplit
+  csr.sel.info := io.instReq.bits.instWord(31, 0)
   ctgen.cmdIn.valid := io.instReq.valid & decodeTaskSplit
   ctgen.cmdIn.bits.dataType := curDataType
   ctgen.cmdIn.bits.bf16 := curIsBF16

@@ -75,7 +75,7 @@ object Context {
   * Generic Control Status Registers module
   * @param tcsrBanks Number of physical TCSR banks
   * @param csrPrototype CSR storage bundle prototype
-  * @param tcsrAccessErrorName Interrupt source name for out-of-range TCSR reads
+  * @param tcsrAccessErrorName Interrupt source name for out-of-range TCSR accesses
   * @param enableCksum Enable checksum register at subAddr 31
   * @tparam T Type of CSR storage bundle
   */
@@ -95,6 +95,7 @@ class ControlStatusRegistersCore[T <: Bundle](
   val instResp = IO(Decoupled(new TensorResp))
 
   val groupCtrlAddr = IO(Input(UInt(logicalGroupBits.W)))
+  val groupCtrlRead = IO(Input(Valid(UInt(32.W))))
   val groupCtrlOut = IO(Output(csrPrototype.cloneType))
 
   val contextTMap = IO(Input(new ContextTCSRMap))
@@ -112,14 +113,17 @@ class ControlStatusRegistersCore[T <: Bundle](
   private val logicalGroup = addr(7, 5)
   private val subAddr = addr(4, 0)
   private val isContext = instReq.bits.instWord(26, 23) === 0.U && addr === Context.address.U
-  private val tcsrReadOutOfRange = read && !isContext && logicalGroup >= contextTMap.tcsrCnt
+  private val tcsrAccessOutOfRange = !isContext && logicalGroup >= contextTMap.tcsrCnt
+  private val groupCtrlOutOfRange = groupCtrlAddr >= contextTMap.tcsrCnt
+  private val instAccessError = instReq.fire && tcsrAccessOutOfRange
+  private val groupCtrlAccessError = groupCtrlRead.valid && groupCtrlOutOfRange
   private val writeFire = instReq.fire && !read
-  private val tcsrWriteFire = writeFire && !isContext
+  private val tcsrWriteFire = writeFire && !isContext && !tcsrAccessOutOfRange
 
   RVTIntPlacer(
     tcsrAccessErrorName,
-    instReq.fire && tcsrReadOutOfRange,
-    instReq.bits.instWord(31, 0)
+    instAccessError || groupCtrlAccessError,
+    Mux(instAccessError, instReq.bits.instWord(31, 0), groupCtrlRead.bits)
   )
 
   private val requestPhysicalGroupWide = logicalGroup +& contextTMap.tcsrBase
@@ -127,11 +131,11 @@ class ControlStatusRegistersCore[T <: Bundle](
   private val fetchPhysicalGroupWide = groupCtrlAddr +& contextTMap.tcsrBase
   private val fetchPhysicalGroup = fetchPhysicalGroupWide(physicalGroupBits - 1, 0)
 
-  instReq.ready := !read || tcsrReadOutOfRange || instRespRaw.ready
+  instReq.ready := !read || instRespRaw.ready
 
   instRespRaw.bits.rd := rd
   instRespRaw.bits.data := 0.U
-  instRespRaw.valid := instReq.valid && read && !tcsrReadOutOfRange
+  instRespRaw.valid := instReq.valid && read
 
   when(isContext) {
     instRespRaw.bits.data := Context.encode(contextReg)
@@ -156,8 +160,12 @@ class ControlStatusRegistersCore[T <: Bundle](
   csrPrototype.elements.toSeq.reverse.zipWithIndex.foreach {
     case ((name, fieldGen), idx) =>
       val mem = Mem(tcsrBanks, fieldGen)
-      groupCtrlOut.elements(name) := mem(fetchPhysicalGroup)
-      when(!isContext && subAddr === idx.U) {
+      groupCtrlOut.elements(name) := Mux(
+        groupCtrlOutOfRange,
+        0.U.asTypeOf(fieldGen),
+        mem(fetchPhysicalGroup)
+      )
+      when(!isContext && !tcsrAccessOutOfRange && subAddr === idx.U) {
         instRespRaw.bits.data := mem(requestPhysicalGroup)
         when(tcsrWriteFire) {
           mem(requestPhysicalGroup) := instReq.bits.rdData
@@ -165,7 +173,7 @@ class ControlStatusRegistersCore[T <: Bundle](
       }
   }
 
-  when(!isContext && enableCksum.B && subAddr === 31.U) {
+  when(!isContext && !tcsrAccessOutOfRange && enableCksum.B && subAddr === 31.U) {
     cksumArray.foreach(array => instRespRaw.bits.data := array(requestPhysicalGroup))
   }
 }

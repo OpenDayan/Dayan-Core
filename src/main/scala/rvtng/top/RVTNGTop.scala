@@ -207,6 +207,9 @@ object RVTNGTop extends App {
       "-o=generated/RVTNGTop"
     )
   )
+  RVTIntHandler.exportCsv(
+    sys.props.getOrElse("rvtng.interruptCsv", "generated/RVTNGTop.interrupts.csv")
+  )
 }
 
 class RVTNGTestTop(config: RVTNGTopConfig) extends Module {

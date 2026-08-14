@@ -59,7 +59,10 @@ class VecCtrl(params: VecParams) extends Module {
     val is_sfu = ext === VecExtCode.SFU
     val is_reduce = ext === VecExtCode.REDUCE
     val is_pool = ext === VecExtCode.POOL
-    val is_invalid = !(is_elemwise || is_convert || is_sfu || is_reduce || is_pool)
+    val decodeTask = is_elemwise || is_convert || is_sfu || is_reduce || is_pool
+    val is_invalid = !decodeTask
+    io.csrIf.read := io.instReq.fire && decodeTask
+    io.csrIf.info := io.instReq.bits.instWord(31, 0)
     val broadcast_mode = hiWord(15, 14)
     val is_addr_broadcast = is_elemwise && broadcast_mode === 1.U
     val is_data_broadcast = is_elemwise && broadcast_mode === 2.U

@@ -8,6 +8,7 @@ package rvtng.neomat
 
 import chisel3._
 import chisel3.util._
+import chisel3.util.experimental.BoringUtils
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
@@ -48,73 +49,15 @@ class MatTopConvProbe(params: MatParams) extends Module {
   inner.io.uramIfs <> io.uramIfs
   io.finish := inner.io.finish
 
-  val csr = Module(new MatControlStatusRegisters(params)).io
-  val ctgen = Module(new ConvTaskGen(params)).io
-
   private val decodeMatTaskClass = io.instReq.bits.instWord(31, 29) === 0b001.U
   private val decodeTaskFunc3 = io.instReq.bits.instWord(14, 12)
   private val decodeMatTaskSplit = decodeMatTaskClass && (decodeTaskFunc3(2, 1) === 0b00.U)
   private val decodeConvTaskSplit = decodeMatTaskClass && (decodeTaskFunc3(2, 1) === 0b01.U)
-  private val decodeCsrReq = io.instReq.bits.instWord(31, 23) === 0b000000010.U
   private val accepted = io.instReq.valid && io.instReq.ready
-  private val curIsBF16 = NeoMatDataType.isBF16(csr.sel.ctrl.DataType)
 
-  csr.instReq.valid := accepted && decodeCsrReq
-  csr.instReq.bits := io.instReq.bits
-  csr.instResp.ready := true.B
-  csr.sel.addr := io.instReq.bits.instWord(27, 25)
-
-  ctgen.cmdIn.valid := accepted && decodeConvTaskSplit
-  ctgen.cmdIn.bits.dataType := csr.sel.ctrl.DataType
-  ctgen.cmdIn.bits.bf16 := curIsBF16
-  ctgen.cmdIn.bits.mma := io.instReq.bits.instWord(12)
-  ctgen.cmdIn.bits.aBaseAddr := io.instReq.bits.rs1Data
-  ctgen.cmdIn.bits.bBaseAddr := io.instReq.bits.rs2Data
-  ctgen.cmdIn.bits.cBaseAddr := io.instReq.bits.rdData
-  ctgen.cmdIn.bits.scaleEnable := false.B
-  ctgen.cmdIn.bits.aScaleBaseAddr := 0.U
-  ctgen.cmdIn.bits.bScaleBaseAddr := 0.U
-  ctgen.cmdIn.bits.scaleWiStride := 0.U
-  ctgen.cmdIn.bits.scaleHiStride := 0.U
-  ctgen.cmdIn.bits.scaleWkStride := 0.U
-  ctgen.cmdIn.bits.scaleHkStride := 0.U
-  ctgen.cmdIn.bits.scaleCoStride := 0.U
-  ctgen.cmdIn.bits.hiStride := csr.sel.ctrl.hiStride
-  ctgen.cmdIn.bits.wiStride := csr.sel.ctrl.wiStride
-  ctgen.cmdIn.bits.coStride := csr.sel.ctrl.coStride
-  ctgen.cmdIn.bits.hkStride := csr.sel.ctrl.hkStride
-  ctgen.cmdIn.bits.wkStride := csr.sel.ctrl.wkStride
-  ctgen.cmdIn.bits.hoStride := csr.sel.ctrl.hoStride
-  ctgen.cmdIn.bits.woStride := csr.sel.ctrl.woStride
-  ctgen.cmdIn.bits.taskHi := csr.sel.ctrl.taskHi
-  ctgen.cmdIn.bits.taskWi := csr.sel.ctrl.taskWi
-  ctgen.cmdIn.bits.taskCi := Mux(curIsBF16, csr.sel.ctrl.taskCi << 1, csr.sel.ctrl.taskCi)
-  ctgen.cmdIn.bits.taskCo := csr.sel.ctrl.taskCo
-  ctgen.cmdIn.bits.taskHk := csr.sel.ctrl.taskHk
-  ctgen.cmdIn.bits.taskWk := csr.sel.ctrl.taskWk
-  ctgen.cmdIn.bits.taskHo := csr.sel.ctrl.taskHo
-  ctgen.cmdIn.bits.taskWo := csr.sel.ctrl.taskWo
-  ctgen.cmdIn.bits.strideH := csr.sel.ctrl.strideH
-  ctgen.cmdIn.bits.strideW := csr.sel.ctrl.strideW
-  ctgen.cmdIn.bits.dilationH := csr.sel.ctrl.dilationH
-  ctgen.cmdIn.bits.dilationW := csr.sel.ctrl.dilationW
-  ctgen.cmdIn.bits.padU := csr.sel.ctrl.padU
-  ctgen.cmdIn.bits.padL := csr.sel.ctrl.padL
-  ctgen.cmdIn.bits.ASwizzleMBS := csr.sel.ctrl.ASwizzleMBS
-  ctgen.cmdIn.bits.BSwizzleMBS := csr.sel.ctrl.BSwizzleMBS
-  ctgen.cmdIn.bits.CSwizzleMBS := csr.sel.ctrl.CSwizzleMBS
-  ctgen.cmdIn.bits.persistentMode := 0.U
-
-  ctgen.ldA.ready := true.B
-  ctgen.ldB.ready := true.B
-  ctgen.ldAAck := RegNext(ctgen.ldA.fire, false.B)
-  ctgen.ldBAck := RegNext(ctgen.ldB.fire, false.B)
-  ctgen.ldARelease := ctgen.calc.fire && ctgen.calc.bits.releaseA
-  ctgen.ldBRelease := ctgen.calc.fire && ctgen.calc.bits.releaseB
-  ctgen.calc.ready := true.B
-  ctgen.pp.ready := true.B
-  ctgen.ppAlloc.valid := true.B
-  ctgen.ppAlloc.bits := false.B
+  private def tap[T <: Data](signal: T): T = BoringUtils.tapAndRead(signal)
+  private val ctgenCmdValid = tap(inner.ctgen.cmdIn.valid)
+  private val ctgenCmdReady = tap(inner.ctgen.cmdIn.ready)
 
   val activeTaskValid = RegInit(false.B)
   val ownerIsConv = RegInit(false.B)
@@ -133,21 +76,21 @@ class MatTopConvProbe(params: MatParams) extends Module {
   io.routeConv := convFire || (activeTaskValid && ownerIsConv)
   io.ownerIsConv := Mux(convFire, true.B, ownerIsConv)
   io.activeTaskValid := convFire || matFire || activeTaskValid
-  io.ctgenCmdFire := convFire
-  io.ctgenTaskCi := ctgen.cmdIn.bits.taskCi
-  io.ctgenABase := ctgen.cmdIn.bits.aBaseAddr(params.addrWidth - 1, 0)
-  io.ctgenBBase := ctgen.cmdIn.bits.bBaseAddr(params.addrWidth - 1, 0)
-  io.ctgenCBase := ctgen.cmdIn.bits.cBaseAddr(params.addrWidth - 1, 0)
-  io.ctgenHoStride := ctgen.cmdIn.bits.hoStride
-  io.ctgenWoStride := ctgen.cmdIn.bits.woStride
+  io.ctgenCmdFire := ctgenCmdValid && ctgenCmdReady && decodeConvTaskSplit
+  io.ctgenTaskCi := tap(inner.ctgen.cmdIn.bits.taskCi)
+  io.ctgenABase := tap(inner.ctgen.cmdIn.bits.aBaseAddr)(params.addrWidth - 1, 0)
+  io.ctgenBBase := tap(inner.ctgen.cmdIn.bits.bBaseAddr)(params.addrWidth - 1, 0)
+  io.ctgenCBase := tap(inner.ctgen.cmdIn.bits.cBaseAddr)(params.addrWidth - 1, 0)
+  io.ctgenHoStride := tap(inner.ctgen.cmdIn.bits.hoStride)
+  io.ctgenWoStride := tap(inner.ctgen.cmdIn.bits.woStride)
   io.tgenCmdFire := accepted && decodeMatTaskSplit
-  io.exeLdAValid := ctgen.ldA.valid
-  io.exeLdBValid := ctgen.ldB.valid
-  io.ppCmdValid := ctgen.pp.valid
-  io.ppCmdAddr := ctgen.pp.bits.addr
-  io.ppCmdStride := ctgen.pp.bits.stride
-  io.ppCmdClear := ctgen.pp.bits.clear
-  io.ppCmdLast := ctgen.pp.bits.last
+  io.exeLdAValid := tap(inner.exe.ldA.valid)
+  io.exeLdBValid := tap(inner.exe.ldB.valid)
+  io.ppCmdValid := tap(inner.pp.cmdIn.valid)
+  io.ppCmdAddr := tap(inner.pp.cmdIn.bits.addr)
+  io.ppCmdStride := tap(inner.pp.cmdIn.bits.stride)
+  io.ppCmdClear := tap(inner.pp.cmdIn.bits.clear)
+  io.ppCmdLast := tap(inner.pp.cmdIn.bits.last)
 }
 
 class MatTopConvSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {

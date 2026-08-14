@@ -16,6 +16,7 @@ class ControlStatusRegistersHarness extends Module {
   val instReq = IO(Flipped(Decoupled(new TensorInst)))
   val instResp = IO(Decoupled(new TensorResp))
   val groupCtrlAddr = IO(Input(UInt(3.W)))
+  val groupCtrlRead = IO(Input(Valid(UInt(32.W))))
   val groupCtrlOut = IO(Output(new ContextCSRStorage))
   val context = IO(Output(new Context))
   val intReq = IO(Flipped(Decoupled(new TensorInst)))
@@ -31,6 +32,7 @@ class ControlStatusRegistersHarness extends Module {
   csr.instReq <> instReq
   csr.instResp <> instResp
   csr.groupCtrlAddr := groupCtrlAddr
+  csr.groupCtrlRead := groupCtrlRead
   groupCtrlOut := csr.groupCtrlOut
   csr.contextTMap := csr.context.lsuTMap
   context := csr.context
@@ -149,6 +151,8 @@ class ControlStatusRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
       dut.instReq.valid.poke(false.B)
       dut.instResp.ready.poke(true.B)
       dut.groupCtrlAddr.poke(0.U)
+      dut.groupCtrlRead.valid.poke(false.B)
+      dut.groupCtrlRead.bits.poke(0.U)
       dut.intReq.valid.poke(false.B)
       dut.intResp.ready.poke(true.B)
 
@@ -208,31 +212,47 @@ class ControlStatusRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
     }
   }
 
-  it should "interrupt and discard TCSR reads at or beyond TCFGCNT" in {
+  it should "report out-of-range accesses without blocking reads or group fetches" in {
     simulate(new ControlStatusRegistersHarness) { dut =>
       dut.instReq.valid.poke(false.B)
       dut.instResp.ready.poke(true.B)
       dut.groupCtrlAddr.poke(0.U)
+      dut.groupCtrlRead.valid.poke(false.B)
+      dut.groupCtrlRead.bits.poke(0.U)
       dut.intReq.valid.poke(false.B)
       dut.intResp.ready.poke(true.B)
 
+      val groupTwoRead = tcsrInstruction(unit = 1, group = 2, read = true, rd = 3)
+      val groupTwoWrite = tcsrInstruction(unit = 1, group = 2, read = false)
+      write(dut, groupTwoWrite, 0x55)
       write(dut, contextInstruction(read = false), contextWord(lsuCount = 2))
 
-      val invalidRead = tcsrInstruction(unit = 1, group = 2, read = true, rd = 3)
-      dut.instReq.valid.poke(true.B)
-      dut.instReq.bits.instWord.poke(invalidRead.U)
-      dut.instReq.bits.rs1Data.poke(0.U)
-      dut.instReq.bits.rs2Data.poke(0.U)
-      dut.instReq.bits.rdData.poke(0.U)
-      dut.instReq.ready.expect(true.B)
-      dut.clock.step()
-      dut.instReq.valid.poke(false.B)
-
-      dut.instResp.valid.expect(false.B)
+      assert(read(dut, groupTwoRead) == 0)
       dut.interrupt.expect(true.B)
       assert(
         readInterrupt(dut, RVTIntHandler.EarliestBaseAddress) ==
-          (invalidRead & BigInt("ffffffff", 16))
+          (groupTwoRead & BigInt("ffffffff", 16))
+      )
+
+      write(dut, groupTwoWrite, 0xaa)
+      write(dut, contextInstruction(read = false), contextWord(lsuCount = 8))
+      assert(read(dut, groupTwoRead) == 0x55)
+
+      write(dut, contextInstruction(read = false), contextWord(lsuCount = 2))
+      dut.groupCtrlAddr.poke(2.U)
+      dut.groupCtrlOut.value.expect(0.U)
+      dut.clock.step()
+      assert(readInterrupt(dut, RVTIntHandler.InterruptCountAddress) == 2)
+
+      val groupReadInfo = BigInt("89abcdef", 16)
+      dut.groupCtrlRead.valid.poke(true.B)
+      dut.groupCtrlRead.bits.poke(groupReadInfo.U)
+      dut.clock.step()
+      dut.groupCtrlRead.valid.poke(false.B)
+
+      assert(readInterrupt(dut, RVTIntHandler.InterruptCountAddress) == 3)
+      assert(
+        readInterrupt(dut, RVTIntHandler.EarliestBaseAddress + 2) == groupReadInfo
       )
     }
   }

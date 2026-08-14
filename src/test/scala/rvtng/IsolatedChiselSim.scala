@@ -32,6 +32,7 @@ trait IsolatedChiselSim extends ChiselSim with BeforeAndAfterEach { this: TestSu
   override protected def afterEach(): Unit = {
     try super.afterEach()
     finally {
+      utils.RVTIntPlacer.clear()
       if (registryLockHeld.get()) {
         registryLockHeld.remove()
         ChiselSimRegistryLock.lock.unlock()

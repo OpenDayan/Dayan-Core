@@ -207,19 +207,13 @@ class VecInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
-  it should "interrupt and discard TCSR reads beyond the VEC TMap count" in {
+  it should "ignore TCFGCNT for its single logical TCSR window" in {
     simulate(new VecInstDispatch(params)) { dut =>
       clearInputs(dut)
-      assert(RVTIntPlacer.placed.contains("flexvec_tcsr_access_error"))
 
-      executeWrite(dut, contextInst(read = false), contextWord(vecBase = 0, vecCount = 0))
-      enqueue(dut, tcsrInst(addr = 2, read = true))
-      dut.io.instResp.valid.expect(false.B)
-      dut.clock.step()
-      dut.io.instResp.valid.expect(false.B)
-
-      executeWrite(dut, contextInst(read = false), contextWord(vecBase = 0))
-      assert(executeRead(dut, tcsrInst(addr = 2, read = true)) == 0)
+      executeWrite(dut, contextInst(read = false), contextWord(vecBase = 2, vecCount = 0))
+      executeWrite(dut, tcsrInst(addr = 2, read = false), 0x123)
+      assert(executeRead(dut, tcsrInst(addr = 2, read = true)) == 0x123)
     }
   }
 }

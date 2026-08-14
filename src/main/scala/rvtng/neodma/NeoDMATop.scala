@@ -56,6 +56,8 @@ class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
   dispatcher.control := csr.groupCtrlOut
   dispatcher.uramRange := csr.context.uramRange
   csr.groupCtrlAddr := instruction(params.tcsrBankBits + 19, 20)
+  csr.groupCtrlRead.valid := instReq.fire && decodeTask
+  csr.groupCtrlRead.bits := instruction(31, 0)
 
   csr.instReq.bits := instReq.bits
   csr.instReq.valid := instReq.valid && (decodeCsr || decodeContext)

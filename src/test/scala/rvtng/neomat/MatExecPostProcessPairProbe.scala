@@ -85,6 +85,8 @@ class MatExecPostProcessPairProbe(params: MatParams) extends Module {
   exe.io.ldA.bits.addr := 0.U
   exe.io.ldA.bits.stride := 32.U
   exe.io.ldA.bits.swizzle := 0.U
+  exe.io.ldA.bits.uramRange.lo := 0.U
+  exe.io.ldA.bits.uramRange.hi := 48.U
   exe.io.ldA.bits.zeroPad.hiValid := true.B
   exe.io.ldA.bits.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
   exe.io.ldA.bits.scale.enable := false.B
@@ -100,6 +102,8 @@ class MatExecPostProcessPairProbe(params: MatParams) extends Module {
   exe.io.ldB.bits.addr := "h1000".U
   exe.io.ldB.bits.stride := 64.U
   exe.io.ldB.bits.swizzle := 0.U
+  exe.io.ldB.bits.uramRange.lo := 0.U
+  exe.io.ldB.bits.uramRange.hi := 48.U
   exe.io.ldB.bits.zeroPad.hiValid := true.B
   exe.io.ldB.bits.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
   exe.io.ldB.bits.scale.enable := false.B
@@ -184,6 +188,8 @@ class MatExecPostProcessPairProbe(params: MatParams) extends Module {
   pp.io.cmdIn.bits.addr := ppAddr
   pp.io.cmdIn.bits.stride := 64.U
   pp.io.cmdIn.bits.swizzle := 0.U
+  pp.io.cmdIn.bits.uramRange.lo := 0.U
+  pp.io.cmdIn.bits.uramRange.hi := 48.U
   pp.io.cmdIn.bits.clear := true.B
   pp.io.cmdIn.bits.last := ppLast
   pp.io.cmdIn.bits.slotInCohort := ppPendingIdx
