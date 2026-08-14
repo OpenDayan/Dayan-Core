@@ -4,7 +4,7 @@ import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
-import rvtng.utils.{Context, InstScoreboard, RVTIntRequest}
+import rvtng.utils.{Context, InstScoreboard, RVTIntPlacer}
 import rvtng.neouram.{URAMParms, URAMChannelParms, PartialURAM, URAMIf}
 
 case class VecParams(
@@ -48,7 +48,6 @@ class NeoVecTop(params: VecParams) extends Module {
         val instReq = Flipped(Decoupled(new TensorInst()))
         val instResp = Decoupled(new TensorResp())
         val sbComp  = Decoupled(new ScoreboardComp())
-        val decodeError = Output(new RVTIntRequest)
         val uramIfs = MixedVec(Seq(
             lda.uramIf.cloneType,
             ldb.uramIf.cloneType,
@@ -91,8 +90,7 @@ class NeoVecTop(params: VecParams) extends Module {
                         (is_sb  && sb.instReq.ready) ||
                         ((is_csr || is_context) && csr.instReq.ready) ||
                          is_err
-    io.decodeError.valid := instReq.fire && is_err
-    io.decodeError.info := instWord(31, 0)
+    RVTIntPlacer("neovec_decode_error", instReq.fire && is_err, instWord(31, 0))
 
     // Scoreboard 统计接口
     sb.instIssue := execIss

@@ -19,6 +19,7 @@ trait IsolatedChiselSim extends ChiselSim with BeforeAndAfterEach { this: TestSu
     registryLockHeld.set(true)
     try {
       resetSramElaborationState()
+      utils.RVTIntPlacer.clear()
       super.beforeEach()
     } catch {
       case error: Throwable =>

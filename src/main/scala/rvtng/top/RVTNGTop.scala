@@ -14,7 +14,6 @@ import rvtng.utils.{
   RVTNGPerformanceEvent,
   RVTIntHandler,
   RVTIntPlacer,
-  RVTIntRequest,
   RVTPerfEvent,
   RVTPerfPlacer
 }
@@ -104,24 +103,6 @@ class RVTNGTop(
   disp.instReq  <> instReq
   disp.instResp <> instResp
 
-  private val matDecodeError = WireDefault(0.U.asTypeOf(new RVTIntRequest))
-  private val dmaDecodeError = WireDefault(0.U.asTypeOf(new RVTIntRequest))
-  private val flexVecDecodeError = WireDefault(0.U.asTypeOf(new RVTIntRequest))
-  private val neoVecDecodeError = WireDefault(0.U.asTypeOf(new RVTIntRequest))
-  mat.foreach(m => matDecodeError := m.decodeError)
-  dma.foreach(d => dmaDecodeError := d.decodeError)
-  vec.foreach(v => flexVecDecodeError := v.decodeError)
-  macroUnit.foreach(m => neoVecDecodeError := m.decodeError)
-
-  RVTIntPlacer("instruction_decode_error", disp.decodeError)
-  RVTIntPlacer("neomat_decode_error", matDecodeError)
-  RVTIntPlacer("neodma_decode_error", dmaDecodeError)
-  RVTIntPlacer("flexvec_decode_error", flexVecDecodeError)
-  RVTIntPlacer("neovec_decode_error", neoVecDecodeError)
-  private val intHandler = Module(new RVTIntHandler)
-  intHandler.instReq <> disp.intReq
-  intHandler.instResp <> disp.intResp
-  interrupt := intHandler.interrupt
   mat match {
     case Some(m) =>
       m.instReq <> disp.matReq
@@ -189,6 +170,11 @@ class RVTNGTop(
   SramHelper.sramCtrlQueue.enqueue(dmaRamctl)
   SramHelper.sramCtrlQueue.enqueue(vecRamctl)
   SramHelper.sramCtrlQueue.enqueue(uramRamctl)
+
+  private val intHandler = Module(new RVTIntHandler)
+  intHandler.instReq <> disp.intReq
+  intHandler.instResp <> disp.intResp
+  interrupt := intHandler.interrupt
 }
 
 object RVTNGTop extends App {

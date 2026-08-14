@@ -3,7 +3,7 @@ package rvtng.flexvec
 import chisel3._
 import chisel3.util._
 import rvtng.top.{TensorInst, TensorResp}
-import rvtng.utils.{Context, RVTIntRequest}
+import rvtng.utils.{Context, RVTIntPlacer}
 
 /*
 * FlexVec 模块的 TCSR 定义
@@ -132,7 +132,6 @@ class VecInstDispatch(params: VecParams) extends Module {
         val vForkCommit = Flipped(Decoupled(UInt(countWidth.W))) // VFork 提交一组向量指令，顺带释放对应表项
 
         val context = Output(new Context)
-        val decodeError = Output(new RVTIntRequest)
     })
 
     // 输入指令队列，2 项
@@ -152,8 +151,7 @@ class VecInstDispatch(params: VecParams) extends Module {
     val is_tcsr_read = inst.tcsr_read
     val is_vec = !is_base
     val illegal = is_base && !is_tcsr && !is_sb && !is_context
-    io.decodeError.valid := instQ.fire && illegal
-    io.decodeError.info := inst.raw
+    RVTIntPlacer("flexvec_decode_error", instQ.fire && illegal, inst.raw)
     // 特殊 TCSR 指令
     val is_ctrl = is_tcsr && inst.tcsr_address === 0.U
     val is_sync = is_tcsr && inst.tcsr_address === 1.U

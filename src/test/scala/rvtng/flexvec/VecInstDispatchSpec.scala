@@ -3,7 +3,7 @@ package rvtng.flexvec
 import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
-import rvtng.utils.Context
+import rvtng.utils.{Context, RVTIntPlacer}
 
 class VecInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "VecInstDispatch"
@@ -159,22 +159,20 @@ class VecInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
-  it should "report and discard illegal local decode requests" in {
+  it should "register and discard illegal local decode requests" in {
     simulate(new VecInstDispatch(params)) { dut =>
       clearInputs(dut)
+      assert(RVTIntPlacer.placed.contains("flexvec_decode_error"))
 
       val illegalInstruction = (BigInt(15) << 23) | 0x0b
       enqueue(dut, illegalInstruction)
 
-      dut.io.decodeError.valid.expect(true.B)
-      dut.io.decodeError.info.expect(illegalInstruction.U)
       dut.io.instQEnq.valid.expect(false.B)
       dut.io.vForkReq.valid.expect(false.B)
       dut.io.sbReq.valid.expect(false.B)
       dut.io.instResp.valid.expect(false.B)
 
       dut.clock.step()
-      dut.io.decodeError.valid.expect(false.B)
     }
   }
 

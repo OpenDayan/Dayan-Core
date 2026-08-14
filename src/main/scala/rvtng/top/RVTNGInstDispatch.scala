@@ -2,7 +2,7 @@ package rvtng.top
 
 import chisel3._
 import chisel3.util._
-import rvtng.utils.{Context, RVTIntHandler, RVTIntRequest}
+import rvtng.utils.{Context, RVTIntHandler, RVTIntPlacer}
 
 class RVTNGInstDispatch(
   enableMat: Boolean = true,
@@ -26,7 +26,6 @@ class RVTNGInstDispatch(
   val sbResp = IO(Flipped(Decoupled(new TensorResp)))
   val intReq = IO(Decoupled(new TensorInst))
   val intResp = IO(Flipped(Decoupled(new TensorResp)))
-  val decodeError = IO(Output(new RVTIntRequest))
 
   private val instQ = Queue(instReq, 2)
 
@@ -84,8 +83,7 @@ class RVTNGInstDispatch(
   macroReq.valid := instQ.valid && decodeIsMacro ||
     (if (enableMacro) contextWriteValid && matContextReady && dmaContextReady && vecContextReady else false.B)
 
-  decodeError.valid := instQ.fire && illegal
-  decodeError.info := inst(31, 0)
+  RVTIntPlacer("instruction_decode_error", instQ.fire && illegal, inst(31, 0))
 
   private val contextReg = RegInit(Context.default)
   private val contextResp = Wire(Decoupled(new TensorResp))

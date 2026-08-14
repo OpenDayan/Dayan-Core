@@ -45,7 +45,6 @@ class RVTNGInterruptIntegrationHarness extends Module {
     dispatch.sbReq.valid
   )
 
-  RVTIntPlacer("instruction_decode_error", dispatch.decodeError)
   val intHandler = Module(new RVTIntHandler)
   intHandler.instReq <> dispatch.intReq
   intHandler.instResp <> dispatch.intResp

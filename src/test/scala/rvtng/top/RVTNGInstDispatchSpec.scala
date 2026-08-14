@@ -3,7 +3,7 @@ package rvtng.top
 import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
-import rvtng.utils.{Context, RVTIntHandler}
+import rvtng.utils.{Context, RVTIntHandler, RVTIntPlacer}
 
 class RVTNGInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "RVTNGInstDispatch"
@@ -117,16 +117,15 @@ class RVTNGInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
-  it should "report fired illegal instructions without issuing them" in {
+  it should "register and discard fired illegal instructions" in {
     simulate(new RVTNGInstDispatch) { dut =>
       clearInputs(dut)
+      assert(RVTIntPlacer.placed.contains("instruction_decode_error"))
 
       val illegalInstruction = BigInt("12345678deadbeef", 16)
       drive(dut, illegalInstruction)
       dut.instReq.valid.poke(false.B)
 
-      dut.decodeError.valid.expect(true.B)
-      dut.decodeError.info.expect("hdeadbeef".U)
       dut.sbReq.valid.expect(false.B)
       dut.matReq.valid.expect(false.B)
       dut.dmaReq.valid.expect(false.B)
@@ -135,11 +134,9 @@ class RVTNGInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.intReq.valid.expect(false.B)
 
       dut.clock.step()
-      dut.decodeError.valid.expect(false.B)
 
       drive(dut, interruptInst(RVTIntHandler.ControlAddress, read = true))
       dut.intReq.valid.expect(true.B)
-      dut.decodeError.valid.expect(false.B)
     }
   }
 

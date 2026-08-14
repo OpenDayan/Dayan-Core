@@ -5,7 +5,7 @@ import chisel3._
 import chisel3.experimental.hierarchy.{instantiable, public}
 import chisel3.util._
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
-import rvtng.utils.{InstScoreboard, RVTIntRequest}
+import rvtng.utils.InstScoreboard
 import rvtng.neouram.{URAMChannelParms, URAMIf, URAMParms}
 import xs.utils.mbist.MbistPipeline
 import xs.utils.sram.SramCtrlBundle
@@ -179,7 +179,6 @@ class FlexVecTop(params: VecParams) extends Module {
     val instReq = Flipped(Decoupled(new TensorInst()))
     val instResp = Decoupled(new TensorResp())
     val sbComp = Decoupled(new ScoreboardComp())
-    val decodeError = Output(new RVTIntRequest)
     val uramIfs = MixedVec(Seq.fill(params.maxVecGroup)(new URAMIf(uramChannelParams)))
   })
 
@@ -211,7 +210,6 @@ class FlexVecTop(params: VecParams) extends Module {
   vecGroupRamctls.foreach(ramctl => SramHelper.sramCtrlQueue.enqueue(ramctl))
 
   dispatch.io.instReq <> io.instReq
-  io.decodeError := dispatch.io.decodeError
   instQueue.io.instReq <> dispatch.io.instQEnq
   dispatch.io.sbReq <> scoreboard.io.instReq
 

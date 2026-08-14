@@ -3,6 +3,7 @@ package rvtng.neodma
 import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
+import rvtng.utils.RVTIntPlacer
 
 import scala.collection.mutable.ArrayBuffer
 
@@ -251,9 +252,10 @@ class NeoDMATopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
-  it should "report and discard illegal decode requests" in {
+  it should "register and discard illegal decode requests" in {
     simulate(new NeoDMATop(params)) { dut =>
       initialize(dut)
+      assert(RVTIntPlacer.placed.contains("neodma_decode_error"))
 
       val illegalInstruction = BigInt("12345678deadbeef", 16)
       dut.instReq.valid.poke(true.B)
@@ -263,14 +265,11 @@ class NeoDMATopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.instReq.bits.rdData.poke(0.U)
 
       dut.instReq.ready.expect(true.B)
-      dut.decodeError.valid.expect(true.B)
-      dut.decodeError.info.expect("hdeadbeef".U)
       dut.taskDone.valid.expect(false.B)
       dut.instResp.valid.expect(false.B)
 
       dut.clock.step()
       dut.instReq.valid.poke(false.B)
-      dut.decodeError.valid.expect(false.B)
     }
   }
 }

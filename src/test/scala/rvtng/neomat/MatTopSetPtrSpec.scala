@@ -12,7 +12,7 @@ import chisel3.util.experimental.BoringUtils
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
-import rvtng.utils.RVTIntRequest
+import rvtng.utils.RVTIntPlacer
 
 class MatTopSetPtrHarness(params: MatParams) extends Module {
   private val inner = Module(new MatTop(params))
@@ -22,7 +22,6 @@ class MatTopSetPtrHarness(params: MatParams) extends Module {
     val instResp = Decoupled(new TensorResp)
     val sbComp = Decoupled(new ScoreboardComp())
     val finish = Output(Bool())
-    val decodeError = Output(new RVTIntRequest)
     val uramIfs = MixedVec(inner.io.uramIfs.map(_.cloneType))
   })
 
@@ -31,7 +30,6 @@ class MatTopSetPtrHarness(params: MatParams) extends Module {
   inner.io.sbComp <> io.sbComp
   inner.io.uramIfs <> io.uramIfs
   io.finish := inner.io.finish
-  io.decodeError := inner.io.decodeError
 
   val scaleABasePtrs = IO(Output(Vec(params.tcsrBanks, UInt(params.addrWidth.W))))
   val scaleBBasePtrs = IO(Output(Vec(params.tcsrBanks, UInt(params.addrWidth.W))))
@@ -113,22 +111,20 @@ class MatTopSetPtrSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
-  it should "report and discard illegal decode requests" in {
+  it should "register and discard illegal decode requests" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatTopSetPtrHarness(params)) { dut =>
       initIO(dut)
+      assert(RVTIntPlacer.placed.contains("neomat_decode_error"))
 
       val illegalInstruction = BigInt("12345678deadbeef", 16)
       dut.io.instReq.valid.poke(true.B)
       dut.io.instReq.bits.instWord.poke(illegalInstruction.U)
       dut.io.instReq.ready.expect(true.B)
-      dut.io.decodeError.valid.expect(true.B)
-      dut.io.decodeError.info.expect("hdeadbeef".U)
       expectNoVisibleSideEffects(dut)
 
       dut.clock.step()
       dut.io.instReq.valid.poke(false.B)
-      dut.io.decodeError.valid.expect(false.B)
       expectNoVisibleSideEffects(dut)
     }
   }
