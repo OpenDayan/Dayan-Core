@@ -5,7 +5,7 @@ import chisel3.util._
 import freechips.rocketchip.amba.axi4._
 import rvtng.bus.AXI4URAMUser
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
-import rvtng.utils.{Context, ControlStatusRegistersCore, InstScoreboard}
+import rvtng.utils.{Context, ControlStatusRegistersCore, InstScoreboard, RVTIntRequest}
 import xs.utils.mbist.MbistPipeline
 
 class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
@@ -19,6 +19,7 @@ class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
   val instResp = IO(Decoupled(new TensorResp))
   val sbComp = IO(Decoupled(new ScoreboardComp))
   val taskDone = IO(Valid(UInt(1.W)))
+  val decodeError = IO(Output(new RVTIntRequest))
   val axi = IO(new AXI4Bundle(axiParams))
 
   private val csr = Module(new ControlStatusRegistersCore(
@@ -65,7 +66,8 @@ class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
   instReq.ready := decodeTask && dispatcher.instReq.ready ||
     (decodeCsr || decodeContext) && csr.instReq.ready ||
     decodeScoreboard && scoreboard.io.instReq.ready || decodeIllegal
-  assert(!(instReq.valid && decodeIllegal))
+  decodeError.valid := instReq.fire && decodeIllegal
+  decodeError.info := instruction(31, 0)
 
   scoreboard.io.instIssue := dispatcher.instReq.fire
   scoreboard.io.instCommit := writeController.taskDone.valid

@@ -3,7 +3,7 @@ package rvtng.top
 import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
-import rvtng.utils.Context
+import rvtng.utils.{Context, RVTIntHandler}
 
 class RVTNGInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "RVTNGInstDispatch"
@@ -26,6 +26,13 @@ class RVTNGInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       BigInt(rd) << 7 |
       0x0b
 
+  private def interruptInst(addr: Int, read: Boolean = false, rd: Int = 0): BigInt =
+    BigInt(RVTIntHandler.UnitId) << 23 |
+      BigInt(addr) << 13 |
+      BigInt(if (read) 1 else 0) << 12 |
+      BigInt(rd) << 7 |
+      0x0b
+
   private def dmaInst(gatherTable: Boolean, scatterTable: Boolean): BigInt =
     (BigInt(4) << 25) |
       (BigInt(if (gatherTable) 1 else 0) << 23) |
@@ -44,6 +51,7 @@ class RVTNGInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.dmaReq.ready.poke(true.B)
     dut.vecReq.ready.poke(true.B)
     dut.macroReq.ready.poke(true.B)
+    dut.intReq.ready.poke(true.B)
 
     dut.sbResp.valid.poke(false.B)
     dut.sbResp.bits.data.poke(0.U)
@@ -60,6 +68,9 @@ class RVTNGInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.macroResp.valid.poke(false.B)
     dut.macroResp.bits.data.poke(0.U)
     dut.macroResp.bits.rd.poke(0.U)
+    dut.intResp.valid.poke(false.B)
+    dut.intResp.bits.data.poke(0.U)
+    dut.intResp.bits.rd.poke(0.U)
     dut.instResp.ready.poke(true.B)
   }
 
@@ -103,6 +114,32 @@ class RVTNGInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         assert(instruction.testBit(23) == gatherTable)
         assert(instruction.testBit(14) == scatterTable)
       }
+    }
+  }
+
+  it should "report fired illegal instructions without issuing them" in {
+    simulate(new RVTNGInstDispatch) { dut =>
+      clearInputs(dut)
+
+      val illegalInstruction = BigInt("12345678deadbeef", 16)
+      drive(dut, illegalInstruction)
+      dut.instReq.valid.poke(false.B)
+
+      dut.decodeError.valid.expect(true.B)
+      dut.decodeError.info.expect("hdeadbeef".U)
+      dut.sbReq.valid.expect(false.B)
+      dut.matReq.valid.expect(false.B)
+      dut.dmaReq.valid.expect(false.B)
+      dut.vecReq.valid.expect(false.B)
+      dut.macroReq.valid.expect(false.B)
+      dut.intReq.valid.expect(false.B)
+
+      dut.clock.step()
+      dut.decodeError.valid.expect(false.B)
+
+      drive(dut, interruptInst(RVTIntHandler.ControlAddress, read = true))
+      dut.intReq.valid.expect(true.B)
+      dut.decodeError.valid.expect(false.B)
     }
   }
 

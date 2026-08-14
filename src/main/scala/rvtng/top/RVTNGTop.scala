@@ -12,6 +12,9 @@ import rvtng.utils.{
   genPipe,
   PerformanceCounterUnit,
   RVTNGPerformanceEvent,
+  RVTIntHandler,
+  RVTIntPlacer,
+  RVTIntRequest,
   RVTPerfEvent,
   RVTPerfPlacer
 }
@@ -54,6 +57,7 @@ class RVTNGTop(
   config: RVTNGTopConfig = RVTNGTopConfig(),
   name: String = "RVTNGTop") extends Module {
   RVTPerfPlacer.clear()
+  RVTIntPlacer.clear()
 
   // 实例化 MAT、Vec、DMA、URAM，并完成顶层指令分发、Scoreboard 实现。
   private val mat = if (config.enableMat) Some(Module(new MatTop(matParams)).io) else None
@@ -83,6 +87,7 @@ class RVTNGTop(
 
   val instReq = IO(Flipped(Decoupled(new TensorInst)))
   val instResp = IO(Decoupled(new TensorResp))
+  val interrupt = IO(Output(Bool()))
   val axi4 = dma.toSeq.map(d => IO(d.axi.cloneType))
   val axi4s = IO(Flipped(axi2u.axi4.cloneType))
   val perf = IO(Output(new RVTPerfEvent))
@@ -98,6 +103,25 @@ class RVTNGTop(
   ))
   disp.instReq  <> instReq
   disp.instResp <> instResp
+
+  private val matDecodeError = WireDefault(0.U.asTypeOf(new RVTIntRequest))
+  private val dmaDecodeError = WireDefault(0.U.asTypeOf(new RVTIntRequest))
+  private val flexVecDecodeError = WireDefault(0.U.asTypeOf(new RVTIntRequest))
+  private val neoVecDecodeError = WireDefault(0.U.asTypeOf(new RVTIntRequest))
+  mat.foreach(m => matDecodeError := m.decodeError)
+  dma.foreach(d => dmaDecodeError := d.decodeError)
+  vec.foreach(v => flexVecDecodeError := v.decodeError)
+  macroUnit.foreach(m => neoVecDecodeError := m.decodeError)
+
+  RVTIntPlacer("instruction_decode_error", disp.decodeError)
+  RVTIntPlacer("neomat_decode_error", matDecodeError)
+  RVTIntPlacer("neodma_decode_error", dmaDecodeError)
+  RVTIntPlacer("flexvec_decode_error", flexVecDecodeError)
+  RVTIntPlacer("neovec_decode_error", neoVecDecodeError)
+  private val intHandler = Module(new RVTIntHandler)
+  intHandler.instReq <> disp.intReq
+  intHandler.instResp <> disp.intResp
+  interrupt := intHandler.interrupt
   mat match {
     case Some(m) =>
       m.instReq <> disp.matReq
@@ -228,6 +252,7 @@ class RVTNGTestTop(config: RVTNGTopConfig) extends Module {
 
   val instReq = IO(Flipped(Decoupled(new TensorInst)))
   val instResp = IO(Decoupled(new TensorResp))
+  val interrupt = IO(Output(Bool()))
   val axi4s = IO(Flipped(new AXI4Bundle(axi4sParms)))
   // DPI Instance
   private val axi4 = if (config.enableLSU) Some(Module(new DPIAXI4(axi4Parms, 0)).axi) else None
@@ -241,6 +266,7 @@ class RVTNGTestTop(config: RVTNGTopConfig) extends Module {
 
   core.instReq <> instReq
   core.instResp <> instResp
+  interrupt := core.interrupt
   core.axi4.foreach { dmaAxi => axi4.foreach(_ <> dmaAxi) }
   core.axi4s <> axi4s
   pcu.io.events(0).core := core.perf

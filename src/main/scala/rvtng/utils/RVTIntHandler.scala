@@ -88,8 +88,8 @@ object RVTIntPlacer {
     }
     sources.foreach { case (name, _, info) =>
       require(
-        info.getWidth == RVTIntHandler.InfoWidth,
-        s"RVT interrupt source '$name' info must be ${RVTIntHandler.InfoWidth} bits, got ${info.getWidth}"
+        info.getWidth <= RVTIntHandler.InfoWidth,
+        s"RVT interrupt source '$name' info must be at most ${RVTIntHandler.InfoWidth} bits, got ${info.getWidth}"
       )
     }
     require(
@@ -98,7 +98,7 @@ object RVTIntPlacer {
     )
 
     sources.foreach { case (name, valid, info) =>
-      intList += PlacedInt(name, valid, info)
+      intList += PlacedInt(name, valid, info.pad(RVTIntHandler.InfoWidth))
     }
   }
 
@@ -133,6 +133,7 @@ object RVTIntHandler {
   val RecordWidth = SourceIdWidth + InfoWidth
   val RecordCount = 16
   val DefaultPipelineStages = 3
+  val UnitId = 5
 
   val ControlAddress = 0
   val EarliestBaseAddress = 1
@@ -240,7 +241,8 @@ class RVTIntHandler(val pipelineStages: Int = RVTIntHandler.DefaultPipelineStage
   if (sources.nonEmpty) {
     val selectedOH = PriorityEncoderOH(VecInit(sourceValids).asUInt)
     val selectedInfo = Mux1H(selectedOH.asBools.zip(sourceInfos))
-    val selectedId = OHToUInt(selectedOH).pad(SourceIdWidth)
+    val selectedId = Wire(UInt(SourceIdWidth.W))
+    selectedId := OHToUInt(selectedOH)
     acceptedRecord := Cat(selectedId, selectedInfo)
   }
 

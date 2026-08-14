@@ -35,6 +35,22 @@ class RVTIntHandlerHarness(
   interrupt := handler.interrupt
 }
 
+class RVTIntNarrowInfoHarness(infoWidth: Int) extends Module {
+  require(infoWidth > 0 && infoWidth < RVTIntHandler.InfoWidth)
+  RVTIntPlacer.clear()
+
+  val sourceValid = IO(Input(Bool()))
+  val sourceInfo = IO(Input(UInt(infoWidth.W)))
+  val instReq = IO(Flipped(Decoupled(new rvtng.top.TensorInst)))
+  val instResp = IO(Decoupled(new rvtng.top.TensorResp))
+
+  RVTIntPlacer("narrow_info", sourceValid, sourceInfo)
+
+  val handler = Module(new RVTIntHandler(pipelineStages = 0))
+  handler.instReq <> instReq
+  handler.instResp <> instResp
+}
+
 class RVTIntHandlerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val names = Seq("mat_fault", "dma,timeout", "vec_\"illegal\"")
 
@@ -106,10 +122,52 @@ class RVTIntHandlerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     data
   }
 
+  private def read(
+      dut: RVTIntNarrowInfoHarness,
+      address: Int
+  ): BigInt = {
+    dut.instReq.bits.instWord.poke(instWord(address, read = true).U)
+    dut.instReq.bits.rdData.poke(0.U)
+    dut.instReq.valid.poke(true.B)
+    while (!dut.instReq.ready.peek().litToBoolean) {
+      dut.clock.step()
+    }
+    dut.clock.step()
+    dut.instReq.valid.poke(false.B)
+    while (!dut.instResp.valid.peek().litToBoolean) {
+      dut.clock.step()
+    }
+    val data = dut.instResp.bits.data.peek().litValue
+    dut.clock.step()
+    data
+  }
+
   private def record(sourceId: Int, info: BigInt): BigInt =
     (BigInt(sourceId) << RVTIntHandler.InfoWidth) | info
 
   behavior of "RVTIntHandler"
+
+  it should "zero-extend interrupt info narrower than 32 bits" in {
+    simulate(new RVTIntNarrowInfoHarness(infoWidth = 21)) { dut =>
+      val info = BigInt("1abcde", 16)
+
+      dut.sourceValid.poke(false.B)
+      dut.sourceInfo.poke(0.U)
+      dut.instReq.valid.poke(false.B)
+      dut.instReq.bits.poke(0.U.asTypeOf(new rvtng.top.TensorInst))
+      dut.instResp.ready.poke(true.B)
+      dut.clock.step()
+
+      dut.sourceInfo.poke(info.U)
+      dut.sourceValid.poke(true.B)
+      dut.clock.step()
+      dut.sourceValid.poke(false.B)
+
+      assert(
+        read(dut, RVTIntHandler.EarliestBaseAddress) == record(0, info)
+      )
+    }
+  }
 
   it should "arbitrate simultaneous pulse sources by registration order" in {
     simulate(new RVTIntHandlerHarness(names)) { dut =>

@@ -159,6 +159,25 @@ class VecInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
+  it should "report and discard illegal local decode requests" in {
+    simulate(new VecInstDispatch(params)) { dut =>
+      clearInputs(dut)
+
+      val illegalInstruction = (BigInt(15) << 23) | 0x0b
+      enqueue(dut, illegalInstruction)
+
+      dut.io.decodeError.valid.expect(true.B)
+      dut.io.decodeError.info.expect(illegalInstruction.U)
+      dut.io.instQEnq.valid.expect(false.B)
+      dut.io.vForkReq.valid.expect(false.B)
+      dut.io.sbReq.valid.expect(false.B)
+      dut.io.instResp.valid.expect(false.B)
+
+      dut.clock.step()
+      dut.io.decodeError.valid.expect(false.B)
+    }
+  }
+
   it should "select four physical TCSR banks with the VEC TMap" in {
     simulate(new VecInstDispatch(params)) { dut =>
       clearInputs(dut)

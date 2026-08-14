@@ -5,7 +5,7 @@ import chisel3.util._
 import _root_.circt.stage.ChiselStage
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
 import rvtng.neouram.{PartialURAM, URAMParms, SwizzleAddr}
-import rvtng.utils.{Context, InstScoreboard}
+import rvtng.utils.{Context, InstScoreboard, RVTIntRequest}
 import xs.utils.mbist.MbistPipeline
 
 case class MatParams(
@@ -82,6 +82,7 @@ class MatTop(params: MatParams) extends Module {
     val instResp = Decoupled(new TensorResp)
     val sbComp = Decoupled(new ScoreboardComp())
     val finish = Output(Bool())
+    val decodeError = Output(new RVTIntRequest)
 
     // URAM Ifs
     // Stable ordering: A-read, B-read, Scale-read, C-read, C-write.
@@ -158,7 +159,8 @@ class MatTop(params: MatParams) extends Module {
   csr.instReq.bits  := io.instReq.bits
   csr.instReq.valid := io.instReq.valid & (decodeCsrReq | decodeContextReq)
 
-  chisel3.assert(!(io.instReq.valid & decodeIllegal))
+  io.decodeError.valid := io.instReq.fire && decodeIllegal
+  io.decodeError.info := io.instReq.bits.instWord(31, 0)
 
   // Resp Arb
   private val respArb = Module(new RRArbiter(io.instResp.bits.cloneType, 2, initLastGrant = true)).io
