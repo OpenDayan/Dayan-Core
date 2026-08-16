@@ -714,8 +714,8 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
-  it should "honor Convert latency and minimum issue gap for multi-cycle ratios" in {
-    for (ratio <- Seq(2, 4)) {
+  it should "honor Convert latency and minimum issue gap for supported ratios" in {
+    for (ratio <- Seq(1, 2, 4)) {
       val ratioParams = params.copy(convertRatio = ratio)
       simulate(new ConvertGroup(ratioParams)) { dut =>
         dut.io.req.valid.poke(false.B)
@@ -725,27 +725,59 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.reset.poke(false.B)
 
         val latency = FlexVecTiming.convertResultLatency(ratio)
-        val issues = Map(
-          0 -> (3, 1),
-          ratio -> (7, 101)
+        val fpInputs = Vector.tabulate(ratioParams.subRegLaneWidth) { lane =>
+          floatBits((lane.toFloat - 7.25f) * 1.375f)
+        }
+        case class TimedConvert(
+          addr: Int,
+          op: Int,
+          data: Vector[BigInt],
+          expected: Vector[BigInt]
         )
-        val expectedByCycle = issues.map { case (issueCycle, (addr, base)) =>
-          val data = Vector.tabulate(ratioParams.subRegLaneWidth) { lane =>
-            floatBits((base + lane).toFloat)
-          }
-          (issueCycle + latency) -> (addr, data)
+        val issues = Map(
+          0 -> TimedConvert(
+            addr = 3,
+            op = 0,
+            data = Vector.tabulate(ratioParams.subRegLaneWidth)(lane => BigInt(1 + lane)),
+            expected = Vector.tabulate(ratioParams.subRegLaneWidth)(lane => floatBits((1 + lane).toFloat))
+          ),
+          ratio -> TimedConvert(
+            addr = 7,
+            op = 0,
+            data = Vector.tabulate(ratioParams.subRegLaneWidth)(lane => BigInt(101 + lane)),
+            expected = Vector.tabulate(ratioParams.subRegLaneWidth)(lane => floatBits((101 + lane).toFloat))
+          ),
+          2 * ratio -> TimedConvert(
+            addr = 11,
+            op = 4,
+            data = fpInputs,
+            expected = fpInputs.zipWithIndex.map { case (value, lane) =>
+              placeHalf(fp32ToFp16(value, rm = 0), lane)
+            }
+          ),
+          3 * ratio -> TimedConvert(
+            addr = 15,
+            op = 5,
+            data = fpInputs.reverse,
+            expected = fpInputs.reverse.zipWithIndex.map { case (value, lane) =>
+              placeHalf(fp32ToBf16(value, rm = 0), lane)
+            }
+          )
+        )
+        val expectedByCycle = issues.map { case (issueCycle, issue) =>
+          (issueCycle + latency) -> (issue.addr, issue.expected)
         }
 
-        for (cycle <- 0 to (ratio + latency + 1)) {
+        for (cycle <- 0 to (3 * ratio + latency + 1)) {
           dut.io.req.valid.poke(false.B)
           dut.io.req.bits.poke(0.U.asTypeOf(new VecALUReq(ratioParams)))
-          issues.get(cycle).foreach { case (addr, base) =>
+          issues.get(cycle).foreach { issue =>
             dut.io.req.valid.poke(true.B)
-            dut.io.req.bits.cmd.groupOp.poke(ConvertGroupOp.S32ToFP32)
+            dut.io.req.bits.cmd.groupOp.poke(issue.op.U)
             dut.io.req.bits.cmd.rm.poke(0.U)
-            dut.io.req.bits.cmd.dstAddr.poke(addr.U)
+            dut.io.req.bits.cmd.dstAddr.poke(issue.addr.U)
             for (lane <- 0 until ratioParams.subRegLaneWidth) {
-              dut.io.req.bits.vrs1Data(lane).poke((base + lane).U)
+              dut.io.req.bits.vrs1Data(lane).poke(issue.data(lane).U)
             }
           }
 

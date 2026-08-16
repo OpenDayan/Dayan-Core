@@ -1,5 +1,6 @@
 package rvtng.flexvec
 import hardfloat._
+import hardfloat.consts._
 import rvtng.sfu.SpecialFunctionUnit
  import rvtng.neovec.cvt._
 import _root_.circt.stage.ChiselStage
@@ -815,6 +816,101 @@ class SFUGroup(params: VecParams) extends Module {
 
 
 }
+private[flexvec] class PipelinedConvertLane extends Module {
+  val io = IO(new Bundle {
+    val enable = Input(Bool())
+    val in = Input(UInt(32.W))
+    val mode = Input(UInt(3.W))
+    val s32ToFP32 = Output(UInt(32.W))
+    val fp32ToS32 = Output(UInt(32.W))
+    val fp16ToFP32 = Output(UInt(32.W))
+    val bf16ToFP32 = Output(UInt(32.W))
+    val fp32ToFP16 = Output(UInt(16.W))
+    val fp32ToBF16 = Output(UInt(16.W))
+  })
+
+  // Register the normalized/re-coded forms between input classification and
+  // HardFloat rounding. This splits the conversion path without reducing the
+  // one-lane-per-cycle launch rate.
+  private val s32Raw = rawFloatFromIN(true.B, io.in)
+  private val s32RawReg = Reg(new RawFloat(6, 32))
+  private val fp32RecReg = Reg(Bits(33.W))
+  private val fp16RecReg = Reg(Bits(17.W))
+  private val inputReg = Reg(UInt(32.W))
+  private val modeReg = Reg(UInt(3.W))
+
+  when(io.enable) {
+    s32RawReg := s32Raw
+    fp32RecReg := recFNFromFN(8, 24, io.in)
+    fp16RecReg := recFNFromFN(5, 11, io.in(15, 0))
+    inputReg := io.in
+    modeReg := io.mode
+  }
+
+  private val s32Round = Module(new RoundAnyRawFNToRecFN(
+    6,
+    32,
+    8,
+    24,
+    flRoundOpt_sigMSBitAlwaysZero | flRoundOpt_neverUnderflows
+  ))
+  s32Round.io.invalidExc := false.B
+  s32Round.io.infiniteExc := false.B
+  s32Round.io.in := s32RawReg
+  s32Round.io.roundingMode := modeReg
+  s32Round.io.detectTininess := tininess_afterRounding
+  io.s32ToFP32 := fNFromRecFN(8, 24, s32Round.io.out)
+
+  private val fp32ToS32 = Module(new RecFNToIN(8, 24, 32))
+  fp32ToS32.io.in := fp32RecReg
+  fp32ToS32.io.roundingMode := modeReg
+  fp32ToS32.io.signedOut := true.B
+  io.fp32ToS32 := fp32ToS32.io.out
+
+  private val fp16ToFP32 = Module(new RecFNToRecFN(5, 11, 8, 24))
+  fp16ToFP32.io.in := fp16RecReg
+  fp16ToFP32.io.roundingMode := modeReg
+  fp16ToFP32.io.detectTininess := tininess_afterRounding
+  private val fp16Converted = fNFromRecFN(8, 24, fp16ToFP32.io.out)
+  private val fp16Input = inputReg(15, 0)
+  private val fp16IsNaN = fp16Input(14, 10).andR && fp16Input(9, 0).orR
+  private val fp16InputQuietPayload =
+    (fp16Input(9, 0) << 13) | "h400000".U(23.W)
+  io.fp16ToFP32 := Mux(
+    fp16IsNaN,
+    Cat(fp16Input(15), "hff".U(8.W), fp16InputQuietPayload),
+    fp16Converted
+  )
+
+  io.bf16ToFP32 := Cat(inputReg(15, 0), 0.U(16.W))
+
+  private val fp32ToFP16 = Module(new RecFNToRecFN(8, 24, 5, 11))
+  fp32ToFP16.io.in := fp32RecReg
+  fp32ToFP16.io.roundingMode := modeReg
+  fp32ToFP16.io.detectTininess := tininess_afterRounding
+  private val fp16Result = fNFromRecFN(5, 11, fp32ToFP16.io.out)
+
+  private val fp32ToBF16 = Module(new RecFNToRecFN(8, 24, 8, 8))
+  fp32ToBF16.io.in := fp32RecReg
+  fp32ToBF16.io.roundingMode := modeReg
+  fp32ToBF16.io.detectTininess := tininess_afterRounding
+  private val bf16Result = fNFromRecFN(8, 8, fp32ToBF16.io.out)
+
+  private val fp32IsNaN = inputReg(30, 23).andR && inputReg(22, 0).orR
+  private val fp32ToFP16QuietPayload = inputReg(22, 13) | "h200".U(10.W)
+  private val bf16QuietPayload = inputReg(22, 16) | "h40".U(7.W)
+  io.fp32ToFP16 := Mux(
+    fp32IsNaN,
+    Cat(inputReg(31), "h1f".U(5.W), fp32ToFP16QuietPayload),
+    fp16Result
+  )
+  io.fp32ToBF16 := Mux(
+    fp32IsNaN,
+    Cat(inputReg(31), "hff".U(8.W), bf16QuietPayload),
+    bf16Result
+  )
+}
+
 @instantiable
 class ConvertGroup(params: VecParams) extends Module {
     require(params.subRegLaneWidth == 16, "MXFP8 conversion requires 16 lanes per SubCore")
@@ -864,6 +960,12 @@ class ConvertGroup(params: VecParams) extends Module {
     val launchSlot = slot
     val launchLast = launchValid && lastLaunchSlot
 
+    val returnValid = RegNext(launchValid, false.B)
+    val returnSlot = RegEnable(launchSlot, launchValid)
+    val returnLast = RegEnable(launchLast, launchValid)
+    val returnOp = RegEnable(regReq.bits.cmd.groupOp, launchValid)
+    val returnAddr = RegEnable(regReq.bits.cmd.dstAddr, launchValid)
+
     val launchVrs1 = Wire(Vec(unitCount, UInt(32.W)))
     for (unit <- 0 until unitCount) {
       launchVrs1(unit) := Mux1H(
@@ -872,90 +974,47 @@ class ConvertGroup(params: VecParams) extends Module {
         }
       )
     }
-    val laneResults = Wire(Vec(unitCount, UInt(32.W)))
-    val narrowResults = Wire(Vec(unitCount, UInt(16.W)))
+    val convertLanes = Seq.fill(unitCount)(Module(new PipelinedConvertLane))
     for (unit <- 0 until unitCount) {
-      val input32 = launchVrs1(unit)
-      val input16 = input32(15, 0)
-      val s32ToFP32 = Module(new CvtS32_FP32)
-      s32ToFP32.io.in := input32
-      s32ToFP32.io.mode := regReq.bits.cmd.rm
-      s32ToFP32.io.func := 0.U
-
-      val fp32ToS32 = Module(new CvtFP32_S32)
-      fp32ToS32.io.in := input32
-      fp32ToS32.io.mode := regReq.bits.cmd.rm
-      fp32ToS32.io.func := 0.U
-
-      val fp16ToFP32 = Module(new CvtFP16_FP32)
-      fp16ToFP32.io.in := input16
-      fp16ToFP32.io.mode := regReq.bits.cmd.rm
-      fp16ToFP32.io.func := 0.U
-
-      val bf16ToFP32 = Module(new CvtBF16_FP32)
-      bf16ToFP32.io.in := input16
-      bf16ToFP32.io.mode := regReq.bits.cmd.rm
-      bf16ToFP32.io.func := 0.U
-
-      val fp32ToBF16 = Module(new CvtFP32_BF16)
-      fp32ToBF16.io.in := input32
-      fp32ToBF16.io.mode := regReq.bits.cmd.rm
-      fp32ToBF16.io.func := 0.U
-
-      val fp32ToFP16 = Module(new CvtFP32_FP16)
-      fp32ToFP16.io.in := input32
-      fp32ToFP16.io.mode := regReq.bits.cmd.rm
-      fp32ToFP16.io.func := 0.U
-
-      laneResults(unit) := Mux1H(Seq(
-        isS32ToFP32 -> s32ToFP32.io.out,
-        isFP32ToS32 -> fp32ToS32.io.out,
-        isFP16ToFP32 -> fp16ToFP32.io.out,
-        isBF16ToFP32 -> bf16ToFP32.io.out
-      ))
-      narrowResults(unit) := Mux(isFP32ToFP16, fp32ToFP16.io.out, fp32ToBF16.io.out)
+      convertLanes(unit).io.enable := launchValid
+      convertLanes(unit).io.in := launchVrs1(unit)
+      convertLanes(unit).io.mode := regReq.bits.cmd.rm
     }
-    val bf16ToMXFP8 = Module(new CvtBF16_MXFP8)
-    bf16ToMXFP8.io.in := regReq.bits.vrs1Data.asUInt
-    bf16ToMXFP8.io.mode := regReq.bits.cmd.rm
-    bf16ToMXFP8.io.func := 0.U
-    val isNarrow = isFP32ToFP16 || isFP32ToBF16
-    regResp.valid := false.B
-    when(launchValid) {
-      when(isBF16ToMXFP8) {
-        when(launchLast) {
-          for (word <- 0 until 8) {
-            regResp.bits.data(word) := bf16ToMXFP8.io.out(32 * word + 31, 32 * word)
-          }
-          regResp.bits.data(8) := bf16ToMXFP8.io.out(263, 256)
+
+    for (unit <- 0 until unitCount) {
+      val returnLane = laneIdx(unit, returnSlot)
+      def placeHalf(value: UInt): UInt =
+        Mux(returnLane(0), Cat(value, 0.U(16.W)), Cat(0.U(16.W), value))
+
+      val laneResult = WireDefault(0.U(32.W))
+      switch(returnOp) {
+        is(ConvertGroupOp.S32ToFP32) {
+          laneResult := convertLanes(unit).io.s32ToFP32
         }
-      }.elsewhen(isNarrow) {
-        for (pair <- 0 until params.subRegLaneWidth / 2) {
-          val lowLane = 2 * pair
-          val highLane = lowLane + 1
-          val oldWord = regResp.bits.data(lowLane)
-          val lowHit = launchSlot === (lowLane % ratio).U
-          val highHit = launchSlot === (highLane % ratio).U
-          when(lowHit || highHit) {
-            val low = Mux(lowHit, narrowResults(lowLane / ratio), oldWord(15, 0))
-            val high = Mux(highHit, narrowResults(highLane / ratio), oldWord(31, 16))
-            regResp.bits.data(lowLane) := Cat(high, low)
-          }
+        is(ConvertGroupOp.FP32ToS32) {
+          laneResult := convertLanes(unit).io.fp32ToS32
         }
-      }.otherwise {
-        for (sourceLane <- 0 until params.subRegLaneWidth) {
-          val unit = sourceLane / ratio
-          val sourceSlot = sourceLane % ratio
-          when(launchSlot === sourceSlot.U) {
-            regResp.bits.data(sourceLane) := laneResults(unit)
-          }
+        is(ConvertGroupOp.FP16ToFP32) {
+          laneResult := convertLanes(unit).io.fp16ToFP32
         }
+        is(ConvertGroupOp.BF16ToFP32) {
+          laneResult := convertLanes(unit).io.bf16ToFP32
+        }
+        is(ConvertGroupOp.FP32ToFP16) {
+          laneResult := placeHalf(convertLanes(unit).io.fp32ToFP16)
+        }
+        is(ConvertGroupOp.FP32ToBF16) {
+          laneResult := placeHalf(convertLanes(unit).io.fp32ToBF16)
+        }
+      }
+      when(returnValid) {
+        regResp.bits.data(returnLane) := laneResult
       }
     }
 
     when(launchLast) {
       regResp.valid := true.B
-      regResp.bits.addr := regReq.bits.cmd.dstAddr
+      regResp.bits.addr := returnAddr
     }
 
     io.resp := regResp
