@@ -150,6 +150,11 @@ class VecGroupThreadController(params: VecParams) extends Module {
     private val executedInsts = RegInit(0.U(64.W))
     private val instReg = Reg(new VecInst)
     private val decodedReg = Reg(new VecGroupDecodedInst)
+    private val regularLsuOffsetWidth = d0.getWidth + task.csr.v(0).dim0Stride.getWidth
+    private val regularLsuUsesIteratorReg = Reg(Bool())
+    private val regularLsuBaseReg = Reg(UInt(64.W))
+    private val regularLsuD0OffsetReg = Reg(UInt(regularLsuOffsetWidth.W))
+    private val regularLsuD1OffsetReg = Reg(UInt(regularLsuOffsetWidth.W))
     private val issueReqReg = Reg(new VecGroupIssueReq(params))
     private val issueDestQueueReg = Reg(UInt(1.W))
     private val writeHead = RegInit(VecInit(Seq.fill(2)(0.U(4.W))))
@@ -196,6 +201,23 @@ class VecGroupThreadController(params: VecParams) extends Module {
     private val respInst = PriorityMux(respHitVec, VecInit(io.instResp.map(_.inst)))
     private val fetchDecoder = Module(new VecGroupDecoder(params))
     fetchDecoder.io.inst := respInst
+
+    // Precompute iterator products while the fetched instruction is available,
+    // leaving only balanced address additions in the dependency-check stage.
+    private val fetchedIsRegularLoad = respInst.op6 === "b010000".U
+    private val fetchedIsRegularStore = respInst.op6 === "b010001".U
+    private val fetchedRegularLoadFromGlobal =
+        respInst.raw(22, 18) === 0.U && respInst.raw(17) && respInst.raw(16, 7) === 0.U
+    private val fetchedRegularLoadUsesIterator =
+        fetchedIsRegularLoad && respInst.vrs2 === 0.U && !fetchedRegularLoadFromGlobal &&
+        (respInst.subfunc3 <= 3.U || respInst.subfunc3 >= 6.U)
+    private val fetchedRegularLsuUsesIterator =
+        fetchedRegularLoadUsesIterator || fetchedIsRegularStore
+    private val fetchedRegularLsuSelector =
+        Mux(fetchedIsRegularStore, respInst.raw(21, 20), respInst.raw(16, 15))
+    private val fetchedRegularLsuIter = task.csr.v(fetchedRegularLsuSelector)
+    private val fetchedRegularLsuD0Offset = d0 * fetchedRegularLsuIter.dim0Stride
+    private val fetchedRegularLsuD1Offset = d1 * fetchedRegularLsuIter.dim1Stride
 
     private val trackDone = Wire(Vec(2, Vec(trackDepth, Bool())))
     for (b <- 0 until 2) {
@@ -273,23 +295,13 @@ class VecGroupThreadController(params: VecParams) extends Module {
     private val preparedIssueReq = Wire(new VecGroupIssueReq(params))
     preparedIssueReq.threadId := io.threadId
     preparedIssueReq.inst := instReg
-    private val issueIsRegularLoad = decodedReg.subOp === VecGroupSubOp.lsuRegularLoad
-    private val issueIsRegularStore = decodedReg.subOp === VecGroupSubOp.lsuRegularStore
-    private val regularLoadFromGlobal =
-        instReg.raw(22, 18) === 0.U && instReg.raw(17) && instReg.raw(16, 7) === 0.U
-    private val regularLoadUsesIterator =
-        issueIsRegularLoad && instReg.vrs2 === 0.U && !regularLoadFromGlobal &&
-        (instReg.subfunc3 <= 3.U || instReg.subfunc3 >= 6.U)
-    private val regularLsuUsesIterator = regularLoadUsesIterator || issueIsRegularStore
-    private val regularLsuSelector =
-        Mux(issueIsRegularStore, instReg.raw(21, 20), instReg.raw(16, 15))
-    private val regularLsuIter = task.csr.v(regularLsuSelector)
-    private val regularLsuD0Offset = (d0 * regularLsuIter.dim0Stride).pad(64)
-    private val regularLsuD1Offset = (d1 * regularLsuIter.dim1Stride).pad(64)
+    private val regularLsuBaseSum =
+        (instReg.data +& regularLsuBaseReg)(63, 0)
+    private val regularLsuOffsetSum =
+        (regularLsuD0OffsetReg.pad(64) +& regularLsuD1OffsetReg.pad(64))(63, 0)
     private val regularLsuAddress =
-        (instReg.data +& task.vBase(regularLsuSelector) +&
-            regularLsuD0Offset +& regularLsuD1Offset)(63, 0)
-    when(regularLsuUsesIterator) {
+        (regularLsuBaseSum +& regularLsuOffsetSum)(63, 0)
+    when(regularLsuUsesIteratorReg) {
         preparedIssueReq.inst.data := regularLsuAddress
     }
     preparedIssueReq.unit := decodedReg.unit
@@ -462,6 +474,12 @@ class VecGroupThreadController(params: VecParams) extends Module {
             "VecGroupThreadController received multiple instruction responses for one fetch")
         instReg := respInst
         decodedReg := fetchDecoder.io.decoded
+        regularLsuUsesIteratorReg := fetchedRegularLsuUsesIterator
+        when(fetchedRegularLsuUsesIterator) {
+            regularLsuBaseReg := task.vBase(fetchedRegularLsuSelector)
+            regularLsuD0OffsetReg := fetchedRegularLsuD0Offset
+            regularLsuD1OffsetReg := fetchedRegularLsuD1Offset
+        }
         state := sDeps
     }
 
