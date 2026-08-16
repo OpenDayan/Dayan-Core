@@ -362,6 +362,61 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
     }
   }
 
+  it should "track iterator offsets across prologue loop and epilogue phases" in {
+    simulate(new VecGroupThreadController(params)) { dut =>
+      clearInputs(dut)
+
+      dut.io.taskIn.valid.poke(true.B)
+      dut.io.taskIn.bits.poke(0.U.asTypeOf(new VecVForkTaskReq(params)))
+      dut.io.taskIn.bits.instCount.poke(5.U)
+      dut.io.taskIn.bits.cmd.raw.poke(
+        vforkPayload(pro0 = 1, pro1 = 2, loop = 3, epi1 = 4, epi0 = 5).U)
+      dut.io.taskIn.bits.csr.dim0.poke(1.U)
+      dut.io.taskIn.bits.csr.dim1.poke(1.U)
+      dut.io.taskIn.bits.csr.v(2).dim0Stride.poke(0x20.U)
+      dut.io.taskIn.bits.csr.v(2).dim1Stride.poke(0x4.U)
+      dut.io.taskIn.bits.vBase(2).poke(0x1000.U)
+      dut.io.taskIn.ready.expect(true.B)
+      dut.clock.step()
+      dut.io.taskIn.valid.poke(false.B)
+
+      val loadSel2 = vectorLoadRaw | (BigInt(2) << 15)
+      val expected = Seq(
+        (0, 0, 0),
+        (1, 0, 0),
+        (2, 0, 0),
+        (2, 0, 1),
+        (3, 0, 2),
+        (1, 1, 0),
+        (2, 1, 0),
+        (2, 1, 1),
+        (3, 1, 2),
+        (4, 2, 2)
+      )
+
+      for ((pc, d0, d1) <- expected) {
+        supplyDynamicInst(dut, pc = pc, instRaw = loadSel2, instData = 0x80)
+        waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+        val expectedAddress = 0x80 + 0x1000 + d0 * 0x20 + d1 * 0x4
+        dut.io.issueReq.bits.inst.data.expect(expectedAddress.U)
+        val loadId = dut.io.issueReq.bits.variableId.peek().litValue
+
+        dut.io.instReq.ready.poke(false.B)
+        dut.clock.step()
+        dut.io.issueResp.valid.poke(true.B)
+        dut.io.issueResp.bits.threadId.poke(0.U)
+        dut.io.issueResp.bits.variableId.poke(loadId.U)
+        dut.io.issueResp.bits.isStore.poke(false.B)
+        dut.clock.step()
+        dut.io.issueResp.valid.poke(false.B)
+        dut.io.instReq.ready.poke(true.B)
+      }
+
+      waitFor(dut.io.taskResp.valid.peek().litToBoolean, dut, maxCycles = 32)
+      dut.io.taskResp.bits.executedInsts.expect(expected.size.U)
+    }
+  }
+
   it should "forward the complete shift immediate and SFU operation fields" in {
     simulate(new VecGroupThreadController(params)) { dut =>
       clearInputs(dut)
