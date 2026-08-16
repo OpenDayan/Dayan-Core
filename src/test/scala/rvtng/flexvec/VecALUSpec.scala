@@ -519,6 +519,24 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       directed(Request(0, 4, fpA, fpB, imm = 0))
       directed(Request(0, 4, fpA, fpB, imm = 1))
 
+      val fpCornerA = vector(
+        0x7fc12345L, 0x7f812345L, 0xffc54321L, 0x00000000L,
+        0x80000000L, 0x7f800000L, 0xff800000L, 0x00000001L,
+        0x80000001L, 0x3f800000L, 0xbf800000L, 0x7f7fffffL,
+        0xff7fffffL, 0x00800000L, 0x80800000L, 0x40400000L
+      )
+      val fpCornerB = vector(
+        0x3f800000L, 0x7fc00001L, 0xff800000L, 0x80000000L,
+        0x00000000L, 0x7f7fffffL, 0xff7fffffL, 0x00000002L,
+        0x80000002L, 0xbf800000L, 0x3f800000L, 0x7f800000L,
+        0xff800000L, 0x007fffffL, 0x807fffffL, 0x40400000L
+      )
+      for (imm <- Seq(4, 2, 1, 7)) {
+        directed(Request(0, 2, fpCornerA, fpCornerB, imm = imm))
+      }
+      directed(Request(0, 4, fpCornerA, fpCornerB, imm = 0))
+      directed(Request(0, 4, fpCornerA, fpCornerB, imm = 1))
+
       directed(Request(1, 0, fpA, fpB))
       directed(Request(1, 1, fpA, fpB))
       directed(Request(2, 0, fpA, fpB))

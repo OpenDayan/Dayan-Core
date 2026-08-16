@@ -192,6 +192,22 @@ class MuxMinMaxCompareGroup(params: VecParams) extends Module {
     idx := (unit * ratio).U(laneIdxWidth.W) + slotExt
     idx
   }
+  private def compareValues(a: UInt, b: UInt, isFloat: Bool): (Bool, Bool, Bool) = {
+    // Map signed integers and ordered IEEE-754 values to monotonic unsigned keys.
+    // NaNs and the two zero encodings are handled explicitly below.
+    val signMask = "h80000000".U(32.W)
+    val aKey = Mux(isFloat && a(31), ~a, a ^ signMask)
+    val bKey = Mux(isFloat && b(31), ~b, b ^ signMask)
+
+    val aIsNaN = a(30, 23).andR && a(22, 0).orR
+    val bIsNaN = b(30, 23).andR && b(22, 0).orR
+    val ordered = !isFloat || (!aIsNaN && !bIsNaN)
+    val bothZeros = isFloat && !a(30, 0).orR && !b(30, 0).orR
+    val equal = ordered && ((a === b) || bothZeros)
+    val less = ordered && !bothZeros && (aKey < bKey)
+    val greater = ordered && !less && !equal
+    (less, equal, greater)
+  }
   val slot = RegInit(0.U(slotWidth.W))
   //输入寄存
   val regReq = RegInit(0.U.asTypeOf(Valid(new VecALUReq(params))))
@@ -200,16 +216,59 @@ class MuxMinMaxCompareGroup(params: VecParams) extends Module {
   // val regScalarResult = RegInit(0.U.asTypeOf(Valid(UInt(params.subRegLaneWidth.W))))
   val regScalarResultBits = RegInit(VecInit(Seq.fill(params.subRegLaneWidth)(false.B)))
   val regScalarResultValid = RegInit(false.B)
+  val regLaneSelect = Reg(Vec(params.subRegLaneWidth, Bool()))
+  val regLaneResultSelectB = Reg(Vec(params.subRegLaneWidth, Bool()))
+  val regIsCmp = Reg(Bool())
+  val regWritesVector = Reg(Bool())
   // val lastLaunchSlot = slot === (ratio - 1).U
   val lastLaunchSlot = slot === (ratio - 1).U
   val canAccept = !regReq.valid || lastLaunchSlot
   // val launchActive = RegInit(false.B)
 
+  val reqIsCmp =
+    (io.req.bits.cmd.groupOp === MuxMinMaxCompareOp.IntCmp) ||
+    (io.req.bits.cmd.groupOp === MuxMinMaxCompareOp.FloatCmp)
+  val reqIsMaxMin =
+    (io.req.bits.cmd.groupOp === MuxMinMaxCompareOp.IntMaxMin) ||
+    (io.req.bits.cmd.groupOp === MuxMinMaxCompareOp.FloatMaxMin)
+  val reqIsFloat =
+    (io.req.bits.cmd.groupOp === MuxMinMaxCompareOp.FloatCmp) ||
+    (io.req.bits.cmd.groupOp === MuxMinMaxCompareOp.FloatMaxMin)
+  val reqIsMux = io.req.bits.cmd.groupOp === MuxMinMaxCompareOp.Mux2
+  val reqLess =
+    (reqIsMaxMin && !io.req.bits.cmd.imm(0)) ||
+    (reqIsCmp && io.req.bits.cmd.imm(2))
+  val reqEqual = reqIsCmp && io.req.bits.cmd.imm(1)
+  val reqGreater =
+    (reqIsMaxMin && io.req.bits.cmd.imm(0)) ||
+    (reqIsCmp && io.req.bits.cmd.imm(0))
+  val reqLaneSelect = Wire(Vec(params.subRegLaneWidth, Bool()))
+  val reqLaneResultSelectB = Wire(Vec(params.subRegLaneWidth, Bool()))
+  for (lane <- 0 until params.subRegLaneWidth) {
+    val (rawLess, rawEqual, rawGreater) = compareValues(
+      io.req.bits.vrs1Data(lane),
+      io.req.bits.vrs2Data(lane),
+      reqIsFloat
+    )
+    reqLaneSelect(lane) :=
+      (reqLess && rawLess) ||
+      (reqEqual && rawEqual) ||
+      (reqGreater && rawGreater)
+    reqLaneResultSelectB(lane) := Mux(
+      reqIsMaxMin,
+      !reqLaneSelect(lane),
+      io.req.bits.scalarMask(lane)
+    )
+  }
 
   when(io.req.valid) {
     assert(canAccept, "Group0 received request while busy")
     regReq.bits := io.req.bits
     regReq.valid := true.B
+    regLaneSelect := reqLaneSelect
+    regLaneResultSelectB := reqLaneResultSelectB
+    regIsCmp := reqIsCmp
+    regWritesVector := reqIsMux || reqIsMaxMin
     slot := 0.U
   }.elsewhen(regReq.valid) {
     when(lastLaunchSlot) {
@@ -229,31 +288,8 @@ class MuxMinMaxCompareGroup(params: VecParams) extends Module {
   val returnSlot = launchSlot
   val returnLast = launchLast
 
-  val isCmp =
-    (regReq.bits.cmd.groupOp === MuxMinMaxCompareOp.IntCmp) ||
-    (regReq.bits.cmd.groupOp === MuxMinMaxCompareOp.FloatCmp)
-
-  val isMaxMin =
-    (regReq.bits.cmd.groupOp === MuxMinMaxCompareOp.IntMaxMin)||
-    (regReq.bits.cmd.groupOp === MuxMinMaxCompareOp.FloatMaxMin)
-  val isFloat =
-    (regReq.bits.cmd.groupOp === MuxMinMaxCompareOp.FloatCmp) ||
-    (regReq.bits.cmd.groupOp === MuxMinMaxCompareOp.FloatMaxMin)
-  val isMux =
-    regReq.bits.cmd.groupOp === MuxMinMaxCompareOp.Mux2
-  //假定 imm(0)=0 表示 Min，imm(0)=1 表示 Max
-  val less =
-    (isMaxMin && !regReq.bits.cmd.imm(0)) ||
-    (isCmp && regReq.bits.cmd.imm(2))
-  val equal =
-    isCmp && regReq.bits.cmd.imm(1)
-  val greater =
-    (isMaxMin && regReq.bits.cmd.imm(0)) ||
-    (isCmp && regReq.bits.cmd.imm(0))
-
   val launchVrs1 = Wire(Vec(unitCount, UInt(32.W)))
   val launchVrs2 = Wire(Vec(unitCount, UInt(32.W)))
-  val launchMask = Wire(Vec(unitCount, Bool()))
   for (unit <- 0 until unitCount) {
     launchVrs1(unit) := Mux1H(
       (0 until ratio).map { s =>
@@ -265,11 +301,6 @@ class MuxMinMaxCompareGroup(params: VecParams) extends Module {
         (launchSlot === s.U) -> regReq.bits.vrs2Data(unit * ratio + s)
       }
     )
-    launchMask(unit) := Mux1H(
-      (0 until ratio).map { s =>
-        (launchSlot === s.U) -> regReq.bits.scalarMask(unit * ratio + s)
-      }
-    )
   }
 
   for (unit <- 0 until unitCount){
@@ -277,30 +308,9 @@ class MuxMinMaxCompareGroup(params: VecParams) extends Module {
     val returnLane = laneIdx(unit, returnSlot)
     val a = launchVrs1(unit)
     val b = launchVrs2(unit)
-
-    val intLess = a.asSInt < b.asSInt
-    val intEqual = a === b
-    val intGreater = a.asSInt > b.asSInt
-
-    val fpCompare = Module(new CompareRecFN(8, 24))
-    fpCompare.io.a := recFNFromFN(8, 24, a)
-    fpCompare.io.b := recFNFromFN(8, 24, b)
-    fpCompare.io.signaling := false.B
-
-    val rawLess = Mux(isFloat, fpCompare.io.lt, intLess)
-    val rawEqual = Mux(isFloat, fpCompare.io.eq, intEqual)
-    val rawGreater = Mux(isFloat, fpCompare.io.gt, intGreater)
-
-    val laneSelect =
-      (less && rawLess) ||
-      (equal && rawEqual) ||
-      (greater && rawGreater)
+    val laneSelect = regLaneSelect(launchLane)
     
-    val laneResult = Mux(
-      isMaxMin,
-      Mux(laneSelect,a,b),
-      Mux(launchMask(unit),b,a)
-    )
+    val laneResult = Mux(regLaneResultSelectB(launchLane), b, a)
     when(returnValid) {
       regResp.bits.data(returnLane) := laneResult
       regScalarResultBits(returnLane) := laneSelect
@@ -312,9 +322,9 @@ class MuxMinMaxCompareGroup(params: VecParams) extends Module {
   regScalarResultValid := false.B
   val returnComplete = returnValid && returnLast
   when(returnComplete) {
-    when(isCmp) {
+    when(regIsCmp) {
       regScalarResultValid := true.B
-    }.elsewhen(isMux || isMaxMin) {
+    }.elsewhen(regWritesVector) {
       regResp.valid := true.B
       regResp.bits.addr := regReq.bits.cmd.dstAddr
     }
