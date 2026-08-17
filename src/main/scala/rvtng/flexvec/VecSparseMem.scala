@@ -191,6 +191,17 @@ class SparseMem(params: VecParams) extends Module {
   private val rowBits = log2Ceil(entriesPerBank)
   private val wordAddrBits = bankBits + rowBits
 
+  private def lowestOneHot(value: UInt): UInt = {
+    val width = value.getWidth
+    val lowerOrSelf = Iterator
+      .iterate(1)(_ << 1)
+      .takeWhile(_ < width)
+      .foldLeft(value) { (prefix, shift) =>
+        prefix | (prefix << shift)(width - 1, 0)
+      }
+    lowerOrSelf & ~(lowerOrSelf << 1)(width - 1, 0)
+  }
+
   require(laneCount > 0)
   require(bankCount >= 2 && isPow2(bankCount), "SparseMem bank count must be a power of two")
   require(entriesPerBank >= 2 && isPow2(entriesPerBank), "SparseMem bank depth must be a power of two")
@@ -211,6 +222,8 @@ class SparseMem(params: VecParams) extends Module {
   private val reqReg = Reg(new SparseMemReq(params))
   private val bankReg = Reg(Vec(laneCount, UInt(bankBits.W)))
   private val rowReg = Reg(Vec(laneCount, UInt(rowBits.W)))
+  private val binaryOperandReg = Reg(Vec(laneCount, Bool()))
+  private val oneOperandReg = Reg(Vec(laneCount, Bool()))
   private val toIssue = RegInit(0.U(laneCount.W))
   private val unfinished = RegInit(0.U(laneCount.W))
   private val outReg = Reg(Vec(laneCount, UInt(32.W)))
@@ -228,24 +241,25 @@ class SparseMem(params: VecParams) extends Module {
 
   private val isLoad = reqReg.op === SparseMemOp.sm2v
   private val isBinaryAdd = reqReg.op === SparseMemOp.intAdd
-  private val binaryOperand = VecInit(reqReg.inData.map(data => data === 0.U || data === 1.U))
-  private val oneOperand = VecInit(reqReg.inData.map(_ === 1.U)).asUInt
+  private val binaryOperand = binaryOperandReg.asUInt
+  private val oneOperand = oneOperandReg.asUInt
 
   private val bankGroupMask = Wire(Vec(bankCount, UInt(laneCount.W)))
   for (b <- 0 until bankCount) {
     val candidates = VecInit.tabulate(laneCount) { lane =>
       toIssue(lane) && bankReg(lane) === b.U
     }.asUInt
-    val selectedOH = PriorityEncoderOH(candidates)
-    val selectedLane = OHToUInt(selectedOH)
-    val selectedRow = rowReg(selectedLane)
+    val selectedOH = lowestOneHot(candidates)
+    val selectedRow = Mux1H(selectedOH, rowReg)
+    val selectedData = Mux1H(selectedOH, reqReg.inData)
+    val selectedBinaryOperand = Mux1H(selectedOH, binaryOperand)
     val sameRow = VecInit.tabulate(laneCount) { lane =>
       candidates(lane) && rowReg(lane) === selectedRow
     }.asUInt
     val sameRowBinaryAdd = VecInit.tabulate(laneCount) { lane =>
       sameRow(lane) && binaryOperand(lane)
     }.asUInt
-    val mergeBinaryAdd = isBinaryAdd && binaryOperand(selectedLane)
+    val mergeBinaryAdd = isBinaryAdd && selectedBinaryOperand
     val groupMask = Mux(isLoad, sameRow, Mux(mergeBinaryAdd, sameRowBinaryAdd, selectedOH))
     val mergedAddOperand = PopCount(groupMask & oneOperand)
 
@@ -256,7 +270,7 @@ class SparseMem(params: VecParams) extends Module {
     banks(b).io.req.bits.operand := Mux(
       mergeBinaryAdd,
       mergedAddOperand,
-      reqReg.inData(selectedLane)
+      selectedData
     )
     banks(b).io.req.bits.laneMask := groupMask
     banks(b).io.resp.ready := state === active
@@ -288,6 +302,8 @@ class SparseMem(params: VecParams) extends Module {
       when(req.fire) {
         assert(SparseMemOp.isSupported(req.bits.op), "unsupported SparseMem operation")
         reqReg := req.bits
+        binaryOperandReg := VecInit(req.bits.inData.map(data => data === 0.U || data === 1.U))
+        oneOperandReg := VecInit(req.bits.inData.map(_ === 1.U))
         toIssue := req.bits.mask
         unfinished := req.bits.mask
         outReg := req.bits.inData
