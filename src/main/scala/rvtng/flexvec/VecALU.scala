@@ -103,31 +103,37 @@ class SharedMulCore(params: VecParams) extends Module{
       val outValid = Output(Bool())
       val result = Output(UInt(32.W))
     })
+  val inputRawA = rawFloatFromFN(8, 24, io.a)
+  val inputRawB = rawFloatFromFN(8, 24, io.b)
+  val inputIntMulA = Cat(
+    0.U(1.W),
+    Mux(io.isSignedMul24 && io.a(23), -io.a(23, 0), io.a(23, 0))
+  )
+  val inputIntMulB = Cat(
+    0.U(1.W),
+    Mux(io.isSignedMul24 && io.b(23), -io.b(23, 0), io.b(23, 0))
+  )
+  val inputSharedA = Mux(io.isFP32, inputRawA.sig, inputIntMulA)
+  val inputSharedB = Mux(io.isFP32, inputRawB.sig, inputIntMulB)
+
   val s1Valid = RegNext(io.valid, false.B)
   val s1IsFP32 = RegEnable(io.isFP32, io.valid)
-  val s1IsSignedMul24 = RegEnable(io.isSignedMul24, io.valid)
-  val s1A = RegEnable(io.a, io.valid)
-  val s1B = RegEnable(io.b, io.valid)
   val s1Rm = RegEnable(io.rm, io.valid)
+  val s1RawA = RegEnable(inputRawA, io.valid)
+  val s1RawB = RegEnable(inputRawB, io.valid)
+  val s1SharedA = RegEnable(inputSharedA, io.valid)
+  val s1SharedB = RegEnable(inputSharedB, io.valid)
+  val s1IntNegative = RegEnable(
+    io.isSignedMul24 && (io.a(23) ^ io.b(23)),
+    io.valid
+  )
 
-  val s1RawA = RegEnable(rawFloatFromFN(8, 24, io.a), io.valid)
-  val s1RawB = RegEnable(rawFloatFromFN(8, 24, io.b), io.valid)
-
-  val intMulA = Cat(0.U(1.W), Mux(s1IsSignedMul24 && s1A(23), -s1A(23, 0), s1A(23, 0)))
-  val intMulB = Cat(0.U(1.W), Mux(s1IsSignedMul24 && s1B(23), -s1B(23, 0), s1B(23, 0)))
-
-  val fpMulA = s1RawA.sig
-  val fpMulB = s1RawB.sig
-
-  val sharedA = Mux(s1IsFP32, fpMulA, intMulA)
-  val sharedB = Mux(s1IsFP32, fpMulB, intMulB)
-
-  val sharedProduct = sharedA * sharedB
+  val sharedProduct = s1SharedA * s1SharedB
 
   val s2Valid = RegNext(s1Valid, false.B)
   val s2IsFP32 = RegEnable(s1IsFP32, s1Valid)
   val s2IntNegative = RegEnable(
-    s1IsSignedMul24 && (s1A(23) ^ s1B(23)),
+    s1IntNegative,
     s1Valid && !s1IsFP32
   )
   val s2Rm = RegEnable(s1Rm, s1Valid)
