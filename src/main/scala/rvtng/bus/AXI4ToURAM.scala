@@ -25,8 +25,8 @@ class AXI4ToURAM(
 ) extends Module {
   private val axiBeatBytes = axi4Params.dataBits / 8
   private val axiOffsetBits = log2Ceil(axiBeatBytes)
-  private val uramPortCount = 2
-  private val uramPortBytes = axiBeatBytes / uramPortCount
+  private val uramPortBytes = 32
+  private val uramPortCount = axiBeatBytes / uramPortBytes
   private val uramPortAddressMask =
     ~((uramPortBytes - 1).U(uramParms.addrWidth.W))
   require(isPow2(axiBeatBytes), "AXI beat bytes must be a power of two")
@@ -171,7 +171,7 @@ class AXI4ToURAM(
   readRequest.bits.id := readInfo.asUInt
   for (port <- 0 until uramPortCount) {
     val localAddress =
-      readAddress(uramParms.addrWidth - 1, 0) + (port * uramPortBytes).U
+      Cat(readAddress(uramParms.addrWidth - 1, axiOffsetBits), (port * uramPortBytes).U(axiOffsetBits.W))
     val swizzledAddress = SwizzleAddr(
       localAddress,
       ar.bits.user(AXI4URAMSwizzleMBS)
