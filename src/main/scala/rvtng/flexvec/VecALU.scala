@@ -1144,7 +1144,7 @@ class VecALU(params: VecParams) extends Module {
     sfu.req.valid := groupValid(FlexVecALUGroup.SFUId)
     io.writeData(FlexVecALUGroup.SFUId) := sfu.resp
 
-    // group5: 2拍 Convert
+    // group5: ratio + 2 拍 Convert
     private val convertDef = Definition(new ConvertGroup(params))
     val convert = Instance(convertDef).io
     convert.req.bits := io.req.bits

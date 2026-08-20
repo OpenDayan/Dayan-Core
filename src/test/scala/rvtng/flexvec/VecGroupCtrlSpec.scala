@@ -85,7 +85,7 @@ class VecGroupCtrlSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       FlexVecALUGroup.MultiplyId -> 5,
       FlexVecALUGroup.IntegerId -> 3,
       FlexVecALUGroup.SFUId -> 18,
-      FlexVecALUGroup.ConvertId -> 2
+      FlexVecALUGroup.ConvertId -> 3
     ))
     assert(FlexVecTiming.schedulerFixedLatencies(params).max == 18)
 
