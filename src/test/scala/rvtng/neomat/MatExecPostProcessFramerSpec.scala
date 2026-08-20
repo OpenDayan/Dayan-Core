@@ -3,7 +3,6 @@ package rvtng.neomat
 import chisel3._
 import chisel3.util._
 import chisel3.util.experimental.BoringUtils
-import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
 class MatExecPostProcessFramerHarness(params: MatParams) extends Module {
@@ -69,7 +68,7 @@ class MatExecPostProcessFramerHarness(params: MatParams) extends Module {
   post.io.busWResp := io.ppBusWResp
 }
 
-class MatExecPostProcessFramerSpec extends AnyFlatSpec with ChiselSim {
+class MatExecPostProcessFramerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatParams(
     addrWidth = 12,
     MNKWidth = 8,
