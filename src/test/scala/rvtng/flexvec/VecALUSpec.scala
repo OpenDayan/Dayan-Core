@@ -769,21 +769,17 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
             addr = 11,
             op = 4,
             data = fpInputs,
-            expected = fpInputs.zipWithIndex.map { case (value, lane) =>
-              placeHalf(fp32ToFp16(value, rm = 0), lane)
-            }
+            expected = packHalves(fpInputs.map(fp32ToFp16(_, rm = 0)))
           ),
           3 * ratio -> TimedConvert(
             addr = 15,
             op = 5,
             data = fpInputs.reverse,
-            expected = fpInputs.reverse.zipWithIndex.map { case (value, lane) =>
-              placeHalf(fp32ToBf16(value, rm = 0), lane)
-            }
+            expected = packHalves(fpInputs.reverse.map(fp32ToBf16(_, rm = 0)))
           )
         )
         val expectedByCycle = issues.map { case (issueCycle, issue) =>
-          (issueCycle + latency) -> (issue.addr, issue.expected)
+          (issueCycle + latency) -> issue
         }
 
         for (cycle <- 0 to (3 * ratio + latency + 1)) {
@@ -802,10 +798,14 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
           dut.clock.step()
           val observedCycle = cycle + 1
           expectedByCycle.get(observedCycle) match {
-            case Some((addr, data)) =>
+            case Some(issue) =>
               dut.io.resp.valid.expect(true.B, s"ratio=$ratio cycle=$observedCycle")
-              dut.io.resp.bits.addr.expect(addr.U)
-              checkExact(dut.io.resp.bits.data, data, s"ratio=$ratio cycle=$observedCycle")
+              dut.io.resp.bits.addr.expect(issue.addr.U)
+              if (issue.op == 4 || issue.op == 5) {
+                checkPacked(dut.io.resp.bits.data, issue.expected, s"ratio=$ratio cycle=$observedCycle")
+              } else {
+                checkExact(dut.io.resp.bits.data, issue.expected, s"ratio=$ratio cycle=$observedCycle")
+              }
             case None =>
               dut.io.resp.valid.expect(false.B, s"ratio=$ratio cycle=$observedCycle")
           }
