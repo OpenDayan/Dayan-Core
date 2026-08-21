@@ -5,7 +5,7 @@ import rvtng.neouram.URAMParms
 import rvtng.utils.Context
 
 case class NeoDMAParams(
-  addressBits: Int = 48,
+  addressBits: Int = 40,
   log2MaxOutStanding: Int = 8,
   maxBurstLen: Int = 8,
   tcsrBanks: Int = 16,

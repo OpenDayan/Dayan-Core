@@ -888,17 +888,21 @@ class ConvertGroup(params: VecParams) extends Module {
     val regReq = RegInit(0.U.asTypeOf(Valid(new VecALUReq(params))))
 
     val regResp = RegInit(0.U.asTypeOf(Valid(new SubRegfileWriteReq(params))))
-    val lastLaunchSlot = slot === (ratio - 1).U
-    val canAccept = !regReq.valid || lastLaunchSlot
+    val lastSlot = slot === (ratio - 1).U
+    val canAccept = !regReq.valid || lastSlot
+    val acceptReq = io.req.valid && canAccept
+    val incomingIsBF16ToMXFP8 = io.req.bits.cmd.groupOp === ConvertGroupOp.BF16ToMXFP8
 
   
     when(io.req.valid) {
       assert(canAccept, "Group5 received request while busy")
+    }
+    when(acceptReq) {
       regReq.bits := io.req.bits
       regReq.valid := true.B
       slot := 0.U
     }.elsewhen(regReq.valid) {
-      when(lastLaunchSlot) {
+      when(lastSlot) {
         regReq.valid := false.B
       }.otherwise {
         slot := slot + 1.U
@@ -910,24 +914,24 @@ class ConvertGroup(params: VecParams) extends Module {
     val isBF16ToFP32 = regReq.bits.cmd.groupOp === ConvertGroupOp.BF16ToFP32
     val isFP32ToFP16 = regReq.bits.cmd.groupOp === ConvertGroupOp.FP32ToFP16
     val isFP32ToBF16 = regReq.bits.cmd.groupOp === ConvertGroupOp.FP32ToBF16
-    val isBF16ToMXFP8 = regReq.bits.cmd.groupOp === ConvertGroupOp.BF16ToMXFP8
-    val laneImplementedOp = isS32ToFP32 || isFP32ToS32 || isFP16ToFP32 ||
+    val heldIsBF16ToMXFP8 = regReq.bits.cmd.groupOp === ConvertGroupOp.BF16ToMXFP8
+    val usesLanePipeline = isS32ToFP32 || isFP32ToS32 || isFP16ToFP32 ||
       isBF16ToFP32 || isFP32ToFP16 || isFP32ToBF16
-    val implementedOp = laneImplementedOp || isBF16ToMXFP8
+    val supportedOp = usesLanePipeline || heldIsBF16ToMXFP8
     when(regReq.valid) {
-      assert(implementedOp, "Convert operation is not implemented")
+      assert(supportedOp, "Convert operation is not implemented")
       assert(regReq.bits.cmd.rm <= 4.U, "Convert rounding mode is reserved")
     }
 
-    val launchValid = regReq.valid && laneImplementedOp
+    val laneLaunchValid = regReq.valid && usesLanePipeline
     val launchSlot = slot
-    val launchLast = launchValid && lastLaunchSlot
+    val launchLast = laneLaunchValid && lastSlot
 
-    val returnValid = RegNext(launchValid, false.B)
-    val returnSlot = RegEnable(launchSlot, launchValid)
-    val returnLast = RegEnable(launchLast, launchValid)
-    val returnOp = RegEnable(regReq.bits.cmd.groupOp, launchValid)
-    val returnAddr = RegEnable(regReq.bits.cmd.dstAddr, launchValid)
+    val returnValid = RegNext(laneLaunchValid, false.B)
+    val returnSlot = RegEnable(launchSlot, laneLaunchValid)
+    val returnLast = RegEnable(launchLast, laneLaunchValid)
+    val returnOp = RegEnable(regReq.bits.cmd.groupOp, laneLaunchValid)
+    val returnAddr = RegEnable(regReq.bits.cmd.dstAddr, laneLaunchValid)
 
     val launchVrs1 = Wire(Vec(unitCount, UInt(32.W)))
     for (unit <- 0 until unitCount) {
@@ -939,7 +943,7 @@ class ConvertGroup(params: VecParams) extends Module {
     }
     val convertLanes = Seq.fill(unitCount)(Module(new PipelinedFloatConvertLane))
     for (unit <- 0 until unitCount) {
-      convertLanes(unit).io.enable := launchValid
+      convertLanes(unit).io.enable := laneLaunchValid
       convertLanes(unit).io.in := launchVrs1(unit)
       convertLanes(unit).io.mode := regReq.bits.cmd.rm
     }
@@ -949,14 +953,16 @@ class ConvertGroup(params: VecParams) extends Module {
     bf16ToMXFP8.io.mode := io.req.bits.cmd.rm
     bf16ToMXFP8.io.func := 0.U
     val resultLatency = FlexVecTiming.convertResultLatency(ratio)
+    val laneAlignLatency = resultLatency - FlexVecTiming.laneConvertResultLatency(ratio)
     val mxfp8AlignLatency = resultLatency - CvtLatency.BF16ToMXFP8
+    require(laneAlignLatency >= 0)
     require(mxfp8AlignLatency >= 0)
     val mxfp8Result = if (mxfp8AlignLatency == 0) {
       bf16ToMXFP8.io.out
     } else {
       ShiftRegister(bf16ToMXFP8.io.out, mxfp8AlignLatency)
     }
-    val mxfp8Issue = io.req.valid && io.req.bits.cmd.groupOp === ConvertGroupOp.BF16ToMXFP8
+    val mxfp8Issue = acceptReq && incomingIsBF16ToMXFP8
     val mxfp8ReturnValid = ShiftRegister(mxfp8Issue, resultLatency, false.B, true.B)
     val mxfp8ReturnAddr = ShiftRegister(io.req.bits.cmd.dstAddr, resultLatency)
 
@@ -1019,9 +1025,10 @@ class ConvertGroup(params: VecParams) extends Module {
       regResp.bits.addr := returnAddr
     }
 
-    io.resp := regResp
+    val alignedLaneResp = if (laneAlignLatency == 0) regResp else Pipe(regResp, laneAlignLatency)
+    io.resp := alignedLaneResp
     when(mxfp8ReturnValid) {
-      assert(!regResp.valid, "MXFP8 and lane conversion results collided")
+      assert(!alignedLaneResp.valid, "MXFP8 and lane conversion results collided")
       io.resp.valid := true.B
       io.resp.bits.addr := mxfp8ReturnAddr
       io.resp.bits.data := 0.U.asTypeOf(io.resp.bits.data)

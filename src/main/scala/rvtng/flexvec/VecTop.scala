@@ -25,8 +25,10 @@ object FlexVecTiming {
   def integerResultLatency(ratio: Int): Int = ratio + 1
   def sfuResultLatency(ratio: Int): Int =
     ratio + rvtng.sfu.SFUConfig.totalLatency(singleCycle = false) + 1
+  def laneConvertResultLatency(ratio: Int): Int =
+    ratio + PipelinedFloatConvertLane.latency + 1
   def convertResultLatency(ratio: Int): Int = math.max(
-    ratio + PipelinedFloatConvertLane.latency + 1,
+    laneConvertResultLatency(ratio),
     CvtLatency.BF16ToMXFP8
   )
   // ButterflyNet inserts one register after every three switch layers.

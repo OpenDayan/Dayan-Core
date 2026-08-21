@@ -16,7 +16,7 @@ object CvtLatency {
   // Cycles from sampling io.in to the corresponding io.out value.
   val Combinational = 0
   val PipelinedFloatLane = 1
-  val BF16ToMXFP8 = 3
+  val BF16ToMXFP8 = 5
 }
 
 abstract class CvtUnit(inWidth: Int, outWidth: Int, val latency: Int) extends Module {
@@ -87,9 +87,12 @@ object CvtUtils {
     Mux(isFiniteNormal, candidate, -128.S(9.W))
   }
 
-  def bf16ScaleCandidatesToE8M0(candidates: Seq[SInt], anyFiniteNormal: Bool): UInt = {
-    require(candidates.nonEmpty)
-    val maxScale = VecInit(candidates).reduceTree((a, b) => Mux(a > b, a, b))
+  def signedMax(values: Seq[SInt]): SInt = {
+    require(values.nonEmpty)
+    VecInit(values).reduceTree((a, b) => Mux(a > b, a, b))
+  }
+
+  def bf16MaxScaleToE8M0(maxScale: SInt, anyFiniteNormal: Bool): UInt = {
     val boundedScale = Mux(maxScale > 127.S(9.W), 127.S(9.W),
       Mux(maxScale < -127.S(9.W), -127.S(9.W), maxScale))
     val scale = Mux(anyFiniteNormal, boundedScale, 0.S(9.W))
@@ -216,12 +219,21 @@ class CvtBF16_MXFP8 extends CvtUnit(32 * 16, 32 * 8 + 8, CvtLatency.BF16ToMXFP8)
     x(14, 7) =/= 0.U && x(14, 7) =/= "hff".U
   }).asUInt.orR)
 
-  private val scale = CvtUtils.bf16ScaleCandidatesToE8M0(s1Candidates, s1AnyFiniteNormal)
   private val s2In = RegNext(s1In)
-  private val s2Scale = RegNext(scale)
+  private val s2GroupMax = RegNext(VecInit.tabulate(8) { group =>
+    CvtUtils.signedMax((0 until 4).map(lane => s1Candidates(group * 4 + lane)))
+  })
+  private val s2AnyFiniteNormal = RegNext(s1AnyFiniteNormal)
 
-  private val fp8 = VecInit(s2In.map(x => CvtUtils.bf16ToFP8E4M3(x, s2Scale)))
-  io.out := RegNext(Cat(s2Scale, fp8.asUInt))
+  private val s3In = RegNext(s2In)
+  private val s3MaxScale = RegNext(CvtUtils.signedMax(s2GroupMax))
+  private val s3AnyFiniteNormal = RegNext(s2AnyFiniteNormal)
+
+  private val s4In = RegNext(s3In)
+  private val s4Scale = RegNext(CvtUtils.bf16MaxScaleToE8M0(s3MaxScale, s3AnyFiniteNormal))
+
+  private val fp8 = VecInit(s4In.map(x => CvtUtils.bf16ToFP8E4M3(x, s4Scale)))
+  io.out := RegNext(Cat(s4Scale, fp8.asUInt))
 }
 
 class CvtS16_S32 extends CvtUnit(16, 32, CvtLatency.Combinational) {
