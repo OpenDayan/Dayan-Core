@@ -1,7 +1,7 @@
 package rvtng.fpmath.vec
 
 import chisel3._
-import chisel3.util.Cat
+import chisel3.util.{Cat, MuxLookup, RegEnable}
 import hardfloat._
 import hardfloat.consts._
 
@@ -22,18 +22,32 @@ class PipelinedFloatConvertLane extends Module {
     val fp32ToBF16 = Output(UInt(16.W))
   })
 
+  // Split S32 normalization before its CLZ/shift network.  The first stage
+  // contains only input selection and two's-complement magnitude generation;
+  // the second stage contains HardFloat recoding/normalization.
+  private val inputValidS1 = RegNext(io.enable, false.B)
+  private val inputS1 = RegEnable(io.in, io.enable)
+  private val modeS1 = RegEnable(io.mode, io.enable)
+  private val s32SignS1 = RegEnable(io.in(31), io.enable)
+  private val s32MagnitudeS1 = RegEnable(Mux(io.in(31), -io.in, io.in), io.enable)
+
   private val s32RawReg = Reg(new RawFloat(6, 32))
   private val fp32RecReg = Reg(Bits(33.W))
   private val fp16RecReg = Reg(Bits(17.W))
   private val inputReg = Reg(UInt(32.W))
   private val modeReg = Reg(UInt(3.W))
 
-  when(io.enable) {
-    s32RawReg := rawFloatFromIN(true.B, io.in)
-    fp32RecReg := recFNFromFN(8, 24, io.in)
-    fp16RecReg := recFNFromFN(5, 11, io.in(15, 0))
-    inputReg := io.in
-    modeReg := io.mode
+  private val s32UnsignedRaw = rawFloatFromIN(false.B, s32MagnitudeS1)
+  private val s32Raw = Wire(new RawFloat(6, 32))
+  s32Raw := s32UnsignedRaw
+  s32Raw.sign := s32SignS1
+
+  when(inputValidS1) {
+    s32RawReg := s32Raw
+    fp32RecReg := recFNFromFN(8, 24, inputS1)
+    fp16RecReg := recFNFromFN(5, 11, inputS1(15, 0))
+    inputReg := inputS1
+    modeReg := modeS1
   }
 
   private val s32Round = Module(new RoundAnyRawFNToRecFN(
@@ -78,12 +92,6 @@ class PipelinedFloatConvertLane extends Module {
   fp32ToFP16.io.detectTininess := tininess_afterRounding
   private val fp16Result = fNFromRecFN(5, 11, fp32ToFP16.io.out)
 
-  private val fp32ToBF16 = Module(new RecFNToRecFN(8, 24, 8, 8))
-  fp32ToBF16.io.in := fp32RecReg
-  fp32ToBF16.io.roundingMode := modeReg
-  fp32ToBF16.io.detectTininess := tininess_afterRounding
-  private val bf16Result = fNFromRecFN(8, 8, fp32ToBF16.io.out)
-
   private val fp32IsNaN = inputReg(30, 23).andR && inputReg(22, 0).orR
   private val fp32ToFP16QuietPayload = inputReg(22, 13) | "h200".U(10.W)
   private val bf16QuietPayload = inputReg(22, 16) | "h40".U(7.W)
@@ -92,6 +100,22 @@ class PipelinedFloatConvertLane extends Module {
     Cat(inputReg(31), "h1f".U(5.W), fp32ToFP16QuietPayload),
     fp16Result
   )
+
+  // BF16 has the same exponent as FP32, so a full RecFN conversion is
+  // unnecessary.  Round the discarded low half directly and preserve all
+  // five architected rounding modes with a single 16-bit incrementer.
+  private val bf16Upper = inputReg(31, 16)
+  private val bf16Lower = inputReg(15, 0)
+  private val bf16Inexact = bf16Lower.orR
+  private val bf16RoundUp = MuxLookup(modeReg, false.B)(Seq(
+    round_near_even ->
+      (bf16Lower(15) && (bf16Lower(14, 0).orR || bf16Upper(0))),
+    round_minMag -> false.B,
+    round_min -> (inputReg(31) && bf16Inexact),
+    round_max -> (!inputReg(31) && bf16Inexact),
+    round_near_maxMag -> bf16Lower(15)
+  ))
+  private val bf16Result = bf16Upper + bf16RoundUp
   io.fp32ToBF16 := Mux(
     fp32IsNaN,
     Cat(inputReg(31), "hff".U(8.W), bf16QuietPayload),

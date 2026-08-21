@@ -927,11 +927,12 @@ class ConvertGroup(params: VecParams) extends Module {
     val launchSlot = slot
     val launchLast = laneLaunchValid && lastSlot
 
-    val returnValid = RegNext(laneLaunchValid, false.B)
-    val returnSlot = RegEnable(launchSlot, laneLaunchValid)
-    val returnLast = RegEnable(launchLast, laneLaunchValid)
-    val returnOp = RegEnable(regReq.bits.cmd.groupOp, laneLaunchValid)
-    val returnAddr = RegEnable(regReq.bits.cmd.dstAddr, laneLaunchValid)
+    val laneLatency = PipelinedFloatConvertLane.latency
+    val returnValid = ShiftRegister(laneLaunchValid, laneLatency, false.B, true.B)
+    val returnSlot = ShiftRegister(launchSlot, laneLatency)
+    val returnLast = ShiftRegister(launchLast, laneLatency)
+    val returnOp = ShiftRegister(regReq.bits.cmd.groupOp, laneLatency)
+    val returnAddr = ShiftRegister(regReq.bits.cmd.dstAddr, laneLatency)
 
     val launchVrs1 = Wire(Vec(unitCount, UInt(32.W)))
     for (unit <- 0 until unitCount) {

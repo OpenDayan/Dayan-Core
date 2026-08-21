@@ -28,14 +28,15 @@ class VecCVTGroup(params: VecParams) extends Module {
     // 全吞吐模块
     io.aluBusy := false.B
 
-    val req = Pipe(io.aluReq, 1)
+    val req = Pipe(io.aluReq, PipelinedFloatConvertLane.latency)
 
     val inputWords = VecInit(io.a ++ io.b)
     val inputHalfWords = io.a.asUInt.asTypeOf(Vec(params.vecBytes / 2, UInt(16.W)))
     val inputHalfWordsAB = inputWords.asUInt.asTypeOf(Vec(params.vecBytes, UInt(16.W)))
 
-    // 非浮点转换仍使用组级输入寄存器；浮点转换 lane 自带等价的一级流水。
-    val in = RegEnable(inputWords, io.aluReq.valid)
+    // 普通转换统一在 lane 的两级输入流水之后选择结果。非浮点转换的输入
+    // 同步延迟两拍，保证连续请求下与 req、浮点 lane 输出严格对应。
+    val in = ShiftRegister(inputWords, PipelinedFloatConvertLane.latency)
     val func = req.bits.groupOp(2, 0)
 
     val aWords = VecInit.tabulate(params.lane32Count)(i => in(i))

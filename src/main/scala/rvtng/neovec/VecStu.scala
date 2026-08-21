@@ -5,6 +5,7 @@ import chisel3._
 import chisel3.util._
 import rvtng.neouram.{URAMAccessChecker, URAMIf, URAMChannelParms, SwizzleAddr}
 import rvtng.utils.URAMRange
+import xs.utils.queue.FastQueue
 
 class VecStuCmd(params: VecParams) extends Bundle {
     // 注意：写回允许一个额外通道，写回额外信息
@@ -41,7 +42,7 @@ class VecStu(params: VecParams, interruptSource: String = "neovec_uram_store") e
     io.uramIf <> uramChecker.io.out
     private val checkedUram = uramChecker.io.in
     // 输入 cmdIn 的队列
-    val cmdIn = Queue(io.cmdIn, 16, false, false)
+    val cmdIn = FastQueue(io.cmdIn, 16)
     // 当 cmdIn 和 aluIn 同时就绪时，发起 uramReq
     cmdIn.ready := io.aluInC.fire
     io.aluInC.ready := cmdIn.valid && checkedUram.a.ready

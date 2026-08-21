@@ -15,7 +15,7 @@ class CvtIO(inWidth: Int, outWidth: Int) extends Bundle {
 object CvtLatency {
   // Cycles from sampling io.in to the corresponding io.out value.
   val Combinational = 0
-  val PipelinedFloatLane = 1
+  val PipelinedFloatLane = 2
   val BF16ToMXFP8 = 5
 }
 
