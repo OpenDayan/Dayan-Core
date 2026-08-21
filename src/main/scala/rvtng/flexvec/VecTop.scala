@@ -4,7 +4,7 @@ import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.experimental.hierarchy.{instantiable, public}
 import chisel3.util._
-import rvtng.fpmath.vec.{CvtLatency, PipelinedFloatConvertLane}
+import rvtng.fpmath.vec.{CvtLatency, FPAddSubUnit, PipelinedFloatConvertLane, PipelinedMulUnit}
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
 import rvtng.utils.InstScoreboard
 import rvtng.neouram.{URAMAccessChecker, URAMChannelParms, URAMIf, URAMParms}
@@ -20,9 +20,10 @@ object FlexVecTiming {
 
   // Cycles from VecALU.io.req.valid to the group's registered result valid.
   def muxMinMaxResultLatency(ratio: Int): Int = ratio + 1
-  def fpAddSubResultLatency(ratio: Int): Int = ratio + 4
-  def multiplyResultLatency(ratio: Int): Int = ratio + 4
+  def fpAddSubResultLatency(ratio: Int): Int = ratio + FPAddSubUnit.latency + 1
+  def multiplyResultLatency(ratio: Int): Int = ratio + PipelinedMulUnit.latency + 1
   def integerResultLatency(ratio: Int): Int = ratio + 1
+  val compareReservationLatency = 1
   def sfuResultLatency(ratio: Int): Int =
     ratio + rvtng.sfu.SFUConfig.totalLatency(singleCycle = false) + 1
   def laneConvertResultLatency(ratio: Int): Int =
@@ -44,32 +45,19 @@ object FlexVecTiming {
   )
 
   def schedulerFixedLatencies(params: VecParams): Seq[Int] = Seq(
-    params.vecShuffleLatency,
-    params.vecIntLatency,
-    params.vecFpLatency,
-    params.vecMultiplyLatency,
-    params.vecMuxLatency,
-    params.vecCmpLatency,
+    shuffleResultLatency(params.laneWidth),
+    integerResultLatency(params.integerRatio),
+    fpAddSubResultLatency(params.fpAddSubRatio),
+    multiplyResultLatency(params.multiplyRatio),
+    muxMinMaxResultLatency(params.muxMinMaxRatio),
+    compareReservationLatency,
     sfuResultLatency(params.sfuRatio),
     convertResultLatency(params.convertRatio)
   )
 
   def requireSchedulerCompatible(params: VecParams): Unit = {
-    val expected = Seq(
-      "vecShuffleLatency" ->
-        (params.vecShuffleLatency, shuffleResultLatency(params.laneWidth)),
-      "vecIntLatency" -> (params.vecIntLatency, integerResultLatency(params.integerRatio)),
-      "vecFpLatency" -> (params.vecFpLatency, fpAddSubResultLatency(params.fpAddSubRatio)),
-      "vecMultiplyLatency" ->
-        (params.vecMultiplyLatency, multiplyResultLatency(params.multiplyRatio)),
-      "vecMuxLatency" -> (params.vecMuxLatency, muxMinMaxResultLatency(params.muxMinMaxRatio))
-    )
-    expected.foreach { case (name, (configured, derived)) =>
-      require(configured == derived,
-        s"$name=$configured does not match the implemented FlexVec ALU timing $derived")
-    }
     // Compare completion is acknowledged by its actual scalar-RF writeback.
-    // vecCmpLatency remains a non-zero scheduling tag for ALU-group reservation.
+    // Its non-zero value is only a scheduling tag for ALU-group reservation.
     require(schedulerFixedLatencies(params).forall(latency => latency > 0 && latency < 256),
       "FlexVec scheduler fixed latencies must be between 1 and 255 cycles")
   }
@@ -104,13 +92,6 @@ case class VecParams(
                     sparseWordBytes: Int = 4,
 
                     vecWriteQueueTrackDepth: Int = 4,
-                    vecShuffleLatency: Int = 2,
-                    vecIntLatency: Int = 3,
-                    vecFpLatency: Int = 6,
-                    vecMultiplyLatency: Int = 6,
-                    vecMuxLatency: Int = 2,
-                    // Non-zero compare scheduling tag; completion uses actual scalar writeback.
-                    vecCmpLatency: Int = 1,
                     lsuPortBytes: Int = 128,
                     ) {
   def log2MaxInstCount = log2Ceil(maxInstCount)
@@ -132,6 +113,12 @@ case class VecParams(
   def log2MaxVecSubCore = math.max(1, log2Ceil(maxVecSubCore))
 
   def log2VecRegCount = log2Ceil(vecRegCount)
+  def vecShuffleLatency = FlexVecTiming.shuffleResultLatency(laneWidth)
+  def vecIntLatency = FlexVecTiming.integerResultLatency(integerRatio)
+  def vecFpLatency = FlexVecTiming.fpAddSubResultLatency(fpAddSubRatio)
+  def vecMultiplyLatency = FlexVecTiming.multiplyResultLatency(multiplyRatio)
+  def vecMuxLatency = FlexVecTiming.muxMinMaxResultLatency(muxMinMaxRatio)
+  def vecCmpLatency = FlexVecTiming.compareReservationLatency
   def subRegEntriesPerThreadPerBank = vecRegCount / subRegBankCount
   def subRegBankDepth = maxThreadCount * subRegEntriesPerThreadPerBank
 

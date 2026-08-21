@@ -10,7 +10,7 @@ class VecFPAddSubUnitSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private def floatBits(value: Float): BigInt =
     BigInt(java.lang.Float.floatToRawIntBits(value) & 0xffffffffL)
 
-  it should "accept consecutive add and subtract operations at two-cycle latency" in {
+  it should "accept consecutive operations at its declared pipeline latency" in {
     simulate(new FPAddSubUnit) { dut =>
       dut.stall.poke(false.B)
       dut.inValid.poke(false.B)
@@ -30,10 +30,18 @@ class VecFPAddSubUnitSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       dut.inOp.poke(1.U)
       dut.clock.step()
+      dut.outValid.expect(false.B)
+
+      dut.inValid.poke(false.B)
+      for (cycle <- 2 until FPAddSubUnit.latency) {
+        dut.clock.step()
+        if (cycle < FPAddSubUnit.latency - 1) {
+          dut.outValid.expect(false.B)
+        }
+      }
       dut.outValid.expect(true.B)
       dut.c.expect(floatBits(3.75f).U)
 
-      dut.inValid.poke(false.B)
       dut.clock.step()
       dut.outValid.expect(true.B)
       dut.c.expect(floatBits(-0.75f).U)

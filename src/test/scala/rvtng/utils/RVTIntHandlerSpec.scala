@@ -82,7 +82,7 @@ class RVTIntHandlerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
     dut.clock.step()
     dut.sourceValid.foreach(_.poke(false.B))
-    dut.clock.step(dut.handler.pipelineStages)
+    dut.clock.step(dut.handler.totalPipelineStages)
   }
 
   private def write(
@@ -162,9 +162,30 @@ class RVTIntHandlerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.sourceValid.poke(true.B)
       dut.clock.step()
       dut.sourceValid.poke(false.B)
+      dut.clock.step(RVTIntPlacer.SourceRegisterStages)
 
       assert(
         read(dut, RVTIntHandler.EarliestBaseAddress) == record(0, info)
+      )
+    }
+  }
+
+  it should "capture valid and info together at the interrupt source" in {
+    simulate(new RVTIntHandlerHarness(Seq("source_latched"), pipelineStages = 0)) { dut =>
+      initialize(dut)
+
+      dut.sourceInfo(0).poke("h12345678".U)
+      dut.sourceValid(0).poke(true.B)
+      dut.clock.step()
+      dut.sourceValid(0).poke(false.B)
+      dut.sourceInfo(0).poke("hdeadbeef".U)
+      dut.interrupt.expect(false.B)
+
+      dut.clock.step(RVTIntPlacer.SourceRegisterStages)
+      dut.interrupt.expect(true.B)
+      assert(
+        read(dut, RVTIntHandler.EarliestBaseAddress) ==
+          record(0, BigInt("12345678", 16))
       )
     }
   }
@@ -228,7 +249,7 @@ class RVTIntHandlerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.sourceValid(2).poke(false.B)
       dut.interrupt.expect(false.B)
 
-      for (_ <- 1 until RVTIntHandler.DefaultPipelineStages) {
+      for (_ <- 1 until dut.handler.totalPipelineStages) {
         dut.clock.step()
         dut.interrupt.expect(false.B)
       }
@@ -284,7 +305,7 @@ class RVTIntHandlerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.sourceValid(2).poke(true.B)
       dut.clock.step()
       dut.sourceValid(2).poke(false.B)
-      dut.clock.step(dut.handler.pipelineStages - 1)
+      dut.clock.step(dut.handler.totalPipelineStages - 1)
 
       dut.instReq.bits.instWord.poke(
         instWord(RVTIntHandler.ControlAddress, read = false).U

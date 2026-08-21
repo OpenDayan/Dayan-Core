@@ -22,12 +22,14 @@ class RVTComplexIntRequest(val reasonCount: Int) extends Bundle {
 }
 
 object RVTIntPlacer {
+  val SourceRegisterStages = 1
+
   private case class PlacedInt(name: String, valid: Bool, info: UInt)
 
   private val intList = mutable.ListBuffer.empty[PlacedInt]
 
   def apply(name: String, valid: Bool, info: UInt): Unit =
-    place(Seq((name, valid, info)))
+    place(Seq(name), Seq(valid), info)
 
   def apply(name: String, valids: Seq[Bool], info: UInt): Unit = {
     require(valids.nonEmpty, s"RVT interrupt source '$name' must have at least one reason")
@@ -40,7 +42,7 @@ object RVTIntPlacer {
       names.size == valids.size,
       s"RVT interrupt source has ${names.size} names but ${valids.size} valid signals"
     )
-    place(names.zip(valids).map { case (name, valid) => (name, valid, info) })
+    place(names, valids, info)
   }
 
   def apply(name: String, request: RVTIntRequest): Unit =
@@ -70,8 +72,7 @@ object RVTIntPlacer {
   def Apply(names: Seq[String], request: RVTComplexIntRequest): Unit =
     apply(names, request)
 
-  private def place(sources: Seq[(String, Bool, UInt)]): Unit = synchronized {
-    val names = sources.map(_._1)
+  private def place(names: Seq[String], valids: Seq[Bool], info: UInt): Unit = synchronized {
     require(
       names.forall(_.nonEmpty),
       "RVT interrupt source name must not be empty"
@@ -86,19 +87,27 @@ object RVTIntPlacer {
         s"RVT interrupt source '$name' has already been registered"
       )
     }
-    sources.foreach { case (name, _, info) =>
-      require(
-        info.getWidth <= RVTIntHandler.InfoWidth,
-        s"RVT interrupt source '$name' info must be at most ${RVTIntHandler.InfoWidth} bits, got ${info.getWidth}"
-      )
-    }
     require(
-      intList.size + sources.size <= (1 << RVTIntHandler.SourceIdWidth),
+      info.getWidth <= RVTIntHandler.InfoWidth,
+      s"RVT interrupt source '${names.head}' info must be at most ${RVTIntHandler.InfoWidth} bits, got ${info.getWidth}"
+    )
+    require(
+      intList.size + names.size <= (1 << RVTIntHandler.SourceIdWidth),
       s"RVT interrupt source count exceeds ${1 << RVTIntHandler.SourceIdWidth}"
     )
 
-    sources.foreach { case (name, valid, info) =>
-      intList += PlacedInt(name, valid, info.pad(RVTIntHandler.InfoWidth))
+    // Capture at the source before crossing hierarchy through BoringUtils.
+    // Multiple reasons from one placement share the info snapshot taken with
+    // their valid vector, preserving the original atomic request semantics.
+    val registeredValids = valids.map(valid => RegNext(valid, false.B))
+    val registeredInfo = RegEnable(
+      info.pad(RVTIntHandler.InfoWidth),
+      0.U(RVTIntHandler.InfoWidth.W),
+      valids.reduce(_ || _)
+    )
+
+    names.zip(registeredValids).foreach { case (name, valid) =>
+      intList += PlacedInt(name, valid, registeredInfo)
     }
   }
 
@@ -199,8 +208,9 @@ object RVTIntHandler {
   * read-only 48-bit count of all source pulses, including requests discarded
   * by same-cycle arbitration.
   *
-  * Every registered valid/info pair is pipelined together before arbitration.
-  * The default pipeline depth is three stages.
+  * Every registered valid/info pair is captured by a source-local register
+  * before crossing hierarchy through BoringUtils. `pipelineStages` adds
+  * handler-local stages after that boundary; the default is three.
   *
   * Status layout:
   *   - bit 0: pending
@@ -213,6 +223,8 @@ class RVTIntHandler(val pipelineStages: Int = RVTIntHandler.DefaultPipelineStage
   import RVTIntHandler._
 
   require(pipelineStages >= 0, s"RVT interrupt pipeline stages must be non-negative, got $pipelineStages")
+
+  val totalPipelineStages: Int = RVTIntPlacer.SourceRegisterStages + pipelineStages
 
   private val sources = RVTIntPlacer.snapshot
 

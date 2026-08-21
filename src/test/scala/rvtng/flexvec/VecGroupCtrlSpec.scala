@@ -12,8 +12,7 @@ class VecGroupCtrlSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     maxInflightBlock = 2,
     maxThreadCount = 2,
     maxVecGroup = 1,
-    maxVecSubCore = 4,
-    vecIntLatency = 3
+    maxVecSubCore = 4
   )
 
   private def dynamicPayload: BigInt = BigInt(1) << 40
@@ -78,41 +77,29 @@ class VecGroupCtrlSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   it should "derive scheduler latencies from the implemented ALU ratios" in {
     assert(FlexVecTiming.subCoreRfReadLatency == 4)
-    assert(FlexVecTiming.shuffleResultLatency(params.laneWidth) == 2)
+    assert(params.vecShuffleLatency == FlexVecTiming.shuffleResultLatency(params.laneWidth))
     assert(FlexVecTiming.aluResultLatencies(params) == Map(
-      FlexVecALUGroup.MuxMinMaxCompareId -> 2,
-      FlexVecALUGroup.FPAddSubId -> 6,
-      FlexVecALUGroup.MultiplyId -> 6,
-      FlexVecALUGroup.IntegerId -> 3,
-      FlexVecALUGroup.SFUId -> 18,
-      FlexVecALUGroup.ConvertId -> 5
+      FlexVecALUGroup.MuxMinMaxCompareId -> params.vecMuxLatency,
+      FlexVecALUGroup.FPAddSubId -> params.vecFpLatency,
+      FlexVecALUGroup.MultiplyId -> params.vecMultiplyLatency,
+      FlexVecALUGroup.IntegerId -> params.vecIntLatency,
+      FlexVecALUGroup.SFUId -> FlexVecTiming.sfuResultLatency(params.sfuRatio),
+      FlexVecALUGroup.ConvertId -> FlexVecTiming.convertResultLatency(params.convertRatio)
     ))
-    assert(FlexVecTiming.schedulerFixedLatencies(params).max == 18)
+    assert(FlexVecTiming.schedulerFixedLatencies(params).max ==
+      FlexVecTiming.sfuResultLatency(params.sfuRatio))
 
     val compatible = params.copy(
       muxMinMaxRatio = 2,
       fpAddSubRatio = 1,
       multiplyRatio = 1,
-      integerRatio = 1,
-      vecMuxLatency = 3,
-      vecFpLatency = 5,
-      vecMultiplyLatency = 5,
-      vecIntLatency = 2
+      integerRatio = 1
     )
+    assert(compatible.vecMuxLatency == FlexVecTiming.muxMinMaxResultLatency(2))
+    assert(compatible.vecFpLatency == FlexVecTiming.fpAddSubResultLatency(1))
+    assert(compatible.vecMultiplyLatency == FlexVecTiming.multiplyResultLatency(1))
+    assert(compatible.vecIntLatency == FlexVecTiming.integerResultLatency(1))
     FlexVecTiming.requireSchedulerCompatible(compatible)
-
-    val mismatches = Seq(
-      params.copy(vecShuffleLatency = 3),
-      params.copy(integerRatio = 1),
-      params.copy(fpAddSubRatio = 1),
-      params.copy(multiplyRatio = 1),
-      params.copy(muxMinMaxRatio = 2)
-    )
-    mismatches.foreach { mismatch =>
-      intercept[IllegalArgumentException] {
-        FlexVecTiming.requireSchedulerCompatible(mismatch)
-      }
-    }
   }
 
   it should "hold vector issue for RF or ALU reservation conflicts" in {

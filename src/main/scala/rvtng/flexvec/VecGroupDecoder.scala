@@ -159,7 +159,7 @@ class VecGroupDecoder(params: VecParams) extends Module {
     }.elsewhen(isShuffle) {
         group := VecGroupAluGroup.none
         subOp := VecGroupSubOp.shuffleBase | inst.subfunc3
-        latency := params.vecShuffleLatency.U
+        latency := FlexVecTiming.shuffleResultLatency(params.laneWidth).U
     }.elsewhen(isVectorShift) {
         group := VecGroupAluGroup.integer
         subOp := VecGroupSubOp.shiftBase | inst.shift_op
@@ -168,7 +168,7 @@ class VecGroupDecoder(params: VecParams) extends Module {
             2.U -> IntegerGroupOp.VSra,
             3.U -> IntegerGroupOp.VSrl
         ))
-        latency := params.vecIntLatency.U
+        latency := FlexVecTiming.integerResultLatency(params.integerRatio).U
     }.elsewhen(isVectorSfu) {
         group := VecGroupAluGroup.sfu
         subOp := VecGroupSubOp.sfuBase | inst.unary_op(2, 0)
@@ -183,37 +183,37 @@ class VecGroupDecoder(params: VecParams) extends Module {
         group := VecGroupAluGroup.integer
         subOp := VecGroupSubOp.intBase | inst.func8(5, 0)
         aluOp := IntegerGroupOp.VvBitwise
-        latency := params.vecIntLatency.U
+        latency := FlexVecTiming.integerResultLatency(params.integerRatio).U
     }.elsewhen(isVectorMul24) {
         group := VecGroupAluGroup.multiply
         subOp := VecGroupSubOp.intBase | inst.func8(5, 0)
         aluOp := Mux(isVectorIntMul24, MultiplyGroupOp.IntMul24, MultiplyGroupOp.UIntMul24)
-        latency := params.vecMultiplyLatency.U
+        latency := FlexVecTiming.multiplyResultLatency(params.multiplyRatio).U
     }.elsewhen(isVectorInt) {
         group := VecGroupAluGroup.integer
         subOp := VecGroupSubOp.intBase | inst.func8(5, 0)
         aluOp := inst.func8(3, 0)
-        latency := params.vecIntLatency.U
+        latency := FlexVecTiming.integerResultLatency(params.integerRatio).U
     }.elsewhen(isVectorFp && inst.func8(5, 3) === 2.U) {
         group := VecGroupAluGroup.multiply
         subOp := VecGroupSubOp.fpBase | inst.func8(5, 3)
         aluOp := MultiplyGroupOp.FP32Mul
-        latency := params.vecMultiplyLatency.U
+        latency := FlexVecTiming.multiplyResultLatency(params.multiplyRatio).U
     }.elsewhen(isVectorFp) {
         group := VecGroupAluGroup.fpAddSub
         subOp := VecGroupSubOp.fpBase | inst.func8(5, 3)
         aluOp := inst.func8(5, 3)
-        latency := params.vecFpLatency.U
+        latency := FlexVecTiming.fpAddSubResultLatency(params.fpAddSubRatio).U
     }.elsewhen(isMuxCmp && muxCmpWritesVec) {
         group := VecGroupAluGroup.muxMinMaxCompare
         subOp := VecGroupSubOp.muxBase | muxCmpKind
         aluOp := muxCmpKind
-        latency := params.vecMuxLatency.U
+        latency := FlexVecTiming.muxMinMaxResultLatency(params.muxMinMaxRatio).U
     }.elsewhen(cmpWritesScalar) {
         group := VecGroupAluGroup.muxMinMaxCompare
         subOp := VecGroupSubOp.cmpBase | muxCmpKind
         aluOp := muxCmpKind
-        latency := params.vecCmpLatency.U
+        latency := FlexVecTiming.compareReservationLatency.U
     }
 
     io.decoded.isScalar := op6 === "b111110".U || op6 === "b111111".U

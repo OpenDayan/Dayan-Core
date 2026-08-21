@@ -6,7 +6,7 @@ import chisel3.util._
 
 import hardfloat._
 
-/* 2 Stages Latency
+/* 3 Stages Latency
 * OP List:
 *  00 - Add
 *  01 - Sub
@@ -15,8 +15,12 @@ import hardfloat._
 * 
 */
 
+object FPAddSubUnit {
+    val latency = 3
+}
+
 class FPAddSubUnit extends Module with BinaryOpUnit {
-    val latency: Int = 2
+    val latency: Int = FPAddSubUnit.latency
     // PipeCtrlIn
     val stall = IO(Input(Bool()))
     // Input
@@ -64,15 +68,15 @@ class FPAddSubUnit extends Module with BinaryOpUnit {
     rounder.roundingMode := ctrl(2).bits(4, 2)
     rounder.detectTininess := false.B
 
-    // Output FN
-    val s2AddSub = fNFromRecFN(8, 24, rounder.out)
-    c := s2AddSub
+    // S3 隔离 RoundRawFNToRecFN 和组级结果选择/写回队列。
+    val s3Rounded = RegEnable(rounder.out, ctrl(2).valid && !stall)
+    c := fNFromRecFN(8, 24, s3Rounded)
 }
 
 object VecElemReduceFPAddSubArray extends App {
   ChiselStage.emitSystemVerilog(
     new VecElemReduceArray(ElemReduceArrayParams(
-        latency = 2,
+        latency = FPAddSubUnit.latency,
         log2N = 5,
         dataWidth = 32,
         opWidth = 5

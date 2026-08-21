@@ -2,9 +2,13 @@ package rvtng.fpmath.vec
 
 import chisel3._
 
+object VecFPAddSubGroup {
+  val latency = FPAddSubUnit.latency
+}
+
 class VecFPAddSubGroup(log2N: Int) extends Module {
   private val laneCount = 1 << log2N
-  val latency: Int = 2
+  val latency: Int = VecFPAddSubGroup.latency
 
   val io = IO(new Bundle {
     val stall = Input(Bool())
@@ -40,7 +44,7 @@ class VecFPAddSubGroup(log2N: Int) extends Module {
 
 class VecMulGroup(log2N: Int) extends Module {
   private val laneCount = 1 << log2N
-  val latency: Int = 4
+  val latency: Int = PipelinedMulUnit.latency
 
   val io = IO(new Bundle {
     val stall = Input(Bool())

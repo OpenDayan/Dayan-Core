@@ -3,7 +3,8 @@ package rvtng.neovec
 import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
-import rvtng.fpmath.vec.{ElemReduceArrayParams, VecElemReduceArray, VecFPAddSubGroup, VecMulGroup}
+import rvtng.fpmath.vec.{ElemReduceArrayParams, PipelinedMulUnit, VecElemReduceArray, VecFPAddSubGroup, VecMulGroup}
+import xs.utils.queue.FastQueue
 
 class VecCreditFIFO(params: VecParams) extends Module {
     val io = IO(new Bundle {
@@ -24,11 +25,11 @@ class VecCreditFIFO(params: VecParams) extends Module {
         val e = Input(Vec(params.lane32Count, UInt(32.W)))
     })
 
-    // 内部使用 8 项的 Queue，实现 Credit FIFO。
-    val ceFifo = Module(new Queue(new Bundle {
+    // FastQueue 的 driver 寄存器隔离 ALU 返回数据和队列存储阵列。
+    val ceFifo = Module(new FastQueue(new Bundle {
         val cmd = new VecALUCmd(params)
         val dat = Vec(params.lane32Count * 2, UInt(32.W))
-    }, 8, false, false)).io
+    }, 8)).io
     ceFifo.enq.bits.cmd := io.aluResp.bits
     ceFifo.enq.bits.dat := io.c ++ io.e
     io.stbOut.bits := ceFifo.deq.bits.dat.slice(0, params.lane32Count)
@@ -155,7 +156,7 @@ class AddSubGroup(params: VecParams) extends Module {
         val aluResp = Output(Valid(new VecALUCmd(params: VecParams)))
         val c = Output(Vec(params.lane32Count, UInt(32.W)))
     })
-    io.aluResp := Pipe(io.aluReq, 2)
+    io.aluResp := Pipe(io.aluReq, VecFPAddSubGroup.latency)
     // Stallable
     val core = Module(new VecFPAddSubGroup(params.log2Lane32Count)).io
     core.reduce := io.aluReq.bits.is_pool || io.aluReq.bits.is_reduce
@@ -179,7 +180,7 @@ class MulGroup(params: VecParams) extends Module {
         val aluResp = Output(Valid(new VecALUCmd(params: VecParams)))
         val c = Output(Vec(params.lane32Count, UInt(32.W)))
     })
-    io.aluResp := Pipe(io.aluReq, 4)
+    io.aluResp := Pipe(io.aluReq, PipelinedMulUnit.latency)
     // Stallable
     val core = Module(new VecMulGroup(params.log2Lane32Count)).io
     core.stall := 0.B

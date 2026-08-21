@@ -280,6 +280,7 @@ class ControlStatusRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
       dut.groupCtrlRead.bits.poke(groupReadInfo.U)
       dut.clock.step()
       dut.groupCtrlRead.valid.poke(false.B)
+      dut.clock.step(RVTIntPlacer.SourceRegisterStages)
 
       assert(readInterrupt(dut, RVTIntHandler.InterruptCountAddress) == 3)
       assert(

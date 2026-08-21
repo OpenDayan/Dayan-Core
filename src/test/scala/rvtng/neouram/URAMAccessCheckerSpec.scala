@@ -155,6 +155,7 @@ class URAMAccessCheckerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.out.a.bits.port.foreach(_.bits.byteEnable.expect(0.U))
       dut.clock.step()
       dut.io.in.a.valid.poke(false.B)
+      dut.clock.step(RVTIntPlacer.SourceRegisterStages)
 
       dut.io.interrupt.expect(true.B)
       assert(
@@ -175,6 +176,7 @@ class URAMAccessCheckerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.out.a.bits.port.foreach(_.bits.byteEnable.expect(0.U))
       dut.clock.step()
       dut.io.in.a.valid.poke(false.B)
+      dut.clock.step(RVTIntPlacer.SourceRegisterStages)
 
       dut.io.interrupt.expect(true.B)
       assert(

@@ -56,6 +56,22 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
     val alignErrorAddress = UInt(params.uramParams.addrWidth.W)
   }
 
+  private class DstURAMCheckContext extends Bundle {
+    val base = UInt(params.addressBits.W)
+    val stride = UInt(28.W)
+    val rowsMinusOne = UInt(params.rowCountBits.W)
+    val requestWriteSize = UInt(6.W)
+    val swizzle = new NeoDMASwizzle
+    val range = new URAMRange
+  }
+
+  private class DstURAMCheckMeta extends Bundle {
+    val base = UInt(params.addressBits.W)
+    val requestWriteSize = UInt(6.W)
+    val swizzle = new NeoDMASwizzle
+    val range = new URAMRange
+  }
+
   private def swizzledUramAddress(address: UInt, swizzle: NeoDMASwizzle): UInt =
     SwizzleAddr(address, swizzle.s, swizzle.b, swizzle.m)(params.uramParams.addrWidth - 1, 0)
 
@@ -208,19 +224,44 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   squareOut.bits.dstSwizzle.m := task.control.uramWriteSwizzle(23, 16)
   squareOut.bits.last := candidateLast && task.notifyCompletion
 
-  // URAM 输出按 32-byte Port 发射。检查方阵首尾实际覆盖的 Port，避免把
-  // 上下文范围信息带入 square queue 和后续写流水。
-  private val lastDstRowAddress = Wire(UInt(params.addressBits.W))
-  lastDstRowAddress := candidateDstBase + (candidateRows - 1.U) * candidateDstStride
-  private val firstDstPortAddress = candidateDstBase & ~((uramPortBytes - 1).U(params.addressBits.W))
+  // 写侧范围检查独立做成两级满吞吐流水。第一拍切断 candidateRows 的生成
+  // 路径，第二拍只计算行偏移乘积，避免把乘法、地址加法和中断判断串联。
+  private val dstCheckInput = Wire(new DstURAMCheckContext)
+  dstCheckInput.base := candidateDstBase
+  dstCheckInput.stride := candidateDstStride
+  dstCheckInput.rowsMinusOne := candidateRows - 1.U
+  dstCheckInput.requestWriteSize := task.control.requestWriteSize
+  dstCheckInput.swizzle := squareOut.bits.dstSwizzle
+  dstCheckInput.range := task.uramRange
+
+  private val dstCheckIssue = squareOut.fire && !task.dstIsDram
+  private val dstCheckS1Valid = RegNext(dstCheckIssue, false.B)
+  private val dstCheckS1 = RegEnable(dstCheckInput, dstCheckIssue)
+
+  private val dstRowOffsetS1 = Wire(UInt(params.addressBits.W))
+  dstRowOffsetS1 := dstCheckS1.rowsMinusOne * dstCheckS1.stride
+  private val dstRowOffsetS2 = RegEnable(dstRowOffsetS1, dstCheckS1Valid)
+  private val dstCheckMetaS1 = Wire(new DstURAMCheckMeta)
+  dstCheckMetaS1.base := dstCheckS1.base
+  dstCheckMetaS1.requestWriteSize := dstCheckS1.requestWriteSize
+  dstCheckMetaS1.swizzle := dstCheckS1.swizzle
+  dstCheckMetaS1.range := dstCheckS1.range
+  private val dstCheckMetaS2 = RegEnable(dstCheckMetaS1, dstCheckS1Valid)
+  private val dstCheckS2Valid = RegNext(dstCheckS1Valid, false.B)
+
+  // URAM 输出按 32-byte Port 发射，检查方阵首尾实际覆盖的 Port。
+  private val lastDstRowAddress = dstCheckMetaS2.base + dstRowOffsetS2
+  private val firstDstPortAddress =
+    dstCheckMetaS2.base & ~((uramPortBytes - 1).U(params.addressBits.W))
   private val lastDstByteAddress = Wire(UInt(params.addressBits.W))
-  lastDstByteAddress := lastDstRowAddress + task.control.requestWriteSize
-  private val lastDstPortAddress = lastDstByteAddress & ~((uramPortBytes - 1).U(params.addressBits.W))
+  lastDstByteAddress := lastDstRowAddress + dstCheckMetaS2.requestWriteSize
+  private val lastDstPortAddress =
+    lastDstByteAddress & ~((uramPortBytes - 1).U(params.addressBits.W))
   private val dstUramAccess = checkUramSpan(
     firstDstPortAddress,
     lastDstPortAddress,
-    squareOut.bits.dstSwizzle,
-    task.uramRange
+    dstCheckMetaS2.swizzle,
+    dstCheckMetaS2.range
   )
 
   readContextQueue.enq.valid := squareOut.fire
@@ -451,7 +492,7 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   )
 
   private val uramReadFire = readOut.fire && readOut.bits.source === NeoDMAReadSource.uram
-  private val uramWriteFire = squareIssue && !task.dstIsDram
+  private val uramWriteFire = dstCheckS2Valid
   RVTIntPlacer(
     "neodma_uram_read_range",
     uramReadFire && readUramAccess.rangeError,
