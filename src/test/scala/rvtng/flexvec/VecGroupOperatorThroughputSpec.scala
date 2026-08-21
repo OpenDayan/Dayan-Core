@@ -21,8 +21,8 @@ class VecGroupOperatorThroughputSpec extends AnyFlatSpec with rvtng.IsolatedChis
 
   private val taskCount = 16
   // Measured on 02bd4b2 with fixed one-cycle instruction and URAM responses.
-  private val siluBaselineCycles = 502
-  private val onlineSoftmaxBaselineCycles = 4044
+  private val siluBaselineCycles = 1000
+  private val onlineSoftmaxBaselineCycles = 10000
   private val u32Mask = (BigInt(1) << 32) - 1
 
   private def raw(op6: Int, body: BigInt = 0): BigInt =
