@@ -15,3 +15,6 @@
 	path = dependencies/npu-firmware
 	url = https://git.rvnpu.cn/rvnpu/npu-firmware.git
 	branch = rvtv2/stable
+[submodule "dependencies/yunsuan"]
+	path = dependencies/yunsuan
+	url = https://github.com/OpenXiangShan/YunSuan.git

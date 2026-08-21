@@ -3,7 +3,7 @@ package rvtng.neovec
 import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
-import rvtng.fpmath.vec.{ElemReduceArrayParams, PipelinedMulUnit, VecElemReduceArray, VecFPAddSubGroup, VecMulGroup}
+import rvtng.fpmath.vec.{ElemReduceArrayParams, PipelinedF32MulUnit, VecElemReduceArray, VecFPAddSubGroup, VecMulGroup}
 import xs.utils.queue.FastQueue
 
 class VecCreditFIFO(params: VecParams) extends Module {
@@ -116,7 +116,6 @@ class MinMaxGroup(params: VecParams) extends Module {
     }
     val bIdxQ = Module(new Queue(Vec(params.lane32Count, UInt(32.W)), 4, true, false)).io
     io.aluResp := Pipe(io.aluReq, 1)
-    // Stallable
     val core = Module(new VecElemReduceArray(ElemReduceArrayParams(
         latency = 1,
         log2N = params.log2Lane32Count,
@@ -127,7 +126,6 @@ class MinMaxGroup(params: VecParams) extends Module {
     "VecElemReduceMaxMinArray"
     )).io
     core.reduce := io.aluReq.bits.is_pool || io.aluReq.bits.is_reduce
-    core.stall := 0.B
     core.inValid := io.aluReq.valid
     core.inOp := io.aluReq.bits.groupOp
     core.a := aIdxGen.zip(io.a).map{ case(idx, dat) => Cat(idx, dat) }
@@ -157,10 +155,8 @@ class AddSubGroup(params: VecParams) extends Module {
         val c = Output(Vec(params.lane32Count, UInt(32.W)))
     })
     io.aluResp := Pipe(io.aluReq, VecFPAddSubGroup.latency)
-    // Stallable
     val core = Module(new VecFPAddSubGroup(params.log2Lane32Count)).io
     core.reduce := io.aluReq.bits.is_pool || io.aluReq.bits.is_reduce
-    core.stall := 0.B
     core.inValid := io.aluReq.valid
     core.inOp := io.aluReq.bits.groupOp
     core.a := io.a
@@ -180,10 +176,8 @@ class MulGroup(params: VecParams) extends Module {
         val aluResp = Output(Valid(new VecALUCmd(params: VecParams)))
         val c = Output(Vec(params.lane32Count, UInt(32.W)))
     })
-    io.aluResp := Pipe(io.aluReq, PipelinedMulUnit.latency)
-    // Stallable
+    io.aluResp := Pipe(io.aluReq, PipelinedF32MulUnit.latency)
     val core = Module(new VecMulGroup(params.log2Lane32Count)).io
-    core.stall := 0.B
     core.inValid := io.aluReq.valid
     core.inOp := io.aluReq.bits.groupOp
     core.a := io.a

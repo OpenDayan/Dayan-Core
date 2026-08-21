@@ -79,18 +79,35 @@ class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
 
   // 任务、读事务、方阵数据和写事务依次通过各级流水接口。
   taskGen.taskIn <> dispatcher.taskOut
-  taskGen.squareOut <> rotb.squareIn
+
+  // 两项非穿透队列隔离跨模块的 ready/valid 组合路径，同时保持每周期一项的吞吐。
+  private val squarePipe = Module(
+    new Queue(new NeoDMASquare(params), 2, pipe = false, flow = false)
+  ).io
+  squarePipe.enq <> taskGen.squareOut
+  rotb.squareIn <> squarePipe.deq
   taskGen.release <> rotb.release
   reader.readReq <> taskGen.readOut
-  rotb.transactionIn <> reader.transactionOut
+
+  private val transactionPipe = Module(
+    new Queue(new NeoDMAInputTransaction(params), 2, pipe = false, flow = false)
+  ).io
+  transactionPipe.enq <> reader.transactionOut
+  rotb.transactionIn <> transactionPipe.deq
 
   writeController.writeIn <> rotb.writeOut
-  axiWriter.writeReq.bits := writeController.writeOut.bits
-  axiWriter.writeReq.valid := writeController.writeOut.valid && writeController.writeOut.bits.isDram
-  uramWriter.writeReq.bits := writeController.writeOut.bits
-  uramWriter.writeReq.valid := writeController.writeOut.valid && !writeController.writeOut.bits.isDram
-  writeController.writeOut.ready := Mux(
-    writeController.writeOut.bits.isDram,
+
+  private val writeRequestPipe = Module(
+    new Queue(new NeoDMAWriteRequest(params), 2, pipe = false, flow = false)
+  ).io
+  writeRequestPipe.enq <> writeController.writeOut
+  private val writeRequest = writeRequestPipe.deq
+  axiWriter.writeReq.bits := writeRequest.bits
+  axiWriter.writeReq.valid := writeRequest.valid && writeRequest.bits.isDram
+  uramWriter.writeReq.bits := writeRequest.bits
+  uramWriter.writeReq.valid := writeRequest.valid && !writeRequest.bits.isDram
+  writeRequest.ready := Mux(
+    writeRequest.bits.isDram,
     axiWriter.writeReq.ready,
     uramWriter.writeReq.ready
   )

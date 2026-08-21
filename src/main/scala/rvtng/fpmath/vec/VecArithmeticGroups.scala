@@ -3,7 +3,7 @@ package rvtng.fpmath.vec
 import chisel3._
 
 object VecFPAddSubGroup {
-  val latency = FPAddSubUnit.latency
+  val latency = PipelinedF32AddSubUnit.latency
 }
 
 class VecFPAddSubGroup(log2N: Int) extends Module {
@@ -11,7 +11,6 @@ class VecFPAddSubGroup(log2N: Int) extends Module {
   val latency: Int = VecFPAddSubGroup.latency
 
   val io = IO(new Bundle {
-    val stall = Input(Bool())
     val reduce = Input(Bool())
     val inValid = Input(Bool())
     val inOp = Input(UInt(5.W))
@@ -28,11 +27,10 @@ class VecFPAddSubGroup(log2N: Int) extends Module {
       dataWidth = 32,
       opWidth = 5
     ),
-    () => new FPAddSubUnit,
+    () => new PipelinedF32AddSubUnit,
     "VecElemReduceFPAddSubArray"
   )).io
 
-  core.stall := io.stall
   core.reduce := io.reduce
   core.inValid := io.inValid
   core.inOp := io.inOp
@@ -44,10 +42,9 @@ class VecFPAddSubGroup(log2N: Int) extends Module {
 
 class VecMulGroup(log2N: Int) extends Module {
   private val laneCount = 1 << log2N
-  val latency: Int = PipelinedMulUnit.latency
+  val latency: Int = PipelinedF32MulUnit.latency
 
   val io = IO(new Bundle {
-    val stall = Input(Bool())
     val inValid = Input(Bool())
     val inOp = Input(UInt(5.W))
     val a = Input(Vec(laneCount, UInt(32.W)))
@@ -64,11 +61,10 @@ class VecMulGroup(log2N: Int) extends Module {
       opWidth = 5,
       fixedMode = 1
     ),
-    () => new MulUnit,
+    () => new F32MulLane,
     "VecElemMulArray"
   )).io
 
-  core.stall := io.stall
   core.reduce := false.B
   core.inValid := io.inValid
   core.inOp := io.inOp

@@ -1,5 +1,5 @@
 package rvtng.flexvec
-import rvtng.fpmath.vec.{CvtBF16_MXFP8, CvtLatency, FPAddSubUnit, PipelinedFloatConvertLane, PipelinedMulUnit, VecCompare32, VecIntegerLane, VecIntegerLaneOp}
+import rvtng.fpmath.vec.{CvtBF16_MXFP8, CvtLatency, PipelinedF32AddSubUnit, PipelinedF32MulUnit, PipelinedFloatConvertLane, VecCompare32, VecIntegerLane, VecIntegerLaneOp}
 import rvtng.sfu.SpecialFunctionUnit
 import _root_.circt.stage.ChiselStage
 import chisel3._
@@ -280,7 +280,7 @@ class FPAddSubGroup(params: VecParams) extends Module {
     val launchValid = regReq.valid && opValid
     val launchSlot = slot
 
-    val unitLatency = FPAddSubUnit.latency
+    val unitLatency = PipelinedF32AddSubUnit.latency
     val returnSlot = ShiftRegister(launchSlot, unitLatency)
     val returnAddr = ShiftRegister(regReq.bits.cmd.dstAddr, unitLatency)
 
@@ -298,12 +298,11 @@ class FPAddSubGroup(params: VecParams) extends Module {
         }
       )
     }
-    val addSubUnits = Seq.fill(unitCount)(Module(new FPAddSubUnit))
+    val addSubUnits = Seq.fill(unitCount)(Module(new PipelinedF32AddSubUnit))
     val returnValid = addSubUnits.head.outValid
     val returnLast = returnSlot === (ratio - 1).U
     for (unit <- 0 until unitCount) {
       val exec = addSubUnits(unit)
-      exec.stall := false.B
       exec.inValid := launchValid
       exec.inOp := Cat(regReq.bits.cmd.rm, 0.U(1.W), isSub)
       exec.a := launchVrs1(unit)
@@ -311,7 +310,7 @@ class FPAddSubGroup(params: VecParams) extends Module {
 
       val returnLane = laneIdx(unit, returnSlot)
       when(returnValid) {
-        assert(exec.outValid === returnValid, "FPAddSubUnit valid mismatch")
+        assert(exec.outValid === returnValid, "PipelinedF32AddSubUnit valid mismatch")
         regResp.bits.data(returnLane) := exec.c
       }
     }
@@ -358,9 +357,9 @@ class MultiplyGroup(params: VecParams) extends Module {
 
     val launchValid = regReq.valid  && opValid
     val launchSlot = slot
-    val mulMode = MuxCase(PipelinedMulUnit.FP32, Seq(
-      isUIntMul24 -> PipelinedMulUnit.UInt24,
-      isIntMul24 -> PipelinedMulUnit.SInt24
+    val mulMode = MuxCase(PipelinedF32MulUnit.FP32, Seq(
+      isUIntMul24 -> PipelinedF32MulUnit.UInt24,
+      isIntMul24 -> PipelinedF32MulUnit.SInt24
     ))
 
     when(io.req.valid) {
@@ -377,7 +376,7 @@ class MultiplyGroup(params: VecParams) extends Module {
     }
     
 
-    val unitLatency = PipelinedMulUnit.latency
+    val unitLatency = PipelinedF32MulUnit.latency
     val returnSlot = ShiftRegister(launchSlot, unitLatency)
     val returnAddr = ShiftRegister(regReq.bits.cmd.dstAddr, unitLatency)
 
@@ -395,13 +394,12 @@ class MultiplyGroup(params: VecParams) extends Module {
         }
       )
     }
-    val mulUnits = Seq.fill(unitCount)(Module(new PipelinedMulUnit))
+    val mulUnits = Seq.fill(unitCount)(Module(new PipelinedF32MulUnit))
     val returnValid = mulUnits.head.outValid
     val returnLast = returnSlot === (ratio - 1).U
     for (unit <- 0 until unitCount) {
       val core = mulUnits(unit)
 
-      core.stall := false.B
       core.inValid := launchValid
       core.mode := mulMode
       core.a := launchVrs1(unit)
@@ -411,7 +409,7 @@ class MultiplyGroup(params: VecParams) extends Module {
       val returnLane = laneIdx(unit, returnSlot)
 
       when(returnValid) {
-        assert(core.outValid === returnValid, "PipelinedMulUnit valid mismatch")
+        assert(core.outValid === returnValid, "PipelinedF32MulUnit valid mismatch")
         regResp.bits.data(returnLane) := core.result
       }
     }

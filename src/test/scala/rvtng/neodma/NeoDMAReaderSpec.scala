@@ -136,15 +136,29 @@ class NeoDMAReaderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.readReq.bits.swizzle.b.poke(0.U)
       dut.readReq.bits.swizzle.m.poke(0.U)
 
-      for (id <- 0 until 3) {
-        dut.readReq.bits.firstTransactionId.poke(id.U)
-        dut.readReq.bits.meta.firstId.poke(id.U)
-        dut.readReq.ready.expect(true.B)
-        dut.axi.ar.valid.expect(true.B)
-        dut.axi.ar.bits.id.expect(id.U)
+      var sent = 0
+      var issuedIds = Seq.empty[Int]
+      var issueCycles = Seq.empty[Int]
+      var cycle = 0
+      while (issuedIds.size < 3 && cycle < 10) {
+        dut.readReq.valid.poke((sent < 3).B)
+        if (sent < 3) {
+          dut.readReq.bits.firstTransactionId.poke(sent.U)
+          dut.readReq.bits.meta.firstId.poke(sent.U)
+          if (dut.readReq.ready.peek().litToBoolean) sent += 1
+        }
+        if (dut.axi.ar.valid.peek().litToBoolean && dut.axi.ar.ready.peek().litToBoolean) {
+          issuedIds :+= dut.axi.ar.bits.id.peek().litValue.toInt
+          issueCycles :+= cycle
+        }
         dut.clock.step()
+        cycle += 1
       }
       dut.readReq.valid.poke(false.B)
+
+      assert(sent == 3)
+      assert(issuedIds == Seq(0, 1, 2))
+      assert(issueCycles.sliding(2).forall(pair => pair(1) == pair(0) + 1))
     }
   }
 
@@ -165,6 +179,10 @@ class NeoDMAReaderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.readReq.bits.swizzle.b.poke(0x34.U)
       dut.readReq.bits.swizzle.m.poke(0x56.U)
 
+      dut.readReq.ready.expect(true.B)
+      dut.clock.step()
+      dut.readReq.valid.poke(false.B)
+      while (!dut.axi.ar.valid.peek().litToBoolean) dut.clock.step()
       dut.axi.ar.valid.expect(true.B)
       dut.axi.ar.bits.user(AXI4URAMSwizzleMBS).expect(0x563412.U)
     }

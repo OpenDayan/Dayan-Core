@@ -21,8 +21,6 @@ case class ElemReduceArrayParams(
 */
 trait BinaryOpUnit {
   val latency: Int
-  // PipeCtrlIn
-  val stall: Bool
   // Input
   val inValid: Bool
   val inOp: UInt
@@ -52,7 +50,6 @@ class VecElemReduceArray[OP <: Module with BinaryOpUnit](
     private val fixedMode = params.fixedMode
     val io = IO(new Bundle{
         val reduce = Input(Bool())
-        val stall = Input(Bool()) // Stall Control
         val inValid = Input(Bool())
         val inOp = Input(UInt(params.opWidth.W))
         val a = Input(Vec(N, UInt(params.dataWidth.W))) // Reduce / Input0
@@ -68,9 +65,7 @@ class VecElemReduceArray[OP <: Module with BinaryOpUnit](
     ctrl(0).bits := io.reduce
     for(i <- 1 until (latency + 1)) {
         val r = RegInit(0.U.asTypeOf(Valid(Bool())))
-        when(!io.stall) {
-            r := ctrl(i-1)
-        }
+        r := ctrl(i-1)
         ctrl(i) := r
     }
 
@@ -85,7 +80,6 @@ class VecElemReduceArray[OP <: Module with BinaryOpUnit](
 
     // 广播控制输入
     ops.zipWithIndex.foreach { case (exec, idx) => {
-        exec.stall := io.stall
         exec.inValid := io.inValid
         exec.inOp := io.inOp
     }}
@@ -112,4 +106,3 @@ class VecElemReduceArray[OP <: Module with BinaryOpUnit](
     io.outValid := oCtrl.valid
     io.outReduce := oCtrl.bits
 }
-

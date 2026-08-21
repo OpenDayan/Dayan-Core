@@ -19,8 +19,6 @@ import hardfloat._
 
 class VecMaxMinUnit extends Module with BinaryOpUnit {
     val latency: Int = 1
-    // PipeCtrlIn
-    val stall = IO(Input(Bool()))
     // Input
     val inValid = IO(Input(Bool()))
     val inOp = IO(Input(UInt(2.W)))
@@ -37,9 +35,7 @@ class VecMaxMinUnit extends Module with BinaryOpUnit {
     ctrl(0).bits := inOp
     for(i <- 1 until (latency + 1)) {
         val r = RegInit(0.U.asTypeOf(Valid(UInt(2.W))))
-        when(!stall) {
-            r := ctrl(i-1)
-        }
+        r := ctrl(i-1)
         ctrl(i) := r
     }
     private val oCtrl = ctrl(latency)
@@ -72,9 +68,7 @@ class VecMaxMinUnit extends Module with BinaryOpUnit {
         "b100".U -> a_u32_is_bigger,
         "b101".U -> a_u32_is_smaller
     ))
-    when(inValid && !stall) {
-        s1MinMaxValue := Mux(s0MinMaxSelA, a, b)
-    }
+    s1MinMaxValue := Mux(s0MinMaxSelA, a, b)
 
     c := s1MinMaxValue
 }

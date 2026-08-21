@@ -115,6 +115,16 @@ object `package` extends SbtModule with ScalafmtModule {
           }
       }
     }
+
+    object yunsuan extends CommonModule {
+      override def scalacOptions =
+        super.scalacOptions() ++ Seq("-language:reflectiveCalls")
+      override def allSourceFiles = Task {
+        super
+          .allSourceFiles()
+          .filter(_.path.toString.contains("src/main/scala"))
+      }
+    }
   }
 
   override def forkArgs = super.forkArgs() ++ Seq("-Xmx128G", "-Xss192m")
@@ -123,6 +133,7 @@ object `package` extends SbtModule with ScalafmtModule {
     super.moduleDeps ++ Seq(
       dependencies.`rocket-chip`,
       dependencies.`xs-utils`,
+      dependencies.yunsuan,
     )
   def mvnDeps = Seq(chiselMvn)
   def scalacPluginMvnDeps = Seq(chiselPluginMvn)

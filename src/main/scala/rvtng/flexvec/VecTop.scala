@@ -4,7 +4,7 @@ import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.experimental.hierarchy.{instantiable, public}
 import chisel3.util._
-import rvtng.fpmath.vec.{CvtLatency, FPAddSubUnit, PipelinedFloatConvertLane, PipelinedMulUnit}
+import rvtng.fpmath.vec.{CvtLatency, PipelinedF32AddSubUnit, PipelinedF32MulUnit, PipelinedFloatConvertLane}
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
 import rvtng.utils.InstScoreboard
 import rvtng.neouram.{URAMAccessChecker, URAMChannelParms, URAMIf, URAMParms}
@@ -20,8 +20,8 @@ object FlexVecTiming {
 
   // Cycles from VecALU.io.req.valid to the group's registered result valid.
   def muxMinMaxResultLatency(ratio: Int): Int = ratio + 1
-  def fpAddSubResultLatency(ratio: Int): Int = ratio + FPAddSubUnit.latency + 1
-  def multiplyResultLatency(ratio: Int): Int = ratio + PipelinedMulUnit.latency + 1
+  def fpAddSubResultLatency(ratio: Int): Int = ratio + PipelinedF32AddSubUnit.latency + 1
+  def multiplyResultLatency(ratio: Int): Int = ratio + PipelinedF32MulUnit.latency + 1
   def integerResultLatency(ratio: Int): Int = ratio + 1
   val compareReservationLatency = 1
   def sfuResultLatency(ratio: Int): Int =

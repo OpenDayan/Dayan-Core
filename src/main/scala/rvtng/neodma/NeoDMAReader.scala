@@ -23,8 +23,10 @@ class NeoDMAReader(params: NeoDMAParams) extends Module {
   private val paddingReader = Module(new NeoDMAPaddingReader(params))
   val uram = IO(new URAMIf(uramReader.uram.params))
 
-  // 单写口逐项展开突发请求；只等待下游接收请求，不等待任何读响应。
-  private val requestQueue = Module(new Queue(new NeoDMAReadRequest(params), 1, pipe = true, flow = true)).io
+  // 非穿透队列先锁存 TaskGen 的请求，再由单写口逐项展开 metadata。
+  private val requestQueue = Module(
+    new Queue(new NeoDMAReadRequest(params), 2, pipe = false, flow = false)
+  ).io
   requestQueue.enq <> readReq
   private val request = requestQueue.deq
   private val metaIndex = RegInit(0.U(params.burstLenBits.W))
