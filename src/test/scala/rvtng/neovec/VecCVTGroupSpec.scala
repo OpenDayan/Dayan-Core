@@ -25,8 +25,10 @@ class VecCVTGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.aluReq.valid.poke(true.B)
     dut.clock.step()
     dut.io.aluReq.valid.poke(false.B)
-    dut.io.aluResp.valid.expect(false.B)
-    dut.clock.step()
+    for (_ <- 1 until VecCVTGroup.resultLatency) {
+      dut.io.aluResp.valid.expect(false.B)
+      dut.clock.step()
+    }
     dut.io.aluResp.valid.expect(true.B)
   }
 

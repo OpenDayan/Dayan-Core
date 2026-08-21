@@ -5,6 +5,10 @@ import chisel3.util.Cat
 import hardfloat._
 import hardfloat.consts._
 
+object PipelinedFloatConvertLane {
+  val latency = CvtLatency.PipelinedFloatLane
+}
+
 class PipelinedFloatConvertLane extends Module {
   val io = IO(new Bundle {
     val enable = Input(Bool())

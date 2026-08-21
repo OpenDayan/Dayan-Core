@@ -1,7 +1,7 @@
 package rvtng.flexvec
 import hardfloat._
 import hardfloat.consts._
-import rvtng.fpmath.vec.{CvtBF16_MXFP8, PipelinedFloatConvertLane}
+import rvtng.fpmath.vec.{CvtBF16_MXFP8, CvtLatency, PipelinedFloatConvertLane}
 import rvtng.sfu.SpecialFunctionUnit
 import _root_.circt.stage.ChiselStage
 import chisel3._
@@ -911,14 +911,15 @@ class ConvertGroup(params: VecParams) extends Module {
     val isFP32ToFP16 = regReq.bits.cmd.groupOp === ConvertGroupOp.FP32ToFP16
     val isFP32ToBF16 = regReq.bits.cmd.groupOp === ConvertGroupOp.FP32ToBF16
     val isBF16ToMXFP8 = regReq.bits.cmd.groupOp === ConvertGroupOp.BF16ToMXFP8
-    val implementedOp = isS32ToFP32 || isFP32ToS32 || isFP16ToFP32 ||
-      isBF16ToFP32 || isFP32ToFP16 || isFP32ToBF16 || isBF16ToMXFP8
+    val laneImplementedOp = isS32ToFP32 || isFP32ToS32 || isFP16ToFP32 ||
+      isBF16ToFP32 || isFP32ToFP16 || isFP32ToBF16
+    val implementedOp = laneImplementedOp || isBF16ToMXFP8
     when(regReq.valid) {
       assert(implementedOp, "Convert operation is not implemented")
       assert(regReq.bits.cmd.rm <= 4.U, "Convert rounding mode is reserved")
     }
 
-    val launchValid = regReq.valid && implementedOp
+    val launchValid = regReq.valid && laneImplementedOp
     val launchSlot = slot
     val launchLast = launchValid && lastLaunchSlot
 
@@ -938,34 +939,33 @@ class ConvertGroup(params: VecParams) extends Module {
     }
     val convertLanes = Seq.fill(unitCount)(Module(new PipelinedFloatConvertLane))
     for (unit <- 0 until unitCount) {
-      convertLanes(unit).io.enable := launchValid && !isBF16ToMXFP8
+      convertLanes(unit).io.enable := launchValid
       convertLanes(unit).io.in := launchVrs1(unit)
       convertLanes(unit).io.mode := regReq.bits.cmd.rm
     }
 
     val bf16ToMXFP8 = Module(new CvtBF16_MXFP8)
-    bf16ToMXFP8.io.in := regReq.bits.vrs1Data.asUInt
-    bf16ToMXFP8.io.mode := regReq.bits.cmd.rm
+    bf16ToMXFP8.io.in := io.req.bits.vrs1Data.asUInt
+    bf16ToMXFP8.io.mode := io.req.bits.cmd.rm
     bf16ToMXFP8.io.func := 0.U
-    val mxfp8Result = Reg(UInt((32 * 8 + 8).W))
-    when(launchLast && isBF16ToMXFP8) {
-      mxfp8Result := bf16ToMXFP8.io.out
+    val resultLatency = FlexVecTiming.convertResultLatency(ratio)
+    val mxfp8AlignLatency = resultLatency - CvtLatency.BF16ToMXFP8
+    require(mxfp8AlignLatency >= 0)
+    val mxfp8Result = if (mxfp8AlignLatency == 0) {
+      bf16ToMXFP8.io.out
+    } else {
+      ShiftRegister(bf16ToMXFP8.io.out, mxfp8AlignLatency)
     }
+    val mxfp8Issue = io.req.valid && io.req.bits.cmd.groupOp === ConvertGroupOp.BF16ToMXFP8
+    val mxfp8ReturnValid = ShiftRegister(mxfp8Issue, resultLatency, false.B, true.B)
+    val mxfp8ReturnAddr = ShiftRegister(io.req.bits.cmd.dstAddr, resultLatency)
 
     val returnIsNarrow =
       returnOp === ConvertGroupOp.FP32ToFP16 ||
       returnOp === ConvertGroupOp.FP32ToBF16
-    val returnIsBF16ToMXFP8 = returnOp === ConvertGroupOp.BF16ToMXFP8
 
     when(returnValid) {
-      when(returnIsBF16ToMXFP8) {
-        when(returnLast) {
-          for (word <- 0 until 8) {
-            regResp.bits.data(word) := mxfp8Result(32 * word + 31, 32 * word)
-          }
-          regResp.bits.data(8) := mxfp8Result(263, 256)
-        }
-      }.elsewhen(returnIsNarrow) {
+      when(returnIsNarrow) {
         for (pair <- 0 until params.subRegLaneWidth / 2) {
           val lowLane = 2 * pair
           val highLane = lowLane + 1
@@ -1020,6 +1020,16 @@ class ConvertGroup(params: VecParams) extends Module {
     }
 
     io.resp := regResp
+    when(mxfp8ReturnValid) {
+      assert(!regResp.valid, "MXFP8 and lane conversion results collided")
+      io.resp.valid := true.B
+      io.resp.bits.addr := mxfp8ReturnAddr
+      io.resp.bits.data := 0.U.asTypeOf(io.resp.bits.data)
+      for (word <- 0 until 8) {
+        io.resp.bits.data(word) := mxfp8Result(32 * word + 31, 32 * word)
+      }
+      io.resp.bits.data(8) := mxfp8Result(263, 256)
+    }
   }
 @instantiable
 class VecALU(params: VecParams) extends Module {

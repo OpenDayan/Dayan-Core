@@ -2,10 +2,16 @@ package rvtng.neodma
 
 import chisel3._
 import chisel3.util._
+import rvtng.neouram.SwizzleAddr
 import rvtng.neovec.LoopGenerator
-import rvtng.utils.URAMRange
+import rvtng.utils.{RVTIntHandler, RVTIntPlacer, URAMRange}
 
 class NeoDMATaskGen(params: NeoDMAParams) extends Module {
+  require(
+    params.uramParams.addrWidth <= RVTIntHandler.InfoWidth,
+    s"URAM fault address must fit in ${RVTIntHandler.InfoWidth} interrupt info bits"
+  )
+
   val taskIn = IO(Flipped(Decoupled(new NeoDMATask(params))))
   val squareOut = IO(Decoupled(new NeoDMASquare(params)))
   val readOut = IO(Decoupled(new NeoDMAReadRequest(params)))
@@ -38,6 +44,50 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   private val squareOffset = Reg(UInt(params.rowCountBits.W))
   private val blockSrcOffset = Reg(UInt(params.addressBits.W))
   private val blockDstOffset = Reg(UInt(params.addressBits.W))
+
+  private val uramPortBytes = params.beatBytes / 2
+  private val uramPortOffsetBits = log2Ceil(uramPortBytes)
+  private val uramPortAddressMask = ~((uramPortBytes - 1).U(params.uramParams.addrWidth.W))
+
+  private class URAMAccessStatus extends Bundle {
+    val rangeError = Bool()
+    val rangeErrorAddress = UInt(params.uramParams.addrWidth.W)
+    val alignError = Bool()
+    val alignErrorAddress = UInt(params.uramParams.addrWidth.W)
+  }
+
+  private def swizzledUramAddress(address: UInt, swizzle: NeoDMASwizzle): UInt =
+    SwizzleAddr(address, swizzle.s, swizzle.b, swizzle.m)(params.uramParams.addrWidth - 1, 0)
+
+  private def uramRangeError(address: UInt, range: URAMRange): Bool = {
+    val rangeIndex = if (params.uramParams.addrWidth <= 15) {
+      0.U(range.lo.getWidth.W)
+    } else {
+      (address >> 15).pad(range.lo.getWidth)
+    }
+    rangeIndex < range.lo || rangeIndex >= range.hi
+  }
+
+  private def checkUramSpan(
+    firstPortAddress: UInt,
+    lastPortAddress: UInt,
+    swizzle: NeoDMASwizzle,
+    range: URAMRange
+  ): URAMAccessStatus = {
+    val firstUramAddress = swizzledUramAddress(firstPortAddress, swizzle)
+    val lastUramAddress = swizzledUramAddress(lastPortAddress, swizzle)
+    val firstPhysicalAddress = firstUramAddress & uramPortAddressMask
+    val lastPhysicalAddress = lastUramAddress & uramPortAddressMask
+    val firstRangeError = uramRangeError(firstPhysicalAddress, range)
+    val firstAlignError = firstUramAddress(uramPortOffsetBits - 1, 0).orR
+
+    val status = Wire(new URAMAccessStatus)
+    status.rangeError := firstRangeError || uramRangeError(lastPhysicalAddress, range)
+    status.rangeErrorAddress := Mux(firstRangeError, firstPhysicalAddress, lastPhysicalAddress)
+    status.alignError := firstAlignError || lastUramAddress(uramPortOffsetBits - 1, 0).orR
+    status.alignErrorAddress := Mux(firstAlignError, firstUramAddress, lastUramAddress)
+    status
+  }
 
   private val outerAdvance = Wire(Bool())
   private val outerLoop = LoopGenerator(
@@ -156,8 +206,22 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   squareOut.bits.dstSwizzle.s := task.control.uramWriteSwizzle(7, 0)
   squareOut.bits.dstSwizzle.b := task.control.uramWriteSwizzle(15, 8)
   squareOut.bits.dstSwizzle.m := task.control.uramWriteSwizzle(23, 16)
-  squareOut.bits.uramRange := task.uramRange
   squareOut.bits.last := candidateLast && task.notifyCompletion
+
+  // URAM 输出按 32-byte Port 发射。检查方阵首尾实际覆盖的 Port，避免把
+  // 上下文范围信息带入 square queue 和后续写流水。
+  private val lastDstRowAddress = Wire(UInt(params.addressBits.W))
+  lastDstRowAddress := candidateDstBase + (candidateRows - 1.U) * candidateDstStride
+  private val firstDstPortAddress = candidateDstBase & ~((uramPortBytes - 1).U(params.addressBits.W))
+  private val lastDstByteAddress = Wire(UInt(params.addressBits.W))
+  lastDstByteAddress := lastDstRowAddress + task.control.requestWriteSize
+  private val lastDstPortAddress = lastDstByteAddress & ~((uramPortBytes - 1).U(params.addressBits.W))
+  private val dstUramAccess = checkUramSpan(
+    firstDstPortAddress,
+    lastDstPortAddress,
+    squareOut.bits.dstSwizzle,
+    task.uramRange
+  )
 
   readContextQueue.enq.valid := squareOut.fire
   readContextQueue.enq.bits.firstId := squareOut.bits.firstId
@@ -364,7 +428,6 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   readOut.bits.meta.offset := runOffset
   readOut.bits.source := Mux(context.bits.srcIsDram, NeoDMAReadSource.dram, NeoDMAReadSource.uram)
   readOut.bits.swizzle := context.bits.srcSwizzle
-  readOut.bits.uramRange := context.bits.uramRange
 
   when(hasPaddingRead) {
     readOut.bits.addr := 0.U
@@ -374,6 +437,41 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
     readOut.bits.source := NeoDMAReadSource.padding
     readOut.bits.swizzle := 0.U.asTypeOf(readOut.bits.swizzle)
   }
+
+  // 每个读请求覆盖连续的物理数据拍，首个 Port 和末个 Port 足以描述其
+  // 32 KiB 范围边界；检查留在 TaskGen，读请求本身不再携带 uramRange。
+  private val lastReadPortAddress = Wire(UInt(params.addressBits.W))
+  lastReadPortAddress := readOut.bits.addr +
+    (readOut.bits.beatsMinusOne << params.byteOffsetBits) + uramPortBytes.U
+  private val readUramAccess = checkUramSpan(
+    readOut.bits.addr,
+    lastReadPortAddress,
+    readOut.bits.swizzle,
+    context.bits.uramRange
+  )
+
+  private val uramReadFire = readOut.fire && readOut.bits.source === NeoDMAReadSource.uram
+  private val uramWriteFire = squareIssue && !task.dstIsDram
+  RVTIntPlacer(
+    "neodma_uram_read_range",
+    uramReadFire && readUramAccess.rangeError,
+    readUramAccess.rangeErrorAddress
+  )
+  RVTIntPlacer(
+    "neodma_uram_read_align",
+    uramReadFire && readUramAccess.alignError,
+    readUramAccess.alignErrorAddress
+  )
+  RVTIntPlacer(
+    "neodma_uram_write_range",
+    uramWriteFire && dstUramAccess.rangeError,
+    dstUramAccess.rangeErrorAddress
+  )
+  RVTIntPlacer(
+    "neodma_uram_write_align",
+    uramWriteFire && dstUramAccess.alignError,
+    dstUramAccess.alignErrorAddress
+  )
 
   private val nextPhysical = issuePhysical + requestBeats
   private val finishesRun = nextPhysical === runPhysicalBeats

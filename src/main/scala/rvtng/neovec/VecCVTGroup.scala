@@ -5,7 +5,12 @@ import chisel3._
 import chisel3.util._
 import rvtng.fpmath.vec._
 
-// 本模块负责所有的数据转换操作，固定两拍，第一拍接收输入，第二拍输出结果
+object VecCVTGroup {
+    val regularResultLatency = PipelinedFloatConvertLane.latency + 1
+    val resultLatency = math.max(regularResultLatency, CvtLatency.BF16ToMXFP8)
+}
+
+// 本模块负责所有的数据转换操作，所有转换统一对齐到 resultLatency 拍。
 class VecCVTGroup(params: VecParams) extends Module {
     require(params.vecBytes % 32 == 0, "VecCVTGroup currently expects 32-byte aligned vector beats")
 
@@ -27,6 +32,7 @@ class VecCVTGroup(params: VecParams) extends Module {
 
     val inputWords = VecInit(io.a ++ io.b)
     val inputHalfWords = io.a.asUInt.asTypeOf(Vec(params.vecBytes / 2, UInt(16.W)))
+    val inputHalfWordsAB = inputWords.asUInt.asTypeOf(Vec(params.vecBytes, UInt(16.W)))
 
     // 非浮点转换仍使用组级输入寄存器；浮点转换 lane 自带等价的一级流水。
     val in = RegEnable(inputWords, io.aluReq.valid)
@@ -126,9 +132,9 @@ class VecCVTGroup(params: VecParams) extends Module {
     val mxfp8BlockCount = params.vecBytes / 32
     val bf16ToMxfp8 = Seq.tabulate(mxfp8BlockCount) { block =>
         val cvt = Module(new CvtBF16_MXFP8).io
-        cvt.in := VecInit.tabulate(32)(i => ab16(block * 32 + i)).asUInt
-        cvt.mode := req.bits.rm
-        cvt.func := func
+        cvt.in := VecInit.tabulate(32)(i => inputHalfWordsAB(block * 32 + i)).asUInt
+        cvt.mode := io.aluReq.bits.rm
+        cvt.func := io.aluReq.bits.groupOp(2, 0)
         cvt.out
     }
     val mxfp8Data = VecInit.tabulate(params.vecBytes) { byte =>
@@ -176,10 +182,6 @@ class VecCVTGroup(params: VecParams) extends Module {
                 results_e := VecInit.tabulate(params.lane32Count)(i => fp16ToFp32(params.lane32Count + i))
             }
         }
-        is(5.U) {
-            results_c := mxfp8Data.asUInt.asTypeOf(results_c)
-            results_e := mxfp8Scales.asUInt.asTypeOf(results_e)
-        }
         is(6.U) {
             results_c := s16ToS8.asUInt.asTypeOf(results_c)
         }
@@ -214,7 +216,15 @@ class VecCVTGroup(params: VecParams) extends Module {
         }
     }
 
-    io.c := RegEnable(results_c, req.valid)
-    io.e := RegEnable(results_e, req.valid)
-    io.aluResp := Pipe(req, 1)
+    val regularC = RegEnable(results_c, req.valid)
+    val regularE = RegEnable(results_e, req.valid)
+    val regularAlignLatency = VecCVTGroup.resultLatency - VecCVTGroup.regularResultLatency
+    val alignedRegularC = if (regularAlignLatency == 0) regularC else ShiftRegister(regularC, regularAlignLatency)
+    val alignedRegularE = if (regularAlignLatency == 0) regularE else ShiftRegister(regularE, regularAlignLatency)
+
+    val resultReq = Pipe(io.aluReq, VecCVTGroup.resultLatency)
+    val resultIsMxfp8 = resultReq.bits.groupOp(6, 3) === 5.U
+    io.c := Mux(resultIsMxfp8, mxfp8Data.asUInt.asTypeOf(io.c), alignedRegularC)
+    io.e := Mux(resultIsMxfp8, mxfp8Scales.asUInt.asTypeOf(io.e), alignedRegularE)
+    io.aluResp := resultReq
 }

@@ -54,7 +54,7 @@ make sim-run
 ```bash
 cd /home/kruzz/workspace/RVTNG
 make sim-build
-sim/build/RVTNGTestTop
+sim/build/dayan_RVTNGTestTop
 ```
 
 注意：
@@ -114,7 +114,7 @@ d
 n 10000
 ```
 
-然后检查 `wave/RVTNGTestTop.fst` 大小是否明显增长。
+然后检查 `wave/dayan_RVTNGTestTop.fst` 大小是否明显增长。
 
 确认波形正常后，为了提速建议关闭波形再长跑：
 
@@ -295,7 +295,7 @@ ss -ltnp | grep 1234
 可以使用下面的顺序做一次干净清理：
 
 ```bash
-pkill -f "VRVTNGTestTop|QEMU_THREAD|gdb-multiarch|test_bf16_matmul" || true
+pkill -f "Vdayan_RVTNGTestTop|QEMU_THREAD|gdb-multiarch|test_bf16_matmul" || true
 fusermount3 -uz /tmp/virtual_npu || true
 rm -f /tmp/card0_rvt_msg /tmp/card0_rvt_inst /dev/shm/uram_shm_0 /dev/shm/dram_shm_0
 ```

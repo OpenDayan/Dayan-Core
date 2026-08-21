@@ -134,6 +134,7 @@ object `package` extends SbtModule with ScalafmtModule {
   }
 
   def genTop = Task.Input { sys.props.getOrElse("top", "") }
+  def genModulePrefix = Task.Input { sys.props.getOrElse("module-prefix", "") }
   def genReplSeqMem = Task.Input { sys.props.getOrElse("repl-seq-mem", "") }
   def genEnableMat = Task.Input { sys.props.getOrElse("rvtng.enableMat", "true") }
   def genEnableLSU = Task.Input { sys.props.getOrElse("rvtng.enableLSU", "true") }
@@ -141,6 +142,7 @@ object `package` extends SbtModule with ScalafmtModule {
   def genEnableMacro = Task.Input { sys.props.getOrElse("rvtng.enableMacro", "true") }
   def gen = Task {
     val top = genTop()
+    val modulePrefix = genModulePrefix()
     val replSeqMem = genReplSeqMem()
     val enableMat = genEnableMat()
     val enableLSU = genEnableLSU()
@@ -159,6 +161,7 @@ object `package` extends SbtModule with ScalafmtModule {
     val argMap =
       Map(
         "--top" -> top,
+        "--module-prefix" -> modulePrefix,
         "--repl-seq-mem" -> replSeqMem
       )
     BuildCtx.withFilesystemCheckerDisabled {

@@ -66,7 +66,6 @@ class NeoDMASquare(params: NeoDMAParams) extends Bundle {
   val dstStride = UInt(28.W)
   val dstIsDram = Bool()
   val dstSwizzle = new NeoDMASwizzle
-  val uramRange = new URAMRange
   val last = Bool()
 }
 
@@ -88,7 +87,6 @@ class NeoDMAReadRequest(params: NeoDMAParams) extends Bundle {
   val meta = new NeoDMAInputMeta(params)
   val source = UInt(2.W)
   val swizzle = new NeoDMASwizzle
-  val uramRange = new URAMRange
 }
 
 class NeoDMAPhysicalReadRequest(params: NeoDMAParams) extends Bundle {
@@ -96,7 +94,6 @@ class NeoDMAPhysicalReadRequest(params: NeoDMAParams) extends Bundle {
   val beatsMinusOne = UInt(params.burstLenBits.W)
   val firstTransactionId = UInt(params.log2MaxOutStanding.W)
   val swizzle = new NeoDMASwizzle
-  val uramRange = new URAMRange
 }
 
 class NeoDMARawReadTransaction(params: NeoDMAParams) extends Bundle {
@@ -132,7 +129,6 @@ class NeoDMAROTBWriteControl(params: NeoDMAParams) extends Bundle {
   val burstBeats = UInt(params.burstCountBits.W)
   val isDram = Bool()
   val swizzle = new NeoDMASwizzle
-  val uramRange = new URAMRange
   val last = Bool()
 }
 
@@ -149,7 +145,6 @@ class NeoDMAWriteData(params: NeoDMAParams) extends Bundle {
   val burstBeats = UInt(params.burstCountBits.W)
   val isDram = Bool()
   val swizzle = new NeoDMASwizzle
-  val uramRange = new URAMRange
   val last = Bool()
 }
 
@@ -161,5 +156,4 @@ class NeoDMAWriteRequest(params: NeoDMAParams) extends Bundle {
   val id = UInt(params.log2MaxOutStanding.W)
   val isDram = Bool()
   val swizzle = new NeoDMASwizzle
-  val uramRange = new URAMRange
 }

@@ -17,7 +17,19 @@
 #include <verilated.h>
 #include <verilated_fst_c.h>
 
-#include "VRVTNGTestTop.h"
+#ifndef RVTNG_DUT_HEADER
+#define RVTNG_DUT_HEADER "Vdayan_RVTNGTestTop.h"
+#endif
+
+#ifndef RVTNG_DUT_CLASS
+#define RVTNG_DUT_CLASS Vdayan_RVTNGTestTop
+#endif
+
+#ifndef RVTNG_TOP_NAME
+#define RVTNG_TOP_NAME "dayan_RVTNGTestTop"
+#endif
+
+#include RVTNG_DUT_HEADER
 #include "bar.h"
 #include "cliUtils.h"
 #include "utils/fst_snapshot.h"
@@ -36,7 +48,7 @@
 #endif
 
 #ifndef RVTNG_WAVE_FILE
-#define RVTNG_WAVE_FILE "wave/RVTNGTestTop.fst"
+#define RVTNG_WAVE_FILE "wave/dayan_RVTNGTestTop.fst"
 #endif
 
 extern int fdInstReq;
@@ -44,6 +56,8 @@ extern int fdInstRsp;
 extern int fdMsg;
 
 namespace {
+
+using RvtngDut = RVTNG_DUT_CLASS;
 
 constexpr uint64_t kUramBytes = 1536ull * 1024ull;
 constexpr uint64_t kDramBytes = 16ull * 1024ull * 1024ull * 1024ull;
@@ -61,7 +75,7 @@ constexpr uint32_t kCycleEndMarkerBase = 0x07fff00bU;
 constexpr char kQemuLogPath[] = ".emu_log";
 
 std::unique_ptr<VerilatedContext> contextp;
-std::unique_ptr<VRVTNGTestTop> dut;
+std::unique_ptr<RvtngDut> dut;
 #if VM_TRACE
 std::unique_ptr<FstHistoryWriter> fst_writer;
 #endif
@@ -384,9 +398,11 @@ void run_next_cycle(uint64_t n, bool print_progress) {
   if (print_progress) {
     wait_for_render_completion();
     set_progress_result(stopFlag == 0);
-    cli_debug_message(stopFlag == 0
-                          ? "Verilator: RVTNGTestTop Run Next Cycle Success!"
-                          : "Verilator: RVTNGTestTop Run Next Cycle FAILED!");
+    const std::string result =
+        std::string("Verilator: ") + RVTNG_TOP_NAME +
+        (stopFlag == 0 ? " Run Next Cycle Success!"
+                       : " Run Next Cycle FAILED!");
+    cli_debug_message(result.c_str());
   }
   stopFlag = 0;
 }
@@ -459,7 +475,7 @@ int main(int argc, char** argv) {
 
   contextp = std::make_unique<VerilatedContext>();
   contextp->commandArgs(argc, argv);
-  dut = std::make_unique<VRVTNGTestTop>(contextp.get());
+  dut = std::make_unique<RvtngDut>(contextp.get());
 
 #if VM_TRACE
   contextp->traceEverOn(true);

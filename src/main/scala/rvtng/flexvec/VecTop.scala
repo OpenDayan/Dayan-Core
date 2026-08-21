@@ -4,6 +4,7 @@ import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.experimental.hierarchy.{instantiable, public}
 import chisel3.util._
+import rvtng.fpmath.vec.{CvtLatency, PipelinedFloatConvertLane}
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
 import rvtng.utils.InstScoreboard
 import rvtng.neouram.{URAMAccessChecker, URAMChannelParms, URAMIf, URAMParms}
@@ -24,7 +25,10 @@ object FlexVecTiming {
   def integerResultLatency(ratio: Int): Int = ratio + 1
   def sfuResultLatency(ratio: Int): Int =
     ratio + rvtng.sfu.SFUConfig.totalLatency(singleCycle = false) + 1
-  def convertResultLatency(ratio: Int): Int = ratio + 2
+  def convertResultLatency(ratio: Int): Int = math.max(
+    ratio + PipelinedFloatConvertLane.latency + 1,
+    CvtLatency.BF16ToMXFP8
+  )
   // ButterflyNet inserts one register after every three switch layers.
   def shuffleResultLatency(laneWidth: Int): Int = log2Ceil(laneWidth) / 3
 

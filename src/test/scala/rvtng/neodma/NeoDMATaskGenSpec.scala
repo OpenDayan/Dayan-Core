@@ -36,6 +36,8 @@ class NeoDMATaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.taskIn.bits.srcIsDram.poke(true.B)
     dut.taskIn.bits.dstIsDram.poke(true.B)
     dut.taskIn.bits.notifyCompletion.poke(notify.B)
+    dut.taskIn.bits.uramRange.lo.poke(0.U)
+    dut.taskIn.bits.uramRange.hi.poke(48.U)
     val control = dut.taskIn.bits.control
     control.block.poke(block.U)
     control.dim0.poke(dim0.U)

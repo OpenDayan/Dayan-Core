@@ -31,7 +31,6 @@ class NeoDMAWriteController(params: NeoDMAParams) extends Module {
   writeOut.bits.id := selectedId
   writeOut.bits.isDram := writeIn.bits.isDram
   writeOut.bits.swizzle := writeIn.bits.swizzle
-  writeOut.bits.uramRange := writeIn.bits.uramRange
 
   when(writeOut.fire) {
     when(isHead) {

@@ -12,8 +12,11 @@ endif
 all: sim-build
 
 VERILOG_TOP ?= top.RVTNGTestTop
+VERILOG_MODULE_PREFIX ?= dayan_
 SIM_TOP ?= RVTNGTestTop
 SIM_TOP_PACKAGE ?= top
+SIM_MODULE_PREFIX ?= $(VERILOG_MODULE_PREFIX)
+SIM_RTL_TOP ?= $(SIM_MODULE_PREFIX)$(SIM_TOP)
 SIM_BUILD_DIR ?= sim/build
 SIM_CMAKE_ARGS ?=
 SIM_BUILD_JOBS ?=
@@ -63,13 +66,13 @@ CodeStatistics:
 	git ls-files | xargs wc -l
 
 verilog:
-	./mill $(JAVA_OPTS) -D top=$(VERILOG_TOP) gen
+	./mill $(JAVA_OPTS) -D top=$(VERILOG_TOP) -D module-prefix=$(VERILOG_MODULE_PREFIX) gen
 
 sim-verilog:
-	./mill $(JAVA_OPTS) -D top=$(SIM_TOP_PACKAGE).$(SIM_TOP) gen
+	./mill $(JAVA_OPTS) -D top=$(SIM_TOP_PACKAGE).$(SIM_TOP) -D module-prefix=$(SIM_MODULE_PREFIX) gen
 
 sim-config: sim-verilog
-	cmake -S sim -B $(SIM_BUILD_DIR) -DTOP_NAME=$(SIM_TOP) -DTOP_PACKAGE=$(SIM_TOP_PACKAGE) -DNPU_QEMU_BIN=$(abspath $(NPU_QEMU_BIN)) -DNPU_FIRMWARE_ELF=$(abspath $(NPU_FIRMWARE_ELF)) $(SIM_CMAKE_ARGS)
+	cmake -S sim -B $(SIM_BUILD_DIR) -DTOP_NAME=$(SIM_RTL_TOP) -DTOP_CLASS=$(SIM_TOP) -DTOP_PACKAGE=$(SIM_TOP_PACKAGE) -DNPU_QEMU_BIN=$(abspath $(NPU_QEMU_BIN)) -DNPU_FIRMWARE_ELF=$(abspath $(NPU_FIRMWARE_ELF)) $(SIM_CMAKE_ARGS)
 
 sim-build: sim-config qemu firmware
 	@build_jobs="$(SIM_BUILD_JOBS)"; \
@@ -77,13 +80,13 @@ sim-build: sim-config qemu firmware
 		build_jobs=$$(printf '%s\n' "$$MAKEFLAGS" | sed -nE 's/(^|.*[[:space:]])-j([0-9]+)($$|[[:space:]].*)/\2/p'); \
 	fi; \
 	if [ -n "$$build_jobs" ]; then \
-		CMAKE_BUILD_PARALLEL_LEVEL=$$build_jobs cmake --build $(SIM_BUILD_DIR) --target $(SIM_TOP) -j $$build_jobs; \
+		CMAKE_BUILD_PARALLEL_LEVEL=$$build_jobs cmake --build $(SIM_BUILD_DIR) --target $(SIM_RTL_TOP) -j $$build_jobs; \
 	else \
-		cmake --build $(SIM_BUILD_DIR) --target $(SIM_TOP) -j; \
+		cmake --build $(SIM_BUILD_DIR) --target $(SIM_RTL_TOP) -j; \
 	fi
 
 sim: sim-build wave
-	$(SIM_BUILD_DIR)/$(SIM_TOP)
+	$(SIM_BUILD_DIR)/$(SIM_RTL_TOP)
 
 sim-clean:
 	rm -rf $(SIM_BUILD_DIR)/

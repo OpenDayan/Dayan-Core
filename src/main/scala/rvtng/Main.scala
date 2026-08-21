@@ -17,6 +17,10 @@ object Main {
         doc = "top Module or LazyModule"
       ) top: String = "top.RVTNGTestTop",
       @arg(
+        name = "module-prefix",
+        doc = "prefix added to generated Chisel module names"
+      ) modulePrefix: String = "",
+      @arg(
         name = "repl-seq-mem",
         doc = "replace sequential memory"
       ) replSeqMem: String = "false"
@@ -33,12 +37,14 @@ object Main {
     println()
     try {
       ChiselStage.emitSystemVerilog(
-        Class
-          .forName("rvtng." + top)
-          .getConstructor()
-          .newInstance() match {
-          case m: RawModule   => m
-          case lm: LazyModule => LazyModule(lm).module
+        withModulePrefix(modulePrefix, includeSeparator = false) {
+          Class
+            .forName("rvtng." + top)
+            .getConstructor()
+            .newInstance() match {
+            case m: RawModule   => m
+            case lm: LazyModule => LazyModule(lm).module
+          }
         },
         firtoolOpts = Array(
           "--disable-annotation-unknown",

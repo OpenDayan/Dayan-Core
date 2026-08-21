@@ -30,10 +30,11 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(spdlog)
 
-set(TOP_NAME "RVTNGTestTop" CACHE STRING "Verilated top module name")
+set(TOP_NAME "dayan_RVTNGTestTop" CACHE STRING "Verilated top module name")
+set(TOP_CLASS "RVTNGTestTop" CACHE STRING "Chisel top class name")
 set(TOP_PACKAGE "top" CACHE STRING "Chisel package path used under generated/")
 set(RVTNG_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
-set(RTL_DIR ${RVTNG_ROOT}/generated/${TOP_PACKAGE}.${TOP_NAME})
+set(RTL_DIR ${RVTNG_ROOT}/generated/${TOP_PACKAGE}.${TOP_CLASS})
 set(VERILOG_FILELIST ${RTL_DIR}/filelist.f)
 
 set(NPU_QEMU_BIN
@@ -116,6 +117,9 @@ set(RVTNG_SIM_INCLUDE_DIRS
 )
 
 set(RVTNG_SIM_DEFINES
+  RVTNG_DUT_HEADER="V${TOP_NAME}.h"
+  RVTNG_DUT_CLASS=V${TOP_NAME}
+  RVTNG_TOP_NAME="${TOP_NAME}"
   RVTNG_QEMU_BIN="${NPU_QEMU_BIN}"
   RVTNG_FIRMWARE_ELF="${NPU_FIRMWARE_ELF}"
   RVTNG_WAVE_FILE="wave/${TOP_NAME}.fst"
