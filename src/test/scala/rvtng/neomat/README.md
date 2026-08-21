@@ -16,7 +16,7 @@ metadata 中的 tier 不是运行时测试阶段；所有可执行 Spec 仍由�
 | --- | --- | --- | --- | --- |
 | Conv taskgen | `ConvAddressGenSpec`, `ConvConsumerTaskGenSpec`, `ConvPostProcessTaskGenSpec` | `ConvAProducerTaskGenSpec`, `ConvBProducerTaskGenSpec`, `ConvATileLoadSpec`, `ConvBTileLoadSpec`, `ConvTaskGenSpec` | `ConvTaskGenRealFlowSpec`, `ConvTileLoadWithMemIssueSpec`, `ConvWritebackIntegrationSpec` | |
 | MatTop / control | `MatControlStatusRegistersSpec`, `MatTopDecodeSpec`, `MatTopSetPtrSpec`, `MatTopScaleContextSpec`, `MatTopDataTypeSpec`, `MatTopMatCommandSpec` | `MatTopConvPackSpec`, `MatTopConvSpec` | `MatTopConvCommandSpec` | `NeoMatTestSupport` |
-| Exec / scale / postprocess | `MatExecScaleConnectSpec`, `MatMemIssueSpec`, `MatOperandPackerSpec`, `MatTaskRouteStateSpec` | `MatPostProcessClearSpec`, `MatScaleRegistersSpec`, `MatTileRegistersSpec` | `MatExecBF16OneHotProbeSpec`, `MatExecPostProcessPairProbeSpec`, `MatExecScaleAckSpec`, `MatScaleRegistersFlushRaceSpec` | `MatExecBF16OneHotProbe`, `MatExecPostProcessPairProbe`, `MatExecReductionProbe`, `NeomatSramTestUtils` |
+| Exec / scale / postprocess | `MatExecScaleConnectSpec`, `MatMemIssueSpec`, `MatOperandPackerSpec`, `MatPostProcessFPAddSpec`, `MatTaskRouteStateSpec` | `MatPostProcessClearSpec`, `MatScaleRegistersSpec`, `MatTileRegistersSpec` | `MatExecBF16OneHotProbeSpec`, `MatExecPostProcessPairProbeSpec`, `MatExecScaleAckSpec`, `MatScaleRegistersFlushRaceSpec` | `MatExecBF16OneHotProbe`, `MatExecPostProcessPairProbe`, `MatExecReductionProbe`, `NeomatSramTestUtils` |
 
 ## Elaboration 隔离
 

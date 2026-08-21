@@ -1,4 +1,4 @@
-package rvtng.neovec.cvt
+package rvtng.fpmath.vec
 
 import chisel3._
 import chisel3.simulator.scalatest.ChiselSim

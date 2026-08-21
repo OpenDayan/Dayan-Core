@@ -3,7 +3,7 @@ package rvtng.neovec
 import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
-import rvtng.neovec.cvt._
+import rvtng.fpmath.vec._
 
 // 本模块负责所有的数据转换操作，固定两拍，第一拍接收输入，第二拍输出结果
 class VecCVTGroup(params: VecParams) extends Module {
@@ -25,8 +25,11 @@ class VecCVTGroup(params: VecParams) extends Module {
 
     val req = Pipe(io.aluReq, 1)
 
-    // 对输入打一拍
-    val in = RegEnable(VecInit(io.a ++ io.b), io.aluReq.valid)
+    val inputWords = VecInit(io.a ++ io.b)
+    val inputHalfWords = io.a.asUInt.asTypeOf(Vec(params.vecBytes / 2, UInt(16.W)))
+
+    // 非浮点转换仍使用组级输入寄存器；浮点转换 lane 自带等价的一级流水。
+    val in = RegEnable(inputWords, io.aluReq.valid)
     val func = req.bits.groupOp(2, 0)
 
     val aWords = VecInit.tabulate(params.lane32Count)(i => in(i))
@@ -37,21 +40,19 @@ class VecCVTGroup(params: VecParams) extends Module {
     val a8 = aWords.asUInt.asTypeOf(Vec(params.vecBytes, UInt(8.W)))
     val a4 = aWords.asUInt.asTypeOf(Vec(params.vecBytes * 2, UInt(4.W)))
 
-    val s32ToFp32 = VecInit.tabulate(params.lane32Count * 2) { i =>
-        val cvt = Module(new CvtS32_FP32).io
-        cvt.in := ab32(i)
-        cvt.mode := req.bits.rm
-        cvt.func := func
-        cvt.out
+    val inputUnit = io.aluReq.bits.groupOp(6, 3)
+    val inputFunc = io.aluReq.bits.groupOp(2, 0)
+    val useHalfInput = inputUnit === 4.U && (inputFunc === 0.U || inputFunc === 2.U)
+    val floatConvertLanes = Seq.tabulate(params.lane32Count * 2) { i =>
+        val lane = Module(new PipelinedFloatConvertLane).io
+        lane.enable := io.aluReq.valid
+        lane.in := Mux(useHalfInput, inputHalfWords(i), inputWords(i))
+        lane.mode := io.aluReq.bits.rm
+        lane
     }
 
-    val fp32ToS32 = VecInit.tabulate(params.lane32Count * 2) { i =>
-        val cvt = Module(new CvtFP32_S32).io
-        cvt.in := ab32(i)
-        cvt.mode := req.bits.rm
-        cvt.func := func
-        cvt.out
-    }
+    val s32ToFp32 = VecInit(floatConvertLanes.map(_.s32ToFP32))
+    val fp32ToS32 = VecInit(floatConvertLanes.map(_.fp32ToS32))
 
     val s32ToS16 = VecInit.tabulate(params.lane32Count * 2) { i =>
         val cvt = Module(new CvtS32_S16).io
@@ -61,21 +62,10 @@ class VecCVTGroup(params: VecParams) extends Module {
         cvt.out
     }
 
-    val fp32ToBf16 = VecInit.tabulate(params.lane32Count * 2) { i =>
-        val cvt = Module(new CvtFP32_BF16).io
-        cvt.in := ab32(i)
-        cvt.mode := req.bits.rm
-        cvt.func := func
-        cvt.out
-    }
-
-    val bf16ToFp32 = VecInit.tabulate(params.vecBytes / 2) { i =>
-        val cvt = Module(new CvtBF16_FP32).io
-        cvt.in := a16(i)
-        cvt.mode := req.bits.rm
-        cvt.func := func
-        cvt.out
-    }
+    val fp32ToBf16 = VecInit(floatConvertLanes.map(_.fp32ToBF16))
+    val fp32ToFp16 = VecInit(floatConvertLanes.map(_.fp32ToFP16))
+    val bf16ToFp32 = VecInit(floatConvertLanes.map(_.bf16ToFP32))
+    val fp16ToFp32 = VecInit(floatConvertLanes.map(_.fp16ToFP32))
 
     val s16ToS32 = VecInit.tabulate(params.vecBytes / 2) { i =>
         val cvt = Module(new CvtS16_S32).io
@@ -133,10 +123,26 @@ class VecCVTGroup(params: VecParams) extends Module {
         cvt.out
     }
 
-    val results_c = Wire(Vec(params.lane32Count, UInt(32.W)))
-    val results_e = Wire(Vec(params.lane32Count, UInt(32.W)))
-    results_c := DontCare
-    results_e := DontCare
+    val mxfp8BlockCount = params.vecBytes / 32
+    val bf16ToMxfp8 = Seq.tabulate(mxfp8BlockCount) { block =>
+        val cvt = Module(new CvtBF16_MXFP8).io
+        cvt.in := VecInit.tabulate(32)(i => ab16(block * 32 + i)).asUInt
+        cvt.mode := req.bits.rm
+        cvt.func := func
+        cvt.out
+    }
+    val mxfp8Data = VecInit.tabulate(params.vecBytes) { byte =>
+        val block = byte / 32
+        val blockByte = byte % 32
+        bf16ToMxfp8(block)(blockByte * 8 + 7, blockByte * 8)
+    }
+    val mxfp8Scales = WireDefault(VecInit(Seq.fill(params.vecBytes)(0.U(8.W))))
+    for (block <- 0 until mxfp8BlockCount) {
+        mxfp8Scales(block) := bf16ToMxfp8(block)(263, 256)
+    }
+
+    val results_c = WireDefault(0.U.asTypeOf(Vec(params.lane32Count, UInt(32.W))))
+    val results_e = WireDefault(0.U.asTypeOf(Vec(params.lane32Count, UInt(32.W))))
 
     // 根据指令配置的模式选择结果
     switch(req.bits.groupOp(6, 3)) {
@@ -152,7 +158,11 @@ class VecCVTGroup(params: VecParams) extends Module {
             results_c := s32ToS16.asUInt.asTypeOf(results_c)
         }
         is(3.U) {
-            results_c := fp32ToBf16.asUInt.asTypeOf(results_c)
+            when(func === 0.U) {
+                results_c := fp32ToBf16.asUInt.asTypeOf(results_c)
+            }.elsewhen(func === 1.U) {
+                results_c := fp32ToFp16.asUInt.asTypeOf(results_c)
+            }
         }
         is(4.U) {
             when(func === 0.U) {
@@ -161,7 +171,14 @@ class VecCVTGroup(params: VecParams) extends Module {
             }.elsewhen(func === 1.U) {
                 results_c := VecInit.tabulate(params.lane32Count)(i => s16ToS32(i))
                 results_e := VecInit.tabulate(params.lane32Count)(i => s16ToS32(params.lane32Count + i))
+            }.elsewhen(func === 2.U) {
+                results_c := VecInit.tabulate(params.lane32Count)(i => fp16ToFp32(i))
+                results_e := VecInit.tabulate(params.lane32Count)(i => fp16ToFp32(params.lane32Count + i))
             }
+        }
+        is(5.U) {
+            results_c := mxfp8Data.asUInt.asTypeOf(results_c)
+            results_e := mxfp8Scales.asUInt.asTypeOf(results_e)
         }
         is(6.U) {
             results_c := s16ToS8.asUInt.asTypeOf(results_c)

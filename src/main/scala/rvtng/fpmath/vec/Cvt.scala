@@ -1,4 +1,4 @@
-package rvtng.neovec.cvt
+package rvtng.fpmath.vec
 
 import chisel3._
 import chisel3.util._
@@ -10,6 +10,10 @@ class CvtIO(inWidth: Int, outWidth: Int) extends Bundle {
   val mode = Input(UInt(3.W))
   val func = Input(UInt(3.W))
   val out  = Output(UInt(outWidth.W))
+}
+
+abstract class CvtUnit(inWidth: Int, outWidth: Int) extends Module {
+  val io = IO(new CvtIO(inWidth, outWidth))
 }
 
 object CvtUtils {
@@ -199,89 +203,74 @@ object CvtUtils {
   }
 }
 
-class CvtS32_FP32 extends Module {
-  val io = IO(new CvtIO(32, 32))
+class CvtS32_FP32 extends CvtUnit(32, 32) {
   io.out := CvtUtils.sIntToFN(io.in, 32, 8, 24, io.mode)
 }
 
-class CvtFP32_S32 extends Module {
-  val io = IO(new CvtIO(32, 32))
+class CvtFP32_S32 extends CvtUnit(32, 32) {
   io.out := CvtUtils.fnToSInt(io.in, 8, 24, 32, io.mode)
 }
 
-class CvtS32_S16 extends Module {
-  val io = IO(new CvtIO(32, 16))
+class CvtS32_S16 extends CvtUnit(32, 16) {
   io.out := CvtUtils.signedSaturate(io.in, 16)
 }
 
-class CvtFP32_BF16 extends Module {
-  val io = IO(new CvtIO(32, 16))
+class CvtFP32_BF16 extends CvtUnit(32, 16) {
   val converted = CvtUtils.fnToFN(io.in, 8, 24, 8, 8, io.mode)
   val isNaN = io.in(30, 23).andR && io.in(22, 0).orR
   val quietPayload = io.in(22, 16) | "h40".U(7.W)
   io.out := Mux(isNaN, Cat(io.in(31), "hff".U(8.W), quietPayload), converted)
 }
 
-class CvtBF16_FP32 extends Module {
-  val io = IO(new CvtIO(16, 32))
+class CvtBF16_FP32 extends CvtUnit(16, 32) {
   io.out := Cat(io.in, 0.U(16.W))
 }
 
-class CvtFP32_FP16 extends Module {
-  val io = IO(new CvtIO(32, 16))
+class CvtFP32_FP16 extends CvtUnit(32, 16) {
   val converted = CvtUtils.fnToFN(io.in, 8, 24, 5, 11, io.mode)
   val isNaN = io.in(30, 23).andR && io.in(22, 0).orR
   val quietPayload = io.in(22, 13) | "h200".U(10.W)
   io.out := Mux(isNaN, Cat(io.in(31), "h1f".U(5.W), quietPayload), converted)
 }
 
-class CvtFP16_FP32 extends Module {
-  val io = IO(new CvtIO(16, 32))
+class CvtFP16_FP32 extends CvtUnit(16, 32) {
   val converted = CvtUtils.fnToFN(io.in, 5, 11, 8, 24, io.mode)
   val isNaN = io.in(14, 10).andR && io.in(9, 0).orR
   val quietPayload = (io.in(9, 0) << 13) | "h400000".U(23.W)
   io.out := Mux(isNaN, Cat(io.in(15), "hff".U(8.W), quietPayload), converted)
 }
 
-class CvtBF16_MXFP8 extends Module {
-  val io = IO(new CvtIO(32 * 16, 32 * 8 + 8))
+class CvtBF16_MXFP8 extends CvtUnit(32 * 16, 32 * 8 + 8) {
   val in = io.in.asTypeOf(Vec(32, UInt(16.W)))
   val scale = CvtUtils.bf16BlockToE8M0(in)
   val fp8 = VecInit(in.map(x => CvtUtils.bf16ToFP8E4M3(x, scale, io.mode)))
   io.out := Cat(scale, fp8.asUInt)
 }
 
-class CvtS16_S32 extends Module {
-  val io = IO(new CvtIO(16, 32))
+class CvtS16_S32 extends CvtUnit(16, 32) {
   io.out := CvtUtils.signExtend(io.in, 32)
 }
 
-class CvtS16_S8 extends Module {
-  val io = IO(new CvtIO(16, 8))
+class CvtS16_S8 extends CvtUnit(16, 8) {
   io.out := CvtUtils.signedSaturate(io.in, 8)
 }
 
-class CvtS8_S16 extends Module {
-  val io = IO(new CvtIO(8, 16))
+class CvtS8_S16 extends CvtUnit(8, 16) {
   io.out := CvtUtils.signExtend(io.in, 16)
 }
 
-class CvtS8_BF16 extends Module {
-  val io = IO(new CvtIO(8, 16))
+class CvtS8_BF16 extends CvtUnit(8, 16) {
   io.out := CvtUtils.sIntToFN(io.in, 8, 8, 8, io.mode)
 }
 
-class CvtU8_BF16 extends Module {
-  val io = IO(new CvtIO(8, 16))
+class CvtU8_BF16 extends CvtUnit(8, 16) {
   io.out := CvtUtils.uIntToFN(io.in, 8, 8, 8, io.mode)
 }
 
-class CvtS4_FP8E4M3 extends Module {
-  val io = IO(new CvtIO(4, 8))
+class CvtS4_FP8E4M3 extends CvtUnit(4, 8) {
   io.out := CvtUtils.s4ToFP8E4M3(io.in)
 }
 
-class CvtU4_FP8E4M3 extends Module {
-  val io = IO(new CvtIO(4, 8))
+class CvtU4_FP8E4M3 extends CvtUnit(4, 8) {
   io.out := CvtUtils.u4ToFP8E4M3(io.in)
 }

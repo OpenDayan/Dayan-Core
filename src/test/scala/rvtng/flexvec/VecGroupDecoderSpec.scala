@@ -15,7 +15,7 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     maxVecSubCore = 4,
     vecShuffleLatency = 4,
     vecIntLatency = 3,
-    vecFpLatency = 5,
+    vecFpLatency = 6,
     vecMuxLatency = 2,
     vecCmpLatency = 1
   )
@@ -73,12 +73,12 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.inst.raw.poke(raw(0x21, (BigInt(0x06) << 7)).U)
       dut.io.decoded.aluGroup.expect(VecGroupAluGroup.multiply)
       dut.io.decoded.aluOp.expect(MultiplyGroupOp.UIntMul24)
-      dut.io.decoded.fixedLatency.expect(5.U)
+      dut.io.decoded.fixedLatency.expect(6.U)
 
       dut.io.inst.raw.poke(raw(0x21, (BigInt(0x07) << 7)).U)
       dut.io.decoded.aluGroup.expect(VecGroupAluGroup.multiply)
       dut.io.decoded.aluOp.expect(MultiplyGroupOp.IntMul24)
-      dut.io.decoded.fixedLatency.expect(5.U)
+      dut.io.decoded.fixedLatency.expect(6.U)
 
       // __tx_vec_v_int32_srl<vb=0, sft=27, vrs1=0>
       dut.io.inst.raw.poke(BigInt("8017b00b", 16).U)
@@ -126,7 +126,7 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.decoded.aluGroup.expect(VecGroupAluGroup.fp)
       dut.io.decoded.subOp.expect((24 + 2).U)
       dut.io.decoded.aluOp.expect(MultiplyGroupOp.FP32Mul)
-      dut.io.decoded.fixedLatency.expect(5.U)
+      dut.io.decoded.fixedLatency.expect(6.U)
 
       dut.io.inst.raw.poke(raw(0x23, (BigInt(2) << 20) | (BigInt(1) << 15)).U)
       dut.io.decoded.aluGroup.expect(VecGroupAluGroup.mux)
@@ -159,15 +159,15 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       // __tx_vec_vv_int32_{add,mulu24,mul24,bitwise}<vb=0, vrs2=2, vrs1=1>
       expectAlu("8420820b", VecGroupAluGroup.integer, 20.U, IntegerGroupOp.VvAdd, 3)
-      expectAlu("8420830b", VecGroupAluGroup.multiply, 22.U, MultiplyGroupOp.UIntMul24, 5)
-      expectAlu("8420838b", VecGroupAluGroup.multiply, 23.U, MultiplyGroupOp.IntMul24, 5)
+      expectAlu("8420830b", VecGroupAluGroup.multiply, 22.U, MultiplyGroupOp.UIntMul24, 6)
+      expectAlu("8420838b", VecGroupAluGroup.multiply, 23.U, MultiplyGroupOp.IntMul24, 6)
       // LUT=6 has the same low func8 nibble as mul24, but is still an integer bitwise op.
       expectAlu("84208b0b", VecGroupAluGroup.integer, 22.U, IntegerGroupOp.VvBitwise, 3)
 
       // __tx_vec_vv_fp32_{add,sub,mul}<vb=0, vrs2=2, vrs1=1, rm=3>
-      expectAlu("8820818b", VecGroupAluGroup.fpAddSub, 24.U, FPAddSubGroupOp.Add, 5)
-      expectAlu("8820858b", VecGroupAluGroup.fpAddSub, 25.U, FPAddSubGroupOp.Sub, 5)
-      expectAlu("8820898b", VecGroupAluGroup.multiply, 26.U, MultiplyGroupOp.FP32Mul, 5)
+      expectAlu("8820818b", VecGroupAluGroup.fpAddSub, 24.U, FPAddSubGroupOp.Add, 6)
+      expectAlu("8820858b", VecGroupAluGroup.fpAddSub, 25.U, FPAddSubGroupOp.Sub, 6)
+      expectAlu("8820898b", VecGroupAluGroup.multiply, 26.U, MultiplyGroupOp.FP32Mul, 6)
 
       // Shuffle is a distinct raw[31:26]=011111 class, not a unary/SFU word.
       dut.io.inst.raw.poke(BigInt("7c00000b", 16).U)

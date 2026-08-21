@@ -81,8 +81,8 @@ class VecGroupCtrlSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     assert(FlexVecTiming.shuffleResultLatency(params.laneWidth) == 2)
     assert(FlexVecTiming.aluResultLatencies(params) == Map(
       FlexVecALUGroup.MuxMinMaxCompareId -> 2,
-      FlexVecALUGroup.FPAddSubId -> 5,
-      FlexVecALUGroup.MultiplyId -> 5,
+      FlexVecALUGroup.FPAddSubId -> 6,
+      FlexVecALUGroup.MultiplyId -> 6,
       FlexVecALUGroup.IntegerId -> 3,
       FlexVecALUGroup.SFUId -> 18,
       FlexVecALUGroup.ConvertId -> 3
@@ -95,8 +95,8 @@ class VecGroupCtrlSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       multiplyRatio = 1,
       integerRatio = 1,
       vecMuxLatency = 3,
-      vecFpLatency = 4,
-      vecMultiplyLatency = 4,
+      vecFpLatency = 5,
+      vecMultiplyLatency = 5,
       vecIntLatency = 2
     )
     FlexVecTiming.requireSchedulerCompatible(compatible)

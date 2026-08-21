@@ -559,33 +559,53 @@ class MatPostProcess(params: MatParams) extends Module {
 
   val arithmeticInputsValid = resultQ.deq.valid && busWriteAddrQ.deq.valid &&
     (busWriteAddrQ.deq.bits.clear || busReadQ.deq.valid)
-  atomicWriteIn.valid := arithmeticInputsValid
-  atomicWriteIn.bits.req.swizzle := busWriteAddrQ.deq.bits.swizzle
-  atomicWriteIn.bits.req.uramRange := busWriteAddrQ.deq.bits.uramRange
-  atomicWriteIn.bits.req.last := busWriteAddrQ.deq.bits.last
-  atomicWriteIn.bits.pendingIdx := busWriteAddrQ.deq.bits.pendingIdx
-  for (lane <- 0 until params.busWriteChannel) {
-    atomicWriteIn.bits.req.addr(lane) := busWriteAddrQ.deq.bits.addr(lane)
-    atomicWriteIn.bits.req.data(lane) :=
-      VecInit(resultQ.deq.bits.data(lane).zip(busReadQ.deq.bits.data(lane)).map(adders => {
-      val fpAdder = Module(new KulischAccumulator(KulischAccConfig(
-        numInputs = 2,
-        inExpWidth = params.wE,
-        inSigWidth = params.wF,
-        outExpWidth = params.wE,
-        outSigWidth = params.wF + 1
-      )))
-      val zeroFp = Wire(adders._2.cloneType)
-      zeroFp.exp := (-(BigInt(1) << (params.wE - 1))).S(params.wE.W)
-      zeroFp.frac := 0.S
-      fpAdder.io.in(0) := adders._1
-      fpAdder.io.in(1) := Mux(busWriteAddrQ.deq.bits.clear, zeroFp, adders._2)
-      FNFromSignedFP(fpAdder.io.out)
-    })).asTypeOf(atomicWriteIn.bits.req.data(lane))
+  private val arithmeticLaneCount = params.busWriteChannel * params.cN
+  val fpAddPipe = Module(new PipelinedSignedFPAdder(SignedFPAddConfig(
+    inExpWidth = params.wE,
+    inSigWidth = params.wF,
+    outExpWidth = 8,
+    outSigWidth = 24,
+    lanes = arithmeticLaneCount
+  )))
+  // Match the six arithmetic stage slots and keep metadata ready independent
+  // of the downstream write-channel ready chain.
+  val arithmeticMetaQ = Module(new Queue(new BusWriteBlockMeta, 8)).io
+
+  fpAddPipe.io.in.valid := arithmeticInputsValid && arithmeticMetaQ.enq.ready
+  arithmeticMetaQ.enq.valid := arithmeticInputsValid && fpAddPipe.io.in.ready
+  arithmeticMetaQ.enq.bits := busWriteAddrQ.deq.bits
+
+  val zeroFp = Wire(MatInnerSingedFP(params))
+  zeroFp.exp := (-(BigInt(1) << (params.wE - 1))).S(params.wE.W)
+  zeroFp.frac := 0.S
+  for (row <- 0 until params.busWriteChannel; col <- 0 until params.cN) {
+    val lane = row * params.cN + col
+    fpAddPipe.io.in.bits.a(lane) := resultQ.deq.bits.data(row)(col)
+    fpAddPipe.io.in.bits.b(lane) := Mux(
+      busWriteAddrQ.deq.bits.clear,
+      zeroFp,
+      busReadQ.deq.bits.data(row)(col)
+    )
   }
-  resultQ.deq.ready := atomicWriteIn.fire
-  busReadQ.deq.ready := atomicWriteIn.fire && !busWriteAddrQ.deq.bits.clear
-  busWriteAddrQ.deq.ready := atomicWriteIn.fire
+
+  val arithmeticInputFire = fpAddPipe.io.in.fire
+  resultQ.deq.ready := arithmeticInputFire
+  busReadQ.deq.ready := arithmeticInputFire && !busWriteAddrQ.deq.bits.clear
+  busWriteAddrQ.deq.ready := arithmeticInputFire
+
+  atomicWriteIn.valid := fpAddPipe.io.out.valid && arithmeticMetaQ.deq.valid
+  fpAddPipe.io.out.ready := atomicWriteIn.ready && arithmeticMetaQ.deq.valid
+  arithmeticMetaQ.deq.ready := atomicWriteIn.ready && fpAddPipe.io.out.valid
+  atomicWriteIn.bits.req.swizzle := arithmeticMetaQ.deq.bits.swizzle
+  atomicWriteIn.bits.req.uramRange := arithmeticMetaQ.deq.bits.uramRange
+  atomicWriteIn.bits.req.last := arithmeticMetaQ.deq.bits.last
+  atomicWriteIn.bits.pendingIdx := arithmeticMetaQ.deq.bits.pendingIdx
+  for (row <- 0 until params.busWriteChannel) {
+    atomicWriteIn.bits.req.addr(row) := arithmeticMetaQ.deq.bits.addr(row)
+    atomicWriteIn.bits.req.data(row) := VecInit.tabulate(params.cN) { col =>
+      fpAddPipe.io.out.bits(row * params.cN + col)
+    }.asTypeOf(atomicWriteIn.bits.req.data(row))
+  }
 
   writeRespTokenQ.enq.valid := io.busWReq.fire
   writeRespTokenQ.enq.bits.pendingIdx := atomicWritePipe.bits.pendingIdx

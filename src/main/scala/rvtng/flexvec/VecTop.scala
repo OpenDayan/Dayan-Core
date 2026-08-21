@@ -19,8 +19,8 @@ object FlexVecTiming {
 
   // Cycles from VecALU.io.req.valid to the group's registered result valid.
   def muxMinMaxResultLatency(ratio: Int): Int = ratio + 1
-  def fpAddSubResultLatency(ratio: Int): Int = ratio + 3
-  def multiplyResultLatency(ratio: Int): Int = ratio + 3
+  def fpAddSubResultLatency(ratio: Int): Int = ratio + 4
+  def multiplyResultLatency(ratio: Int): Int = ratio + 4
   def integerResultLatency(ratio: Int): Int = ratio + 1
   def sfuResultLatency(ratio: Int): Int =
     ratio + rvtng.sfu.SFUConfig.totalLatency(singleCycle = false) + 1
@@ -100,8 +100,8 @@ case class VecParams(
                     vecWriteQueueTrackDepth: Int = 4,
                     vecShuffleLatency: Int = 2,
                     vecIntLatency: Int = 3,
-                    vecFpLatency: Int = 5,
-                    vecMultiplyLatency: Int = 5,
+                    vecFpLatency: Int = 6,
+                    vecMultiplyLatency: Int = 6,
                     vecMuxLatency: Int = 2,
                     // Non-zero compare scheduling tag; completion uses actual scalar writeback.
                     vecCmpLatency: Int = 1,

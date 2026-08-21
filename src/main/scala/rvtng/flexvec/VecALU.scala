@@ -1,8 +1,8 @@
 package rvtng.flexvec
 import hardfloat._
 import hardfloat.consts._
+import rvtng.fpmath.vec.{CvtBF16_MXFP8, PipelinedFloatConvertLane}
 import rvtng.sfu.SpecialFunctionUnit
- import rvtng.neovec.cvt._
 import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.experimental.hierarchy.{Definition, Instance, instantiable, public}
@@ -128,7 +128,10 @@ class SharedMulCore(params: VecParams) extends Module{
     io.valid
   )
 
-  val sharedProduct = s1SharedA * s1SharedB
+  val partial00 = s1SharedA(12, 0) * s1SharedB(12, 0)
+  val partial01 = s1SharedA(12, 0) * s1SharedB(24, 13)
+  val partial10 = s1SharedA(24, 13) * s1SharedB(12, 0)
+  val partial11 = s1SharedA(24, 13) * s1SharedB(24, 13)
 
   val s2Valid = RegNext(s1Valid, false.B)
   val s2IsFP32 = RegEnable(s1IsFP32, s1Valid)
@@ -137,12 +140,6 @@ class SharedMulCore(params: VecParams) extends Module{
     s1Valid && !s1IsFP32
   )
   val s2Rm = RegEnable(s1Rm, s1Valid)
-
-  val s2IntMagnitude = RegEnable(sharedProduct(31, 0), s1Valid && !s1IsFP32)
-  val s2IntResult = Mux(s2IntNegative, -s2IntMagnitude, s2IntMagnitude)
-  val s2CommonSigOut = RegEnable(sharedProduct(47, 0), s1Valid && s1IsFP32)
-
-
   val notSigNaN_invalidExc = (s1RawA.isInf && s1RawB.isZero) || (s1RawA.isZero && s1RawB.isInf)
   val notNaN_isInfOut = s1RawA.isInf || s1RawB.isInf
   val notNaN_isZeroOut = s1RawA.isZero || s1RawB.isZero
@@ -158,26 +155,51 @@ class SharedMulCore(params: VecParams) extends Module{
   val s2SExp = RegEnable(common_sExpOut, s1Valid && s1IsFP32)
   val s2IsNaN = RegEnable(isNaN, s1Valid && s1IsFP32)
 
+  val s2Partial00 = RegEnable(partial00, s1Valid)
+  val s2Partial01 = RegEnable(partial01, s1Valid)
+  val s2Partial10 = RegEnable(partial10, s1Valid)
+  val s2Partial11 = RegEnable(partial11, s1Valid)
+
+  val term00 = s2Partial00.pad(50)
+  val term01 = (s2Partial01 << 13).pad(50)
+  val term10 = (s2Partial10 << 13).pad(50)
+  val term11 = (s2Partial11 << 26).pad(50)
+  val sharedProduct = (term00 + term01) + (term10 + term11)
+
+  val s3Valid = RegNext(s2Valid, false.B)
+  val s3IsFP32 = RegEnable(s2IsFP32, s2Valid)
+  val s3IntNegative = RegEnable(s2IntNegative, s2Valid && !s2IsFP32)
+  val s3Rm = RegEnable(s2Rm, s2Valid)
+  val s3IntMagnitude = RegEnable(sharedProduct(31, 0), s2Valid && !s2IsFP32)
+  val s3CommonSigOut = RegEnable(sharedProduct(47, 0), s2Valid && s2IsFP32)
+  val s3InvalidExc = RegEnable(s2InvalidExc, s2Valid && s2IsFP32)
+  val s3IsInf = RegEnable(s2IsInf, s2Valid && s2IsFP32)
+  val s3IsZero = RegEnable(s2IsZero, s2Valid && s2IsFP32)
+  val s3Sign = RegEnable(s2Sign, s2Valid && s2IsFP32)
+  val s3SExp = RegEnable(s2SExp, s2Valid && s2IsFP32)
+  val s3IsNaN = RegEnable(s2IsNaN, s2Valid && s2IsFP32)
+  val s3IntResult = Mux(s3IntNegative, -s3IntMagnitude, s3IntMagnitude)
+
   val rawOut = Wire(new RawFloat(8, 26))
-  rawOut.isInf := s2IsInf
-  rawOut.isZero := s2IsZero
-  rawOut.sExp := s2SExp
-  rawOut.isNaN := s2IsNaN
-  rawOut.sign := s2Sign
-  rawOut.sig := Cat(s2CommonSigOut >> 22, s2CommonSigOut(21, 0).orR)
+  rawOut.isInf := s3IsInf
+  rawOut.isZero := s3IsZero
+  rawOut.sExp := s3SExp
+  rawOut.isNaN := s3IsNaN
+  rawOut.sign := s3Sign
+  rawOut.sig := Cat(s3CommonSigOut >> 22, s3CommonSigOut(21, 0).orR)
 
 
   val rounder = Module(new RoundRawFNToRecFN(8, 24, 0))
   rounder.io.in := rawOut
-  rounder.io.invalidExc := s2InvalidExc
+  rounder.io.invalidExc := s3InvalidExc
   rounder.io.infiniteExc := false.B
-  rounder.io.roundingMode := s2Rm
+  rounder.io.roundingMode := s3Rm
   rounder.io.detectTininess := false.B
 
   val fpResult = fNFromRecFN(8, 24, rounder.io.out)
 
-  io.outValid := s2Valid
-  io.result := Mux(s2IsFP32, fpResult, s2IntResult)
+  io.outValid := s3Valid
+  io.result := Mux(s3IsFP32, fpResult, s3IntResult)
 }
 
 @instantiable
@@ -402,10 +424,15 @@ class FPAddSubGroup(params: VecParams) extends Module {
     val s2DstAddr = RegEnable(s1DstAddr, s1Valid)
     val s2Rm = RegEnable(s1Rm, s1Valid)
 
-    val returnValid = s2Valid
-    val returnSlot = s2Slot
-    val returnLast = s2Last
-    val returnAddr = s2DstAddr
+    val s3Valid = RegNext(s2Valid, false.B)
+    val s3Slot = RegEnable(s2Slot, s2Valid)
+    val s3Last = RegEnable(s2Last, s2Valid)
+    val s3DstAddr = RegEnable(s2DstAddr, s2Valid)
+
+    val returnValid = s3Valid
+    val returnSlot = s3Slot
+    val returnLast = s3Last
+    val returnAddr = s3DstAddr
 
     val launchVrs1 = Wire(Vec(unitCount, UInt(32.W)))
     val launchVrs2 = Wire(Vec(unitCount, UInt(32.W)))
@@ -452,8 +479,9 @@ class FPAddSubGroup(params: VecParams) extends Module {
       rounder.io.roundingMode := s2Rm
       rounder.io.detectTininess := false.B
 
+      val s3Rounded = RegEnable(rounder.io.out, s2Valid)
       val returnLane = laneIdx(unit, returnSlot)
-      val unitResult = fNFromRecFN(8, 24, rounder.io.out)
+      val unitResult = fNFromRecFN(8, 24, s3Rounded)
       // roundedResult(lane) := fNFromRecFN(8, 24, rounder.io.out)
        when(returnValid) {
         regResp.bits.data(returnLane) := unitResult
@@ -528,10 +556,15 @@ class MultiplyGroup(params: VecParams) extends Module {
     val mulLastS2 = RegEnable(mulLastS1, mulValidS1)
     val mulAddrS2 = RegEnable(mulAddrS1, mulValidS1)
 
-    val returnValid = mulValidS2
-    val returnSlot = mulSlotS2
-    val returnLast = mulLastS2
-    val returnAddr = mulAddrS2
+    val mulValidS3 = RegNext(mulValidS2, false.B)
+    val mulSlotS3 = RegEnable(mulSlotS2, mulValidS2)
+    val mulLastS3 = RegEnable(mulLastS2, mulValidS2)
+    val mulAddrS3 = RegEnable(mulAddrS2, mulValidS2)
+
+    val returnValid = mulValidS3
+    val returnSlot = mulSlotS3
+    val returnLast = mulLastS3
+    val returnAddr = mulAddrS3
 
     val launchVrs1 = Wire(Vec(unitCount, UInt(32.W)))
     val launchVrs2 = Wire(Vec(unitCount, UInt(32.W)))
@@ -832,101 +865,6 @@ class SFUGroup(params: VecParams) extends Module {
 
 
 }
-private[flexvec] class PipelinedConvertLane extends Module {
-  val io = IO(new Bundle {
-    val enable = Input(Bool())
-    val in = Input(UInt(32.W))
-    val mode = Input(UInt(3.W))
-    val s32ToFP32 = Output(UInt(32.W))
-    val fp32ToS32 = Output(UInt(32.W))
-    val fp16ToFP32 = Output(UInt(32.W))
-    val bf16ToFP32 = Output(UInt(32.W))
-    val fp32ToFP16 = Output(UInt(16.W))
-    val fp32ToBF16 = Output(UInt(16.W))
-  })
-
-  // Register the normalized/re-coded forms between input classification and
-  // HardFloat rounding. This splits the conversion path without reducing the
-  // one-lane-per-cycle launch rate.
-  private val s32Raw = rawFloatFromIN(true.B, io.in)
-  private val s32RawReg = Reg(new RawFloat(6, 32))
-  private val fp32RecReg = Reg(Bits(33.W))
-  private val fp16RecReg = Reg(Bits(17.W))
-  private val inputReg = Reg(UInt(32.W))
-  private val modeReg = Reg(UInt(3.W))
-
-  when(io.enable) {
-    s32RawReg := s32Raw
-    fp32RecReg := recFNFromFN(8, 24, io.in)
-    fp16RecReg := recFNFromFN(5, 11, io.in(15, 0))
-    inputReg := io.in
-    modeReg := io.mode
-  }
-
-  private val s32Round = Module(new RoundAnyRawFNToRecFN(
-    6,
-    32,
-    8,
-    24,
-    flRoundOpt_sigMSBitAlwaysZero | flRoundOpt_neverUnderflows
-  ))
-  s32Round.io.invalidExc := false.B
-  s32Round.io.infiniteExc := false.B
-  s32Round.io.in := s32RawReg
-  s32Round.io.roundingMode := modeReg
-  s32Round.io.detectTininess := tininess_afterRounding
-  io.s32ToFP32 := fNFromRecFN(8, 24, s32Round.io.out)
-
-  private val fp32ToS32 = Module(new RecFNToIN(8, 24, 32))
-  fp32ToS32.io.in := fp32RecReg
-  fp32ToS32.io.roundingMode := modeReg
-  fp32ToS32.io.signedOut := true.B
-  io.fp32ToS32 := fp32ToS32.io.out
-
-  private val fp16ToFP32 = Module(new RecFNToRecFN(5, 11, 8, 24))
-  fp16ToFP32.io.in := fp16RecReg
-  fp16ToFP32.io.roundingMode := modeReg
-  fp16ToFP32.io.detectTininess := tininess_afterRounding
-  private val fp16Converted = fNFromRecFN(8, 24, fp16ToFP32.io.out)
-  private val fp16Input = inputReg(15, 0)
-  private val fp16IsNaN = fp16Input(14, 10).andR && fp16Input(9, 0).orR
-  private val fp16InputQuietPayload =
-    (fp16Input(9, 0) << 13) | "h400000".U(23.W)
-  io.fp16ToFP32 := Mux(
-    fp16IsNaN,
-    Cat(fp16Input(15), "hff".U(8.W), fp16InputQuietPayload),
-    fp16Converted
-  )
-
-  io.bf16ToFP32 := Cat(inputReg(15, 0), 0.U(16.W))
-
-  private val fp32ToFP16 = Module(new RecFNToRecFN(8, 24, 5, 11))
-  fp32ToFP16.io.in := fp32RecReg
-  fp32ToFP16.io.roundingMode := modeReg
-  fp32ToFP16.io.detectTininess := tininess_afterRounding
-  private val fp16Result = fNFromRecFN(5, 11, fp32ToFP16.io.out)
-
-  private val fp32ToBF16 = Module(new RecFNToRecFN(8, 24, 8, 8))
-  fp32ToBF16.io.in := fp32RecReg
-  fp32ToBF16.io.roundingMode := modeReg
-  fp32ToBF16.io.detectTininess := tininess_afterRounding
-  private val bf16Result = fNFromRecFN(8, 8, fp32ToBF16.io.out)
-
-  private val fp32IsNaN = inputReg(30, 23).andR && inputReg(22, 0).orR
-  private val fp32ToFP16QuietPayload = inputReg(22, 13) | "h200".U(10.W)
-  private val bf16QuietPayload = inputReg(22, 16) | "h40".U(7.W)
-  io.fp32ToFP16 := Mux(
-    fp32IsNaN,
-    Cat(inputReg(31), "h1f".U(5.W), fp32ToFP16QuietPayload),
-    fp16Result
-  )
-  io.fp32ToBF16 := Mux(
-    fp32IsNaN,
-    Cat(inputReg(31), "hff".U(8.W), bf16QuietPayload),
-    bf16Result
-  )
-}
-
 @instantiable
 class ConvertGroup(params: VecParams) extends Module {
     require(params.subRegLaneWidth == 16, "MXFP8 conversion requires 16 lanes per SubCore")
@@ -998,7 +936,7 @@ class ConvertGroup(params: VecParams) extends Module {
         }
       )
     }
-    val convertLanes = Seq.fill(unitCount)(Module(new PipelinedConvertLane))
+    val convertLanes = Seq.fill(unitCount)(Module(new PipelinedFloatConvertLane))
     for (unit <- 0 until unitCount) {
       convertLanes(unit).io.enable := launchValid && !isBF16ToMXFP8
       convertLanes(unit).io.in := launchVrs1(unit)
@@ -1116,14 +1054,14 @@ class VecALU(params: VecParams) extends Module {
     io.writeData(FlexVecALUGroup.MuxMinMaxCompareId) := muxminmaxcompare.resp
     io.scalarResult := muxminmaxcompare.scalarResult
 
-    //group1:4+ ratio - 1 = 5拍 FPAddSub —— 浮点加减  
+    //group1:5+ ratio - 1 = 6拍 FPAddSub —— 浮点加减
     private val fpaddsubDef = Definition(new FPAddSubGroup(params))
     val fpaddsub = Instance(fpaddsubDef).io
     fpaddsub.req.bits := io.req.bits
     fpaddsub.req.valid := groupValid(FlexVecALUGroup.FPAddSubId)
     io.writeData(FlexVecALUGroup.FPAddSubId) := fpaddsub.resp
 
-    //group2：4+ ratio - 1 = 5拍 Multiply —— fp32 int 乘法  
+    //group2：5+ ratio - 1 = 6拍 Multiply —— fp32 int 乘法
     private val multiplyDef = Definition(new MultiplyGroup(params))
     val multiply = Instance(multiplyDef).io
     multiply.req.bits := io.req.bits

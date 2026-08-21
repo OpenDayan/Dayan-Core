@@ -3,6 +3,7 @@ package rvtng.neovec
 import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
+import rvtng.fpmath.vec.{ElemReduceArrayParams, VecElemReduceArray, VecFPAddSubGroup, VecMulGroup}
 
 class VecCreditFIFO(params: VecParams) extends Module {
     val io = IO(new Bundle {
@@ -156,15 +157,7 @@ class AddSubGroup(params: VecParams) extends Module {
     })
     io.aluResp := Pipe(io.aluReq, 2)
     // Stallable
-    val core = Module(new VecElemReduceArray(ElemReduceArrayParams(
-        latency = 2,
-        log2N = params.log2Lane32Count,
-        dataWidth = 32,
-        opWidth = 5
-    ),
-    () => new FPAddSubUnit,
-    "VecElemReduceFPAddSubArray"
-    )).io
+    val core = Module(new VecFPAddSubGroup(params.log2Lane32Count)).io
     core.reduce := io.aluReq.bits.is_pool || io.aluReq.bits.is_reduce
     core.stall := 0.B
     core.inValid := io.aluReq.valid
@@ -186,19 +179,9 @@ class MulGroup(params: VecParams) extends Module {
         val aluResp = Output(Valid(new VecALUCmd(params: VecParams)))
         val c = Output(Vec(params.lane32Count, UInt(32.W)))
     })
-    io.aluResp := Pipe(io.aluReq, 3)
+    io.aluResp := Pipe(io.aluReq, 4)
     // Stallable
-    val core = Module(new VecElemReduceArray(ElemReduceArrayParams(
-        latency = 3,
-        log2N = params.log2Lane32Count,
-        dataWidth = 32,
-        opWidth = 5,
-        fixedMode = 1
-    ),
-    () => new MulUnit,
-    "VecElemMulArray"
-    )).io
-    core.reduce := 0.B
+    val core = Module(new VecMulGroup(params.log2Lane32Count)).io
     core.stall := 0.B
     core.inValid := io.aluReq.valid
     core.inOp := io.aluReq.bits.groupOp

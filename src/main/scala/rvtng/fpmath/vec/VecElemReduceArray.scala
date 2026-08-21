@@ -1,4 +1,4 @@
-package rvtng.neovec
+package rvtng.fpmath.vec
 
 import _root_.circt.stage.ChiselStage
 import chisel3._
@@ -112,5 +112,4 @@ class VecElemReduceArray[OP <: Module with BinaryOpUnit](
     io.outValid := oCtrl.valid
     io.outReduce := oCtrl.bits
 }
-
 

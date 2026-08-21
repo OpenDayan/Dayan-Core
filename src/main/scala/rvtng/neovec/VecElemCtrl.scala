@@ -170,6 +170,13 @@ class VecElemCtrl(params: VecParams) extends Module {
                 inDecode.loopCount := loopCountDP2
                 inDecode.loopLastSz := loopLeftDP2Sz2
             }
+            when(io.cmdIn.bits.op === RVTDataType.FP16) {
+                inDecode.unit := Cat(3.U(4.W), 1.U(3.W))
+                inDecode.loopInMode := 0.U
+                inDecode.loopOutMode := 1.U
+                inDecode.loopCount := loopCountDP2
+                inDecode.loopLastSz := loopLeftDP2Sz2
+            }
         }
         when(io.cmdIn.bits.dt === RVTDataType.BF16) {
             when(io.cmdIn.bits.op === RVTDataType.FP32) {
@@ -206,6 +213,15 @@ class VecElemCtrl(params: VecParams) extends Module {
                 inDecode.loopOutMode := 1.U
                 inDecode.loopCount := loopCountDP1
                 inDecode.loopLastSz := loopLeftDP1Sz1
+            }
+        }
+        when(io.cmdIn.bits.dt === RVTDataType.FP16) {
+            when(io.cmdIn.bits.op === RVTDataType.FP32) {
+                inDecode.unit := Cat(4.U(4.W), 2.U(3.W))
+                inDecode.loopInMode := 1.U
+                inDecode.loopOutMode := 0.U
+                inDecode.loopCount := loopCountDP2
+                inDecode.loopLastSz := loopLeftDP2Sz4
             }
         }
         when(io.cmdIn.bits.dt === RVTDataType.S8) {
@@ -345,7 +361,11 @@ class VecElemCtrl(params: VecParams) extends Module {
                 // 输出C
                 Mux(decode.loopOutMode === 0.U, (params.vecBytes * 2).U, params.vecBytes.U),
                 // 输出E
-                Mux(decode.loopOutMode === 2.U, 1.U, Mux(decode.loopOutMode === 0.U, (params.vecBytes * 2).U, params.vecBytes.U))
+                Mux(
+                    decode.loopOutMode === 2.U,
+                    (params.vecBytes / 32).U,
+                    Mux(decode.loopOutMode === 0.U, (params.vecBytes * 2).U, params.vecBytes.U)
+                )
             ),
             // Dim1
             Seq(cmd.csr.Src0Dim1Stride, decode.BDim1Stride, cmd.csr.DstDim1Stride, decode.EDim1Stride),
@@ -405,10 +425,15 @@ class VecElemCtrl(params: VecParams) extends Module {
     io.cmdOut.bits.stC.bits.req0.sz := Mux(lasts(0), Mux(decode.loopLastSz > params.vecBytes.U, params.vecBytes.U, decode.loopLastSz), params.vecBytes.U)
     io.cmdOut.bits.stC.bits.req0.swizzleMBS := cmd.csr.DstSwizzleMBS
     io.cmdOut.bits.stC.bits.req1.addr := stEAdr
+    val mxfp8ScaleLastSz = (decode.loopLastSz + 31.U) >> 5
     io.cmdOut.bits.stC.bits.req1.sz := Mux(decode.loopOutMode === 0.U, Mux(lasts(0),
         Mux(decode.loopLastSz > params.vecBytes.U, decode.loopLastSz - params.vecBytes.U, 0.U),
         params.vecBytes.U
-    ), Mux(decode.loopOutMode === 1.U , 0.U, 1.U))
+    ), Mux(
+        decode.loopOutMode === 1.U,
+        0.U,
+        Mux(lasts(0), mxfp8ScaleLastSz, (params.vecBytes / 32).U)
+    ))
     io.cmdOut.bits.stC.bits.req1.swizzleMBS := Mux(decode.loopOutMode === 0.U, cmd.csr.Src0SwizzleMBS, cmd.csr.Src1SwizzleMBS)
     io.cmdOut.bits.stC.bits.uramRange := cmd.uramRange
 
