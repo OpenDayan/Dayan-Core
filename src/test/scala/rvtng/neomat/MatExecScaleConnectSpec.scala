@@ -313,6 +313,10 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     fp4: Boolean,
     int4: Boolean
   ): Unit = {
+    // TileRegister returns the full slot at D1; the DPA-native payload/control
+    // boundary adds one mandatory FF, so DPA admission is D2.
+    dut.dpaValid.expect(false.B)
+    dut.clock.step()
     dut.dpaValid.expect(true.B)
     dut.dpaModeTF32.expect(tf32.B)
     dut.dpaModeFP14.expect(fp14.B)
@@ -650,10 +654,11 @@ class MatExecScaleSpatialSkewSpec extends AnyFlatSpec with rvtng.IsolatedChiselS
       }
 
       issueCalc(dut, slot = 0, dataType = NeoMatDataType.mxfp4, release = true)
+      issueCalc(dut, slot = 1, dataType = NeoMatDataType.mxfp4, release = true)
       dut.dpaU4ScaleASpatial(0).expect(aExp(0)(0, 0).S)
       dut.dpaU4ScaleBSpatial(0).expect(bExp(0)(0, 0).S)
 
-      issueCalc(dut, slot = 1, dataType = NeoMatDataType.mxfp4, release = true)
+      dut.clock.step()
       dut.dpaU4ScaleASpatial(0).expect(aExp(1)(0, 0).S)
       dut.dpaU4ScaleASpatial(1).expect(aExp(0)(4, 0).S)
       dut.dpaU4ScaleBSpatial(0).expect(bExp(1)(0, 0).S)
@@ -681,7 +686,7 @@ class MatExecScaleSpatialSkewSpec extends AnyFlatSpec with rvtng.IsolatedChiselS
 
       issueCalc(dut, slot = 0, dataType = NeoMatDataType.mxfp8E4M3, release = false)
       issueCalc(dut, slot = 1, dataType = NeoMatDataType.mxfp8E4M3, release = false)
-      dut.clock.step(3)
+      dut.clock.step(4)
       dut.dpaU8ScaleASpatial(0).expect(aExp(0)(0, 0).S)
       dut.dpaU8ScaleBSpatial(0).expect(bExp(0)(0, 0).S)
       dut.clock.step()

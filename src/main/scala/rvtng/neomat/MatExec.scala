@@ -183,11 +183,11 @@ class MatExec(params: MatParams) extends Module {
   // Tile Register
   val aTile = Module(new MatTileRegisters(
     params, params.log2CountATile, aTileSize,
-    enableLaneMask = true, blockRows = dpBlockM))
+    enableLaneMask = true))
   MbistPipeline.PlaceMbistPipeline(2, "TileRegFileA", true)
   val bTile = Module(new MatTileRegisters(
     params, params.log2CountBTile, bTileSize,
-    enableLaneMask = false, blockRows = dpBlockN))
+    enableLaneMask = false))
   MbistPipeline.PlaceMbistPipeline(2, "TileRegFileB", true)
   // MbistPipeline.PlaceMbistPipeline(2, "Mat", true)
   val aScaleTile = Module(new MatScaleRegisters(
@@ -221,24 +221,20 @@ class MatExec(params: MatParams) extends Module {
   dontTouch(aTileBF16)
   dontTouch(bTileBF16)
 
+  // Tile/Scale SRAMs return one complete slot one physical clock after Calc
+  // admission. Capture the matching command on that boundary so owners can be
+  // released once the first FF stage accepts the slot; later spatial skew is
+  // carried entirely by MatExec FFs.
   val calcUsesScale = NeoMatDataType.isMXFP8E4M3(io.calc.bits.dataType) ||
     NeoMatDataType.isMXFP4(io.calc.bits.dataType)
-  val aPayloadReleasePulse = io.calc.fire && io.calc.bits.releaseA
-  val bPayloadReleasePulse = io.calc.fire && io.calc.bits.releaseB
-  val aScaleReleasePulse = aPayloadReleasePulse && calcUsesScale
-  val bScaleReleasePulse = bPayloadReleasePulse && calcUsesScale
-  // A Calc first reads row group 0.  The same logical A slot is read again by
-  // row groups 1..3 on the following three physical clocks; B has one delayed
-  // column group.  Keep the producer credit and companion scale owner live
-  // through the last SRAM request.
-  val aPayloadReleaseDelayed = ShiftRegister(aPayloadReleasePulse, dpTileRows - 1, false.B, true.B)
-  val bPayloadReleaseDelayed = ShiftRegister(bPayloadReleasePulse, dpTileCols - 1, false.B, true.B)
-  val aScaleReleaseDelayed = ShiftRegister(aScaleReleasePulse, dpTileRows - 1, false.B, true.B)
-  val bScaleReleaseDelayed = ShiftRegister(bScaleReleasePulse, dpTileCols - 1, false.B, true.B)
-  val aReleaseRegIdDelayed = ShiftRegister(io.calc.bits.regA, dpTileRows - 1,
-    0.U(params.log2CountATile.W), true.B)
-  val bReleaseRegIdDelayed = ShiftRegister(io.calc.bits.regB, dpTileCols - 1,
-    0.U(params.log2CountBTile.W), true.B)
+  val calcCmdD1 = RegNext(io.calc.bits)
+  val tileReadValid = RegNext(io.calc.fire, false.B)
+  val calcUsesScaleD1 = NeoMatDataType.isMXFP8E4M3(calcCmdD1.dataType) ||
+    NeoMatDataType.isMXFP4(calcCmdD1.dataType)
+  val aPayloadReleaseCaptured = tileReadValid && calcCmdD1.releaseA
+  val bPayloadReleaseCaptured = tileReadValid && calcCmdD1.releaseB
+  val aScaleReleaseCaptured = aPayloadReleaseCaptured && calcUsesScaleD1
+  val bScaleReleaseCaptured = bPayloadReleaseCaptured && calcUsesScaleD1
 
   // Tile Command Interface
   val aJoinQ = Module(new Queue(new MatLoadJoinEntry(params.log2CountATile), params.countATile + 1,
@@ -299,8 +295,8 @@ class MatExec(params: MatParams) extends Module {
   // Cancellation is intentionally not exposed here: it would have to drain
   // payload, scale, join, and producer-credit state as one transaction.
   aScaleTile.io.flush := false.B
-  aScaleTile.io.release.valid := aScaleReleaseDelayed
-  aScaleTile.io.release.bits := aReleaseRegIdDelayed
+  aScaleTile.io.release.valid := aScaleReleaseCaptured
+  aScaleTile.io.release.bits := calcCmdD1.regA
   io.busAScaleReq.valid := aScaleTile.io.busReq.valid
   aScaleTile.io.busReq.ready := io.busAScaleReq.ready
   io.busAScaleReq.bits.regId := aScaleTile.io.busReq.bits.regId
@@ -375,8 +371,8 @@ class MatExec(params: MatParams) extends Module {
   io.busBReq.bits.last := bTileReq.bits.last
   bTile.io.busResp <> io.busBResp
   bScaleTile.io.flush := false.B
-  bScaleTile.io.release.valid := bScaleReleaseDelayed
-  bScaleTile.io.release.bits := bReleaseRegIdDelayed
+  bScaleTile.io.release.valid := bScaleReleaseCaptured
+  bScaleTile.io.release.bits := calcCmdD1.regB
   io.busBScaleReq.valid := bScaleTile.io.busReq.valid
   bScaleTile.io.busReq.ready := io.busBScaleReq.ready
   io.busBScaleReq.bits.regId := bScaleTile.io.busReq.bits.regId
@@ -524,86 +520,93 @@ class MatExec(params: MatParams) extends Module {
     old.valid && old.regC === io.calc.bits.regC
   }).asUInt.orR), "A C bank was reused less than four physical clocks apart.")
 
-  // TileRegister and ScaleRegister are synchronous.  A real command reaches
-  // row/column zero one cycle after fire; a dummy follows the same boundary
-  // register but launches no computation.
-  val calcCmdD1 = RegEnable(io.calc.bits, io.calc.fire)
-  val computeValid = RegNext(io.calc.fire, false.B)
-  val realWriteback = computeValid && calcCmdD1.writeback
-  val dummyWriteback = RegNext(dummyPhaseAdvance && activeCohortWriteback, false.B)
+  // The full-slot SRAM response is converted to DPA-native words and then
+  // enters one mandatory FF stage. Advance valid on every physical clock so
+  // bubbles remain bubbles instead of being compressed by an enable.
+  val calcCmdAtDpa = RegNext(calcCmdD1)
+  val computeValid = RegNext(tileReadValid, false.B)
+  val realWriteback = computeValid && calcCmdAtDpa.writeback
+  val dummyWritebackD1 = RegNext(dummyPhaseAdvance && activeCohortWriteback, false.B)
+  val dummyWriteback = RegNext(dummyWritebackD1, false.B)
 
-  io.ldARelease := aPayloadReleaseDelayed
-  io.ldBRelease := bPayloadReleaseDelayed
+  io.ldARelease := aPayloadReleaseCaptured
+  io.ldBRelease := bPayloadReleaseCaptured
 
   aTile.io.re := io.calc.fire
   bTile.io.re := io.calc.fire
   aTile.io.regId := io.calc.bits.regA
   bTile.io.regId := io.calc.bits.regB
 
-  val calcDataTypeD1 = calcCmdD1.dataType
-  val calcModeTF32D1 = NeoMatDataType.isBF16(calcDataTypeD1) ||
-    calcDataTypeD1 === NeoMatDataType.fp16
-  val calcModeFP14D1 = NeoMatDataType.isFP8(calcDataTypeD1) ||
-    NeoMatDataType.isMXFP8(calcDataTypeD1) ||
-    NeoMatDataType.isINT8(calcDataTypeD1)
-  val calcModeFP4D1 = NeoMatDataType.isFP4Like(calcDataTypeD1)
-  val calcModeINT4D1 = NeoMatDataType.isINT4(calcDataTypeD1)
-  val calcModeSupportedD1 = calcModeTF32D1 || calcModeFP14D1 || calcModeFP4D1 || calcModeINT4D1
+  val calcDataTypeAtDpa = calcCmdAtDpa.dataType
+  val calcModeTF32AtDpa = NeoMatDataType.isBF16(calcDataTypeAtDpa) ||
+    calcDataTypeAtDpa === NeoMatDataType.fp16
+  val calcModeFP14AtDpa = NeoMatDataType.isFP8(calcDataTypeAtDpa) ||
+    NeoMatDataType.isMXFP8(calcDataTypeAtDpa) ||
+    NeoMatDataType.isINT8(calcDataTypeAtDpa)
+  val calcModeFP4AtDpa = NeoMatDataType.isFP4Like(calcDataTypeAtDpa)
+  val calcModeINT4AtDpa = NeoMatDataType.isINT4(calcDataTypeAtDpa)
+  val calcModeSupportedAtDpa = calcModeTF32AtDpa || calcModeFP14AtDpa ||
+    calcModeFP4AtDpa || calcModeINT4AtDpa
 
-  dpa.io.in_valid := computeValid && calcModeSupportedD1
-  dpa.io.in_mode_tf32 := calcModeTF32D1
-  dpa.io.in_mode_fp14 := calcModeFP14D1
-  dpa.io.in_mode_fp4 := calcModeFP4D1
-  dpa.io.in_mode_int4 := calcModeINT4D1
+  dpa.io.in_valid := computeValid && calcModeSupportedAtDpa
+  dpa.io.in_mode_tf32 := calcModeTF32AtDpa
+  dpa.io.in_mode_fp14 := calcModeFP14AtDpa
+  dpa.io.in_mode_fp4 := calcModeFP4AtDpa
+  dpa.io.in_mode_int4 := calcModeINT4AtDpa
   dpa.io.in_writeback := realWriteback
   dpa.io.in_dummy_writeback := dummyWriteback
-  dpa.io.in_acc_idx := calcCmdD1.regC.pad(2)(1, 0)
-  dpa.io.in_acc_clear := calcCmdD1.clear
+  dpa.io.in_acc_idx := calcCmdAtDpa.regC.pad(2)(1, 0)
+  dpa.io.in_acc_clear := calcCmdAtDpa.clear
   RVTPerfPlacer("matExecEvent", dpa.io.in_valid)
 
-  val calcUsesMXFP8ScaleD1 = NeoMatDataType.isMXFP8E4M3(calcDataTypeD1)
-  val calcUsesMXFP4ScaleD1 = NeoMatDataType.isMXFP4(calcDataTypeD1)
+  val calcUsesMXFP8ScaleD1 = NeoMatDataType.isMXFP8E4M3(calcCmdD1.dataType)
+  val calcUsesMXFP4ScaleD1 = NeoMatDataType.isMXFP4(calcCmdD1.dataType)
   val identityScaleExp = 0.S(9.W)
   for (m <- 0 until params.cM) {
     val spatialDelay = m / dpBlockM
+    val payloadDelay = spatialDelay + 1
     val tileWords = MatOperandPacker.wordsFromStorageBytes(aTileWideBytes(m), dpPairs)
-    dpa.io.in_a(m) := tileWords
+    dpa.io.in_a(m) := ShiftRegister(tileWords, payloadDelay)
 
     // Select with the current D1 mode before delaying.  Selecting a delayed
     // scale with the current mode would mismatch adjacent datatypes.
     val selectedU8 = Mux(calcUsesMXFP8ScaleD1,
       aScaleTile.io.data(m)(0), identityScaleExp)
     dpa.io.in_u8_scale_a(m) := ShiftRegister(selectedU8,
-      4 + spatialDelay, identityScaleExp, true.B)
+      payloadDelay + 4, identityScaleExp, true.B)
     for (p <- 0 until dpPairs) {
       val selectedU4 = Mux(calcUsesMXFP4ScaleD1,
         aScaleTile.io.data(m)(p / 2), identityScaleExp)
       dpa.io.in_scale_a(m)(p) := ShiftRegister(selectedU4,
-        spatialDelay, identityScaleExp, true.B)
+        payloadDelay, identityScaleExp, true.B)
     }
   }
   for (n <- 0 until params.cN) {
     val spatialDelay = n / dpBlockN
+    val payloadDelay = spatialDelay + 1
     val tileWords = MatOperandPacker.wordsFromStorageBytes(bTileWideBytes(n), dpPairs)
-    dpa.io.in_b(n) := tileWords
+    dpa.io.in_b(n) := ShiftRegister(tileWords, payloadDelay)
 
     val selectedU8 = Mux(calcUsesMXFP8ScaleD1,
       bScaleTile.io.data(n)(0), identityScaleExp)
     dpa.io.in_u8_scale_b(n) := ShiftRegister(selectedU8,
-      4 + spatialDelay, identityScaleExp, true.B)
+      payloadDelay + 4, identityScaleExp, true.B)
     for (p <- 0 until dpPairs) {
       val selectedU4 = Mux(calcUsesMXFP4ScaleD1,
         bScaleTile.io.data(n)(p / 2), identityScaleExp)
       dpa.io.in_scale_b(n)(p) := ShiftRegister(selectedU4,
-        spatialDelay, identityScaleExp, true.B)
+        payloadDelay, identityScaleExp, true.B)
     }
   }
 
+  val scaleReadReadyAtDpa = RegNext(
+    aScaleTile.io.readReady && bScaleTile.io.readReady, false.B)
   chisel3.assert(!computeValid ||
-    !(calcUsesMXFP8ScaleD1 || calcUsesMXFP4ScaleD1) ||
-    (aScaleTile.io.readReady && bScaleTile.io.readReady),
+    !(NeoMatDataType.isMXFP8E4M3(calcDataTypeAtDpa) ||
+      NeoMatDataType.isMXFP4(calcDataTypeAtDpa)) ||
+    scaleReadReadyAtDpa,
     "Scaled Calc reached DPArray before companion ScaleRegister data was ready.")
-  chisel3.assert(!computeValid || calcModeSupportedD1,
+  chisel3.assert(!computeValid || calcModeSupportedAtDpa,
     "MatExec received a datatype unsupported by the DPUnit path.")
   chisel3.assert(!(realWriteback && dummyWriteback),
     "realWriteback and dummyWriteback must be mutually exclusive.")
