@@ -13,8 +13,7 @@ class MatPostProcess(params: MatParams) extends Module {
   private val collectorRowsPerBlock = 4
   private val resultBlockCount = (params.cM + collectorRowsPerBlock - 1) / collectorRowsPerBlock
   val cTileSize = params.cM * params.cN * 4
-  private val cReadPairsPerGroup = (params.countCTile + 1) / 2
-  val cReadTransactionCount = resultBlockCount * cReadPairsPerGroup
+  val cReadTransactionCount = resultBlockCount * params.countCTile
   val log2CReadTransactionCount = log2Ceil(cReadTransactionCount)
   val cWriteTransactionCount = (cTileSize + (params.busWriteChannel * params.channelWidth) - 1) /
     (params.busWriteChannel * params.channelWidth)
@@ -26,12 +25,10 @@ class MatPostProcess(params: MatParams) extends Module {
 
   require(params.cM % collectorRowsPerBlock == 0,
     "Collector ordering requires complete 4-row blocks.")
-  require(params.busChannel == collectorRowsPerBlock * 2,
-    "Paired C reads require two four-row halves on the read bus.")
   require(params.busWriteChannel == collectorRowsPerBlock,
-    "Paired C reads require one write lane per collector row.")
+    "C reads require one write lane per collector row.")
   require(params.countCTile == 4,
-    "Paired C reads currently require the four-slot collector cohort.")
+    "C reads currently require the four-slot collector cohort.")
 
   val io = IO(new Bundle {
     // 来自 Controller 的 Post-Process 指令
@@ -42,10 +39,10 @@ class MatPostProcess(params: MatParams) extends Module {
     // ppAlloc has already reserved every result block produced by this command.
     val result = Flipped(Valid(new MatResultRowBlock(params)))
 
-    // URAM 读取接口，全速率
-    val busRReq = Decoupled(new MatInnerTileReadReq(params, params.log2CountCTile, log2CReadTransactionCount))
+    // Four-port C read: one 4-row block per response (half the old paired rate).
+    val busRReq = Decoupled(new MatCReadReq(params, log2CReadTransactionCount))
     val busRResp = Flipped(Decoupled(
-      new MatCReadPairResp(params, log2CReadTransactionCount)))
+      new MatCReadResp(params, log2CReadTransactionCount)))
 
     // URAM 写回接口，低速率
     val busWReq = Decoupled(new MatAtomicCWriteReq(params))
@@ -55,19 +52,13 @@ class MatPostProcess(params: MatParams) extends Module {
     val finish = Output(Bool())
   })
 
-  class CReadPairEntry extends Bundle {
-    val validMask = UInt(2.W)
-    val data = Vec(2, Vec(collectorRowsPerBlock, Vec(params.cN, UInt(32.W))))
-  }
-
   class CReadBlockData extends Bundle {
     val data = Vec(collectorRowsPerBlock, Vec(params.cN, MatInnerSingedFP(params)))
   }
 
-  // Keep the deep response queue in raw FP32 form. Only the selected four-row
-  // half is unpacked before entering the shallow arithmetic queues.
-  val cReadPairQ = Module(new Queue(new CReadPairEntry, cReadTransactionCount)).io
-  val busReadQ = Module(new Queue(new CReadBlockData, 2)).io
+  // One four-port response is one arithmetic block. Convert on ingress and
+  // retain a single data queue from URAM response through accumulation.
+  val busReadQ = Module(new Queue(new CReadBlockData, cReadTransactionCount)).io
 
   // The collector already presents one physical 4-row block.  Preserve that
   // shape in storage instead of broadcasting it across cM row queues and
@@ -358,109 +349,81 @@ class MatPostProcess(params: MatParams) extends Module {
   }
   io.cmdIn.ready := cohortAssemblerReady && commandHazardReady
 
-  // Group-major paired C-read scheduler. Each response contains two C slots
-  // for the same four-row group and reserves one pairQ entry at request time.
+  // Group-major four-port C-read scheduler. Each response contains one C slot
+  // for one four-row group, so peak read throughput is half the old paired path.
   private val readGroupPositionWidth = math.max(1, log2Ceil(resultBlockCount))
-  private val readPairPositionWidth = math.max(1, log2Ceil(cReadPairsPerGroup))
+  private val readSlotPositionWidth = math.max(1, log2Ceil(params.countCTile))
   val readGroupPosition = RegInit(0.U(readGroupPositionWidth.W))
-  val readPairPosition = RegInit(0.U(readPairPositionWidth.W))
+  val readSlotPosition = RegInit(0.U(readSlotPositionWidth.W))
   val selectedReadGroup = (resultBlockCount - 1).U - readGroupPosition
   val selectedReadRowBase = selectedReadGroup * collectorRowsPerBlock.U
-  val readSlot0 = (readPairPosition << 1)(params.log2CountCTile - 1, 0)
-  val readSlot1 = readSlot0 + 1.U
-  val readCmd0 = cReadCohortQ.deq.bits.cmds(readSlot0)
-  val readCmd1 = cReadCohortQ.deq.bits.cmds(readSlot1)
-  val readHalf0Active = cReadCohortQ.deq.bits.activeMask(readSlot0)
-  val readHalf1Active = cReadCohortQ.deq.bits.activeMask(readSlot1)
-  val readHalf0Valid = readHalf0Active && !readCmd0.clear
-  val readHalf1Valid = readHalf1Active && !readCmd1.clear
-  val readValidMask = Cat(readHalf1Valid, readHalf0Valid)
-  val readRequestNeeded = readValidMask.orR
-  val readPosition = readGroupPosition * cReadPairsPerGroup.U + readPairPosition
+  val selectedReadCmd = cReadCohortQ.deq.bits.cmds(readSlotPosition)
+  val selectedReadActive = cReadCohortQ.deq.bits.activeMask(readSlotPosition)
+  val readRequestNeeded = selectedReadActive && !selectedReadCmd.clear
+  val readPosition = readGroupPosition * params.countCTile.U + readSlotPosition
 
-  when(cReadCohortQ.deq.valid && readHalf0Active && readHalf1Active) {
-    chisel3.assert(readCmd0.stride === readCmd1.stride &&
-      readCmd0.swizzle === readCmd1.swizzle &&
-      readCmd0.uramRange.asUInt === readCmd1.uramRange.asUInt &&
-      readCmd0.clear === readCmd1.clear,
-      "MatPostProcess paired C-read commands disagree on shared attributes.")
-  }
-
-  private val cReadPairFreeWidth = log2Ceil(cReadTransactionCount + 1)
-  val cReadPairFree = RegInit(cReadTransactionCount.U(cReadPairFreeWidth.W))
-  val cReadPairRelease = cReadPairQ.deq.fire
-  val cReadPairCapacity = cReadPairFree =/= 0.U || cReadPairRelease
+  private val cReadFreeWidth = log2Ceil(cReadTransactionCount + 1)
+  val cReadFree = RegInit(cReadTransactionCount.U(cReadFreeWidth.W))
+  val cReadRelease = busReadQ.deq.fire
+  val cReadCapacity = cReadFree =/= 0.U || cReadRelease
 
   class CReadResponseToken extends Bundle {
     val position = UInt(log2CReadTransactionCount.W)
-    val validMask = UInt(2.W)
   }
   val cReadResponseTokenQ =
     Module(new Queue(new CReadResponseToken, cReadTransactionCount)).io
 
   io.busRReq.valid := cReadCohortQ.deq.valid && readRequestNeeded &&
-    cReadPairCapacity && cReadResponseTokenQ.enq.ready
-  io.busRReq.bits.regId := 0.U
+    cReadCapacity && cReadResponseTokenQ.enq.ready
   io.busRReq.bits.position := readPosition
-  io.busRReq.bits.addr := readCmd0.addr + selectedReadRowBase * readCmd0.stride
-  io.busRReq.bits.addr1 := readCmd1.addr + selectedReadRowBase * readCmd1.stride
-  io.busRReq.bits.pairedAddr := true.B
-  io.busRReq.bits.stride := Mux(readHalf0Valid, readCmd0.stride, readCmd1.stride)
-  io.busRReq.bits.swizzle := Mux(readHalf0Valid, readCmd0.swizzle, readCmd1.swizzle)
-  io.busRReq.bits.uramRange := Mux(readHalf0Valid, readCmd0.uramRange, readCmd1.uramRange)
-  io.busRReq.bits.portMask := Cat(
-    Fill(collectorRowsPerBlock, readHalf1Valid),
-    Fill(collectorRowsPerBlock, readHalf0Valid))
-  io.busRReq.bits.byteMode := false.B
-  io.busRReq.bits.dataType := NeoMatDataType.bf16
-  io.busRReq.bits.wideK := false.B
-  io.busRReq.bits.zeroPad.hiValid := true.B
-  io.busRReq.bits.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
-  io.busRReq.bits.last := false.B
+  io.busRReq.bits.addr := selectedReadCmd.addr + selectedReadRowBase * selectedReadCmd.stride
+  io.busRReq.bits.stride := selectedReadCmd.stride
+  io.busRReq.bits.swizzle := selectedReadCmd.swizzle
+  io.busRReq.bits.uramRange := selectedReadCmd.uramRange
 
   cReadResponseTokenQ.enq.valid := io.busRReq.fire
   cReadResponseTokenQ.enq.bits.position := readPosition
-  cReadResponseTokenQ.enq.bits.validMask := readValidMask
 
-  val readPairLast = readPairPosition === (cReadPairsPerGroup - 1).U
+  val readSlotLast = readSlotPosition === (params.countCTile - 1).U
   val readGroupLast = readGroupPosition === (resultBlockCount - 1).U
   val readSchedulerStep = cReadCohortQ.deq.valid &&
     (!readRequestNeeded || io.busRReq.fire)
-  cReadCohortQ.deq.ready := readSchedulerStep && readPairLast && readGroupLast
+  cReadCohortQ.deq.ready := readSchedulerStep && readSlotLast && readGroupLast
   when(readSchedulerStep) {
-    when(readPairLast) {
-      readPairPosition := 0.U
+    when(readSlotLast) {
+      readSlotPosition := 0.U
       readGroupPosition := Mux(readGroupLast, 0.U, readGroupPosition + 1.U)
     }.otherwise {
-      readPairPosition := readPairPosition + 1.U
+      readSlotPosition := readSlotPosition + 1.U
     }
   }
 
-  when(io.busRReq.fire =/= cReadPairRelease) {
+  when(io.busRReq.fire =/= cReadRelease) {
     when(io.busRReq.fire) {
-      chisel3.assert(cReadPairFree =/= 0.U,
-        "MatPostProcess issued a paired C-read without reserved capacity.")
-      cReadPairFree := cReadPairFree - 1.U
+      chisel3.assert(cReadFree =/= 0.U,
+        "MatPostProcess issued a C-read without reserved capacity.")
+      cReadFree := cReadFree - 1.U
     }.otherwise {
-      chisel3.assert(cReadPairFree =/= cReadTransactionCount.U,
-        "MatPostProcess released an unreserved paired C-read entry.")
-      cReadPairFree := cReadPairFree + 1.U
+      chisel3.assert(cReadFree =/= cReadTransactionCount.U,
+        "MatPostProcess released an unreserved C-read entry.")
+      cReadFree := cReadFree + 1.U
     }
   }
 
-  io.busRResp.ready := cReadPairQ.enq.ready && cReadResponseTokenQ.deq.valid
+  io.busRResp.ready := busReadQ.enq.ready && cReadResponseTokenQ.deq.valid
   cReadResponseTokenQ.deq.ready := io.busRResp.fire
-  cReadPairQ.enq.valid := io.busRResp.valid && cReadResponseTokenQ.deq.valid
-  cReadPairQ.enq.bits.validMask := io.busRResp.bits.validMask
-  cReadPairQ.enq.bits.data := io.busRResp.bits.data
+  busReadQ.enq.valid := io.busRResp.valid && cReadResponseTokenQ.deq.valid
+  for (row <- 0 until collectorRowsPerBlock) {
+    busReadQ.enq.bits.data(row) := VecInit(
+      io.busRResp.bits.data(row).map(SignedFPFrom(params.wE, params.wF, _)))
+  }
   when(io.busRResp.valid) {
     chisel3.assert(cReadResponseTokenQ.deq.valid,
-      "MatPostProcess observed a paired C-read response without a reservation token.")
+      "MatPostProcess observed a C-read response without a reservation token.")
   }
   when(io.busRResp.valid && cReadResponseTokenQ.deq.valid) {
-    chisel3.assert(cReadResponseTokenQ.deq.bits.position === io.busRResp.bits.position &&
-      cReadResponseTokenQ.deq.bits.validMask === io.busRResp.bits.validMask,
-      "MatPostProcess paired C-read response order or mask mismatch.")
+    chisel3.assert(cReadResponseTokenQ.deq.bits.position === io.busRResp.bits.position,
+      "MatPostProcess C-read response order mismatch.")
   }
 
   // The three streams advance independently and meet only at the arithmetic
@@ -468,30 +431,6 @@ class MatPostProcess(params: MatParams) extends Module {
   resultQ.enq.valid := resultBlockQ.deq.valid
   resultQ.enq.bits.data := resultBlockQ.deq.bits.data
   resultBlockQ.deq.ready := resultQ.enq.ready
-
-  val cReadHalfSelect = RegInit(false.B)
-  val selectedReadHalf = Mux(
-    !cReadHalfSelect && !cReadPairQ.deq.bits.validMask(0),
-    true.B,
-    cReadHalfSelect)
-  busReadQ.enq.valid := cReadPairQ.deq.valid
-  for (row <- 0 until collectorRowsPerBlock) {
-    val selectedRawRow = cReadPairQ.deq.bits.data(selectedReadHalf)(row)
-    busReadQ.enq.bits.data(row) :=
-      VecInit(selectedRawRow.map(SignedFPFrom(params.wE, params.wF, _)))
-  }
-  val selectedReadHasNext =
-    !selectedReadHalf && cReadPairQ.deq.bits.validMask(1)
-  cReadPairQ.deq.ready := busReadQ.enq.fire && !selectedReadHasNext
-  when(busReadQ.enq.fire) {
-    cReadHalfSelect := selectedReadHasNext
-  }
-  when(cReadPairQ.deq.valid) {
-    chisel3.assert(cReadPairQ.deq.bits.validMask.orR,
-      "MatPostProcess queued a C-read pair without a valid half.")
-    chisel3.assert(cReadPairQ.deq.bits.validMask(selectedReadHalf),
-      "MatPostProcess selected an invalid C-read half.")
-  }
 
   private val writeGroupPositionWidth = math.max(1, log2Ceil(resultBlockCount))
   private val storeReplaySlotWidth = math.max(1, log2Ceil(params.countCTile))

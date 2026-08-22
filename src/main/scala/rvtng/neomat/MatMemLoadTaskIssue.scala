@@ -3,6 +3,7 @@ package rvtng.neomat
 import chisel3._
 import chisel3.util._
 import rvtng.neouram.{URAMAccessChecker, URAMIf, URAMChannelParms, SwizzleAddr}
+import rvtng.utils.URAMRange
 
 class MatMemLoadTaskIssue(
     params: MatParams,
@@ -125,10 +126,17 @@ class MatMemLoadTaskIssue(
 
 }
 
-class MatCReadPairResp(params: MatParams, posWidth: Int) extends Bundle {
+class MatCReadReq(params: MatParams, posWidth: Int) extends Bundle {
   val position = UInt(posWidth.W)
-  val validMask = UInt(2.W)
-  val data = Vec(2, Vec(4, Vec(params.cN, UInt(32.W))))
+  val addr = UInt(params.addrWidth.W)
+  val stride = UInt(params.addrWidth.W)
+  val swizzle = UInt(24.W)
+  val uramRange = new URAMRange
+}
+
+class MatCReadResp(params: MatParams, posWidth: Int) extends Bundle {
+  val position = UInt(posWidth.W)
+  val data = Vec(4, Vec(params.cN, UInt(32.W)))
 }
 
 class MatCReadTaskIssue(
@@ -136,26 +144,24 @@ class MatCReadTaskIssue(
     posWidth: Int,
     interruptSource: String = "neomat_uram_c_read"
 ) extends Module {
-  private val rowsPerHalf = 4
-  require(params.busChannel == rowsPerHalf * 2,
-    "MatCReadTaskIssue requires two four-port C-read halves.")
+  private val readPorts = 4
+  require(params.busChannel >= readPorts,
+    "MatCReadTaskIssue requires at least four request-mask bits.")
   require(params.channelWidth == params.cN * 4,
     "MatCReadTaskIssue requires one FP32 C row per URAM port.")
 
   class ExtInfo extends Bundle {
     val position = UInt(posWidth.W)
-    val validMask = UInt(2.W)
   }
 
   private val channelParams = URAMChannelParms(
-    params.busChannel, params.channelWidth, params.uramParms,
+    readPorts, params.channelWidth, params.uramParms,
     true, false, (new ExtInfo).getWidth, 8
   )
 
   val io = IO(new Bundle {
-    val busRReq = Flipped(Decoupled(
-      new MatInnerTileReadReq(params, params.log2CountCTile, posWidth)))
-    val busRResp = Decoupled(new MatCReadPairResp(params, posWidth))
+    val busRReq = Flipped(Decoupled(new MatCReadReq(params, posWidth)))
+    val busRResp = Decoupled(new MatCReadResp(params, posWidth))
     val uramIf = new URAMIf(channelParams)
   })
   private val uramChecker = Module(new URAMAccessChecker(channelParams, interruptSource))
@@ -166,42 +172,24 @@ class MatCReadTaskIssue(
   checkedUram.a.valid := io.busRReq.valid
   io.busRReq.ready := checkedUram.a.ready
 
-  val lowMask = io.busRReq.bits.portMask(rowsPerHalf - 1, 0)
-  val highMask = io.busRReq.bits.portMask(params.busChannel - 1, rowsPerHalf)
   val inInfo = Wire(new ExtInfo)
   inInfo.position := io.busRReq.bits.position
-  inInfo.validMask := Cat(highMask.orR, lowMask.orR)
 
   checkedUram.a.bits.id := inInfo.asUInt
   checkedUram.a.bits.port.zipWithIndex.foreach { case (port, index) =>
-    val highHalf = index >= rowsPerHalf
-    val streamBase = if (highHalf) io.busRReq.bits.addr1 else io.busRReq.bits.addr
-    val streamPort = if (highHalf) index - rowsPerHalf else index
-    val rawAddrWide = streamBase + io.busRReq.bits.stride * streamPort.U
+    val rawAddrWide = io.busRReq.bits.addr + io.busRReq.bits.stride * index.U
     val rawAddr = rawAddrWide(params.addrWidth - 1, 0)
-    port.valid := io.busRReq.bits.portMask(index)
+    port.valid := true.B
     port.bits.address := SwizzleAddr(rawAddr, io.busRReq.bits.swizzle)
     port.bits.byteEnable := Fill(params.channelWidth, 1.U(1.W))
-  }
-
-  when(io.busRReq.valid) {
-    chisel3.assert(io.busRReq.bits.pairedAddr,
-      "MatCReadTaskIssue requires paired C-read addressing.")
-    chisel3.assert(!io.busRReq.bits.byteMode,
-      "MatCReadTaskIssue does not support byte-mode reads.")
-    chisel3.assert((!lowMask.orR || lowMask.andR) &&
-      (!highMask.orR || highMask.andR),
-      "MatCReadTaskIssue requires each four-port half to be atomic.")
   }
 
   val outInfo = checkedUram.d.bits.id.asTypeOf(new ExtInfo)
   io.busRResp.valid := checkedUram.d.valid
   checkedUram.d.ready := io.busRResp.ready
   io.busRResp.bits.position := outInfo.position
-  io.busRResp.bits.validMask := outInfo.validMask
-  for (half <- 0 until 2; row <- 0 until rowsPerHalf) {
-    io.busRResp.bits.data(half)(row) :=
-      checkedUram.d.bits.data.get(half * rowsPerHalf + row)
-        .asTypeOf(Vec(params.cN, UInt(32.W)))
+  for (row <- 0 until readPorts) {
+    io.busRResp.bits.data(row) := checkedUram.d.bits.data.get(row)
+      .asTypeOf(Vec(params.cN, UInt(32.W)))
   }
 }

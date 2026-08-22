@@ -336,9 +336,9 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
 
   behavior of "MatCReadTaskIssue"
 
-  it should "return one atomic pair response and preserve backpressure" in {
-    val pairParams = loadParams.copy(busChannel = 8, channelWidth = 32)
-    simulate(new MatCReadTaskIssue(pairParams, posWidth = 3)) { dut =>
+  it should "return one atomic four-port response and preserve backpressure" in {
+    val readParams = loadParams.copy(busChannel = 8, channelWidth = 32)
+    simulate(new MatCReadTaskIssue(readParams, posWidth = 3)) { dut =>
       dut.io.busRReq.valid.poke(false.B)
       dut.io.busRResp.ready.poke(false.B)
       dut.io.uramIf.a.ready.poke(true.B)
@@ -351,26 +351,22 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
       req.bits.uramRange.hi.poke(48.U)
       req.bits.position.poke(5.U)
       req.bits.addr.poke("h1000".U)
-      req.bits.addr1.poke("h2000".U)
-      req.bits.pairedAddr.poke(true.B)
       req.bits.stride.poke("h40".U)
-      req.bits.portMask.poke("hff".U)
       req.valid.poke(true.B)
 
       dut.io.uramIf.a.valid.expect(true.B)
-      val expectedAddresses = Seq.tabulate(4)(i => 0x1000 + i * 0x40) ++
-        Seq.tabulate(4)(i => 0x2000 + i * 0x40)
+      val expectedAddresses = Seq.tabulate(4)(i => 0x1000 + i * 0x40)
       dut.io.uramIf.a.bits.port.zip(expectedAddresses).foreach { case (port, address) =>
         port.valid.expect(true.B)
         port.bits.address.expect(address.U)
-        port.bits.byteEnable.expect(((BigInt(1) << pairParams.channelWidth) - 1).U)
+        port.bits.byteEnable.expect(((BigInt(1) << readParams.channelWidth) - 1).U)
       }
       val capturedId = dut.io.uramIf.a.bits.id.peek().litValue
       dut.clock.step()
       req.valid.poke(false.B)
 
-      val portElements = Seq.tabulate(pairParams.busChannel) { port =>
-        Seq.tabulate(pairParams.cN)(n => 0x1000 + port * 0x100 + n)
+      val portElements = Seq.tabulate(4) { port =>
+        Seq.tabulate(readParams.cN)(n => 0x1000 + port * 0x100 + n)
       }
       val portWords = portElements.map { elements =>
         elements.zipWithIndex.foldLeft(BigInt(0)) { case (word, (element, index)) =>
@@ -385,64 +381,17 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
 
       dut.io.busRResp.valid.expect(true.B)
       dut.io.busRResp.bits.position.expect(5.U)
-      dut.io.busRResp.bits.validMask.expect("b11".U)
       dut.io.uramIf.d.ready.expect(false.B)
-      for (half <- 0 until 2; row <- 0 until 4; n <- 0 until pairParams.cN) {
-        dut.io.busRResp.bits.data(half)(row)(n)
-          .expect(portElements(half * 4 + row)(n).U)
+      for (row <- 0 until 4; n <- 0 until readParams.cN) {
+        dut.io.busRResp.bits.data(row)(n).expect(portElements(row)(n).U)
       }
 
       dut.clock.step(2)
       dut.io.busRResp.bits.position.expect(5.U)
-      dut.io.busRResp.bits.validMask.expect("b11".U)
       dut.io.busRResp.ready.poke(true.B)
       dut.io.uramIf.d.ready.expect(true.B)
       dut.clock.step()
       dut.io.uramIf.d.valid.poke(false.B)
-    }
-  }
-
-  it should "encode low-only and high-only C-read halves atomically" in {
-    val pairParams = loadParams.copy(busChannel = 8, channelWidth = 32)
-
-    Seq(
-      ("h0f", "b01", 0x1000, 0x2000),
-      ("hf0", "b10", 0x3000, 0x4000)
-    ).foreach { case (portMask, validMask, addr0, addr1) =>
-      RVTIntPlacer.clear()
-      simulate(new MatCReadTaskIssue(pairParams, posWidth = 3)) { dut =>
-        dut.io.busRReq.valid.poke(false.B)
-        dut.io.busRResp.ready.poke(true.B)
-        dut.io.uramIf.a.ready.poke(true.B)
-        dut.io.uramIf.d.valid.poke(false.B)
-        dut.io.uramIf.d.bits.id.poke(0.U)
-        dut.io.uramIf.d.bits.data.get.foreach(_.poke(0.U))
-
-        val req = dut.io.busRReq
-        req.bits.poke(0.U.asTypeOf(req.bits))
-        req.bits.uramRange.hi.poke(48.U)
-        req.bits.position.poke(3.U)
-        req.bits.addr.poke(addr0.U)
-        req.bits.addr1.poke(addr1.U)
-        req.bits.pairedAddr.poke(true.B)
-        req.bits.stride.poke("h20".U)
-        req.bits.portMask.poke(portMask.U)
-        req.valid.poke(true.B)
-
-        val capturedId = dut.io.uramIf.a.bits.id.peek().litValue
-        dut.io.uramIf.a.bits.port.zipWithIndex.foreach { case (port, index) =>
-          port.valid.expect(((Integer.parseInt(portMask.drop(1), 16) >> index) & 1).B)
-        }
-        dut.clock.step()
-        req.valid.poke(false.B)
-
-        dut.io.uramIf.d.bits.id.poke(capturedId.U)
-        dut.io.uramIf.d.valid.poke(true.B)
-        dut.io.busRResp.valid.expect(true.B)
-        dut.io.busRResp.bits.position.expect(3.U)
-        dut.io.busRResp.bits.validMask.expect(validMask.U)
-        dut.io.uramIf.d.ready.expect(true.B)
-      }
     }
   }
 

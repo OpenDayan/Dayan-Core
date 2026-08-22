@@ -47,13 +47,9 @@ class MatPostProcessClearProbe(params: MatParams) extends Module {
   inner.io.busRReq.ready := true.B
   val readRespValid = RegNext(inner.io.busRReq.fire, false.B)
   val readRespPosition = RegEnable(inner.io.busRReq.bits.position, inner.io.busRReq.fire)
-  val readRespPortMask = RegEnable(inner.io.busRReq.bits.portMask, inner.io.busRReq.fire)
   inner.io.busRResp.valid := readRespValid
   inner.io.busRResp.bits := 0.U.asTypeOf(inner.io.busRResp.bits)
   inner.io.busRResp.bits.position := readRespPosition
-  inner.io.busRResp.bits.validMask := Cat(
-    readRespPortMask(params.busChannel - 1, 4).orR,
-    readRespPortMask(3, 0).orR)
   io.busWReq <> inner.io.busWReq
   inner.io.busWResp := io.busWResp
   io.finish := inner.io.finish

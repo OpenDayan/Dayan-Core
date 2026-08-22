@@ -1,7 +1,7 @@
 /*
  * NeoMat Chisel test metadata
  * Tier: Regression
- * Covers: group-major paired C-read request order, addresses, and sparse masks.
+ * Covers: group-major four-port C-read request order, addresses, and sparse slots.
  */
 package rvtng.neomat
 
@@ -11,16 +11,15 @@ import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-class MatPostProcessCReadPairProbe(params: MatParams) extends Module {
+class MatPostProcessCRead4PortProbe(params: MatParams) extends Module {
   private val transactionCount =
-    (params.cM / 4) * ((params.countCTile + 1) / 2)
+    (params.cM / 4) * params.countCTile
   private val positionWidth = log2Ceil(transactionCount)
   private val inner = Module(new MatPostProcess(params))
 
   val io = IO(new Bundle {
     val cmdIn = Flipped(Decoupled(new DPAPostProcessCmd(params)))
-    val busRReq = Decoupled(
-      new MatInnerTileReadReq(params, params.log2CountCTile, positionWidth))
+    val busRReq = Decoupled(new MatCReadReq(params, positionWidth))
   })
 
   inner.io.cmdIn <> io.cmdIn
@@ -34,7 +33,7 @@ class MatPostProcessCReadPairProbe(params: MatParams) extends Module {
   inner.io.busWResp := 0.U.asTypeOf(inner.io.busWResp)
 }
 
-class MatPostProcessCReadPairSpec
+class MatPostProcessCRead4PortSpec
     extends AnyFlatSpec
     with rvtng.IsolatedChiselSim
     with Matchers {
@@ -51,19 +50,17 @@ class MatPostProcessCReadPairSpec
 
   private final case class ObservedReq(
     position: BigInt,
-    addr0: BigInt,
-    addr1: BigInt,
-    portMask: BigInt
+    addr: BigInt
   )
 
-  private def initIO(dut: MatPostProcessCReadPairProbe): Unit = {
+  private def initIO(dut: MatPostProcessCRead4PortProbe): Unit = {
     dut.io.cmdIn.valid.poke(false.B)
     dut.io.cmdIn.bits.poke(0.U.asTypeOf(dut.io.cmdIn.bits))
     dut.io.busRReq.ready.poke(true.B)
   }
 
   private def issueCohort(
-    dut: MatPostProcessCReadPairProbe,
+    dut: MatPostProcessCRead4PortProbe,
     activeSlots: Seq[Int],
     activeMask: Int,
     clear: Boolean
@@ -87,7 +84,7 @@ class MatPostProcessCReadPairSpec
   }
 
   private def collectRequests(
-    dut: MatPostProcessCReadPairProbe,
+    dut: MatPostProcessCRead4PortProbe,
     count: Int
   ): Seq[ObservedReq] = {
     var requests = Vector.empty[ObservedReq]
@@ -96,9 +93,7 @@ class MatPostProcessCReadPairSpec
       if (dut.io.busRReq.valid.peek().litToBoolean) {
         requests :+= ObservedReq(
           dut.io.busRReq.bits.position.peek().litValue,
-          dut.io.busRReq.bits.addr.peek().litValue,
-          dut.io.busRReq.bits.addr1.peek().litValue,
-          dut.io.busRReq.bits.portMask.peek().litValue
+          dut.io.busRReq.bits.addr.peek().litValue
         )
       }
       dut.clock.step()
@@ -108,52 +103,49 @@ class MatPostProcessCReadPairSpec
     requests
   }
 
-  behavior of "MatPostProcess paired C reads"
+  behavior of "MatPostProcess four-port C reads"
 
-  it should "issue a full cohort in G3-to-G0 pair-major order" in {
-    simulate(new MatPostProcessCReadPairProbe(params)) { dut =>
+  it should "issue a full cohort in G3-to-G0 slot-major order" in {
+    simulate(new MatPostProcessCRead4PortProbe(params)) { dut =>
       initIO(dut)
       issueCohort(dut, activeSlots = Seq(0, 1, 2, 3),
         activeMask = 0xf, clear = false)
 
-      val requests = collectRequests(dut, count = 8)
+      val requests = collectRequests(dut, count = 16)
       val expected = for {
         (rowBase, groupPos) <- Seq(12, 8, 4, 0).zipWithIndex
-        pair <- 0 until 2
+        slot <- 0 until 4
       } yield ObservedReq(
-        position = groupPos * 2 + pair,
-        addr0 = 0x1000 + pair * 0x200 + rowBase * 0x40,
-        addr1 = 0x1100 + pair * 0x200 + rowBase * 0x40,
-        portMask = 0xff
+        position = groupPos * 4 + slot,
+        addr = 0x1000 + slot * 0x100 + rowBase * 0x40
       )
       requests shouldBe expected
     }
   }
 
-  it should "preserve sparse C0/C2 cohorts as low-half-only pair requests" in {
-    simulate(new MatPostProcessCReadPairProbe(params)) { dut =>
+  it should "preserve sparse C0/C2 cohorts without issuing inactive slots" in {
+    simulate(new MatPostProcessCRead4PortProbe(params)) { dut =>
       initIO(dut)
       issueCohort(dut, activeSlots = Seq(0, 2),
         activeMask = 0x5, clear = false)
 
       val requests = collectRequests(dut, count = 8)
-      requests.map(_.position) shouldBe (0 until 8).map(BigInt(_))
-      requests.map(_.portMask).distinct shouldBe Seq(BigInt(0x0f))
+      requests.map(_.position) shouldBe Seq(0, 2, 4, 6, 8, 10, 12, 14).map(BigInt(_))
       requests.zipWithIndex.foreach { case (req, idx) =>
         val rowBase = Seq(12, 8, 4, 0)(idx / 2)
         val slot = (idx % 2) * 2
-        req.addr0 shouldBe BigInt(0x1000 + slot * 0x100 + rowBase * 0x40)
+        req.addr shouldBe BigInt(0x1000 + slot * 0x100 + rowBase * 0x40)
       }
     }
   }
 
   Seq(
     (Seq(0), 0x1, 4),
-    (Seq(0, 1), 0x3, 4),
-    (Seq(0, 1, 2), 0x7, 8)
+    (Seq(0, 1), 0x3, 8),
+    (Seq(0, 1, 2), 0x7, 12)
   ).foreach { case (slots, mask, requestCount) =>
     it should s"handle a ${slots.size}-slot active cohort" in {
-      simulate(new MatPostProcessCReadPairProbe(params)) { dut =>
+      simulate(new MatPostProcessCRead4PortProbe(params)) { dut =>
         initIO(dut)
         issueCohort(dut, activeSlots = slots, activeMask = mask, clear = false)
         collectRequests(dut, requestCount)
@@ -162,7 +154,7 @@ class MatPostProcessCReadPairSpec
   }
 
   it should "skip all C reads for a clear cohort" in {
-    simulate(new MatPostProcessCReadPairProbe(params)) { dut =>
+    simulate(new MatPostProcessCRead4PortProbe(params)) { dut =>
       initIO(dut)
       issueCohort(dut, activeSlots = Seq(0, 1, 2, 3),
         activeMask = 0xf, clear = true)

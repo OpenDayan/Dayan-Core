@@ -125,10 +125,9 @@ class MatPostProcessFPAddSpec
 
     dut.io.busRResp.valid.poke(true.B)
     dut.io.busRResp.bits.position.poke(position.U)
-    dut.io.busRResp.bits.validMask.poke(1.U)
-    dut.io.busRResp.bits.data.foreach(_.foreach(_.foreach(_.poke(0.U))))
+    dut.io.busRResp.bits.data.foreach(_.foreach(_.poke(0.U)))
     for (row <- 0 until 4; col <- 0 until params.cN) {
-      dut.io.busRResp.bits.data(0)(row)(col)
+      dut.io.busRResp.bits.data(row)(col)
         .poke(cData((rowBase + row) * params.cN + col).U)
     }
     while (!dut.io.busRResp.ready.peek().litToBoolean) {
