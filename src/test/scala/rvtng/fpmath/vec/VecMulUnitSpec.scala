@@ -46,7 +46,7 @@ class VecMulUnitSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
-  it should "share the three-stage datapath with unsigned and signed 24-bit products" in {
+  it should "share the pipelined datapath with unsigned and signed 24-bit products" in {
     simulate(new PipelinedF32MulUnit) { dut =>
       dut.inValid.poke(false.B)
       dut.mode.poke(PipelinedF32MulUnit.UInt24)
@@ -77,11 +77,19 @@ class VecMulUnitSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       }
 
       issue(PipelinedF32MulUnit.UInt24, BigInt("00ffffff", 16), 2, BigInt("01fffffe", 16))
+      issue(
+        PipelinedF32MulUnit.UInt24,
+        BigInt("00ffffff", 16),
+        BigInt("00ffffff", 16),
+        BigInt("00ffffff", 16) * BigInt("00ffffff", 16)
+      )
       issue(PipelinedF32MulUnit.SInt24, BigInt("00fffffd", 16), 7, -21)
+      issue(PipelinedF32MulUnit.SInt24, BigInt("00800000", 16), 3, -25165824)
+      issue(PipelinedF32MulUnit.SInt24, BigInt("00ffffff", 16), BigInt("00800000", 16), 8388608)
     }
   }
 
-  it should "preserve consecutive FP32 and 24-bit products through Booth recoding" in {
+  it should "preserve consecutive FP32 and 24-bit products through the split multiplier" in {
     case class Transaction(mode: Int, a: BigInt, b: BigInt, expected: BigInt)
     val random = new scala.util.Random(0xf32b007L)
     val mask24 = (BigInt(1) << 24) - 1

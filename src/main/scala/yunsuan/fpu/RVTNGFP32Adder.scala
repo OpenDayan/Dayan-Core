@@ -40,11 +40,12 @@ class RVTNGF16F32Adder extends Module {
 /** FP32-only YunSuan adder pipeline.
   *
   * This keeps the optimized close/far paths from YunSuan's mixed adder, but
-  * removes its format selection, FP16 expansion, and FP16 result packing.
+  * removes its format selection, FP16 expansion, and FP16 result packing. The
+  * close/far and special-case candidates are registered separately so the
+  * final selection stays out of YunSuan's normalization and rounding stage.
   */
 class RVTNGFP32Adder extends Module {
   val io = IO(new Bundle {
-    val fire = Input(Bool())
     val a = Input(UInt(32.W))
     val b = Input(UInt(32.W))
     val sub = Input(Bool())
@@ -60,7 +61,7 @@ class RVTNGFP32Adder extends Module {
     is_print = false,
     hasMinMaxCompare = false
   ))
-  farPath.io.fire := io.fire
+  farPath.io.fire := true.B
   farPath.io.fp_a := io.a
   farPath.io.fp_b := io.b
   farPath.io.is_sub := io.sub
@@ -71,7 +72,7 @@ class RVTNGFP32Adder extends Module {
     is_print = false,
     hasMinMaxCompare = false
   ))
-  closePath.io.fire := io.fire
+  closePath.io.fire := true.B
   closePath.io.fp_a := io.a
   closePath.io.fp_b := io.b
   closePath.io.round_mode := io.roundingMode
@@ -99,15 +100,15 @@ class RVTNGFP32Adder extends Module {
     !effectiveSubtract ||
       (effectiveSubtract && exponentDifference(exponentDifference.getWidth - 1, 1).orR) ||
       (exponentDifference === 1.U && (aExponentZero ^ bExponentZero))
-  private val useFarPathReg = RegEnable(useFarPath, io.fire)
+  private val useFarPathReg = RegNext(useFarPath)
 
   private val invalid =
     aIsSignalingNaN || bIsSignalingNaN ||
       (effectiveSubtract && aIsInfinite && bIsInfinite)
   private val special = aIsNaN || bIsNaN || aIsInfinite || bIsInfinite || aIsZero || bIsZero
-  private val invalidReg = RegEnable(invalid, io.fire)
-  private val specialReg = RegEnable(special, io.fire)
-  io.exceptionFlags := Mux(
+  private val invalidReg = RegNext(invalid)
+  private val specialReg = RegNext(special)
+  private val exceptionFlags = Mux(
     invalidReg,
     "b10000".U,
     Mux(specialReg, 0.U, Mux(useFarPathReg, farPath.io.fflags, closePath.io.fflags))
@@ -116,28 +117,33 @@ class RVTNGFP32Adder extends Module {
   private val roundToNegative = io.roundingMode === "b010".U && effectiveSubtract
   private val resultNegative = io.a(31) && !effectiveSubtract
   private val zeroZeroResult = Cat(
-    RegEnable(roundToNegative || resultNegative, io.fire),
+    RegNext(roundToNegative || resultNegative),
     0.U(31.W)
   )
-  private val zeroAResult = RegEnable(Cat(io.sub ^ io.b(31), io.b(30, 0)), io.fire)
-  private val zeroBResult = RegEnable(io.a, io.fire)
+  private val zeroAResult = RegNext(Cat(io.sub ^ io.b(31), io.b(30, 0)))
+  private val zeroBResult = RegNext(io.a)
   private val canonicalNaN = "h7fc00000".U(32.W)
   private val infiniteSign = Mux(aIsInfinite, io.a(31), io.sub ^ io.b(31))
-  private val infiniteResult = Cat(RegEnable(infiniteSign, io.fire), "hff".U(8.W), 0.U(23.W))
+  private val infiniteResult = Cat(RegNext(infiniteSign), "hff".U(8.W), 0.U(23.W))
   private val normalResult = Mux(useFarPathReg, farPath.io.fp_c, closePath.io.fp_c)
 
-  private val nanResultReg = RegEnable(aIsNaN || bIsNaN ||
-    (effectiveSubtract && aIsInfinite && bIsInfinite), io.fire)
-  private val infiniteResultReg = RegEnable(aIsInfinite || bIsInfinite, io.fire)
-  private val bothZeroReg = RegEnable(aIsZero && bIsZero, io.fire)
-  private val aZeroReg = RegEnable(aIsZero, io.fire)
-  private val bZeroReg = RegEnable(bIsZero, io.fire)
+  private val nanResultReg = RegNext(aIsNaN || bIsNaN ||
+    (effectiveSubtract && aIsInfinite && bIsInfinite))
+  private val infiniteResultReg = RegNext(aIsInfinite || bIsInfinite)
+  private val bothZeroReg = RegNext(aIsZero && bIsZero)
+  private val aZeroReg = RegNext(aIsZero)
+  private val bZeroReg = RegNext(bIsZero)
 
-  io.result := MuxCase(normalResult, Seq(
+  private val specialResult = MuxCase(canonicalNaN, Seq(
     nanResultReg -> canonicalNaN,
     infiniteResultReg -> infiniteResult,
     bothZeroReg -> zeroZeroResult,
     aZeroReg -> zeroAResult,
     bZeroReg -> zeroBResult
   ))
+
+  private val resultCandidatesReg = RegNext(Cat(specialResult, normalResult))
+  private val specialReg2 = RegNext(specialReg)
+  io.result := Mux(specialReg2, resultCandidatesReg(63, 32), resultCandidatesReg(31, 0))
+  io.exceptionFlags := RegNext(exceptionFlags)
 }

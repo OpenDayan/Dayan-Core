@@ -156,18 +156,23 @@ class NeoDMATopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.axi.r.valid.poke(false.B)
 
       dut.axi.aw.ready.poke(false.B)
+      dut.axi.w.ready.poke(false.B)
       waitFor(dut.axi.aw.valid.peek().litToBoolean, dut)
       dut.axi.aw.bits.addr.expect(0x2000.U)
       dut.axi.aw.bits.len.expect(0.U)
-      dut.axi.w.valid.expect(false.B)
-      dut.clock.step(2)
-      dut.axi.w.valid.expect(false.B)
-
-      dut.axi.aw.ready.poke(true.B)
       dut.axi.w.valid.expect(true.B)
       dut.axi.w.bits.data.expect(data.U)
       dut.axi.w.bits.strb.expect(fullMask.U)
       dut.axi.w.bits.last.expect(true.B)
+      dut.clock.step(2)
+      dut.axi.w.valid.expect(true.B)
+
+      // AXI4 的 W 通道可以先于对应 AW 独立握手。
+      dut.axi.w.ready.poke(true.B)
+      dut.clock.step()
+      dut.axi.w.valid.expect(false.B)
+      dut.axi.aw.valid.expect(true.B)
+      dut.axi.aw.ready.poke(true.B)
       dut.clock.step()
       dut.sbComp.valid.expect(false.B)
 

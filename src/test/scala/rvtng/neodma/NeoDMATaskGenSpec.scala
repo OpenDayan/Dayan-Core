@@ -297,6 +297,54 @@ class NeoDMATaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
+  it should "restore block row state across nested address loops" in {
+    simulate(new NeoDMATaskGen(params)) { dut =>
+      initialize(dut)
+      pokeTask(
+        dut,
+        transpose = 6,
+        block = 9,
+        blockPadding = 11,
+        dim0 = 1,
+        dim1 = 1,
+        src = 0x1000,
+        dst = 0x8000,
+        inDim0Stride = 0x1000,
+        outDim0Stride = 0x2000,
+        inDim1Stride = 0x4000,
+        outDim1Stride = 0x8000
+      )
+
+      val squares = ArrayBuffer.empty[(Int, BigInt)]
+      val memoryReads = ArrayBuffer.empty[(BigInt, Int)]
+      runUntil(dut, 200)(squares.size == 8 && memoryReads.size == 8) {
+        if (dut.squareOut.valid.peek().litToBoolean) {
+          squares += ((
+            dut.squareOut.bits.rows.peek().litValue.toInt,
+            dut.squareOut.bits.dstBase.peek().litValue
+          ))
+        }
+        if (dut.readOut.valid.peek().litToBoolean &&
+          dut.readOut.bits.source.peek().litValue != NeoDMAReadSource.padding.litValue) {
+          memoryReads += ((dut.readOut.bits.addr.peek().litValue, decodedReadBeats(dut)))
+        }
+      }
+
+      val coordinates = for {
+        dim1 <- 0 to 1
+        dim0 <- 0 to 1
+      } yield (dim0, dim1)
+      assert(squares.toSeq == coordinates.flatMap { case (dim0, dim1) =>
+        val base = BigInt(0x8000 + dim0 * 0x2000 + dim1 * 0x8000)
+        Seq((8, base), (4, base + 0x200))
+      })
+      assert(memoryReads.toSeq == coordinates.flatMap { case (dim0, dim1) =>
+        val base = BigInt(0x1000 + dim0 * 0x1000 + dim1 * 0x4000)
+        Seq((base, 8), (base + 0x200, 2))
+      })
+    }
+  }
+
   it should "batch eligible dimension-zero rows" in {
     simulate(new NeoDMATaskGen(params)) { dut =>
       initialize(dut)
@@ -553,6 +601,46 @@ class NeoDMATaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         (BigInt(0x1000), 4, 4),
         (BigInt(0x1100), 2, 8)
       ))
+    }
+  }
+
+  it should "load changing loop shapes on consecutive task transitions" in {
+    simulate(new NeoDMATaskGen(params)) { dut =>
+      initialize(dut)
+
+      val expectedRows = Seq(1, 4, 2, 8, 3, 6, 5, 7)
+      val observedRows = ArrayBuffer.empty[Int]
+      var offered = 0
+      var cycle = 0
+
+      while (observedRows.size < expectedRows.size && cycle < expectedRows.size + 16) {
+        if (offered < expectedRows.size) {
+          val rows = expectedRows(offered)
+          pokeTaskBits(
+            dut,
+            transpose = 6,
+            block = rows - 1,
+            blockPadding = rows - 1,
+            src = BigInt(offered) * 0x1000,
+            dst = BigInt(0x10000) + BigInt(offered) * 0x1000
+          )
+          dut.taskIn.valid.poke(true.B)
+        } else {
+          dut.taskIn.valid.poke(false.B)
+        }
+
+        val taskFire = dut.taskIn.valid.peek().litToBoolean && dut.taskIn.ready.peek().litToBoolean
+        if (dut.squareOut.valid.peek().litToBoolean && dut.squareOut.ready.peek().litToBoolean) {
+          observedRows += dut.squareOut.bits.rows.peek().litValue.toInt
+        }
+
+        dut.clock.step()
+        if (taskFire) offered += 1
+        cycle += 1
+      }
+
+      assert(offered == expectedRows.size)
+      assert(observedRows.toSeq == expectedRows)
     }
   }
 

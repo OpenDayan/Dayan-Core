@@ -54,7 +54,7 @@ class RVTNGTop(
   axi4Params: AXI4BundleParameters,
   uramParams: URAMParms,
   config: RVTNGTopConfig = RVTNGTopConfig(),
-  name: String = "RVTNGTop") extends Module {
+  name: String = "RVTNGTop") extends Module with RequireAsyncReset {
   RVTPerfPlacer.clear()
   RVTIntPlacer.clear()
 
@@ -201,6 +201,7 @@ object RVTNGTop extends App {
       "-disable-all-randomization",
       "-strip-debug-info",
       "-preserve-aggregate=vec",
+      "--emit-separate-always-blocks",
       "-repl-seq-mem",
       "--repl-seq-mem-file=ext_mem.conf",
       "--split-verilog",
@@ -212,7 +213,7 @@ object RVTNGTop extends App {
   )
 }
 
-class RVTNGTestTop(config: RVTNGTopConfig) extends Module {
+class RVTNGTestTop(config: RVTNGTopConfig) extends Module with RequireAsyncReset {
   def this() = this(RVTNGTopConfig.fromSystemProperties())
 
   private val uramParams = URAMParms(implTarget = "EMU")
@@ -279,6 +280,7 @@ object RVTNGTestTop extends App {
       "-disable-all-randomization",
       "-strip-debug-info",
       "-preserve-aggregate=vec",
+      "--emit-separate-always-blocks",
       "--split-verilog",
       "-o=generated/RVTNGTestTop"
     )

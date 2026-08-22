@@ -51,6 +51,7 @@ object Main {
           "--strip-debug-info",
           "--preserve-aggregate=vec",
           "--split-verilog",
+          "--emit-separate-always-blocks",
           "--preserve-values=named",
           s"-o=${stagingPath.toString()}"
         ) ++ (if (replSeqMem.toBoolean)

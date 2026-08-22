@@ -5,75 +5,18 @@ import chisel3.util._
 import hardfloat._
 
 object PipelinedF32MulUnit {
-  val latency = 3
+  val latency = 4
 
   val FP32 = 0.U(2.W)
   val UInt24 = 1.U(2.W)
   val SInt24 = 2.U(2.W)
 }
 
-/** FP32-width radix-4 Booth encoder and carry-save compressor tree.
+/** Four-stage FP32/U24/S24 multiplier.
   *
-  * The structure follows YunSuan's FMA multiplier: Booth recoding produces
-  * 13 signed partial products, then a CSA tree reduces them to two rows. The
-  * carry-propagate addition is deliberately left to the next pipeline stage.
-  */
-private class F32BoothMultiplier extends Module {
-  private val operandWidth = 25
-  private val productWidth = 52
-  private val partialCount = (operandWidth + 1) / 2
-
-  val io = IO(new Bundle {
-    val a = Input(UInt(operandWidth.W))
-    val b = Input(UInt(operandWidth.W))
-    val sum = Output(UInt(productWidth.W))
-    val carry = Output(UInt(productWidth.W))
-  })
-
-  private val multiplier = Cat(0.U(1.W), io.b, 0.U(1.W))
-  private val multiplicand = Cat(0.U((productWidth - operandWidth).W), io.a).asSInt
-  private val partials = Seq.tabulate(partialCount) { index =>
-    val digit = multiplier(2 * index + 2, 2 * index)
-    val selected = Wire(SInt(productWidth.W))
-    selected := 0.S
-    switch(digit) {
-      is("b001".U) { selected := multiplicand }
-      is("b010".U) { selected := multiplicand }
-      is("b011".U) { selected := multiplicand << 1 }
-      is("b100".U) { selected := -(multiplicand << 1) }
-      is("b101".U) { selected := -multiplicand }
-      is("b110".U) { selected := -multiplicand }
-    }
-    (selected.asUInt << (2 * index))(productWidth - 1, 0)
-  }
-
-  private def compress3(a: UInt, b: UInt, c: UInt): Seq[UInt] = {
-    val sum = a ^ b ^ c
-    val carryBits = (a & b) | (a & c) | (b & c)
-    Seq(sum, Cat(carryBits(productWidth - 2, 0), 0.U(1.W)))
-  }
-
-  private def compressLayer(inputs: Seq[UInt]): Seq[UInt] =
-    inputs.grouped(3).flatMap {
-      case Seq(a, b, c) => compress3(a, b, c)
-      case remainder => remainder
-    }.toSeq
-
-  private val layer1 = compressLayer(partials)
-  private val layer2 = compressLayer(layer1)
-  private val layer3 = compressLayer(layer2)
-  private val layer4 = compressLayer(layer3)
-  private val rows = compressLayer(layer4)
-  require(rows.length == 2)
-
-  io.sum := rows.head
-  io.carry := rows.last
-}
-
-/** Three-stage FP32/U24/S24 multiplier based on YunSuan's Booth/CSA structure.
-  *
-  * FP32 and 24-bit integer operations share one 25-bit multiplier tree. The
-  * floating-point path is FP32-only; no FP16 formatting hardware is present.
+  * FP32 and 24-bit integer operations share a signed 25-bit representation.
+  * S1 stops after two CSA levels because it also performs Booth recoding; S2
+  * finishes the four regular CSA levels, S3 adds the rows, and S4 rounds.
   */
 class PipelinedF32MulUnit extends Module {
   val inValid = IO(Input(Bool()))
@@ -87,23 +30,27 @@ class PipelinedF32MulUnit extends Module {
   private val s1Valid = RegNext(inValid, false.B)
   private val s2Valid = RegNext(s1Valid, false.B)
   private val s3Valid = RegNext(s2Valid, false.B)
-  private val s1Mode = RegEnable(mode, inValid)
-  private val s2Mode = RegEnable(s1Mode, s1Valid)
-  private val s1RoundingMode = RegEnable(rm, inValid)
-  private val s2RoundingMode = RegEnable(s1RoundingMode, s1Valid)
-  outValid := s3Valid
+  private val s4Valid = RegNext(s3Valid, false.B)
+  private val inputIsFP32 = mode === PipelinedF32MulUnit.FP32
+  private val inputIsSigned24 = mode === PipelinedF32MulUnit.SInt24
+  private val s1IsFP32 = RegNext(inputIsFP32)
+  private val s2IsFP32 = RegNext(s1IsFP32)
+  private val s3IsFP32 = RegNext(s2IsFP32)
+  private val s1RoundingMode = RegNext(rm)
+  private val s2RoundingMode = RegNext(s1RoundingMode)
+  private val s3RoundingMode = RegNext(s2RoundingMode)
+  outValid := s4Valid
 
   val inputRawA = rawFloatFromFN(8, 24, a)
   val inputRawB = rawFloatFromFN(8, 24, b)
-  val isSigned24 = mode === PipelinedF32MulUnit.SInt24
-  val inputIntA = Cat(0.U(1.W), Mux(isSigned24 && a(23), -a(23, 0), a(23, 0)))
-  val inputIntB = Cat(0.U(1.W), Mux(isSigned24 && b(23), -b(23, 0), b(23, 0)))
-  val inputSharedA = Mux(mode === PipelinedF32MulUnit.FP32, inputRawA.sig, inputIntA)
-  val inputSharedB = Mux(mode === PipelinedF32MulUnit.FP32, inputRawB.sig, inputIntB)
-
-  private val booth = Module(new F32BoothMultiplier)
-  booth.io.a := inputSharedA
-  booth.io.b := inputSharedB
+  val inputSharedA = Cat(
+    inputIsSigned24 && a(23),
+    Mux(inputIsFP32, inputRawA.sig(23, 0), a(23, 0))
+  )
+  val inputSharedB = Cat(
+    inputIsSigned24 && b(23),
+    Mux(inputIsFP32, inputRawB.sig(23, 0), b(23, 0))
+  )
 
   val invalidExc =
     isSigNaNRawFloat(inputRawA) ||
@@ -112,10 +59,57 @@ class PipelinedF32MulUnit extends Module {
       (inputRawA.isZero && inputRawB.isInf)
   val commonSExp = inputRawA.sExp + inputRawB.sExp - (1 << 8).S
 
-  // S1: terminate Booth recoding and carry-save compression.
-  val s1ProductSum = RegNext(booth.io.sum)
-  val s1ProductCarry = RegNext(booth.io.carry)
-  val s1IntNegative = RegNext(isSigned24 && (a(23) ^ b(23)))
+  private val productWidth = 50
+  private val boothDigitCount = 13
+  private val multiplier = Cat(inputSharedB(24), inputSharedB, 0.U(1.W))
+  private val multiplicand = Cat(Fill(productWidth - 25, inputSharedA(24)), inputSharedA)
+  private val multiplicandNot = ~multiplicand
+  private val multiplicandTwice = Cat(multiplicand(productWidth - 2, 0), 0.U(1.W))
+  private val multiplicandNotTwice = Cat(multiplicandNot(productWidth - 2, 0), 0.U(1.W))
+
+  // YunSuan-style radix-4 Booth: select A/2A/~A/~2A with one-hot masks.
+  // Negative rows carry no adder; their +1 corrections form one extra CSA row.
+  private val boothRowsAndCorrections = Seq.tabulate(boothDigitCount) { index =>
+    val digit = multiplier(2 * index + 2, 2 * index)
+    val selectOne = digit(1) ^ digit(0)
+    val selectTwo = digit(1) === digit(0)
+    val selectPositive = !digit(2) && (digit(1) || digit(0))
+    val selectNegative = digit(2) && (!digit(1) || !digit(0))
+
+    val selected =
+      (Fill(productWidth, selectPositive && selectOne) & multiplicand) |
+        (Fill(productWidth, selectPositive && selectTwo) & multiplicandTwice) |
+        (Fill(productWidth, selectNegative && selectOne) & multiplicandNot) |
+        (Fill(productWidth, selectNegative && selectTwo) & multiplicandNotTwice)
+    val shifted = (selected << (2 * index))(productWidth - 1, 0)
+    val correctionOne = (BigInt(1) << (2 * index)).U(productWidth.W)
+    val correctionTwo = (BigInt(1) << (2 * index + 1)).U(productWidth.W)
+    val correction =
+      (Fill(productWidth, selectNegative && selectOne) & correctionOne) |
+        (Fill(productWidth, selectNegative && selectTwo) & correctionTwo)
+    (shifted, correction)
+  }
+
+  private def csa3(a: UInt, b: UInt, c: UInt): Seq[UInt] = {
+    val sum = a ^ b ^ c
+    val carryBits = (a & b) | (a & c) | (b & c)
+    Seq(sum, Cat(carryBits(productWidth - 2, 0), 0.U(1.W)))
+  }
+
+  private def csaLayer(rows: Seq[UInt]): Seq[UInt] =
+    rows.grouped(3).flatMap {
+      case Seq(a, b, c) => csa3(a, b, c)
+      case remainder => remainder
+    }.toSeq
+
+  private val boothRows = boothRowsAndCorrections.map(_._1) :+
+    boothRowsAndCorrections.map(_._2).reduce(_ | _)
+  private val boothCsa0 = csaLayer(boothRows)
+  private val boothCsa1 = csaLayer(boothCsa0)
+  require(boothCsa1.length == 7)
+
+  // S1 includes Booth selection, so stop after two CSA levels to balance the tree.
+  private val s1Rows = boothCsa1.map(RegNext(_))
   val s1InvalidExc = RegNext(invalidExc)
   val s1IsInf = RegNext(inputRawA.isInf || inputRawB.isInf)
   val s1IsZero = RegNext(inputRawA.isZero || inputRawB.isZero)
@@ -123,38 +117,52 @@ class PipelinedF32MulUnit extends Module {
   val s1Sign = RegNext(inputRawA.sign ^ inputRawB.sign)
   val s1SExp = RegNext(commonSExp)
 
-  val sharedProduct = s1ProductSum + s1ProductCarry
-
-  val accumulatedRawOut = Wire(new RawFloat(8, 26))
-  accumulatedRawOut.isInf := s1IsInf
-  accumulatedRawOut.isZero := s1IsZero
-  accumulatedRawOut.sExp := s1SExp
-  accumulatedRawOut.isNaN := s1IsNaN
-  accumulatedRawOut.sign := s1Sign
-  accumulatedRawOut.sig := Cat(sharedProduct(47, 22), sharedProduct(21, 0).orR)
-
-  // S2: terminate the final carry-propagate addition.
-  val s2RawOut = RegNext(accumulatedRawOut)
+  // S2 has no Booth decode and can absorb the remaining four regular CSA levels.
+  private val remainingCsa0 = csaLayer(s1Rows)
+  private val remainingCsa1 = csaLayer(remainingCsa0)
+  private val remainingCsa2 = csaLayer(remainingCsa1)
+  private val remainingCsa3 = csaLayer(remainingCsa2)
+  require(remainingCsa3.length == 2)
+  val s2ProductSum = RegNext(remainingCsa3.head)
+  val s2ProductCarry = RegNext(remainingCsa3.last)
+  val s2IsInf = RegNext(s1IsInf)
+  val s2IsZero = RegNext(s1IsZero)
+  val s2IsNaN = RegNext(s1IsNaN)
+  val s2Sign = RegNext(s1Sign)
+  val s2SExp = RegNext(s1SExp)
   val s2InvalidExc = RegNext(s1InvalidExc)
-  val s2IntMagnitude = RegNext(sharedProduct(31, 0))
-  val s2IntNegative = RegNext(s1IntNegative)
+
+  // S3: perform the only carry-propagate addition in the multiplier core.
+  val s3Product = RegNext(s2ProductSum + s2ProductCarry)
+  val s3IsInf = RegNext(s2IsInf)
+  val s3IsZero = RegNext(s2IsZero)
+  val s3IsNaN = RegNext(s2IsNaN)
+  val s3Sign = RegNext(s2Sign)
+  val s3SExp = RegNext(s2SExp)
+  val s3InvalidExc = RegNext(s2InvalidExc)
+
+  val s3RawOut = Wire(new RawFloat(8, 26))
+  s3RawOut.isInf := s3IsInf
+  s3RawOut.isZero := s3IsZero
+  s3RawOut.sExp := s3SExp
+  s3RawOut.isNaN := s3IsNaN
+  s3RawOut.sign := s3Sign
+  s3RawOut.sig := Cat(s3Product(47, 22), s3Product(21, 0).orR)
 
   val rounder = Module(new RoundRawFNToRecFN(8, 24, 0)).io
-  rounder.invalidExc := s2InvalidExc
+  rounder.invalidExc := s3InvalidExc
   rounder.infiniteExc := false.B
-  rounder.in := s2RawOut
-  rounder.roundingMode := s2RoundingMode
+  rounder.in := s3RawOut
+  rounder.roundingMode := s3RoundingMode
   rounder.detectTininess := false.B
 
-  val intResult = Mux(s2IntNegative, -s2IntMagnitude, s2IntMagnitude)
-
-  // S3: terminate rounding, IEEE packing, and mode selection at the output.
-  private val s3Result = RegNext(Mux(
-    s2Mode === PipelinedF32MulUnit.FP32,
+  // S4: terminate rounding, IEEE packing, and mode selection at the output.
+  private val s4Result = RegNext(Mux(
+    s3IsFP32,
     fNFromRecFN(8, 24, rounder.out),
-    intResult
+    s3Product(31, 0)
   ))
-  result := s3Result
+  result := s4Result
 }
 
 /** NeoVec-compatible FP32 wrapper. The upper three inOp bits carry the

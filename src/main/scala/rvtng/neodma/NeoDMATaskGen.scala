@@ -38,10 +38,17 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
 
   private val taskValid = RegInit(false.B)
   private val task = Reg(new NeoDMATask(params))
-  private val dim0 = Reg(UInt(24.W))
+  private val side = Reg(UInt(7.W))
+  private val sideShift = Reg(UInt(3.W))
+  private val realRows = Reg(UInt(params.rowCountBits.W))
+  private val roundedRows = Reg(UInt(params.rowCountBits.W))
+  private val dim0Extent = Reg(UInt(25.W))
+  private val dim0Remaining = Reg(UInt(25.W))
+  private val blockRowsRemaining = Reg(UInt(params.rowCountBits.W))
+  private val realRowsRemaining = Reg(UInt(params.rowCountBits.W))
+  private val useDim0Batch = Reg(Bool())
   private val dim0SrcOffset = Reg(UInt(params.addressBits.W))
   private val dim0DstOffset = Reg(UInt(params.addressBits.W))
-  private val squareOffset = Reg(UInt(params.rowCountBits.W))
   private val blockSrcOffset = Reg(UInt(params.addressBits.W))
   private val blockDstOffset = Reg(UInt(params.addressBits.W))
 
@@ -68,6 +75,20 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   private class DstURAMCheckMeta extends Bundle {
     val base = UInt(params.addressBits.W)
     val requestWriteSize = UInt(6.W)
+    val swizzle = new NeoDMASwizzle
+    val range = new URAMRange
+  }
+
+  private class ReadURAMCheckS1 extends Bundle {
+    val address = UInt(params.addressBits.W)
+    val physicalRemaining = UInt(params.rowCountBits.W)
+    val swizzle = new NeoDMASwizzle
+    val range = new URAMRange
+  }
+
+  private class ReadURAMCheckS2 extends Bundle {
+    val firstPortAddress = UInt(params.addressBits.W)
+    val lastPortAddress = UInt(params.addressBits.W)
     val swizzle = new NeoDMASwizzle
     val range = new URAMRange
   }
@@ -122,23 +143,35 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   private val allocateHead = RegInit(0.U(params.log2MaxOutStanding.W))
   private val freeTransactions = RegInit(params.maxOutStanding.U(params.rowCountBits.W))
 
-  // 方阵边长和元素宽度均为二的幂。
-  private val side = (params.beatBytes.U(7.W) >> task.control.transpose)(6, 0)
-  private val realRows = task.control.block +& 1.U
-  private val requestedRows = task.control.blockPadding +& 1.U
-  private val coveredRows = Mux(realRows > requestedRows, realRows, requestedRows)
-  private val minimumRows = Mux(coveredRows > side, coveredRows, side)
-  private val sideShift = params.maxTranspose.U - task.control.transpose
-  private val roundedRows = (((minimumRows + side - 1.U) >> sideShift) << sideShift)(params.rowCountBits - 1, 0)
+  // 方阵边长和循环范围在任务装载时计算，运行阶段只维护 remaining 状态。
+  // 这与 LoopGenerator 的 lastDim 模式一致，避免每个批次都从 task.control
+  // 重建 roundedRows，再通过终止判断扇出到全部地址状态。
+  private val incomingControl = taskQueue.deq.bits.control
+  private val incomingSide = (params.beatBytes.U(7.W) >> incomingControl.transpose)(6, 0)
+  private val incomingRealRows = incomingControl.block +& 1.U
+  private val incomingRequestedRows = incomingControl.blockPadding +& 1.U
+  private val incomingCoveredRows = Mux(
+    incomingRealRows > incomingRequestedRows,
+    incomingRealRows,
+    incomingRequestedRows
+  )
+  private val incomingMinimumRows = Mux(
+    incomingCoveredRows > incomingSide,
+    incomingCoveredRows,
+    incomingSide
+  )
+  private val incomingSideShift = params.maxTranspose.U - incomingControl.transpose
+  private val incomingRoundedRows = (
+    ((incomingMinimumRows + incomingSide - 1.U) >> incomingSideShift) << incomingSideShift
+  )(params.rowCountBits - 1, 0)
+  private val incomingDim0Extent = incomingControl.dim0 +& 1.U
+  private val incomingUseDim0Batch = incomingControl.transpose === params.maxTranspose.U &&
+    incomingControl.block === 0.U && incomingControl.blockPadding === 0.U
 
   private val srcDimBase = outerBases(0) + dim0SrcOffset
   private val dstDimBase = outerBases(1) + dim0DstOffset
 
   // 单行方阵允许把连续的零维请求合并为一个批次。
-  private val useDim0Batch = task.control.transpose === params.maxTranspose.U &&
-    task.control.block === 0.U && task.control.blockPadding === 0.U
-  private val dim0Remaining = (task.control.dim0 - dim0) +& 1.U
-  private val blockRemaining = roundedRows - squareOffset
   // 每个无转置批次按一个物理读突发的 ID 容量切分。这样后续批次可在当前批次
   // 从 ROTB 输出时继续填充；非对齐输入预留一个额外的首/尾数据拍。
   private val maxBatchTransactions = params.maxBurstLen.U(params.rowCountBits.W)
@@ -148,11 +181,10 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   private val candidateSrcBase = srcDimBase + Mux(useDim0Batch, 0.U, blockSrcOffset)
   private val candidateDstBase = dstDimBase + Mux(useDim0Batch, 0.U, blockDstOffset)
 
-  private val realRemaining = Mux(realRows > squareOffset, realRows - squareOffset, 0.U)
-  private val candidateHasReal = useDim0Batch || realRemaining =/= 0.U
+  private val candidateHasReal = useDim0Batch || realRowsRemaining =/= 0.U
   private val candidateOffset = candidateSrcBase(params.byteOffsetBits - 1, 0)
   private val candidateUnaligned = candidateHasReal && candidateOffset.orR
-  private val logicalRemaining = Mux(useDim0Batch, dim0Remaining, blockRemaining)
+  private val logicalRemaining = Mux(useDim0Batch, dim0Remaining, blockRowsRemaining)
   private val logicalLimit = Mux(
     logicalRemaining > maxBatchTransactions,
     maxBatchTransactions,
@@ -161,8 +193,8 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
 
   // 非对齐输入多占一个物理标识符，且不能与本方阵中的填充行混用。
   private val realLimited = Mux(
-    candidateUnaligned && !useDim0Batch && logicalLimit > realRemaining,
-    realRemaining,
+    candidateUnaligned && !useDim0Batch && logicalLimit > realRowsRemaining,
+    realRowsRemaining,
     logicalLimit
   )
   private val physicalCapacity = Mux(
@@ -177,7 +209,8 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   private val canGroupRows = Mux(candidateOffset.orR,
     candidateSrcStride === params.beatBytes.U,
     !strideOffset.orR)
-  private val splitsRealFromPadding = candidateUnaligned && !useDim0Batch && logicalLimit > realRemaining
+  private val splitsRealFromPadding = candidateUnaligned && !useDim0Batch &&
+    logicalLimit > realRowsRemaining
   // 动态 realRows 跳转仅在输入输出均连续时合并；其它 stride 逐行推进地址。
   private val canAdvanceSplit = candidateSrcStride === params.beatBytes.U &&
     candidateDstStride === params.beatBytes.U
@@ -189,13 +222,21 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
     blockBatchRows,
     side
   )(params.rowCountBits - 1, 0)
-  private val blockRealRows = Mux(realRemaining > candidateRows, candidateRows, realRemaining)
+  private val blockRealRows = Mux(
+    realRowsRemaining > candidateRows,
+    candidateRows,
+    realRowsRemaining
+  )
   private val candidateRealRows = Mux(useDim0Batch, candidateRows, blockRealRows)(params.rowCountBits - 1, 0)
   private val candidateTransactionCount = candidateRows + candidateUnaligned.asUInt
 
-  private val blockEnds = squareOffset + candidateRows === roundedRows
-  private val dim0Ends = dim0 + candidateRows === task.control.dim0 +& 1.U
-  private val finishesDim0 = Mux(useDim0Batch, dim0Ends, blockEnds && dim0 === task.control.dim0)
+  private val blockEnds = candidateRows === blockRowsRemaining
+  private val dim0Ends = candidateRows === dim0Remaining
+  private val finishesDim0 = Mux(
+    useDim0Batch,
+    dim0Ends,
+    blockEnds && dim0Remaining === 1.U
+  )
   private val candidateLast = finishesDim0 && outerLast
 
   private val paddingBytes = VecInit.tabulate(8) { i =>
@@ -358,10 +399,17 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   when(taskQueue.deq.fire) {
     taskValid := true.B
     task := taskQueue.deq.bits
-    dim0 := 0.U
+    side := incomingSide
+    sideShift := incomingSideShift
+    realRows := incomingRealRows
+    roundedRows := incomingRoundedRows
+    dim0Extent := incomingDim0Extent
+    dim0Remaining := incomingDim0Extent
+    blockRowsRemaining := incomingRoundedRows
+    realRowsRemaining := incomingRealRows
+    useDim0Batch := incomingUseDim0Batch
     dim0SrcOffset := 0.U
     dim0DstOffset := 0.U
-    squareOffset := 0.U
     blockSrcOffset := 0.U
     blockDstOffset := 0.U
     assert(taskQueue.deq.bits.control.transpose <= params.maxTranspose.U)
@@ -370,29 +418,31 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
       taskValid := false.B
     }.elsewhen(useDim0Batch) {
       when(dim0Ends) {
-        dim0 := 0.U
+        dim0Remaining := dim0Extent
         dim0SrcOffset := 0.U
         dim0DstOffset := 0.U
       }.otherwise {
-        dim0 := dim0 + candidateRows
+        dim0Remaining := dim0Remaining - candidateRows
         dim0SrcOffset := dim0SrcOffset + dim0SrcAdvance
         dim0DstOffset := dim0DstOffset + dim0DstAdvance
       }
     }.elsewhen(blockEnds) {
-      squareOffset := 0.U
+      blockRowsRemaining := roundedRows
+      realRowsRemaining := realRows
       blockSrcOffset := 0.U
       blockDstOffset := 0.U
-      when(dim0 === task.control.dim0) {
-        dim0 := 0.U
+      when(dim0Remaining === 1.U) {
+        dim0Remaining := dim0Extent
         dim0SrcOffset := 0.U
         dim0DstOffset := 0.U
       }.otherwise {
-        dim0 := dim0 + 1.U
+        dim0Remaining := dim0Remaining - 1.U
         dim0SrcOffset := dim0SrcOffset + srcDim0Stride
         dim0DstOffset := dim0DstOffset + dstDim0Stride
       }
     }.otherwise {
-      squareOffset := squareOffset + candidateRows
+      blockRowsRemaining := blockRowsRemaining - candidateRows
+      realRowsRemaining := realRowsRemaining - candidateRealRows
       blockSrcOffset := blockSrcOffset + blockSrcAdvance
       blockDstOffset := blockDstOffset + blockDstAdvance
     }
@@ -400,6 +450,13 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
 
   when(squareIssue) {
     allocateHead := allocateHead + candidateTransactionCount
+
+    when(useDim0Batch) {
+      assert(candidateRows <= dim0Remaining)
+    }.otherwise {
+      assert(candidateRows <= blockRowsRemaining)
+      assert(candidateRealRows <= realRowsRemaining)
+    }
 
     when(useDim0Batch && !dim0Ends && !forceSingleRow) {
       assert(candidateRows === Mux(
@@ -479,28 +536,55 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
     readOut.bits.swizzle := 0.U.asTypeOf(readOut.bits.swizzle)
   }
 
-  // 每个读请求覆盖连续的物理数据拍，首个 Port 和末个 Port 足以描述其
-  // 32 KiB 范围边界；检查留在 TaskGen，读请求本身不再携带 uramRange。
-  private val lastReadPortAddress = Wire(UInt(params.addressBits.W))
-  lastReadPortAddress := readOut.bits.addr +
-    (readOut.bits.beatsMinusOne << params.byteOffsetBits) + uramPortBytes.U
+  private val uramReadFire = readOut.fire && readOut.bits.source === NeoDMAReadSource.uram
+
+  // 读请求生成、末 Port 地址计算和 swizzle 检查分为三段。异常流水不参与
+  // readOut 反压，因此连续 URAM 请求仍可保持每周期一项。
+  private val readCheckS1Input = Wire(new ReadURAMCheckS1)
+  readCheckS1Input.address := physicalAddress
+  readCheckS1Input.physicalRemaining := physicalRemaining
+  readCheckS1Input.swizzle := context.bits.srcSwizzle
+  readCheckS1Input.range := context.bits.uramRange
+  private val readCheckS1Valid = RegNext(uramReadFire, false.B)
+  private val readCheckS1 = RegEnable(readCheckS1Input, uramReadFire)
+
+  private val readCheckBeatsToPage =
+    64.U(7.W) - readCheckS1.address(11, params.byteOffsetBits)
+  private val readCheckPageLimited = Mux(
+    readCheckS1.physicalRemaining < readCheckBeatsToPage,
+    readCheckS1.physicalRemaining,
+    readCheckBeatsToPage
+  )
+  private val readCheckRequestBeats = Mux(
+    readCheckPageLimited < burstLimit,
+    readCheckPageLimited,
+    burstLimit
+  )
+  private val readCheckS2Input = Wire(new ReadURAMCheckS2)
+  readCheckS2Input.firstPortAddress := readCheckS1.address
+  readCheckS2Input.lastPortAddress := readCheckS1.address +
+    ((readCheckRequestBeats - 1.U) << params.byteOffsetBits) + uramPortBytes.U
+  readCheckS2Input.swizzle := readCheckS1.swizzle
+  readCheckS2Input.range := readCheckS1.range
+  private val readCheckS2Valid = RegNext(readCheckS1Valid, false.B)
+  private val readCheckS2 = RegEnable(readCheckS2Input, readCheckS1Valid)
+
   private val readUramAccess = checkUramSpan(
-    readOut.bits.addr,
-    lastReadPortAddress,
-    readOut.bits.swizzle,
-    context.bits.uramRange
+    readCheckS2.firstPortAddress,
+    readCheckS2.lastPortAddress,
+    readCheckS2.swizzle,
+    readCheckS2.range
   )
 
-  private val uramReadFire = readOut.fire && readOut.bits.source === NeoDMAReadSource.uram
   private val uramWriteFire = dstCheckS2Valid
   RVTIntPlacer(
     "neodma_uram_read_range",
-    uramReadFire && readUramAccess.rangeError,
+    readCheckS2Valid && readUramAccess.rangeError,
     readUramAccess.rangeErrorAddress
   )
   RVTIntPlacer(
     "neodma_uram_read_align",
-    uramReadFire && readUramAccess.alignError,
+    readCheckS2Valid && readUramAccess.alignError,
     readUramAccess.alignErrorAddress
   )
   RVTIntPlacer(

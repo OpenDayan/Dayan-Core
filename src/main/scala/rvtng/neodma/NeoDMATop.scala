@@ -153,33 +153,9 @@ class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
   rQueue.enq <> axi.r
   reader.axi.r <> rQueue.deq
   awQueue.enq <> axiWriter.axi.aw
+  axi.aw <> awQueue.deq
   wQueue.enq <> axiWriter.axi.w
+  axi.w <> wQueue.deq
   bQueue.enq <> axi.b
   axiWriter.axi.b <> bQueue.deq
-
-  // AW/W 在各自的寄存 FIFO 后仍保持地址先于数据。计数只记录已经在外部
-  // 握手、但尚未看到 WLAST 的 burst，避免外部 AW 反压时 W 越过对应地址。
-  private val acceptedWriteBursts = RegInit(0.U(log2Ceil(3).W))
-  private val canAcceptWriteAddress = acceptedWriteBursts =/= 2.U
-  private val hasAcceptedWriteAddress = acceptedWriteBursts =/= 0.U
-
-  axi.aw.valid := awQueue.deq.valid && canAcceptWriteAddress
-  axi.aw.bits := awQueue.deq.bits
-  awQueue.deq.ready := axi.aw.ready && canAcceptWriteAddress
-
-  // 首拍允许与对应 AW 同周期握手；AW 被反压时该拍仍停在 W FIFO 中。
-  private val writeAddressAvailable = hasAcceptedWriteAddress || axi.aw.fire
-  axi.w.valid := wQueue.deq.valid && writeAddressAvailable
-  axi.w.bits := wQueue.deq.bits
-  wQueue.deq.ready := axi.w.ready && writeAddressAvailable
-
-  private val writeBurstCompleted = axi.w.fire && axi.w.bits.last
-  switch(Cat(axi.aw.fire, writeBurstCompleted)) {
-    is("b10".U) { acceptedWriteBursts := acceptedWriteBursts + 1.U }
-    is("b01".U) { acceptedWriteBursts := acceptedWriteBursts - 1.U }
-  }
-
-  when(axi.w.fire) {
-    assert(writeAddressAvailable)
-  }
 }

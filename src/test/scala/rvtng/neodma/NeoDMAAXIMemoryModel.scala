@@ -48,6 +48,13 @@ private[neodma] object NeoDMAAXIMemoryModel {
     var nextBeat: Int
   )
 
+  private final case class PendingWriteData(
+    cycle: Long,
+    data: BigInt,
+    strobe: BigInt,
+    last: Boolean
+  )
+
   private final case class PendingWriteResponse(id: Int, readyCycle: Long)
 }
 
@@ -71,6 +78,7 @@ private[neodma] final class NeoDMAAXIMemoryModel(
   private val memory = mutable.Map.empty[BigInt, Int].withDefaultValue(0)
   private val pendingReads = mutable.ArrayBuffer.empty[PendingRead]
   private val pendingWrites = mutable.ArrayBuffer.empty[PendingWrite]
+  private val pendingWriteData = mutable.ArrayBuffer.empty[PendingWriteData]
   private val pendingWriteResponses = mutable.ArrayBuffer.empty[PendingWriteResponse]
 
   private var activeRead: Option[PendingRead] = None
@@ -244,12 +252,16 @@ private[neodma] final class NeoDMAAXIMemoryModel(
     }
 
     firedWriteData.foreach { case (data, strobe, last) =>
-      assert(pendingWrites.nonEmpty, "W was accepted without a preceding AW")
+      pendingWriteData += PendingWriteData(currentCycle, data, strobe, last)
+    }
+
+    while (pendingWrites.nonEmpty && pendingWriteData.nonEmpty) {
       val burst = pendingWrites.head
+      val beat = pendingWriteData.remove(0)
       val expectedLast = burst.nextBeat + 1 == burst.issue.beats
-      assert(last == expectedLast, s"W.last mismatch for id ${burst.issue.id}")
-      writeWord(burst.issue.address + burst.nextBeat * beatBytes, data, strobe)
-      writeData += WriteData(currentCycle, burst.issue.id, burst.nextBeat, last)
+      assert(beat.last == expectedLast, s"W.last mismatch for id ${burst.issue.id}")
+      writeWord(burst.issue.address + burst.nextBeat * beatBytes, beat.data, beat.strobe)
+      writeData += WriteData(beat.cycle, burst.issue.id, burst.nextBeat, beat.last)
       burst.nextBeat += 1
       if (expectedLast) {
         pendingWrites.remove(0)

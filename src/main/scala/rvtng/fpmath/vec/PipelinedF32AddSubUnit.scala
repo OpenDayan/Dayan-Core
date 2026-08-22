@@ -4,13 +4,13 @@ import chisel3._
 import yunsuan.fpu.RVTNGFP32Adder
 
 object PipelinedF32AddSubUnit {
-  val latency = 2
+  val latency = 3
 }
 
-/** Two-stage FP32 add/subtract unit based on YunSuan's close/far datapaths.
+/** Three-stage FP32 add/subtract unit based on YunSuan's close/far datapaths.
   *
-  * S1 uses YunSuan's close/far pipeline boundary. S2 registers the normalized
-  * and rounded result, so no combinational result path escapes this unit.
+  * S1 uses YunSuan's close/far pipeline boundary, S2 registers the normal and
+  * special result candidates, and S3 registers the selected result.
   */
 class PipelinedF32AddSubUnit extends Module with BinaryOpUnit {
   val latency: Int = PipelinedF32AddSubUnit.latency
@@ -23,15 +23,15 @@ class PipelinedF32AddSubUnit extends Module with BinaryOpUnit {
 
   private val s1Valid = RegNext(inValid, false.B)
   private val s2Valid = RegNext(s1Valid, false.B)
-  outValid := s2Valid
+  private val s3Valid = RegNext(s2Valid, false.B)
+  outValid := s3Valid
 
   private val adder = Module(new RVTNGFP32Adder)
-  adder.io.fire := inValid
   adder.io.a := a
   adder.io.b := b
   adder.io.sub := inOp(0)
   adder.io.roundingMode := inOp(4, 2)
 
-  private val s2Result = RegNext(adder.io.result)
-  c := s2Result
+  private val s3Result = RegNext(adder.io.result)
+  c := s3Result
 }
