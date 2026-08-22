@@ -53,10 +53,9 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms])
   val syncReq = syncBars
     .map(_.reqOut)
     .foldLeft(Seq.empty[Vec[DecoupledIO[URAMInternReq]]])((l, r) => l ++ r)
-  val syncReqQosOH = syncBars
-    .map(_.reqOutQos)
+  val syncReqQosThresholds = syncBars
+    .map(_.reqOutQosThresholds)
     .foldLeft(Seq.empty[Vec[UInt]])((l, r) => l ++ r)
-    .map(reqQoSs => VecInit(reqQoSs.map(qos => VecInit.tabulate(4)(i => qos >= (i + 1).U).asUInt)))
   val syncReqDelay =
     syncReq.map(x => VecInit(x.map(y => RegEnable(y.bits, y.valid))))
   val syncRespSel =
@@ -97,17 +96,17 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms])
       arbInst.suggestName(s"arb_$b")
       val arb = arbInst.io
       arb.inGrantSel := leastPriorityPortId
-      arb.in.zip(arb.inQosOH)
+      arb.in.zip(arb.inQosThresholds)
         .zip(syncReqDelay)
         .zip(arb.inDelay)
-        .zip(syncReq.zip(syncReqQosOH))
+        .zip(syncReq.zip(syncReqQosThresholds))
         .zipWithIndex
         .foreach {
-          case (((((arbi, arbq), reqDelays), arbd), (reqs, reqQosOH)), idx) => {
+          case (((((arbi, arbQosThresholds), reqDelays), arbd), (reqs, reqQosThresholds)), idx) => {
             val log2PortBank = log2Ceil(reqs.length)
             val selIdx = b.U(log2PortBank - 1, 0)
             val selReq = reqs(selIdx)
-            val selReqQosOH = reqQosOH(selIdx)
+            val selReqQosThresholds = reqQosThresholds(selIdx)
             val selReqDelay = reqDelays(selIdx)
             val hit = selReq.bits.address(
               params.log2Bank + params.log2Word - 1,
@@ -116,7 +115,7 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms])
             arbi.bits := selReq.bits
             arbd := selReqDelay
             arbi.valid := selReq.valid && hit
-            arbq := selReqQosOH
+            arbQosThresholds := selReqQosThresholds
             syncReqReady(idx)(b) := arbi.ready && hit
           }
         }

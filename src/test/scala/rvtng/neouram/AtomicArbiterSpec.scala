@@ -14,13 +14,15 @@ class AtomicArbiterSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private def lit(v: Int): UInt = BigInt(v & 0xffff).U(DataWidth.W)
 
   private def clearInputs(dut: AtomicArbiter[UInt], defaultReady: Boolean = true): Unit = {
-    dut.io.in.zipWithIndex.foreach { case (port, _) =>
+    dut.io.in.zipWithIndex.foreach { case (port, idx) =>
       port.valid.poke(false.B)
       port.bits.poke(0.U(DataWidth.W))
+      dut.io.inQosThresholds(idx).poke(0.U)
     }
     dut.io.inDelay.zipWithIndex.foreach { case (value, _) =>
       value.poke(0.U(DataWidth.W))
     }
+    dut.io.inGrantSel.poke(0.U)
     dut.io.out.ready.poke(defaultReady.B)
   }
 

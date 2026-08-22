@@ -213,10 +213,12 @@ object RVTNGTop extends App {
   )
 }
 
-class RVTNGTestTop(config: RVTNGTopConfig) extends Module with RequireAsyncReset {
-  def this() = this(RVTNGTopConfig.fromSystemProperties())
-
-  private val uramParams = URAMParms(implTarget = "EMU")
+abstract class RVTNGDemoTopBase(
+  config: RVTNGTopConfig,
+  implTarget: String,
+  topName: String
+) extends Module with RequireAsyncReset {
+  private val uramParams = URAMParms(implTarget = implTarget)
   private val matParams = MatParams(
     addrWidth = uramParams.addrWidth,
     cM = 16,
@@ -239,6 +241,8 @@ class RVTNGTestTop(config: RVTNGTopConfig) extends Module with RequireAsyncReset
     idBits = dmaParams.log2MaxOutStanding
   )
   private val core = Module(new RVTNGTop(matParams, dmaParams, vecParams, macroParams, axi4sParms, uramParams, config))
+
+  override def desiredName: String = topName
 
   val instReq = IO(Flipped(Decoupled(new TensorInst)))
   val instResp = IO(Decoupled(new TensorResp))
@@ -270,6 +274,16 @@ class RVTNGTestTop(config: RVTNGTopConfig) extends Module with RequireAsyncReset
   pcu.io.apb.pwdata := 0.U
   pcu.io.apb.pstrb := 0.U
   pcu.io.apb.pauser := DontCare
+}
+
+class RVTNGTestTop(config: RVTNGTopConfig)
+    extends RVTNGDemoTopBase(config, implTarget = "EMU", topName = "RVTNGTestTop") {
+  def this() = this(RVTNGTopConfig.fromSystemProperties())
+}
+
+class RVTNGTopDemo(config: RVTNGTopConfig)
+    extends RVTNGDemoTopBase(config, implTarget = "ASIC", topName = "RVTNGTopDemo") {
+  def this() = this(RVTNGTopConfig.fromSystemProperties())
 }
 
 object RVTNGTestTop extends App {

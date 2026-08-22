@@ -10,7 +10,10 @@ class SyncBarV2(params: URAMChannelParms, srcId: Int, srcIdWidth: Int) extends M
     val io = IO(new Bundle {
         val reqIn = Flipped(Decoupled(new URAMReq(params)))
         val reqOut = Vec(params.portCount, Vec(params.portBank, Decoupled(new URAMInternReq(params.uramParams, srcIdWidth))))
-        val reqOutQos = Output(Vec(params.portCount, Vec(params.portBank, UInt(3.W))))
+        val reqOutQosThresholds = Output(Vec(
+            params.portCount,
+            Vec(params.portBank, UInt(AtomicArbiterQos.LevelCount.W))
+        ))
 
         // 响应
         val respSel = Output(Vec(params.portCount, Vec(params.portBank, UInt(params.uramParams.log2Bank.W))))
@@ -160,14 +163,27 @@ class SyncBarV2(params: URAMChannelParms, srcId: Int, srcIdWidth: Int) extends M
         for (bankIdx <- 0 until params.portBank) {
             val q = fragQ(portIdx)(bankIdx)
             val out = io.reqOut(portIdx)(bankIdx)
-            val outQos = io.reqOutQos(portIdx)(bankIdx)
+            val outQosThresholds = io.reqOutQosThresholds(portIdx)(bankIdx)
             val route = routeQ(portIdx)(bankIdx)
 
             out.valid := q.deq.valid && route.enq.ready
             out.bits := q.deq.bits.req
-            outQos := q.count
 
             q.deq.ready := out.ready && route.enq.ready
+
+            // Queue.count is combinational. Update the registered thresholds only
+            // when the post-fire occupancy changes.
+            val occupancyChanges = q.enq.fire ^ q.deq.fire
+            val countAfterFire = Mux(q.enq.fire, q.count + 1.U, q.count - 1.U)
+            val thresholdsAfterFire = VecInit.tabulate(AtomicArbiterQos.LevelCount)(level =>
+                countAfterFire >= (level + 1).U
+            ).asUInt
+            val qosThresholds = RegEnable(
+                thresholdsAfterFire,
+                0.U(AtomicArbiterQos.LevelCount.W),
+                occupancyChanges
+            )
+            outQosThresholds := qosThresholds
 
             route.enq.valid := out.fire
             route.enq.bits := q.deq.bits.route

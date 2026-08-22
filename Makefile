@@ -11,7 +11,7 @@ endif
 
 all: sim-build
 
-VERILOG_TOP ?= top.RVTNGTestTop
+VERILOG_TOP ?= top.RVTNGTopDemo
 VERILOG_MODULE_PREFIX ?= dayan_
 SIM_TOP ?= RVTNGTestTop
 SIM_TOP_PACKAGE ?= top
