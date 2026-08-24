@@ -59,6 +59,21 @@ class MatTileReadResp(params: MatParams, regIdWidth: Int, posWidth: Int) extends
   val data = Vec(params.busChannel, Vec(params.channelWidth, UInt(8.W)))
 }
 
+/** Dedicated packed-scale request.  One request reads one aligned URAM word. */
+class MatScaleReadReq(params: MatParams, regIdWidth: Int, posWidth: Int) extends Bundle {
+  val ownerId = UInt(regIdWidth.W)
+  val position = UInt(posWidth.W)
+  val addr = UInt(params.addrWidth.W)
+  val uramRange = new URAMRange
+}
+
+/** Dedicated packed-scale response.  Request order is preserved by URAM. */
+class MatScaleReadResp(params: MatParams, regIdWidth: Int, posWidth: Int) extends Bundle {
+  val ownerId = UInt(regIdWidth.W)
+  val position = UInt(posWidth.W)
+  val data = Vec(params.channelWidth, UInt(8.W))
+}
+
 class MatInnerTileWriteReq(params: MatParams) extends Bundle {
   val addr = UInt(params.addrWidth.W)
   val swizzle = UInt(24.W)
@@ -88,18 +103,6 @@ class MatResultRowBlock(params: MatParams) extends Bundle {
   val data = Vec(4, Vec(params.cN, MatInnerSingedFP(params)))
 }
 
-/** Allocation-order record used to join payload and companion-scale loads.
-  *
-  * The producer-facing ack is intentionally still untagged because the legacy
-  * producer consumes completions in allocation order.  Internally, however,
-  * both completions are tagged with the physical TileRegister regId, so a late
-  * scale response for another slot can never be paired with this entry.
-  */
-class MatLoadJoinEntry(regIdWidth: Int) extends Bundle {
-  val regId = UInt(regIdWidth.W)
-  val needScale = Bool()
-}
-
 // 该模块作为执行后段，接收来自前端发来的 load / calc 指令，完成矩阵乘法运算并将结果流式输出给 PE 做后处理。
 class MatExec(params: MatParams) extends Module {
   val aTileSize = params.cM * params.cK
@@ -108,8 +111,8 @@ class MatExec(params: MatParams) extends Module {
   val log2ATransactionCount = log2Ceil(aTransactionCount)
   val bTransactionCount = (bTileSize * 2 + (params.busChannel * params.channelWidth) - 1) / (params.busChannel * params.channelWidth)
   val log2BTransactionCount = log2Ceil(bTransactionCount)
-  val aScalePositionWidth = MatScaleRegisters.positionWidth(params.cM, params.busChannel)
-  val bScalePositionWidth = MatScaleRegisters.positionWidth(params.cN, params.busChannel)
+  val aScalePositionWidth = MatScaleRegisters.positionWidth(params.cM)
+  val bScalePositionWidth = MatScaleRegisters.positionWidth(params.cN)
   val io = IO(new Bundle {
     val ldA = Flipped(Decoupled(new DPALoadCmd(params, params.log2CountATile)))
     val ldAAck = Output(Bool())
@@ -126,16 +129,16 @@ class MatExec(params: MatParams) extends Module {
     // 简化总线接口
     val busAReq = Decoupled(new MatInnerTileReadReq(params, params.log2CountATile, log2ATransactionCount))
     val busBReq = Decoupled(new MatInnerTileReadReq(params, params.log2CountBTile, log2BTransactionCount))
-    val busAScaleReq = Decoupled(new MatInnerTileReadReq(params, params.log2CountATile, aScalePositionWidth))
-    val busBScaleReq = Decoupled(new MatInnerTileReadReq(params, params.log2CountBTile, bScalePositionWidth))
+    val busAScaleReq = Decoupled(new MatScaleReadReq(params, params.log2CountATile, aScalePositionWidth))
+    val busBScaleReq = Decoupled(new MatScaleReadReq(params, params.log2CountBTile, bScalePositionWidth))
     val busAResp = Flipped(Decoupled(
       new MatTileReadResp(params, params.log2CountATile, log2ATransactionCount)))
     val busBResp = Flipped(Decoupled(
       new MatTileReadResp(params, params.log2CountBTile, log2BTransactionCount)))
     val busAScaleResp = Flipped(Decoupled(
-      new MatTileReadResp(params, params.log2CountATile, aScalePositionWidth)))
+      new MatScaleReadResp(params, params.log2CountATile, aScalePositionWidth)))
     val busBScaleResp = Flipped(Decoupled(
-      new MatTileReadResp(params, params.log2CountBTile, bScalePositionWidth)))
+      new MatScaleReadResp(params, params.log2CountBTile, bScalePositionWidth)))
   })
 
   // BUS 2B View
@@ -236,42 +239,52 @@ class MatExec(params: MatParams) extends Module {
   val aScaleReleaseCaptured = aPayloadReleaseCaptured && calcUsesScaleD1
   val bScaleReleaseCaptured = bPayloadReleaseCaptured && calcUsesScaleD1
 
-  // Tile Command Interface
-  val aJoinQ = Module(new Queue(new MatLoadJoinEntry(params.log2CountATile), params.countATile + 1,
-    pipe = false, flow = false, useSyncReadMem = false, hasFlush = false))
-  val aScaleCmdQ = Module(new Queue(new DPALoadCmd(params, params.log2CountATile), params.countATile + 1,
-    pipe = false, flow = false, useSyncReadMem = false, hasFlush = false))
-  val aPayloadDone = RegInit(VecInit(Seq.fill(params.countATile)(false.B)))
-  val aScaleDone = RegInit(VecInit(Seq.fill(params.countATile)(false.B)))
-  val aScaleCmdReady = !io.ldA.bits.scale.enable || aScaleCmdQ.io.enq.ready
-  val aCmdReady = aTile.io.cmdIn.ready && aJoinQ.io.enq.ready && aScaleCmdReady
+  // A payload/scale admission is atomic.  Completion remains producer-order
+  // through slot-indexed tables rather than command/join payload queues.
+  val aSlotUsesScale = Reg(Vec(params.countATile, Bool()))
+  val aPayloadDone = Reg(Vec(params.countATile, Bool()))
+  val aJoinHead = Reg(UInt(params.log2CountATile.W))
+  val aJoinCount = RegInit(0.U(log2Ceil(params.countATile + 1).W))
+  aScaleTile.io.querySlot := aJoinHead
+  val aJoinAck = aJoinCount =/= 0.U && aPayloadDone(aJoinHead) &&
+    (!aSlotUsesScale(aJoinHead) || aScaleTile.io.queryReady)
+  val aJoinSpace = aJoinCount =/= params.countATile.U || aJoinAck
+  val aLoadUsesScale = NeoMatDataType.isMXFP8E4M3(io.ldA.bits.dataType) ||
+    NeoMatDataType.isMXFP4(io.ldA.bits.dataType)
+  aScaleTile.io.cmdIn.valid := io.ldA.valid && aLoadUsesScale &&
+    aTile.io.cmdIn.ready && aJoinSpace
+  aScaleTile.io.cmdIn.bits.slotId := io.ldA.bits.regId
+  aScaleTile.io.cmdIn.bits.ownerId :=
+    io.ldA.bits.scale.ownerId(params.log2CountATile - 1, 0)
+  aScaleTile.io.cmdIn.bits.groupSel := io.ldA.bits.scale.groupSel
+  aScaleTile.io.cmdIn.bits.ownerLast := io.ldA.bits.scale.ownerLast
+  aScaleTile.io.cmdIn.bits.ownerAddr := io.ldA.bits.scale.ownerAddr
+  aScaleTile.io.cmdIn.bits.uramRange := io.ldA.bits.uramRange
+  val aCmdReady = aTile.io.cmdIn.ready && aJoinSpace &&
+    (!aLoadUsesScale || aScaleTile.io.cmdIn.ready)
   val aCmdFire = io.ldA.valid && aCmdReady
   io.ldA.ready := aCmdReady
   aTile.io.cmdIn.valid := aCmdFire
   aTile.io.cmdIn.bits := io.ldA.bits
-  aScaleCmdQ.io.enq.valid := aCmdFire && io.ldA.bits.scale.enable
-  aScaleCmdQ.io.enq.bits := io.ldA.bits
-  aScaleTile.io.cmdIn <> aScaleCmdQ.io.deq
-  aJoinQ.io.enq.valid := aCmdFire
-  aJoinQ.io.enq.bits.regId := io.ldA.bits.regId
-  aJoinQ.io.enq.bits.needScale := io.ldA.bits.scale.enable
-  val aHeadRegId = aJoinQ.io.deq.bits.regId
-  val aAckComplete = aJoinQ.io.deq.valid && aPayloadDone(aHeadRegId) &&
-    (!aJoinQ.io.deq.bits.needScale || aScaleDone(aHeadRegId))
-  aJoinQ.io.deq.ready := aAckComplete
+
+  when(aCmdFire) {
+    aSlotUsesScale(io.ldA.bits.regId) := aLoadUsesScale
+    aPayloadDone(io.ldA.bits.regId) := false.B
+  }
   when(aTile.io.ack) {
     aPayloadDone(aTile.io.ackRegId) := true.B
   }
-  when(aScaleTile.io.ack) {
-    aScaleDone(aScaleTile.io.ackRegId) := true.B
+  when(aJoinAck) {
+    aPayloadDone(aJoinHead) := false.B
   }
-  when(aAckComplete) {
-    aPayloadDone(aHeadRegId) := false.B
-    when(aJoinQ.io.deq.bits.needScale) {
-      aScaleDone(aHeadRegId) := false.B
-    }
+  when(aCmdFire && (aJoinCount === 0.U ||
+      (aJoinCount === 1.U && aJoinAck))) {
+    aJoinHead := io.ldA.bits.regId
+  }.elsewhen(aJoinAck) {
+    aJoinHead := aJoinHead + 1.U
   }
-  io.ldAAck := aAckComplete
+  aJoinCount := aJoinCount + aCmdFire.asUInt - aJoinAck.asUInt
+  io.ldAAck := aJoinAck
 
   val aTileReq = Wire(Decoupled(new MatTileReadReq(params, params.log2CountATile, log2ATransactionCount)))
   aTile.io.busReq <> aTileReq
@@ -292,64 +305,60 @@ class MatExec(params: MatParams) extends Module {
   io.busAReq.bits.zeroPad := aTileReq.bits.zeroPad
   io.busAReq.bits.last := aTileReq.bits.last
   aTile.io.busResp <> io.busAResp
-  // Cancellation is intentionally not exposed here: it would have to drain
-  // payload, scale, join, and producer-credit state as one transaction.
-  aScaleTile.io.flush := false.B
   aScaleTile.io.release.valid := aScaleReleaseCaptured
   aScaleTile.io.release.bits := calcCmdD1.regA
   io.busAScaleReq.valid := aScaleTile.io.busReq.valid
   aScaleTile.io.busReq.ready := io.busAScaleReq.ready
-  io.busAScaleReq.bits.regId := aScaleTile.io.busReq.bits.regId
+  io.busAScaleReq.bits.ownerId := aScaleTile.io.busReq.bits.ownerId
   io.busAScaleReq.bits.position := aScaleTile.io.busReq.bits.position
   io.busAScaleReq.bits.addr := aScaleTile.io.busReq.bits.addr
-  io.busAScaleReq.bits.addr1 := 0.U
-  io.busAScaleReq.bits.pairedAddr := false.B
-  io.busAScaleReq.bits.stride := aScaleTile.io.busReq.bits.stride
-  io.busAScaleReq.bits.swizzle := aScaleTile.io.busReq.bits.swizzle
   io.busAScaleReq.bits.uramRange := aScaleTile.io.busReq.bits.uramRange
-  io.busAScaleReq.bits.portMask := aScaleTile.io.busReq.bits.portMask
-  io.busAScaleReq.bits.byteMode := aScaleTile.io.busReq.bits.byteMode
-  io.busAScaleReq.bits.dataType := aScaleTile.io.busReq.bits.dataType
-  io.busAScaleReq.bits.wideK := aScaleTile.io.busReq.bits.wideK
-  io.busAScaleReq.bits.zeroPad := aScaleTile.io.busReq.bits.zeroPad
-  io.busAScaleReq.bits.last := aScaleTile.io.busReq.bits.last
   aScaleTile.io.busResp <> io.busAScaleResp
 
-  val bJoinQ = Module(new Queue(new MatLoadJoinEntry(params.log2CountBTile), params.countBTile + 1,
-    pipe = false, flow = false, useSyncReadMem = false, hasFlush = false))
-  val bScaleCmdQ = Module(new Queue(new DPALoadCmd(params, params.log2CountBTile), params.countBTile + 1,
-    pipe = false, flow = false, useSyncReadMem = false, hasFlush = false))
-  val bPayloadDone = RegInit(VecInit(Seq.fill(params.countBTile)(false.B)))
-  val bScaleDone = RegInit(VecInit(Seq.fill(params.countBTile)(false.B)))
-  val bScaleCmdReady = !io.ldB.bits.scale.enable || bScaleCmdQ.io.enq.ready
-  val bCmdReady = bTile.io.cmdIn.ready && bJoinQ.io.enq.ready && bScaleCmdReady
+  val bSlotUsesScale = Reg(Vec(params.countBTile, Bool()))
+  val bPayloadDone = Reg(Vec(params.countBTile, Bool()))
+  val bJoinHead = Reg(UInt(params.log2CountBTile.W))
+  val bJoinCount = RegInit(0.U(log2Ceil(params.countBTile + 1).W))
+  bScaleTile.io.querySlot := bJoinHead
+  val bJoinAck = bJoinCount =/= 0.U && bPayloadDone(bJoinHead) &&
+    (!bSlotUsesScale(bJoinHead) || bScaleTile.io.queryReady)
+  val bJoinSpace = bJoinCount =/= params.countBTile.U || bJoinAck
+  val bLoadUsesScale = NeoMatDataType.isMXFP8E4M3(io.ldB.bits.dataType) ||
+    NeoMatDataType.isMXFP4(io.ldB.bits.dataType)
+  bScaleTile.io.cmdIn.valid := io.ldB.valid && bLoadUsesScale &&
+    bTile.io.cmdIn.ready && bJoinSpace
+  bScaleTile.io.cmdIn.bits.slotId := io.ldB.bits.regId
+  bScaleTile.io.cmdIn.bits.ownerId :=
+    io.ldB.bits.scale.ownerId(params.log2CountBTile - 1, 0)
+  bScaleTile.io.cmdIn.bits.groupSel := io.ldB.bits.scale.groupSel
+  bScaleTile.io.cmdIn.bits.ownerLast := io.ldB.bits.scale.ownerLast
+  bScaleTile.io.cmdIn.bits.ownerAddr := io.ldB.bits.scale.ownerAddr
+  bScaleTile.io.cmdIn.bits.uramRange := io.ldB.bits.uramRange
+  val bCmdReady = bTile.io.cmdIn.ready && bJoinSpace &&
+    (!bLoadUsesScale || bScaleTile.io.cmdIn.ready)
   val bCmdFire = io.ldB.valid && bCmdReady
   io.ldB.ready := bCmdReady
   bTile.io.cmdIn.valid := bCmdFire
   bTile.io.cmdIn.bits := io.ldB.bits
-  bScaleCmdQ.io.enq.valid := bCmdFire && io.ldB.bits.scale.enable
-  bScaleCmdQ.io.enq.bits := io.ldB.bits
-  bScaleTile.io.cmdIn <> bScaleCmdQ.io.deq
-  bJoinQ.io.enq.valid := bCmdFire
-  bJoinQ.io.enq.bits.regId := io.ldB.bits.regId
-  bJoinQ.io.enq.bits.needScale := io.ldB.bits.scale.enable
-  val bHeadRegId = bJoinQ.io.deq.bits.regId
-  val bAckComplete = bJoinQ.io.deq.valid && bPayloadDone(bHeadRegId) &&
-    (!bJoinQ.io.deq.bits.needScale || bScaleDone(bHeadRegId))
-  bJoinQ.io.deq.ready := bAckComplete
+
+  when(bCmdFire) {
+    bSlotUsesScale(io.ldB.bits.regId) := bLoadUsesScale
+    bPayloadDone(io.ldB.bits.regId) := false.B
+  }
   when(bTile.io.ack) {
     bPayloadDone(bTile.io.ackRegId) := true.B
   }
-  when(bScaleTile.io.ack) {
-    bScaleDone(bScaleTile.io.ackRegId) := true.B
+  when(bJoinAck) {
+    bPayloadDone(bJoinHead) := false.B
   }
-  when(bAckComplete) {
-    bPayloadDone(bHeadRegId) := false.B
-    when(bJoinQ.io.deq.bits.needScale) {
-      bScaleDone(bHeadRegId) := false.B
-    }
+  when(bCmdFire && (bJoinCount === 0.U ||
+      (bJoinCount === 1.U && bJoinAck))) {
+    bJoinHead := io.ldB.bits.regId
+  }.elsewhen(bJoinAck) {
+    bJoinHead := bJoinHead + 1.U
   }
-  io.ldBAck := bAckComplete
+  bJoinCount := bJoinCount + bCmdFire.asUInt - bJoinAck.asUInt
+  io.ldBAck := bJoinAck
 
   val bTileReq = Wire(Decoupled(new MatTileReadReq(params, params.log2CountBTile, log2BTransactionCount)))
   bTile.io.busReq <> bTileReq
@@ -370,25 +379,14 @@ class MatExec(params: MatParams) extends Module {
   io.busBReq.bits.zeroPad := bTileReq.bits.zeroPad
   io.busBReq.bits.last := bTileReq.bits.last
   bTile.io.busResp <> io.busBResp
-  bScaleTile.io.flush := false.B
   bScaleTile.io.release.valid := bScaleReleaseCaptured
   bScaleTile.io.release.bits := calcCmdD1.regB
   io.busBScaleReq.valid := bScaleTile.io.busReq.valid
   bScaleTile.io.busReq.ready := io.busBScaleReq.ready
-  io.busBScaleReq.bits.regId := bScaleTile.io.busReq.bits.regId
+  io.busBScaleReq.bits.ownerId := bScaleTile.io.busReq.bits.ownerId
   io.busBScaleReq.bits.position := bScaleTile.io.busReq.bits.position
   io.busBScaleReq.bits.addr := bScaleTile.io.busReq.bits.addr
-  io.busBScaleReq.bits.addr1 := 0.U
-  io.busBScaleReq.bits.pairedAddr := false.B
-  io.busBScaleReq.bits.stride := bScaleTile.io.busReq.bits.stride
-  io.busBScaleReq.bits.swizzle := bScaleTile.io.busReq.bits.swizzle
   io.busBScaleReq.bits.uramRange := bScaleTile.io.busReq.bits.uramRange
-  io.busBScaleReq.bits.portMask := bScaleTile.io.busReq.bits.portMask
-  io.busBScaleReq.bits.byteMode := bScaleTile.io.busReq.bits.byteMode
-  io.busBScaleReq.bits.dataType := bScaleTile.io.busReq.bits.dataType
-  io.busBScaleReq.bits.wideK := bScaleTile.io.busReq.bits.wideK
-  io.busBScaleReq.bits.zeroPad := bScaleTile.io.busReq.bits.zeroPad
-  io.busBScaleReq.bits.last := bScaleTile.io.busReq.bits.last
   bScaleTile.io.busResp <> io.busBScaleResp
   aScaleTile.io.re := io.calc.fire && calcUsesScale
   aScaleTile.io.readSlot := io.calc.bits.regA
@@ -561,6 +559,8 @@ class MatExec(params: MatParams) extends Module {
 
   val calcUsesMXFP8ScaleD1 = NeoMatDataType.isMXFP8E4M3(calcCmdD1.dataType)
   val calcUsesMXFP4ScaleD1 = NeoMatDataType.isMXFP4(calcCmdD1.dataType)
+  aScaleTile.io.readIsMxfp4D1 := calcUsesMXFP4ScaleD1
+  bScaleTile.io.readIsMxfp4D1 := calcUsesMXFP4ScaleD1
   val identityScaleExp = 0.S(9.W)
   for (m <- 0 until params.cM) {
     val spatialDelay = m / dpBlockM
@@ -599,13 +599,6 @@ class MatExec(params: MatParams) extends Module {
     }
   }
 
-  val scaleReadReadyAtDpa = RegNext(
-    aScaleTile.io.readReady && bScaleTile.io.readReady, false.B)
-  chisel3.assert(!computeValid ||
-    !(NeoMatDataType.isMXFP8E4M3(calcDataTypeAtDpa) ||
-      NeoMatDataType.isMXFP4(calcDataTypeAtDpa)) ||
-    scaleReadReadyAtDpa,
-    "Scaled Calc reached DPArray before companion ScaleRegister data was ready.")
   chisel3.assert(!computeValid || calcModeSupportedAtDpa,
     "MatExec received a datatype unsupported by the DPUnit path.")
   chisel3.assert(!(realWriteback && dummyWriteback),

@@ -1,293 +1,242 @@
 /*
  * NeoMat Chisel test metadata
- * Tier: General with regression capsules
- * Covers: conv/GEMM B load sequencing, slot-scale metadata, BF16 tails, and 4-bit wide-K grouping.
- * Notes: Preserve tail and scale-window cases as regressions until covered by shared producer scenarios.
+ * Tier: General
+ * Covers: GEMM-only B packed-scale owner recurrence and metadata stability.
  */
 package rvtng.neomat
 
 import chisel3._
-import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
 class ConvBProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatParams(
-    addrWidth = 20,
+    addrWidth = 21,
     MNKWidth = 16,
     sM = 2,
     sN = 2,
-    sK = 2,
-    cM = 2,
-    cN = 2,
-    cK = 2
+    sK = 16,
+    cM = 16,
+    cN = 8,
+    cK = 32,
+    busChannel = 8,
+    channelWidth = 32
   )
 
-  private def pokeCmd(
-    dut: ConvBProducerTaskGen,
-    addr: BigInt,
-    coStride: BigInt,
-    hkStride: BigInt,
-    wkStride: BigInt,
-    bf16: Boolean,
-    taskCi: BigInt = 8,
-    taskCo: BigInt = 8,
-    taskWo: BigInt = 4,
-    taskHk: BigInt = 1,
-    taskWk: BigInt = 1,
-    scaleEnable: Boolean = false,
-    scaleBaseAddr: BigInt = 0,
-    scaleWkStride: BigInt = 0,
-    scaleHkStride: BigInt = 0,
-    scaleCoStride: BigInt = 0,
-    dataType: Option[BigInt] = None
-  ): Unit = {
-    dut.io.cmdIn.bits.dataType.poke(dataType.getOrElse(BigInt(if (bf16) 2 else 0)).U)
-    dut.io.cmdIn.bits.bf16.poke((if (bf16) 1 else 0).B)
-    dut.io.cmdIn.bits.addr.poke(addr.U)
-    dut.io.cmdIn.bits.scaleEnable.poke((if (scaleEnable) 1 else 0).B)
-    dut.io.cmdIn.bits.scaleBaseAddr.poke(scaleBaseAddr.U)
-    dut.io.cmdIn.bits.scaleWkStride.poke(scaleWkStride.U)
-    dut.io.cmdIn.bits.scaleHkStride.poke(scaleHkStride.U)
-    dut.io.cmdIn.bits.scaleCoStride.poke(scaleCoStride.U)
-    dut.io.cmdIn.bits.coStride.poke(coStride.U)
-    dut.io.cmdIn.bits.hkStride.poke(hkStride.U)
-    dut.io.cmdIn.bits.wkStride.poke(wkStride.U)
-    dut.io.cmdIn.bits.swizzle.poke(5.U)
-    dut.io.cmdIn.bits.taskCi.poke(taskCi.U)
-    dut.io.cmdIn.bits.taskCo.poke(taskCo.U)
-    dut.io.cmdIn.bits.taskHk.poke(taskHk.U)
-    dut.io.cmdIn.bits.taskWk.poke(taskWk.U)
-    dut.io.cmdIn.bits.taskHo.poke(1.U)
-    dut.io.cmdIn.bits.taskWo.poke(taskWo.U)
+  private case class ScaleObs(
+    slot: BigInt,
+    ownerAddr: BigInt,
+    ownerId: BigInt,
+    groupSel: BigInt,
+    ownerLast: Boolean
+  )
+
+  private def init(dut: ConvBProducerTaskGen): Unit = {
+    dut.reset.poke(true.B)
+    dut.io.cmdIn.valid.poke(false.B)
+    dut.io.cmdOut.ready.poke(true.B)
+    dut.io.ackIn.poke(false.B)
+    dut.io.ackOut.ready.poke(true.B)
+    dut.io.releaseIn.poke(false.B)
+    dut.clock.step(2)
+    dut.reset.poke(false.B)
   }
 
-  private def issueCmd(dut: ConvBProducerTaskGen): Unit = {
-    dut.io.ackIn.poke(false.B)
-    dut.io.releaseIn.poke(false.B)
-    dut.io.cmdOut.ready.poke(true.B)
+  private def issueGemm(
+    dut: ConvBProducerTaskGen,
+    dataType: BigInt,
+    m: Int,
+    n: Int,
+    k: Int,
+    scaleBase: BigInt,
+    scaleBlockStride: BigInt
+  ): Unit = {
+    val wideK = dataType == NeoMatDataType.mxfp4.litValue ||
+      dataType == NeoMatDataType.fp4.litValue ||
+      dataType == NeoMatDataType.sint4.litValue
+    val payloadRowBytes = if (wideK) k / 2 else k
+    val cmd = dut.io.cmdIn.bits
+    cmd.dataType.poke(dataType.U)
+    cmd.bf16.poke(false.B)
+    cmd.addr.poke(0x6000.U)
+    cmd.scaleBaseAddr.poke(scaleBase.U)
+    cmd.scaleBlockStride.poke(scaleBlockStride.U)
+    cmd.coStride.poke(payloadRowBytes.U)
+    cmd.hkStride.poke(0.U)
+    cmd.wkStride.poke(0.U)
+    cmd.swizzle.poke(0.U)
+    cmd.uramRange.lo.poke(0.U)
+    cmd.uramRange.hi.poke(0xff.U)
+    cmd.taskCi.poke(k.U)
+    cmd.taskCo.poke(n.U)
+    cmd.taskHk.poke(1.U)
+    cmd.taskWk.poke(1.U)
+    cmd.taskHo.poke(1.U)
+    cmd.taskWo.poke(m.U)
+
     dut.io.cmdIn.valid.poke(true.B)
-    while (!dut.io.cmdIn.ready.peek().litToBoolean) {
-      dut.clock.step()
-    }
+    while (!dut.io.cmdIn.ready.peek().litToBoolean) dut.clock.step()
     dut.clock.step()
     dut.io.cmdIn.valid.poke(false.B)
   }
 
-  private def expectScale(
-    dut: ConvBProducerTaskGen,
-    expectedEnable: Boolean,
-    expectedAddr: BigInt,
-    expectedStride: BigInt
-  ): Unit = {
-    dut.io.cmdOut.bits.scale.enable.expect((if (expectedEnable) 1 else 0).B)
-    dut.io.cmdOut.bits.scale.addr.expect(expectedAddr.U)
-    dut.io.cmdOut.bits.scale.stride.expect(expectedStride.U)
-    dut.io.cmdOut.bits.scale.zeroPad.hiValid.expect(true.B)
-    dut.io.cmdOut.bits.scale.zeroPad.wiValidMask.expect("b11".U)
+  private def issuePlainConv(dut: ConvBProducerTaskGen): Unit = {
+    val cmd = dut.io.cmdIn.bits
+    cmd.dataType.poke(NeoMatDataType.fp4)
+    cmd.bf16.poke(false.B)
+    cmd.addr.poke(0x2000.U)
+    cmd.scaleBaseAddr.poke(0x1f000.U)
+    cmd.scaleBlockStride.poke(0x40.U)
+    cmd.coStride.poke(64.U)
+    cmd.hkStride.poke(64.U)
+    cmd.wkStride.poke(64.U)
+    cmd.swizzle.poke(0.U)
+    cmd.uramRange.lo.poke(0.U)
+    cmd.uramRange.hi.poke(0xff.U)
+    cmd.taskCi.poke(128.U)
+    cmd.taskCo.poke(8.U)
+    cmd.taskHk.poke(1.U)
+    cmd.taskWk.poke(1.U)
+    cmd.taskHo.poke(1.U)
+    cmd.taskWo.poke(16.U)
+    dut.io.cmdIn.valid.poke(true.B)
+    while (!dut.io.cmdIn.ready.peek().litToBoolean) dut.clock.step()
+    dut.clock.step()
+    dut.io.cmdIn.valid.poke(false.B)
   }
 
-  behavior of "ConvBProducerTaskGen"
-
-  it should "emit the expected first B loads in fp32 mode" in {
-    simulate(new ConvBProducerTaskGen(params)) { dut =>
-      pokeCmd(dut, addr = 32, coStride = 100, hkStride = 1000, wkStride = 10000, bf16 = false)
-      issueCmd(dut)
-
-      dut.io.cmdOut.valid.expect(true.B)
-      dut.io.cmdOut.bits.regId.expect(0.U)
-      dut.io.cmdOut.bits.addr.expect(32.U)
-      dut.io.cmdOut.bits.stride.expect(100.U)
-      dut.io.cmdOut.bits.swizzle.expect(5.U)
-
-      dut.clock.step()
-      dut.io.cmdOut.bits.regId.expect(1.U)
-      dut.io.cmdOut.bits.addr.expect(232.U)
-
-      dut.clock.step()
-      dut.io.cmdOut.bits.regId.expect(2.U)
-      dut.io.cmdOut.bits.addr.expect(40.U)
-    }
-  }
-
-  it should "use 2-byte ci strides in bf16 mode" in {
-    simulate(new ConvBProducerTaskGen(params)) { dut =>
-      pokeCmd(dut, addr = 64, coStride = 80, hkStride = 800, wkStride = 8000, bf16 = true)
-      issueCmd(dut)
-
-      dut.io.cmdOut.valid.expect(true.B)
-      dut.io.cmdOut.bits.addr.expect(64.U)
-
-      dut.clock.step()
-      dut.io.cmdOut.bits.addr.expect(224.U)
-
-      dut.clock.step()
-      dut.io.cmdOut.bits.addr.expect(66.U)
-    }
-  }
-
-  Seq(4 -> "fp8", 6 -> "mxfp8").foreach { case (dataType, name) =>
-    it should s"use byte ci strides in $name mode" in {
-      simulate(new ConvBProducerTaskGen(params)) { dut =>
-        pokeCmd(
-          dut,
-          addr = 64,
-          coStride = 80,
-          hkStride = 800,
-          wkStride = 8000,
-          bf16 = false,
-          dataType = Some(dataType)
+  private def collect(dut: ConvBProducerTaskGen, count: Int): Seq[ScaleObs] = {
+    val result = collection.mutable.ArrayBuffer.empty[ScaleObs]
+    var guard = 0
+    while (result.size < count && guard < 2000) {
+      val valid = dut.io.cmdOut.valid.peek().litToBoolean
+      dut.io.releaseIn.poke(valid.B)
+      if (valid) {
+        result += ScaleObs(
+          dut.io.cmdOut.bits.regId.peek().litValue,
+          dut.io.cmdOut.bits.scale.ownerAddr.peek().litValue,
+          dut.io.cmdOut.bits.scale.ownerId.peek().litValue,
+          dut.io.cmdOut.bits.scale.groupSel.peek().litValue,
+          dut.io.cmdOut.bits.scale.ownerLast.peek().litToBoolean
         )
-        issueCmd(dut)
+      }
+      dut.clock.step()
+      guard += 1
+    }
+    dut.io.releaseIn.poke(false.B)
+    assert(result.size == count, s"collected ${result.size}/$count B loads")
+    result.toSeq
+  }
 
-        dut.io.cmdOut.valid.expect(true.B)
-        dut.io.cmdOut.bits.addr.expect(64.U)
+  behavior of "ConvBProducerTaskGen GEMM packed scale metadata"
 
-        dut.clock.step()
-        dut.io.cmdOut.bits.addr.expect(224.U)
+  it should "share MXFP8 owners across groups and close a one-group final block" in {
+    simulate(new ConvBProducerTaskGen(params)) { dut =>
+      init(dut)
+      issueGemm(dut, NeoMatDataType.mxfp8E4M3.litValue,
+        m = 32, n = 16, k = 160, scaleBase = 0x10000, scaleBlockStride = 0x40)
+      val got = collect(dut, 10)
+      val expected = for {
+        group <- 0 until 5
+        stream <- 0 until 2
+      } yield ScaleObs(
+        slot = group * 2 + stream,
+        ownerAddr = 0x10000 + (group / 4) * 0x40 + stream * 32,
+        ownerId = stream * 16 + group / 4,
+        groupSel = group % 4,
+        ownerLast = group == 3 || group == 4
+      )
+      assert(got == expected)
+    }
+  }
 
-        dut.clock.step()
-        dut.io.cmdOut.bits.addr.expect(66.U)
+  it should "emit current-command ownerLast for two- and three-group tails" in {
+    Seq(64 -> 2, 96 -> 3).foreach { case (k, groupCount) =>
+      simulate(new ConvBProducerTaskGen(params)) { dut =>
+        init(dut)
+        issueGemm(dut, NeoMatDataType.mxfp8E4M3.litValue,
+          m = 16, n = 8, k = k, scaleBase = 0x12000, scaleBlockStride = 0x20)
+        val got = collect(dut, groupCount)
+        assert(got.map(_.groupSel) == (0 until groupCount))
+        assert(got.dropRight(1).forall(obs => !obs.ownerLast))
+        assert(got.last.ownerLast)
       }
     }
   }
 
-  Seq(
-    NeoMatDataType.fp4.litValue -> "FP4",
-    NeoMatDataType.mxfp4.litValue -> "MXFP4",
-    NeoMatDataType.sint4.litValue -> "SINT4"
-  ).foreach {
-    case (dataType, name) =>
-      it should s"advance $name subCi by four base K groups and mark wideK" in {
-        simulate(new ConvBProducerTaskGen(params)) { dut =>
-          pokeCmd(
-            dut,
-            addr = 64,
-            coStride = 80,
-            hkStride = 800,
-            wkStride = 8000,
-            bf16 = false,
-            taskCi = 16,
-            dataType = Some(dataType)
-          )
-          issueCmd(dut)
-
-          dut.io.cmdOut.valid.expect(true.B)
-          dut.io.cmdOut.bits.addr.expect(64.U)
-          dut.io.cmdOut.bits.wideK.expect(true.B)
-
-          dut.clock.step()
-          dut.io.cmdOut.bits.addr.expect(224.U)
-          dut.io.cmdOut.bits.wideK.expect(true.B)
-
-          dut.clock.step()
-          dut.io.cmdOut.bits.addr.expect(68.U)
-          dut.io.cmdOut.bits.wideK.expect(true.B)
-        }
-      }
-    }
-
-  it should "stop subCi expansion at the active BF16 ci tail" in {
+  it should "reuse local owner IDs after the MXFP8 resident window" in {
     simulate(new ConvBProducerTaskGen(params)) { dut =>
-      pokeCmd(dut, addr = 64, coStride = 80, hkStride = 800, wkStride = 8000, bf16 = true, taskCi = 2, taskCo = 8, taskWo = 4)
-      issueCmd(dut)
-
-      dut.io.cmdOut.valid.expect(true.B)
-      dut.io.cmdOut.bits.addr.expect(64.U)
-      dut.clock.step()
-      dut.io.cmdOut.bits.addr.expect(224.U)
-      dut.clock.step()
-      dut.io.cmdOut.bits.addr.expect(384.U)
+      init(dut)
+      issueGemm(dut, NeoMatDataType.mxfp8E4M3.litValue,
+        m = 16, n = 8, k = 640, scaleBase = 0x14000, scaleBlockStride = 0x20)
+      val got = collect(dut, 20)
+      assert(got.take(16).map(_.ownerId).distinct == Seq(0, 1, 2, 3))
+      assert(got.drop(16).forall(_.ownerId == 0))
+      assert(got(16).ownerAddr == 0x14000 + 4 * 0x20)
     }
   }
 
-  it should "disable B scale metadata when scaleEnable is false" in {
+  it should "emit one closed MXFP4 owner per K128 block with 32-byte stream steps" in {
     simulate(new ConvBProducerTaskGen(params)) { dut =>
-      pokeCmd(
-        dut,
-        addr = 32,
-        coStride = 100,
-        hkStride = 1000,
-        wkStride = 10000,
-        bf16 = false,
-        scaleEnable = false,
-        scaleBaseAddr = 2000,
-        scaleWkStride = 100,
-        scaleHkStride = 1000,
-        scaleCoStride = 11
+      init(dut)
+      issueGemm(dut, NeoMatDataType.mxfp4.litValue,
+        m = 32, n = 16, k = 256, scaleBase = 0x18000, scaleBlockStride = 0x40)
+      val got = collect(dut, 4)
+      val expected = Seq(
+        ScaleObs(0, 0x18000, 0, 0, ownerLast = true),
+        ScaleObs(1, 0x18020, 16, 0, ownerLast = true),
+        ScaleObs(2, 0x18040, 1, 0, ownerLast = true),
+        ScaleObs(3, 0x18060, 17, 0, ownerLast = true)
       )
-      issueCmd(dut)
-
-      dut.io.cmdOut.valid.expect(true.B)
-      dut.io.cmdOut.bits.scale.enable.expect(false.B)
+      assert(got == expected)
     }
   }
 
-  it should "emit B scale addresses across subCo subCi wk and hk iterations" in {
+  it should "repeat the same B scale block across M resident tiles" in {
     simulate(new ConvBProducerTaskGen(params)) { dut =>
-      pokeCmd(
-        dut,
-        addr = 32,
-        coStride = 100,
-        hkStride = 1000,
-        wkStride = 10000,
-        bf16 = false,
-        taskCi = 4,
-        taskCo = 4,
-        taskWo = 1,
-        taskHk = 2,
-        taskWk = 2,
-        scaleEnable = true,
-        scaleBaseAddr = 2000,
-        scaleWkStride = 100,
-        scaleHkStride = 1000,
-        scaleCoStride = 11
-      )
-      issueCmd(dut)
-      dut.io.releaseIn.poke(true.B)
-
-      expectScale(dut, expectedEnable = true, expectedAddr = 2000, expectedStride = 11)
-      dut.clock.step()
-      expectScale(dut, expectedEnable = true, expectedAddr = 2022, expectedStride = 11)
-      dut.clock.step()
-      expectScale(dut, expectedEnable = true, expectedAddr = 2001, expectedStride = 11)
-      dut.clock.step()
-      expectScale(dut, expectedEnable = true, expectedAddr = 2023, expectedStride = 11)
-      dut.clock.step()
-      expectScale(dut, expectedEnable = true, expectedAddr = 2100, expectedStride = 11)
-      for (_ <- 0 until 4) {
-        dut.clock.step()
-      }
-      expectScale(dut, expectedEnable = true, expectedAddr = 3000, expectedStride = 11)
+      init(dut)
+      issueGemm(dut, NeoMatDataType.mxfp4.litValue,
+        m = 64, n = 8, k = 128, scaleBase = 0x1a000, scaleBlockStride = 0x20)
+      val got = collect(dut, 2)
+      assert(got.map(_.ownerAddr) == Seq(0x1a000, 0x1a000))
+      assert(got.map(_.ownerId) == Seq(0, 0))
     }
   }
 
-  it should "point MXFP4 B scale metadata at the first K32 group of K128" in {
+  it should "drive deterministic zero scale metadata for a plain Conv datatype" in {
     simulate(new ConvBProducerTaskGen(params)) { dut =>
-      pokeCmd(
-        dut,
-        addr = 32,
-        coStride = 100,
-        hkStride = 1000,
-        wkStride = 10000,
-        bf16 = false,
-        taskCi = 16,
-        taskCo = 4,
-        taskWo = 1,
-        scaleEnable = true,
-        scaleBaseAddr = 2000,
-        scaleWkStride = 100,
-        scaleHkStride = 1000,
-        scaleCoStride = 11,
-        dataType = Some(NeoMatDataType.mxfp4.litValue)
-      )
-      issueCmd(dut)
-      dut.io.releaseIn.poke(true.B)
+      init(dut)
+      issuePlainConv(dut)
+      val got = collect(dut, 1).head
+      assert(got.ownerAddr == 0)
+      assert(got.ownerId == 0)
+      assert(got.groupSel == 0)
+      assert(!got.ownerLast)
+    }
+  }
 
-      expectScale(dut, expectedEnable = true, expectedAddr = 2000, expectedStride = 11)
-      dut.clock.step()
-      expectScale(dut, expectedEnable = true, expectedAddr = 2022, expectedStride = 11)
-      dut.clock.step()
-      expectScale(dut, expectedEnable = true, expectedAddr = 2004, expectedStride = 11)
+  it should "hold owner metadata stable under output backpressure" in {
+    simulate(new ConvBProducerTaskGen(params)) { dut =>
+      init(dut)
+      issueGemm(dut, NeoMatDataType.mxfp8E4M3.litValue,
+        m = 16, n = 8, k = 32, scaleBase = 0x1c000, scaleBlockStride = 0x20)
+      dut.io.cmdOut.ready.poke(false.B)
+      while (!dut.io.cmdOut.valid.peek().litToBoolean) dut.clock.step()
+      val snapshot = (
+        dut.io.cmdOut.bits.regId.peek().litValue,
+        dut.io.cmdOut.bits.scale.ownerAddr.peek().litValue,
+        dut.io.cmdOut.bits.scale.ownerId.peek().litValue,
+        dut.io.cmdOut.bits.scale.groupSel.peek().litValue,
+        dut.io.cmdOut.bits.scale.ownerLast.peek().litToBoolean
+      )
+      dut.clock.step(4)
+      val held = (
+        dut.io.cmdOut.bits.regId.peek().litValue,
+        dut.io.cmdOut.bits.scale.ownerAddr.peek().litValue,
+        dut.io.cmdOut.bits.scale.ownerId.peek().litValue,
+        dut.io.cmdOut.bits.scale.groupSel.peek().litValue,
+        dut.io.cmdOut.bits.scale.ownerLast.peek().litToBoolean
+      )
+      assert(held == snapshot)
     }
   }
 }

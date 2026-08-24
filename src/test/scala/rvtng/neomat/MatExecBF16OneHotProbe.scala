@@ -45,11 +45,10 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
   exe.io.ldA.bits.uramRange.hi := 48.U
   exe.io.ldA.bits.zeroPad.hiValid := true.B
   exe.io.ldA.bits.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
-  exe.io.ldA.bits.scale.enable := false.B
-  exe.io.ldA.bits.scale.addr := 0.U
-  exe.io.ldA.bits.scale.stride := 0.U
-  exe.io.ldA.bits.scale.zeroPad.hiValid := true.B
-  exe.io.ldA.bits.scale.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
+  exe.io.ldA.bits.scale.ownerAddr := 0.U
+  exe.io.ldA.bits.scale.ownerId := 0.U
+  exe.io.ldA.bits.scale.groupSel := 0.U
+  exe.io.ldA.bits.scale.ownerLast := false.B
 
   exe.io.ldB.valid := state === sLoadB
   exe.io.ldB.bits.regId := 0.U
@@ -62,11 +61,10 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
   exe.io.ldB.bits.uramRange.hi := 48.U
   exe.io.ldB.bits.zeroPad.hiValid := true.B
   exe.io.ldB.bits.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
-  exe.io.ldB.bits.scale.enable := false.B
-  exe.io.ldB.bits.scale.addr := 0.U
-  exe.io.ldB.bits.scale.stride := 0.U
-  exe.io.ldB.bits.scale.zeroPad.hiValid := true.B
-  exe.io.ldB.bits.scale.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
+  exe.io.ldB.bits.scale.ownerAddr := 0.U
+  exe.io.ldB.bits.scale.ownerId := 0.U
+  exe.io.ldB.bits.scale.groupSel := 0.U
+  exe.io.ldB.bits.scale.ownerLast := false.B
 
   exe.io.calc.valid := state === sCalc
   exe.io.calc.bits.regA := 0.U

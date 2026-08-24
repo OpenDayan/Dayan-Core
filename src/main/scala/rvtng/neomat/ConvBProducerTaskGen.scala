@@ -16,6 +16,9 @@ class ConvBProducerTaskGen(params: MatParams) extends Module {
   private val fp4CiTileStep = baseCiTileStep * 4
   private val fp4SubCiStep = baseSubCiStep * 4
 
+  private def lowAddr(value: UInt): UInt =
+    value.pad(params.addrWidth)(params.addrWidth - 1, 0)
+
   val io = IO(new Bundle {
     val cmdIn = Flipped(Decoupled(new ConvBProducerTaskGenCmd(params)))
     val cmdOut = Decoupled(new DPALoadCmd(params, params.log2CountBTile))
@@ -29,6 +32,8 @@ class ConvBProducerTaskGen(params: MatParams) extends Module {
   io.cmdIn.ready := finish | !valid
   val cmd = RegEnable(io.cmdIn.bits, io.cmdIn.fire)
   val wideK = NeoMatDataType.is4BitK(cmd.dataType)
+  val usesScale = NeoMatDataType.isMXFP8E4M3(cmd.dataType) ||
+    NeoMatDataType.isMXFP4(cmd.dataType)
   val ciByteAddressed = cmd.bf16 || NeoMatDataType.isFP8(cmd.dataType) ||
     NeoMatDataType.isMXFP8E4M3(cmd.dataType) || wideK
   val ciTileStep = Mux(wideK, fp4CiTileStep.U(params.MNKWidth.W), baseCiTileStep.U(params.MNKWidth.W))
@@ -80,34 +85,40 @@ class ConvBProducerTaskGen(params: MatParams) extends Module {
 
   val curCiIndex = curCiTile + curSubCi
   val curCoIndex = curCoTile + curSubCo
-  // The command points at the first K32 scale group.  MXFP4 consumes four
-  // consecutive groups for its physical K128 payload tile.
   val scaleCiGroup = curCiIndex >> params.log2CK
+  val scaleGroup = scaleCiGroup(1, 0)
+  val scaleStream = curSubCo >> params.log2CN
+  val scaleBlockInWindow = curSubCi >> (params.log2CK + 2)
+  val scaleOwner = (scaleStream << params.log2SK) + scaleBlockInWindow
+  val mxfp8CiTileBlockAdvanceBytes = if (params.sK >= 4)
+    lowAddr(cmd.scaleBlockStride << log2Ceil(params.sK / 4))
+  else lowAddr(cmd.scaleBlockStride)
+  val ciTileBlockAdvanceBytes = Mux(wideK,
+    lowAddr(cmd.scaleBlockStride << params.log2SK),
+    mxfp8CiTileBlockAdvanceBytes)
   val ciTileAddrStep = Mux(wideK, (baseCiTileStep * 2).U(params.addrWidth.W),
     Mux(ciByteAddressed, baseCiTileStep.U(params.addrWidth.W), (baseCiTileStep * 4).U(params.addrWidth.W)))
   val subCiAddrStep = Mux(wideK, (baseSubCiStep * 2).U(params.addrWidth.W),
     Mux(ciByteAddressed, baseSubCiStep.U(params.addrWidth.W), (baseSubCiStep * 4).U(params.addrWidth.W)))
   val coTileAddrStep = cmd.coStride * coTileStep.U
   val subCoAddrStep = cmd.coStride * subCoStep.U
-  val scaleCoTileAddrStep = cmd.scaleCoStride * coTileStep.U
-  val scaleSubCoAddrStep = cmd.scaleCoStride * subCoStep.U
-
   val rAddrOffset = Reg(UInt(params.addrWidth.W))
   val sAddrOffset = Reg(UInt(params.addrWidth.W))
   val ciTileAddrOffset = Reg(UInt(params.addrWidth.W))
   val subCiAddrOffset = Reg(UInt(params.addrWidth.W))
   val coTileAddrOffset = Reg(UInt(params.addrWidth.W))
   val subCoAddrOffset = Reg(UInt(params.addrWidth.W))
-  val scaleRAddrOffset = Reg(UInt(params.addrWidth.W))
-  val scaleSAddrOffset = Reg(UInt(params.addrWidth.W))
-  val scaleCoTileAddrOffset = Reg(UInt(params.addrWidth.W))
-  val scaleSubCoAddrOffset = Reg(UInt(params.addrWidth.W))
+  val packedScaleCoTileOffset = Reg(UInt(params.addrWidth.W))
+  val packedScaleSubCoOffset = Reg(UInt(params.addrWidth.W))
+  val packedScaleCiTileOffset = Reg(UInt(params.addrWidth.W))
+  val packedScaleSubCiOffset = Reg(UInt(params.addrWidth.W))
 
   // B[coTile + subCo, r, s, ciTile + subCi]
   val loadAddr = cmd.addr + coTileAddrOffset + subCoAddrOffset +
     rAddrOffset + sAddrOffset + ciTileAddrOffset + subCiAddrOffset
-  val scaleAddr = cmd.scaleBaseAddr + scaleCoTileAddrOffset +
-    scaleSubCoAddrOffset + scaleRAddrOffset + scaleSAddrOffset + scaleCiGroup
+  val packedScaleAddr = lowAddr(cmd.scaleBaseAddr +
+    packedScaleCiTileOffset + packedScaleSubCiOffset +
+    packedScaleCoTileOffset + packedScaleSubCoOffset)
 
   dontTouch(curR)
   dontTouch(curS)
@@ -139,48 +150,46 @@ class ConvBProducerTaskGen(params: MatParams) extends Module {
     subCiAddrOffset := 0.U
     coTileAddrOffset := 0.U
     subCoAddrOffset := 0.U
-    scaleRAddrOffset := 0.U
-    scaleSAddrOffset := 0.U
-    scaleCoTileAddrOffset := 0.U
-    scaleSubCoAddrOffset := 0.U
+    packedScaleCoTileOffset := 0.U
+    packedScaleSubCoOffset := 0.U
+    packedScaleCiTileOffset := 0.U
+    packedScaleSubCiOffset := 0.U
   }.elsewhen(finish) {
     valid := 0.B
   }.elsewhen(io.cmdOut.fire) {
     when(lastSubCo) {
       curSubCo := 0.U
       subCoAddrOffset := 0.U
-      scaleSubCoAddrOffset := 0.U
+      packedScaleSubCoOffset := 0.U
       when(lastSubCi) {
         curSubCi := 0.U
         subCiAddrOffset := 0.U
+        packedScaleSubCiOffset := 0.U
         when(lastCoTile) {
           curCoTile := 0.U
           coTileAddrOffset := 0.U
-          scaleCoTileAddrOffset := 0.U
+          packedScaleCoTileOffset := 0.U
           when(lastWTile) {
             curWTile := 0.U
             when(lastCiTile) {
               curCiTile := 0.U
               ciTileAddrOffset := 0.U
+              packedScaleCiTileOffset := 0.U
               when(lastH) {
                 curH := 0.U
                 when(lastS) {
                   curS := 0.U
                   sAddrOffset := 0.U
-                  scaleSAddrOffset := 0.U
                   when(lastR) {
                     curR := 0.U
                     rAddrOffset := 0.U
-                    scaleRAddrOffset := 0.U
                   }.otherwise {
                     curR := curR + 1.U
                     rAddrOffset := rAddrOffset + cmd.hkStride
-                    scaleRAddrOffset := scaleRAddrOffset + cmd.scaleHkStride
                   }
                 }.otherwise {
                   curS := curS + 1.U
                   sAddrOffset := sAddrOffset + cmd.wkStride
-                  scaleSAddrOffset := scaleSAddrOffset + cmd.scaleWkStride
                 }
               }.otherwise {
                 curH := curH + 1.U
@@ -188,6 +197,8 @@ class ConvBProducerTaskGen(params: MatParams) extends Module {
             }.otherwise {
               curCiTile := curCiTile + ciTileStep
               ciTileAddrOffset := ciTileAddrOffset + ciTileAddrStep
+              packedScaleCiTileOffset := packedScaleCiTileOffset +
+                ciTileBlockAdvanceBytes
             }
           }.otherwise {
             curWTile := curWTile + wTileStep.U
@@ -195,16 +206,20 @@ class ConvBProducerTaskGen(params: MatParams) extends Module {
         }.otherwise {
           curCoTile := curCoTile + coTileStep.U
           coTileAddrOffset := coTileAddrOffset + coTileAddrStep
-          scaleCoTileAddrOffset := scaleCoTileAddrOffset + scaleCoTileAddrStep
+          packedScaleCoTileOffset := packedScaleCoTileOffset +
+            (params.sN * MatScaleRegisters.WordBytes).U
         }
       }.otherwise {
         curSubCi := curSubCi + subCiStep
         subCiAddrOffset := subCiAddrOffset + subCiAddrStep
+        when(wideK || scaleGroup === 3.U) {
+          packedScaleSubCiOffset := packedScaleSubCiOffset + cmd.scaleBlockStride
+        }
       }
     }.otherwise {
       curSubCo := curSubCo + subCoStep.U
       subCoAddrOffset := subCoAddrOffset + subCoAddrStep
-      scaleSubCoAddrOffset := scaleSubCoAddrOffset + scaleSubCoAddrStep
+      packedScaleSubCoOffset := packedScaleSubCoOffset + MatScaleRegisters.WordBytes.U
     }
   }
 
@@ -216,11 +231,11 @@ class ConvBProducerTaskGen(params: MatParams) extends Module {
   io.cmdOut.bits.uramRange := cmd.uramRange
   io.cmdOut.bits.zeroPad.hiValid := true.B
   io.cmdOut.bits.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
-  io.cmdOut.bits.scale.enable := cmd.scaleEnable
-  io.cmdOut.bits.scale.addr := scaleAddr
-  io.cmdOut.bits.scale.stride := cmd.scaleCoStride
-  io.cmdOut.bits.scale.zeroPad.hiValid := true.B
-  io.cmdOut.bits.scale.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
+  io.cmdOut.bits.scale.ownerAddr := Mux(usesScale, packedScaleAddr, 0.U)
+  io.cmdOut.bits.scale.ownerId := Mux(usesScale, scaleOwner, 0.U)
+  io.cmdOut.bits.scale.groupSel := Mux(usesScale && !wideK, scaleGroup, 0.U)
+  io.cmdOut.bits.scale.ownerLast := usesScale &&
+    (wideK || scaleGroup === 3.U || (lastCiTile && lastSubCi))
 }
 
 object ConvBProducerTaskGen extends App {

@@ -31,6 +31,14 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
     uramParms = URAMParms(uramWord = 8)
   )
 
+  private val scaleParams = MatParams(
+    addrWidth = 20,
+    MNKWidth = 16,
+    busChannel = 8,
+    channelWidth = 32,
+    uramParms = URAMParms(uramWord = 32)
+  )
+
   private val fullZeroPadMask = (BigInt(1) << loadParams.cM) - 1
 
   private def pokeDefaultReadMeta(req: MatInnerTileReadReq): Unit = {
@@ -331,6 +339,91 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
 
       dut.io.busRResp(0).ready.poke(true.B)
       dut.io.uramIf.d.ready.expect(true.B)
+    }
+  }
+
+  behavior of "MatScaleLoadTaskIssue"
+
+  it should "issue one aligned 32-byte word and preserve response backpressure" in {
+    simulate(new MatScaleLoadTaskIssue(scaleParams, regIdWidth = 3, posWidth = 2)) { dut =>
+      dut.io.busRReq.valid.poke(false.B)
+      dut.io.busRResp.ready.poke(false.B)
+      dut.io.uramIf.a.ready.poke(false.B)
+      dut.io.uramIf.d.valid.poke(false.B)
+      dut.io.uramIf.d.bits.id.poke(0.U)
+      dut.io.uramIf.d.bits.data.get.foreach(_.poke(0.U))
+
+      val req = dut.io.busRReq
+      req.bits.poke(0.U.asTypeOf(req.bits))
+      req.bits.ownerId.poke(5.U)
+      req.bits.position.poke(2.U)
+      req.bits.addr.poke("h1240".U)
+      req.bits.uramRange.lo.poke(0.U)
+      req.bits.uramRange.hi.poke(48.U)
+      req.valid.poke(true.B)
+
+      dut.io.uramIf.a.valid.expect(true.B)
+      dut.io.busRReq.ready.expect(false.B)
+      dut.clock.step(2)
+      dut.io.uramIf.a.bits.port(0).bits.address.expect("h1240".U)
+
+      dut.io.uramIf.a.ready.poke(true.B)
+      dut.io.busRReq.ready.expect(true.B)
+      dut.io.uramIf.a.bits.port(0).valid.expect(true.B)
+      dut.io.uramIf.a.bits.port(0).bits.address.expect("h1240".U)
+      dut.io.uramIf.a.bits.port(0).bits.byteEnable
+        .expect(((BigInt(1) << scaleParams.channelWidth) - 1).U)
+      val capturedId = dut.io.uramIf.a.bits.id.peek().litValue
+      dut.clock.step()
+      req.valid.poke(false.B)
+
+      val bytes = (0 until scaleParams.channelWidth).map(i => (0x40 + i) & 0xff)
+      val word = BigInt(bytes.reverse.map(v => f"$v%02x").mkString, 16)
+      dut.io.uramIf.d.bits.id.poke(capturedId.U)
+      dut.io.uramIf.d.bits.data.get(0).poke(word.U)
+      dut.io.uramIf.d.valid.poke(true.B)
+
+      dut.io.busRResp.valid.expect(true.B)
+      dut.io.uramIf.d.ready.expect(false.B)
+      dut.io.busRResp.bits.ownerId.expect(5.U)
+      dut.io.busRResp.bits.position.expect(2.U)
+      dut.io.busRResp.bits.data.zip(bytes).foreach { case (got, expected) =>
+        got.expect(expected.U)
+      }
+
+      dut.clock.step(2)
+      dut.io.busRResp.valid.expect(true.B)
+      dut.io.uramIf.d.ready.expect(false.B)
+      dut.io.busRResp.ready.poke(true.B)
+      dut.io.uramIf.d.ready.expect(true.B)
+    }
+  }
+
+  it should "omit the constant B position from the transport sideband" in {
+    simulate(new MatScaleLoadTaskIssue(
+      scaleParams, regIdWidth = 3, posWidth = 2, trackPosition = false)) { dut =>
+      assert(dut.io.uramIf.a.bits.id.getWidth == 3)
+      dut.io.busRReq.valid.poke(false.B)
+      dut.io.busRResp.ready.poke(true.B)
+      dut.io.uramIf.a.ready.poke(true.B)
+      dut.io.uramIf.d.valid.poke(false.B)
+      dut.io.uramIf.d.bits.id.poke(0.U)
+      dut.io.uramIf.d.bits.data.get.foreach(_.poke(0.U))
+
+      dut.io.busRReq.bits.poke(0.U.asTypeOf(dut.io.busRReq.bits))
+      dut.io.busRReq.bits.ownerId.poke(5.U)
+      dut.io.busRReq.bits.position.poke(2.U)
+      dut.io.busRReq.bits.addr.poke("h1280".U)
+      dut.io.busRReq.bits.uramRange.hi.poke(48.U)
+      dut.io.busRReq.valid.poke(true.B)
+      val capturedId = dut.io.uramIf.a.bits.id.peek().litValue
+      dut.clock.step()
+
+      dut.io.busRReq.valid.poke(false.B)
+      dut.io.uramIf.d.bits.id.poke(capturedId.U)
+      dut.io.uramIf.d.valid.poke(true.B)
+      dut.io.busRResp.bits.ownerId.expect(5.U)
+      dut.io.busRResp.bits.position.expect(0.U)
     }
   }
 

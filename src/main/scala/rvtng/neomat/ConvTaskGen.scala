@@ -42,10 +42,8 @@ class ConvTaskGen(params: MatParams) extends Module {
   aCmd.bits.dataType := io.cmdIn.bits.dataType
   aCmd.bits.bf16 := io.cmdIn.bits.bf16
   aCmd.bits.addr := io.cmdIn.bits.aBaseAddr
-  aCmd.bits.scaleEnable := io.cmdIn.bits.scaleEnable
   aCmd.bits.scaleBaseAddr := io.cmdIn.bits.aScaleBaseAddr
-  aCmd.bits.scaleWiStride := io.cmdIn.bits.scaleWiStride
-  aCmd.bits.scaleHiStride := io.cmdIn.bits.scaleHiStride
+  aCmd.bits.scaleBlockStride := io.cmdIn.bits.aScaleBlockStride
   aCmd.bits.hiStride := io.cmdIn.bits.hiStride
   aCmd.bits.wiStride := io.cmdIn.bits.wiStride
   aCmd.bits.swizzle := io.cmdIn.bits.ASwizzleMBS
@@ -69,11 +67,8 @@ class ConvTaskGen(params: MatParams) extends Module {
   bCmd.bits.dataType := io.cmdIn.bits.dataType
   bCmd.bits.bf16 := io.cmdIn.bits.bf16
   bCmd.bits.addr := io.cmdIn.bits.bBaseAddr
-  bCmd.bits.scaleEnable := io.cmdIn.bits.scaleEnable
   bCmd.bits.scaleBaseAddr := io.cmdIn.bits.bScaleBaseAddr
-  bCmd.bits.scaleWkStride := io.cmdIn.bits.scaleWkStride
-  bCmd.bits.scaleHkStride := io.cmdIn.bits.scaleHkStride
-  bCmd.bits.scaleCoStride := io.cmdIn.bits.scaleCoStride
+  bCmd.bits.scaleBlockStride := io.cmdIn.bits.bScaleBlockStride
   bCmd.bits.coStride := io.cmdIn.bits.coStride
   bCmd.bits.hkStride := io.cmdIn.bits.hkStride
   bCmd.bits.wkStride := io.cmdIn.bits.wkStride

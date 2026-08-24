@@ -1,478 +1,315 @@
 /*
  * NeoMat Chisel test metadata
- * Tier: General with regression capsules
- * Covers: slot-scale admission, physical-slot isolation/reuse, affine starts, padding identity, and MXFP4 groups.
- * Notes: Generation/stale-response ownership is isolated in MatScaleRegistersFlushRaceSpec.
+ * Tier: General
+ * Covers: packed-scale owner lifecycle, fixed-word transport, and read mapping.
  */
 package rvtng.neomat
 
 import chisel3._
-import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
-
-import scala.collection.mutable.ArrayBuffer
 
 class MatScaleRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatParams(
-    addrWidth = 12,
-    MNKWidth = 8,
+    addrWidth = 21,
     sM = 2,
-    sN = 1,
-    sK = 2,
-    cM = 4,
-    cN = 2,
-    cK = 1,
-    busChannel = 2,
-    channelWidth = 8
-  )
-  private val lanes = params.cM
-  private val log2CountXTile = 2
-  private val fullMask = (BigInt(1) << params.cM) - 1
-
-  private final case class IssuedReq(
-    regId: Int,
-    position: BigInt,
-    addr: BigInt,
-    portMask: BigInt,
-    last: Boolean,
-    dataType: BigInt,
-    wideK: Boolean
+    sN = 2,
+    sK = 16,
+    cM = 16,
+    cN = 8,
+    cK = 32,
+    busChannel = 8,
+    channelWidth = 32
   )
 
-  private def e8m0Exp(raw: Int): Int = raw - 127
+  private case class Request(owner: BigInt, position: BigInt, addr: BigInt)
 
-  private def initIO(dut: MatScaleRegisters): Unit = {
+  private def init(dut: MatScaleRegisters): Unit = {
+    dut.reset.poke(true.B)
     dut.io.cmdIn.valid.poke(false.B)
-    dut.io.cmdIn.bits.regId.poke(0.U)
-    dut.io.cmdIn.bits.dataType.poke(NeoMatDataType.mxfp8E4M3)
-    dut.io.cmdIn.bits.wideK.poke(false.B)
-    dut.io.cmdIn.bits.addr.poke(0.U)
-    dut.io.cmdIn.bits.stride.poke(0.U)
-    dut.io.cmdIn.bits.swizzle.poke(0.U)
-    dut.io.cmdIn.bits.zeroPad.hiValid.poke(true.B)
-    dut.io.cmdIn.bits.zeroPad.wiValidMask.poke(fullMask.U)
-    dut.io.cmdIn.bits.scale.enable.poke(false.B)
-    dut.io.cmdIn.bits.scale.addr.poke(0.U)
-    dut.io.cmdIn.bits.scale.stride.poke(0.U)
-    dut.io.cmdIn.bits.scale.zeroPad.hiValid.poke(true.B)
-    dut.io.cmdIn.bits.scale.zeroPad.wiValidMask.poke(fullMask.U)
-    dut.io.busReq.ready.poke(true.B)
+    dut.io.busReq.ready.poke(false.B)
     dut.io.busResp.valid.poke(false.B)
-    dut.io.busResp.bits.poke(0.U.asTypeOf(dut.io.busResp.bits))
+    dut.io.busResp.bits.ownerId.poke(0.U)
+    dut.io.busResp.bits.position.poke(0.U)
+    dut.io.busResp.bits.data.foreach(_.poke(0.U))
     dut.io.re.poke(false.B)
     dut.io.readSlot.poke(0.U)
-    dut.io.flush.poke(false.B)
+    dut.io.readIsMxfp4D1.poke(false.B)
+    dut.io.querySlot.poke(0.U)
     dut.io.release.valid.poke(false.B)
     dut.io.release.bits.poke(0.U)
+    dut.clock.step(2)
+    dut.reset.poke(false.B)
   }
 
-  private def waitCmdReady(dut: MatScaleRegisters): Unit = {
-    var guard = 0
-    while (!dut.io.cmdIn.ready.peek().litToBoolean && guard < 100) {
-      dut.clock.step()
-      guard += 1
-    }
-    assert(guard < 100, "scale command did not become ready")
-  }
-
-  /** Returns whether this command generated the immediate no-traffic ack used
-    * by an entirely padded slot.
-    */
-  private def issueScaleSlot(
+  private def pokeBind(
     dut: MatScaleRegisters,
     slot: Int,
-    scaleAddr: Int,
-    scaleStride: Int,
-    dataType: UInt = NeoMatDataType.mxfp8E4M3,
-    wideK: Boolean = false,
-    hiValid: Boolean = true,
-    wiMask: BigInt = fullMask
-  ): Boolean = {
-    waitCmdReady(dut)
-    dut.io.cmdIn.bits.regId.poke(slot.U)
-    dut.io.cmdIn.bits.dataType.poke(dataType)
-    dut.io.cmdIn.bits.wideK.poke(wideK.B)
-    dut.io.cmdIn.bits.scale.enable.poke(true.B)
-    dut.io.cmdIn.bits.scale.addr.poke(scaleAddr.U)
-    dut.io.cmdIn.bits.scale.stride.poke(scaleStride.U)
-    dut.io.cmdIn.bits.scale.zeroPad.hiValid.poke(hiValid.B)
-    dut.io.cmdIn.bits.scale.zeroPad.wiValidMask.poke(wiMask.U)
-    dut.io.cmdIn.valid.poke(true.B)
-    dut.clock.step()
-    dut.io.cmdIn.valid.poke(false.B)
-    dut.io.ack.peek().litToBoolean
+    owner: Int,
+    group: Int,
+    last: Boolean,
+    addr: BigInt = 0x1000
+  ): Unit = {
+    dut.io.cmdIn.bits.slotId.poke(slot.U)
+    dut.io.cmdIn.bits.ownerId.poke(owner.U)
+    dut.io.cmdIn.bits.groupSel.poke(group.U)
+    dut.io.cmdIn.bits.ownerLast.poke(last.B)
+    dut.io.cmdIn.bits.ownerAddr.poke(addr.U)
+    dut.io.cmdIn.bits.uramRange.lo.poke(0.U)
+    dut.io.cmdIn.bits.uramRange.hi.poke(0xff.U)
   }
 
-  private def collectRequestsThroughLast(dut: MatScaleRegisters): Seq[IssuedReq] = {
-    val requests = ArrayBuffer.empty[IssuedReq]
-    var sawLast = false
+  private def bind(
+    dut: MatScaleRegisters,
+    slot: Int,
+    owner: Int,
+    group: Int,
+    last: Boolean,
+    addr: BigInt = 0x1000
+  ): Unit = {
+    pokeBind(dut, slot, owner, group, last, addr)
+    dut.io.cmdIn.valid.poke(true.B)
+    while (!dut.io.cmdIn.ready.peek().litToBoolean) dut.clock.step()
+    dut.clock.step()
+    dut.io.cmdIn.valid.poke(false.B)
+  }
+
+  private def drainRequests(dut: MatScaleRegisters, count: Int): Seq[Request] = {
+    val requests = collection.mutable.ArrayBuffer.empty[Request]
+    dut.io.busReq.ready.poke(true.B)
     var guard = 0
-    while (!sawLast && guard < 200) {
+    while (requests.size < count && guard < 100) {
       if (dut.io.busReq.valid.peek().litToBoolean) {
-        val req = IssuedReq(
-          regId = dut.io.busReq.bits.regId.peek().litValue.toInt,
-          position = dut.io.busReq.bits.position.peek().litValue,
-          addr = dut.io.busReq.bits.addr.peek().litValue,
-          portMask = dut.io.busReq.bits.portMask.peek().litValue,
-          last = dut.io.busReq.bits.last.peek().litToBoolean,
-          dataType = dut.io.busReq.bits.dataType.peek().litValue,
-          wideK = dut.io.busReq.bits.wideK.peek().litToBoolean
+        requests += Request(
+          dut.io.busReq.bits.ownerId.peek().litValue,
+          dut.io.busReq.bits.position.peek().litValue,
+          dut.io.busReq.bits.addr.peek().litValue
         )
-        requests += req
-        sawLast = req.last
       }
       dut.clock.step()
       guard += 1
     }
-    assert(guard < 200 && sawLast, "scale request stream did not reach last")
+    dut.io.busReq.ready.poke(false.B)
+    assert(requests.size == count)
     requests.toSeq
   }
 
-  private def pokeResponse(
+  private def respond(
     dut: MatScaleRegisters,
-    req: IssuedReq,
-    rawByActivePort: Seq[Int],
-    stale: Boolean = false
+    owner: Int,
+    position: Int,
+    bytes: Seq[Int]
   ): Unit = {
-    var rawIdx = 0
-    val resp = dut.io.busResp
-    resp.valid.poke(true.B)
-    resp.bits.portMask.poke(req.portMask.U)
-    resp.bits.regId.poke(req.regId.U)
-    resp.bits.position.poke(req.position.U)
-    resp.bits.dataType.poke(req.dataType.U)
-    resp.bits.wideK.poke(req.wideK.B)
-    resp.bits.zeroPad.hiValid.poke(true.B)
-    resp.bits.zeroPad.wiValidMask.poke(fullMask.U)
-    resp.bits.last.poke(req.last.B)
-    resp.bits.data.foreach(_.foreach(_.poke(0.U)))
-    for (port <- 0 until params.busChannel) {
-      val active = ((req.portMask >> port) & 1) != 0
-      if (active) {
-        require(rawIdx < rawByActivePort.length)
-        // MatMemLoadTaskIssue returns the selected byte in data(0) for byteMode.
-        resp.bits.data(port)(0).poke(rawByActivePort(rawIdx).U)
-        rawIdx += 1
-      }
+    require(bytes.size == 32)
+    dut.io.busResp.bits.ownerId.poke(owner.U)
+    dut.io.busResp.bits.position.poke(position.U)
+    dut.io.busResp.bits.data.zip(bytes).foreach { case (signal, value) =>
+      signal.poke((value & 0xff).U)
     }
-    require(rawIdx == rawByActivePort.length)
-    dut.io.staleResponseDrop.expect(stale.B)
-  }
-
-  private def clearResponse(dut: MatScaleRegisters): Unit = {
+    dut.io.busResp.valid.poke(true.B)
+    dut.io.busResp.ready.expect(true.B)
+    dut.clock.step()
     dut.io.busResp.valid.poke(false.B)
   }
 
-  private def driveResponse(
-    dut: MatScaleRegisters,
-    req: IssuedReq,
-    rawByActivePort: Seq[Int],
-    stale: Boolean = false
-  ): Unit = {
-    pokeResponse(dut, req, rawByActivePort, stale)
-    dut.clock.step()
-    clearResponse(dut)
-  }
-
-  private def expectAckAndClear(
-    dut: MatScaleRegisters,
-    expected: Boolean,
-    slot: Int = 0
-  ): Unit = {
-    dut.io.ack.expect(expected.B)
-    if (expected) {
-      dut.io.ackRegId.expect(slot.U)
-    }
-    dut.clock.step()
-    dut.io.ack.expect(false.B)
-  }
-
-  private def releaseSlot(dut: MatScaleRegisters, slot: Int): Unit = {
-    dut.io.release.valid.poke(true.B)
+  private def release(dut: MatScaleRegisters, slot: Int): Unit = {
     dut.io.release.bits.poke(slot.U)
+    dut.io.release.valid.poke(true.B)
     dut.clock.step()
     dut.io.release.valid.poke(false.B)
   }
 
-  private def readSlot(dut: MatScaleRegisters, slot: Int): Unit = {
+  private def readSlot(
+    dut: MatScaleRegisters,
+    slot: Int,
+    isMxfp4: Boolean
+  ): Seq[Seq[BigInt]] = {
     dut.io.readSlot.poke(slot.U)
+    dut.io.readIsMxfp4D1.poke(isMxfp4.B)
     dut.io.re.poke(true.B)
     dut.clock.step()
     dut.io.re.poke(false.B)
-    dut.io.readReady.expect(true.B)
+    dut.io.data.map(_.map(_.peek().litValue).toSeq).toSeq
   }
 
-  private def expectMxfp8Slot(dut: MatScaleRegisters, raws: Seq[Int]): Unit = {
-    require(raws.length == lanes)
-    for (lane <- 0 until lanes) {
-      dut.io.data(lane)(0).expect(e8m0Exp(raws(lane)).S(9.W))
-      for (group <- 1 until MatScaleRegisters.Mxfp4GroupsPerCalc) {
-        dut.io.data(lane)(group).expect(0.S(9.W))
+  private def packedWord(firstLane: Int): Seq[Int] =
+    (0 until 8).flatMap { laneInWord =>
+      (0 until 4).map { group => 127 + firstLane + laneInWord + group }
+    }
+
+  behavior of "MatScaleRegisters"
+
+  it should "load two A words and map all MXFP4 lane/group bytes" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
+    simulate(new MatScaleRegisters(params, params.log2CountATile, params.cM)) { dut =>
+      init(dut)
+      bind(dut, slot = 3, owner = 5, group = 0, last = true, addr = 0x1200)
+      dut.io.querySlot.poke(3.U)
+      dut.io.queryReady.expect(false.B)
+
+      assert(drainRequests(dut, 2) == Seq(
+        Request(5, 0, 0x1200), Request(5, 1, 0x1220)))
+      respond(dut, owner = 5, position = 0, packedWord(0))
+      dut.io.queryReady.expect(false.B)
+      respond(dut, owner = 5, position = 1, packedWord(8))
+      dut.io.queryReady.expect(true.B)
+
+      val data = readSlot(dut, slot = 3, isMxfp4 = true)
+      for (lane <- 0 until 16; group <- 0 until 4) {
+        assert(data(lane)(group) == lane + group)
       }
     }
   }
 
-  behavior of "MatScaleRegisters per-regId companion storage"
-
-  it should "bypass disabled scale commands without bus traffic or a scale ack" in {
+  it should "load one B word and select MXFP8 groups from one owner" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatScaleRegisters(params, log2CountXTile, lanes)) { dut =>
-      initIO(dut)
+    simulate(new MatScaleRegisters(params, params.log2CountBTile, params.cN)) { dut =>
+      init(dut)
+      bind(dut, slot = 0, owner = 2, group = 0, last = false, addr = 0x2000)
+      bind(dut, slot = 1, owner = 2, group = 1, last = false)
+      bind(dut, slot = 2, owner = 2, group = 2, last = false)
+      bind(dut, slot = 3, owner = 2, group = 3, last = true)
+      assert(drainRequests(dut, 1) == Seq(Request(2, 0, 0x2000)))
+      respond(dut, owner = 2, position = 0, packedWord(0))
 
-      dut.io.cmdIn.bits.scale.enable.poke(false.B)
+      for (slot <- 0 until 4) {
+        dut.io.querySlot.poke(slot.U)
+        dut.io.queryReady.expect(true.B)
+        val data = readSlot(dut, slot, isMxfp4 = false)
+        for (lane <- 0 until 8) {
+          assert(data(lane)(0) == lane + slot)
+          assert(data(lane).drop(1).forall(_ == 0))
+        }
+      }
+    }
+  }
+
+  it should "close MXFP8 owners on the current command for 1/2/3-group tails" in {
+    (1 to 3).foreach { references =>
+      NeomatSramTestUtils.resetSramProtoDefinitions()
+      simulate(new MatScaleRegisters(params, params.log2CountBTile, params.cN)) { dut =>
+        init(dut)
+        for (group <- 0 until references) {
+          bind(dut, slot = group, owner = 4, group = group,
+            last = group == references - 1, addr = 0x2400)
+        }
+        pokeBind(dut, slot = references, owner = 4, group = references,
+          last = false)
+        dut.io.cmdIn.valid.poke(true.B)
+        dut.io.cmdIn.ready.expect(false.B)
+      }
+    }
+  }
+
+  it should "keep an open owner live at refcount zero and accept continuation" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
+    simulate(new MatScaleRegisters(params, params.log2CountBTile, params.cN)) { dut =>
+      init(dut)
+      bind(dut, slot = 0, owner = 6, group = 0, last = false, addr = 0x2800)
+      drainRequests(dut, 1)
+      respond(dut, owner = 6, position = 0, packedWord(0))
+      release(dut, slot = 0)
+
+      pokeBind(dut, slot = 1, owner = 6, group = 1, last = true)
       dut.io.cmdIn.valid.poke(true.B)
       dut.io.cmdIn.ready.expect(true.B)
       dut.clock.step()
       dut.io.cmdIn.valid.poke(false.B)
+      dut.io.querySlot.poke(1.U)
+      dut.io.queryReady.expect(true.B)
+      release(dut, slot = 1)
 
-      dut.io.busReq.valid.expect(false.B)
-      dut.io.ack.expect(false.B)
-    }
-  }
-
-  it should "fill and read two MXFP8 physical slots independently" in {
-    NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatScaleRegisters(params, log2CountXTile, lanes)) { dut =>
-      initIO(dut)
-
-      assert(!issueScaleSlot(dut, slot = 0, scaleAddr = 0x20, scaleStride = 3))
-      val slot0Reqs = collectRequestsThroughLast(dut)
-      assert(slot0Reqs.map(_.regId) == Seq(0, 0))
-      assert(slot0Reqs.map(_.addr) == Seq(0x20, 0x26))
-      assert(slot0Reqs.map(_.portMask) == Seq(3, 3))
-      assert(slot0Reqs.map(_.last) == Seq(false, true))
-
-      assert(!issueScaleSlot(dut, slot = 1, scaleAddr = 0x50, scaleStride = 5))
-      val slot1Reqs = collectRequestsThroughLast(dut)
-      assert(slot1Reqs.map(_.regId) == Seq(1, 1))
-      assert(slot1Reqs.map(_.addr) == Seq(0x50, 0x5a))
-      assert((slot1Reqs.head.regId, slot1Reqs.head.position) !=
-        (slot0Reqs.head.regId, slot0Reqs.head.position),
-        "request ownership is the complete {regId, generation, transaction} token")
-
-      // Complete the younger physical slot first. Ack and storage are tagged by
-      // regId rather than credited to a whole logical window.
-      driveResponse(dut, slot1Reqs(0), Seq(0x90, 0x91))
-      expectAckAndClear(dut, expected = false)
-      driveResponse(dut, slot1Reqs(1), Seq(0x92, 0x93))
-      expectAckAndClear(dut, expected = true, slot = 1)
-
-      driveResponse(dut, slot0Reqs(0), Seq(0x80, 0x81))
-      expectAckAndClear(dut, expected = false)
-      driveResponse(dut, slot0Reqs(1), Seq(0x82, 0x83))
-      expectAckAndClear(dut, expected = true, slot = 0)
-
-      readSlot(dut, slot = 0)
-      expectMxfp8Slot(dut, Seq(0x80, 0x81, 0x82, 0x83))
-      readSlot(dut, slot = 1)
-      expectMxfp8Slot(dut, Seq(0x90, 0x91, 0x92, 0x93))
-    }
-  }
-
-  it should "release and reuse one slot without changing another live slot" in {
-    NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatScaleRegisters(params, log2CountXTile, lanes)) { dut =>
-      initIO(dut)
-
-      assert(!issueScaleSlot(dut, slot = 0, scaleAddr = 0x10, scaleStride = 1))
-      val firstSlot0 = collectRequestsThroughLast(dut)
-      firstSlot0.zip(Seq(Seq(0x80, 0x81), Seq(0x82, 0x83))).zipWithIndex.foreach {
-        case ((req, raw), idx) =>
-          driveResponse(dut, req, raw)
-          expectAckAndClear(dut, expected = idx == firstSlot0.size - 1, slot = 0)
-      }
-
-      assert(!issueScaleSlot(dut, slot = 1, scaleAddr = 0x40, scaleStride = 1))
-      val slot1Reqs = collectRequestsThroughLast(dut)
-      slot1Reqs.zip(Seq(Seq(0x88, 0x89), Seq(0x8a, 0x8b))).zipWithIndex.foreach {
-        case ((req, raw), idx) =>
-          driveResponse(dut, req, raw)
-          expectAckAndClear(dut, expected = idx == slot1Reqs.size - 1, slot = 1)
-      }
-
-      releaseSlot(dut, slot = 0)
-      assert(!issueScaleSlot(dut, slot = 0, scaleAddr = 0x70, scaleStride = 1))
-      val secondSlot0 = collectRequestsThroughLast(dut)
-      assert(secondSlot0.head.position != firstSlot0.head.position)
-      secondSlot0.zip(Seq(Seq(0x98, 0x99), Seq(0x9a, 0x9b))).zipWithIndex.foreach {
-        case ((req, raw), idx) =>
-          driveResponse(dut, req, raw)
-          expectAckAndClear(dut, expected = idx == secondSlot0.size - 1, slot = 0)
-      }
-
-      readSlot(dut, slot = 0)
-      expectMxfp8Slot(dut, Seq(0x98, 0x99, 0x9a, 0x9b))
-      readSlot(dut, slot = 1)
-      expectMxfp8Slot(dut, Seq(0x88, 0x89, 0x8a, 0x8b))
-    }
-  }
-
-  it should "return identity for padded lanes and for an entirely padded A slot" in {
-    NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatScaleRegisters(params, log2CountXTile, lanes)) { dut =>
-      initIO(dut)
-
-      // Seed every lane with non-identity values, then reuse this physical slot
-      // with holes. The holes must not expose the previous owner's SRAM bytes.
-      assert(!issueScaleSlot(dut, slot = 2, scaleAddr = 0x10, scaleStride = 1))
-      val oldReqs = collectRequestsThroughLast(dut)
-      oldReqs.zip(Seq(Seq(0x90, 0x91), Seq(0x92, 0x93))).zipWithIndex.foreach {
-        case ((req, raw), idx) =>
-          driveResponse(dut, req, raw)
-          expectAckAndClear(dut, expected = idx == oldReqs.size - 1, slot = 2)
-      }
-      releaseSlot(dut, slot = 2)
-
-      val sparseMask = BigInt("1001", 2)
-      assert(!issueScaleSlot(
-        dut, slot = 2, scaleAddr = 0x30, scaleStride = 4, wiMask = sparseMask))
-      val sparseReqs = collectRequestsThroughLast(dut)
-      assert(sparseReqs.map(_.addr) == Seq(0x30, 0x3c))
-      assert(sparseReqs.map(_.portMask) == Seq(1, 1))
-      driveResponse(dut, sparseReqs(0), Seq(0x84))
-      expectAckAndClear(dut, expected = false)
-      driveResponse(dut, sparseReqs(1), Seq(0x8a))
-      expectAckAndClear(dut, expected = true, slot = 2)
-
-      readSlot(dut, slot = 2)
-      dut.io.data(0)(0).expect(e8m0Exp(0x84).S(9.W))
-      dut.io.data(1)(0).expect(0.S(9.W))
-      dut.io.data(2)(0).expect(0.S(9.W))
-      dut.io.data(3)(0).expect(e8m0Exp(0x8a).S(9.W))
-
-      // hiValid=false has no required transactions and acks the exact regId
-      // immediately with all groups reading as identity.
-      assert(issueScaleSlot(
-        dut, slot = 3, scaleAddr = 0x90, scaleStride = 7, hiValid = false))
-      dut.io.ackRegId.expect(3.U)
-      dut.io.busReq.valid.expect(false.B)
-      dut.clock.step()
-      dut.io.ack.expect(false.B)
-      readSlot(dut, slot = 3)
-      for (lane <- 0 until lanes; group <- 0 until MatScaleRegisters.Mxfp4GroupsPerCalc) {
-        dut.io.data(lane)(group).expect(0.S(9.W))
-      }
-    }
-  }
-
-  it should "offset an affine scale base to a nonzero first valid lane" in {
-    NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatScaleRegisters(params, log2CountXTile, lanes)) { dut =>
-      initIO(dut)
-
-      // scale.addr names physical lane zero.  With only lanes 2 and 3 valid,
-      // the compact two-port request must begin at base + 2*stride, not base.
-      assert(!issueScaleSlot(
-        dut,
-        slot = 0,
-        scaleAddr = 0x30,
-        scaleStride = 4,
-        wiMask = BigInt("1100", 2)))
-      val requests = collectRequestsThroughLast(dut)
-      assert(requests.length == 1)
-      assert(requests.head.addr == 0x38)
-      assert(requests.head.portMask == 3)
-      assert(requests.head.last)
-
-      driveResponse(dut, requests.head, Seq(0x88, 0x89))
-      expectAckAndClear(dut, expected = true, slot = 0)
-      readSlot(dut, slot = 0)
-      dut.io.data(0)(0).expect(0.S(9.W))
-      dut.io.data(1)(0).expect(0.S(9.W))
-      dut.io.data(2)(0).expect(e8m0Exp(0x88).S(9.W))
-      dut.io.data(3)(0).expect(e8m0Exp(0x89).S(9.W))
-    }
-  }
-
-  it should "serialize a response completion against a different all-padding command completion" in {
-    NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatScaleRegisters(params, log2CountXTile, lanes)) { dut =>
-      initIO(dut)
-
-      assert(!issueScaleSlot(dut, slot = 0, scaleAddr = 0x20, scaleStride = 1))
-      val slot0Reqs = collectRequestsThroughLast(dut)
-      assert(slot0Reqs.length == 2)
-
-      driveResponse(dut, slot0Reqs.head, Seq(0x80, 0x81))
-      dut.io.ack.expect(false.B)
-
-      // Hold an immediately completing slot-1 command while slot 0's final
-      // response completes. The single tagged ack port cannot represent both
-      // completions in this cycle, so the command must not fire yet.
-      dut.io.cmdIn.bits.regId.poke(1.U)
-      dut.io.cmdIn.bits.dataType.poke(NeoMatDataType.mxfp8E4M3)
-      dut.io.cmdIn.bits.wideK.poke(false.B)
-      dut.io.cmdIn.bits.scale.enable.poke(true.B)
-      dut.io.cmdIn.bits.scale.addr.poke(0x60.U)
-      dut.io.cmdIn.bits.scale.stride.poke(3.U)
-      dut.io.cmdIn.bits.scale.zeroPad.hiValid.poke(false.B)
-      dut.io.cmdIn.bits.scale.zeroPad.wiValidMask.poke(fullMask.U)
+      pokeBind(dut, slot = 2, owner = 6, group = 0, last = true, addr = 0x2a00)
       dut.io.cmdIn.valid.poke(true.B)
-      pokeResponse(dut, slot0Reqs.last, Seq(0x82, 0x83))
+      dut.io.cmdIn.ready.expect(true.B)
+    }
+  }
 
+  it should "reuse a closed owner and slot on same-cycle final release/new first" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
+    simulate(new MatScaleRegisters(params, params.log2CountBTile, params.cN)) { dut =>
+      init(dut)
+      bind(dut, slot = 7, owner = 9, group = 0, last = true, addr = 0x3000)
+      drainRequests(dut, 1)
+      respond(dut, owner = 9, position = 0, packedWord(0))
+
+      pokeBind(dut, slot = 7, owner = 9, group = 0, last = true, addr = 0x3200)
+      dut.io.release.bits.poke(7.U)
+      dut.io.release.valid.poke(true.B)
+      dut.io.cmdIn.valid.poke(true.B)
+      dut.io.cmdIn.ready.expect(true.B)
+      dut.clock.step()
+      dut.io.release.valid.poke(false.B)
+      dut.io.cmdIn.valid.poke(false.B)
+      assert(drainRequests(dut, 1) == Seq(Request(9, 0, 0x3200)))
+    }
+  }
+
+  it should "preserve close/ref updates when continuation and final response coincide" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
+    simulate(new MatScaleRegisters(params, params.log2CountBTile, params.cN)) { dut =>
+      init(dut)
+      bind(dut, slot = 0, owner = 10, group = 0, last = false, addr = 0x3400)
+      drainRequests(dut, 1)
+
+      pokeBind(dut, slot = 1, owner = 10, group = 1, last = true)
+      dut.io.cmdIn.valid.poke(true.B)
+      dut.io.busResp.bits.ownerId.poke(10.U)
+      dut.io.busResp.bits.position.poke(0.U)
+      dut.io.busResp.bits.data.zip(packedWord(0)).foreach { case (signal, value) =>
+        signal.poke(value.U)
+      }
+      dut.io.busResp.valid.poke(true.B)
+      dut.io.cmdIn.ready.expect(true.B)
+      dut.clock.step()
+      dut.io.cmdIn.valid.poke(false.B)
+      dut.io.busResp.valid.poke(false.B)
+      dut.io.querySlot.poke(1.U)
+      dut.io.queryReady.expect(true.B)
+
+      pokeBind(dut, slot = 2, owner = 10, group = 2, last = false)
+      dut.io.cmdIn.valid.poke(true.B)
       dut.io.cmdIn.ready.expect(false.B)
-      dut.clock.step()
-      clearResponse(dut)
-
-      // First report the response-owned slot. With the response removed, the
-      // still-valid all-padding command is accepted on the following edge.
-      dut.io.ack.expect(true.B)
-      dut.io.ackRegId.expect(0.U)
-      dut.io.cmdIn.valid.expect(true.B)
-      dut.io.cmdIn.ready.expect(true.B)
-      dut.clock.step()
-      dut.io.cmdIn.valid.poke(false.B)
-
-      // The immediately completing command produces the next tagged ack; no
-      // completion was overwritten, and it creates no scale-memory traffic.
-      dut.io.ack.expect(true.B)
-      dut.io.ackRegId.expect(1.U)
-      dut.io.busReq.valid.expect(false.B)
-      dut.clock.step()
-      dut.io.ack.expect(false.B)
     }
   }
 
-  it should "store four independent MXFP4 K32 scale groups per lane" in {
+  it should "roll an A issue descriptor on position1 without an idle request cycle" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatScaleRegisters(params, log2CountXTile, lanes)) { dut =>
-      initIO(dut)
+    simulate(new MatScaleRegisters(params, params.log2CountATile, params.cM)) { dut =>
+      init(dut)
+      bind(dut, slot = 0, owner = 0, group = 0, last = true, addr = 0x4000)
+      dut.io.busReq.ready.poke(true.B)
+      dut.io.busReq.valid.expect(true.B)
+      dut.io.busReq.bits.position.expect(0.U)
+      dut.clock.step()
 
-      assert(!issueScaleSlot(
-        dut,
-        slot = 1,
-        scaleAddr = 0x100,
-        scaleStride = 8,
-        dataType = NeoMatDataType.mxfp4,
-        wideK = true
-      ))
-      val reqs = collectRequestsThroughLast(dut)
-      assert(reqs.length == MatScaleRegisters.Mxfp4GroupsPerCalc * 2)
-      assert(reqs.map(_.addr) == Seq(
-        0x100, 0x110,
-        0x101, 0x111,
-        0x102, 0x112,
-        0x103, 0x113
-      ))
-      assert(reqs.forall(_.portMask == 3))
-      assert(reqs.dropRight(1).forall(req => !req.last) && reqs.last.last)
+      pokeBind(dut, slot = 1, owner = 1, group = 0, last = true, addr = 0x5000)
+      dut.io.cmdIn.valid.poke(true.B)
+      dut.io.busReq.bits.position.expect(1.U)
+      dut.io.cmdIn.ready.expect(true.B)
+      dut.clock.step()
+      dut.io.cmdIn.valid.poke(false.B)
+      dut.io.busReq.valid.expect(true.B)
+      dut.io.busReq.bits.ownerId.expect(1.U)
+      dut.io.busReq.bits.position.expect(0.U)
+      dut.io.busReq.bits.addr.expect(0x5000.U)
+    }
+  }
 
-      val expectedRaw = Array.ofDim[Int](lanes, MatScaleRegisters.Mxfp4GroupsPerCalc)
-      reqs.zipWithIndex.foreach { case (req, txn) =>
-        val group = txn / 2
-        val chunk = txn % 2
-        val raw0 = 0x80 + group * 8 + chunk * 2
-        val raw1 = raw0 + 1
-        expectedRaw(chunk * 2)(group) = raw0
-        expectedRaw(chunk * 2 + 1)(group) = raw1
-        driveResponse(dut, req, Seq(raw0, raw1))
-        expectAckAndClear(dut, expected = txn == reqs.size - 1, slot = 1)
-      }
-
-      readSlot(dut, slot = 1)
-      for (lane <- 0 until lanes; group <- 0 until MatScaleRegisters.Mxfp4GroupsPerCalc) {
-        dut.io.data(lane)(group).expect(e8m0Exp(expectedRaw(lane)(group)).S(9.W))
-      }
+  it should "roll a B issue descriptor on its only request" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
+    simulate(new MatScaleRegisters(params, params.log2CountBTile, params.cN)) { dut =>
+      init(dut)
+      bind(dut, slot = 0, owner = 0, group = 0, last = true, addr = 0x6000)
+      dut.io.busReq.ready.poke(true.B)
+      pokeBind(dut, slot = 1, owner = 1, group = 0, last = true, addr = 0x7000)
+      dut.io.cmdIn.valid.poke(true.B)
+      dut.io.busReq.valid.expect(true.B)
+      dut.io.cmdIn.ready.expect(true.B)
+      dut.clock.step()
+      dut.io.cmdIn.valid.poke(false.B)
+      dut.io.busReq.valid.expect(true.B)
+      dut.io.busReq.bits.ownerId.expect(1.U)
+      dut.io.busReq.bits.addr.expect(0x7000.U)
     }
   }
 }

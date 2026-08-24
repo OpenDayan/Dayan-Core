@@ -16,7 +16,7 @@ metadata 中的 tier 不是运行时测试阶段；所有可执行 Spec 仍由�
 | --- | --- | --- | --- | --- |
 | Conv taskgen | `ConvAddressGenSpec`, `ConvConsumerTaskGenSpec`, `ConvPostProcessTaskGenSpec` | `ConvAProducerTaskGenSpec`, `ConvBProducerTaskGenSpec`, `ConvATileLoadSpec`, `ConvBTileLoadSpec`, `ConvTaskGenSpec` | `ConvTaskGenRealFlowSpec`, `ConvTileLoadWithMemIssueSpec`, `ConvWritebackIntegrationSpec` | |
 | MatTop / control | `MatControlStatusRegistersSpec`, `MatTopDecodeSpec`, `MatTopSetPtrSpec`, `MatTopScaleContextSpec`, `MatTopDataTypeSpec`, `MatTopMatCommandSpec` | `MatTopConvPackSpec`, `MatTopConvSpec` | `MatTopConvCommandSpec` | `NeoMatTestSupport` |
-| Exec / scale / postprocess | `MatExecScaleConnectSpec`, `MatMemIssueSpec`, `MatOperandPackerSpec`, `MatPostProcessFPAddSpec`, `MatTaskRouteStateSpec` | `MatPostProcessClearSpec`, `MatScaleRegistersSpec`, `MatTileRegistersSpec` | `MatExecBF16OneHotProbeSpec`, `MatExecPostProcessPairProbeSpec`, `MatExecScaleAckSpec`, `MatScaleRegistersFlushRaceSpec` | `MatExecBF16OneHotProbe`, `MatExecPostProcessPairProbe`, `MatExecReductionProbe`, `NeomatSramTestUtils` |
+| Exec / scale / postprocess | `MatExecScaleConnectSpec`, `MatMemIssueSpec`, `MatOperandPackerSpec`, `MatPostProcessFPAddSpec`, `MatTaskRouteStateSpec` | `MatPostProcessClearSpec`, `MatScaleRegistersSpec`, `MatTileRegistersSpec` | `MatExecBF16OneHotProbeSpec`, `MatExecPostProcessPairProbeSpec`, `MatExecScaleAckSpec` | `MatExecBF16OneHotProbe`, `MatExecPostProcessPairProbe`, `MatExecReductionProbe`, `NeomatSramTestUtils` |
 
 ## Elaboration 隔离
 
@@ -31,7 +31,7 @@ metadata 中的 tier 不是运行时测试阶段；所有可执行 Spec 仍由�
 ## 当前审核记录
 
 - MXFP8 scale 在 `MatExec` 延迟到 DPArray 的 Stage-4 接口；`MatExecScaleConnectSpec` 和 DPUnit 测试必须按 Stage-4 契约驱动/观察 scale。
-- `MatScaleRegistersSpec` 维护 slot admission、物理 slot 隔离/复用、padding 和 MXFP4 group 等一般契约；旧 generation response 的窄竞态放在 `MatScaleRegistersFlushRaceSpec`。
+- `MatScaleRegistersSpec` 维护 slot admission、物理 slot 隔离/复用、padding 和 MXFP4 group 等一般契约。
 - `MatTopDecodeSpec` 的 probe 会镜像 decode 方程，只用于公开 encoding 契约；真实 MAT command packing 由 `MatTopMatCommandSpec` 保护。
 - `MatTopConvCommandSpec`、`MatTopConvPackSpec` 和 `MatTopConvSpec` 有部分重叠。新覆盖优先进入真实 `MatTop` 路径，不再增加平行 decode probe。
 - `ConvATileLoadSpec` 与 `ConvBTileLoadSpec` 重复较多 one-hot harness 逻辑；后续修改应抽取共享 tile-load support。

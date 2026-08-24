@@ -63,6 +63,11 @@ class MatControlStatusRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChise
       writeCsr(dut, bank = 0, subAddr = 12, data = 55)     // CoStride / BStride
       writeCsr(dut, bank = 0, subAddr = 13, data = 66)     // WoStride / CStride
       writeCsr(dut, bank = 0, subAddr = 15, data = 0x1234) // ISwizzle / ASwizzle
+      writeCsr(dut, bank = 0, subAddr = 19, data = 0x80)   // A scale block stride
+      writeCsr(dut, bank = 0, subAddr = 20, data = 0x20)   // reserved/readable
+      writeCsr(dut, bank = 0, subAddr = 21, data = 0x21)   // reserved/readable
+      writeCsr(dut, bank = 0, subAddr = 22, data = 0x22)   // reserved/readable
+      writeCsr(dut, bank = 0, subAddr = 23, data = 0x40)   // B scale block stride
       writeCsr(dut, bank = 0, subAddr = 24, data = 2)      // PadL
       writeCsr(dut, bank = 0, subAddr = 29, data = 3)      // StrideH
       dut.clock.step()
@@ -81,6 +86,11 @@ class MatControlStatusRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChise
       dut.io.sel.ctrl.CStride.expect(66.U)
       dut.io.sel.ctrl.ISwizzleMBS.expect(0x1234.U)
       dut.io.sel.ctrl.ASwizzleMBS.expect(0x1234.U)
+      dut.io.sel.ctrl.AScaleBlockStride.expect(0x80.U)
+      dut.io.sel.ctrl.Reserved20.expect(0x20.U)
+      dut.io.sel.ctrl.Reserved21.expect(0x21.U)
+      dut.io.sel.ctrl.Reserved22.expect(0x22.U)
+      dut.io.sel.ctrl.BScaleBlockStride.expect(0x40.U)
       dut.io.sel.ctrl.PadL.expect(2.U)
       dut.io.sel.ctrl.padL.expect(2.U)
       dut.io.sel.ctrl.StrideH.expect(3.U)

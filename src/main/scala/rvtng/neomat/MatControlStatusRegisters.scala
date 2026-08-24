@@ -26,11 +26,11 @@ class MatCSRStorage(params: MatParams) extends Bundle {
   val KSwizzleMBS = UInt(24.W)                   // offset 16
   val OSwizzleMBS = UInt(24.W)                   // offset 17
   val DataType = UInt(8.W)                       // offset 18
-  val ScaleWiStride = UInt(params.addrWidth.W)   // offset 19
-  val ScaleHiStride = UInt(params.addrWidth.W)   // offset 20
-  val ScaleWkStride = UInt(params.addrWidth.W)   // offset 21
-  val ScaleHkStride = UInt(params.addrWidth.W)   // offset 22
-  val ScaleCoStride = UInt(params.addrWidth.W)   // offset 23
+  val AScaleBlockStride = UInt(params.addrWidth.W) // offset 19
+  val Reserved20 = UInt(params.addrWidth.W)        // offset 20
+  val Reserved21 = UInt(params.addrWidth.W)        // offset 21
+  val Reserved22 = UInt(params.addrWidth.W)        // offset 22
+  val BScaleBlockStride = UInt(params.addrWidth.W) // offset 23
   val PadL = UInt(params.MNKWidth.W)             // offset 24
   val PadU = UInt(params.MNKWidth.W)             // offset 25
   val DilationW = UInt(params.MNKWidth.W)        // offset 26
@@ -50,9 +50,6 @@ class MatCSRStorage(params: MatParams) extends Bundle {
   def ASwizzleMBS: UInt = ISwizzleMBS
   def BSwizzleMBS: UInt = KSwizzleMBS
   def CSwizzleMBS: UInt = OSwizzleMBS
-  def AScaleStride: UInt = ScaleWiStride
-  def BScaleStride: UInt = ScaleCoStride
-
   // CONV aliase
   def taskCi: UInt = C
   def taskWi: UInt = Wi

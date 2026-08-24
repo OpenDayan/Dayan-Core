@@ -1,7 +1,7 @@
 /*
  * NeoMat Chisel test metadata
  * Tier: General
- * Covers: MatTop datatype metadata packing, BF16 conversion, and scale-enable selection for conv tasks.
+ * Covers: MatTop datatype packing and pre-admission rejection of scaled Conv/reserved tasks.
  * Notes: Keep the datatype matrix small and tied to supported NeoMatDataType values.
  */
 package rvtng.neomat
@@ -34,15 +34,17 @@ class MatTopDataTypeHarness(params: MatParams) extends Module {
   val ctgenCmdReady = IO(Output(Bool()))
   val ctgenDataType = IO(Output(UInt(8.W)))
   val ctgenBf16 = IO(Output(Bool()))
-  val ctgenScaleEnable = IO(Output(Bool()))
   val ctgenTaskCi = IO(Output(UInt(params.MNKWidth.W)))
+  val csrTaskRead = IO(Output(Bool()))
+  val scoreboardIssue = IO(Output(Bool()))
 
   ctgenCmdValid := BoringUtils.tapAndRead(inner.ctgen.cmdIn.valid)
   ctgenCmdReady := BoringUtils.tapAndRead(inner.ctgen.cmdIn.ready)
   ctgenDataType := BoringUtils.tapAndRead(inner.ctgen.cmdIn.bits.dataType)
   ctgenBf16 := BoringUtils.tapAndRead(inner.ctgen.cmdIn.bits.bf16)
-  ctgenScaleEnable := BoringUtils.tapAndRead(inner.ctgen.cmdIn.bits.scaleEnable)
   ctgenTaskCi := BoringUtils.tapAndRead(inner.ctgen.cmdIn.bits.taskCi)
+  csrTaskRead := BoringUtils.tapAndRead(inner.csr.sel.read)
+  scoreboardIssue := BoringUtils.tapAndRead(inner.sb.instIssue)
 }
 
 class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
@@ -69,6 +71,9 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     (BigInt(0x1) << 29) | (BigInt(bank) << 25) |
       (BigInt(if (mma) 0x3 else 0x2) << 12)
   }
+
+  private def gemmTaskInstWord(bank: Int): BigInt =
+    (BigInt(0x1) << 29) | (BigInt(bank) << 25)
 
   private def initIO(dut: MatTopDataTypeHarness): Unit = {
     dut.io.instReq.valid.poke(false.B)
@@ -109,7 +114,7 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     sendInst(dut, csrInstWord(bank, subAddr), rd = data)
   }
 
-  private def pokeConvTaskForSnapshot(dut: MatTopDataTypeHarness, bank: Int): Unit = {
+  private def pokeConvTask(dut: MatTopDataTypeHarness, bank: Int): Unit = {
     dut.io.instReq.valid.poke(true.B)
     dut.io.instReq.bits.instWord.poke(convTaskInstWord(bank).U)
     dut.io.instReq.bits.rs1Data.poke(0x10.U)
@@ -117,19 +122,16 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.instReq.bits.rdData.poke(0x30.U)
     dut.io.instReq.ready.expect(true.B)
     dut.ctgenCmdReady.expect(true.B)
-    dut.ctgenCmdValid.expect(true.B)
   }
 
   behavior of "MatTop datatype task packing"
 
   Seq(
-    ("BF16", NeoMatDataType.bf16.litValue, true, false, 32),
-    ("FP8 E4M3", NeoMatDataType.fp8E4M3.litValue, false, false, 16),
-    ("MXFP8 E4M3", NeoMatDataType.mxfp8E4M3.litValue, false, true, 16),
-    ("MXFP8 E5M2 unsupported", NeoMatDataType.mxfp8E5M2.litValue, false, false, 16),
-    ("FP4", NeoMatDataType.fp4.litValue, false, false, 16),
-    ("MXFP4", NeoMatDataType.mxfp4.litValue, false, true, 16)
-  ).foreach { case (name, dataType, expectBf16, expectScale, expectedTaskCi) =>
+    ("BF16", NeoMatDataType.bf16.litValue, true, 32),
+    ("FP8 E4M3", NeoMatDataType.fp8E4M3.litValue, false, 16),
+    ("FP4", NeoMatDataType.fp4.litValue, false, 16),
+    ("SINT4", NeoMatDataType.sint4.litValue, false, 16)
+  ).foreach { case (name, dataType, expectBf16, expectedTaskCi) =>
     it should s"pack $name datatype metadata into a conv task" in {
       NeomatSramTestUtils.resetSramProtoDefinitions()
       simulate(new MatTopDataTypeHarness(params)) { dut =>
@@ -137,12 +139,55 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         writeConvCsr(dut, bank = 2, subAddr = 0, data = 16)
         writeConvCsr(dut, bank = 2, subAddr = 18, data = dataType)
 
-        pokeConvTaskForSnapshot(dut, bank = 2)
+        pokeConvTask(dut, bank = 2)
+        dut.ctgenCmdValid.expect(true.B)
         dut.ctgenDataType.expect(dataType.U)
         dut.ctgenBf16.expect(expectBf16.B)
-        dut.ctgenScaleEnable.expect(expectScale.B)
         dut.ctgenTaskCi.expect(expectedTaskCi.U)
+        dut.csrTaskRead.expect(true.B)
       }
+    }
+  }
+
+  Seq(
+    ("MXFP8 E4M3 Conv", NeoMatDataType.mxfp8E4M3.litValue),
+    ("MXFP4 Conv", NeoMatDataType.mxfp4.litValue),
+    ("reserved MXFP8 E5M2 Conv", NeoMatDataType.mxfp8E5M2.litValue)
+  ).foreach { case (name, dataType) =>
+    it should s"consume $name as illegal without task admission" in {
+      NeomatSramTestUtils.resetSramProtoDefinitions()
+      simulate(new MatTopDataTypeHarness(params)) { dut =>
+        initIO(dut)
+        writeConvCsr(dut, bank = 2, subAddr = 0, data = 16)
+        writeConvCsr(dut, bank = 2, subAddr = 18, data = dataType)
+
+        pokeConvTask(dut, bank = 2)
+        dut.ctgenCmdValid.expect(false.B)
+        dut.csrTaskRead.expect(false.B)
+        dut.scoreboardIssue.expect(false.B)
+        dut.clock.step()
+        dut.io.instReq.valid.poke(false.B)
+        dut.scoreboardIssue.expect(false.B)
+      }
+    }
+  }
+
+  it should "consume reserved MXFP8 E5M2 GEMM without task admission" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
+    simulate(new MatTopDataTypeHarness(params)) { dut =>
+      initIO(dut)
+      writeConvCsr(dut, bank = 2, subAddr = 18,
+        data = NeoMatDataType.mxfp8E5M2.litValue)
+
+      dut.io.instReq.valid.poke(true.B)
+      dut.io.instReq.bits.instWord.poke(gemmTaskInstWord(bank = 2).U)
+      dut.io.instReq.ready.expect(true.B)
+      dut.ctgenCmdValid.expect(false.B)
+      dut.csrTaskRead.expect(false.B)
+      dut.scoreboardIssue.expect(false.B)
+      dut.clock.step()
+      dut.io.instReq.valid.poke(false.B)
+      dut.scoreboardIssue.expect(false.B)
     }
   }
 }

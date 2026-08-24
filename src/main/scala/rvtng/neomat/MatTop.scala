@@ -43,6 +43,7 @@ case class MatParams(
   val log2CountBTile = log2Ceil(countBTile)
   val log2CountCTile = log2Ceil(countCTile)
   val log2CountPETile = log2Ceil(countPETile)
+  val scaleEntryWidth = math.max(1, math.max(log2CountATile, log2CountBTile))
 }
 
 // 注意：所有指令顺序执行顺序完成，因此返回信号采用脉冲就绪格式。
@@ -60,22 +61,24 @@ class MatTop(params: MatParams) extends Module {
   private val log2CTransactionCount =
     math.max(1, log2Ceil(math.max(cTransactionCount, cReadTransactionCount)))
   private val aScalePositionWidth =
-    MatScaleRegisters.positionWidth(params.cM, params.busChannel)
+    MatScaleRegisters.positionWidth(params.cM)
   private val bScalePositionWidth =
-    MatScaleRegisters.positionWidth(params.cN, params.busChannel)
+    MatScaleRegisters.positionWidth(params.cN)
 
-  // Dedicated NeoMat URAM channels. A, B, and C reads no longer contend with
-  // each other. A-scale and B-scale share only the dedicated scale channel.
+  // Dedicated NeoMat URAM channels.  A-scale and B-scale are independent
+  // one-port channels; neither carries a source id or source arbiter.
   private val uramARead = Module(new MatMemLoadTaskIssue(
     params, 1, params.log2CountATile, log2ATransactionCount,
     "neomat_uram_a_read")).io
   private val uramBRead = Module(new MatMemLoadTaskIssue(
     params, 1, params.log2CountBTile, log2BTransactionCount,
     "neomat_uram_b_read")).io
-  private val uramScaleRead = Module(new MatMemLoadTaskIssue(
-    params, 2, math.max(params.log2CountATile, params.log2CountBTile),
-    math.max(aScalePositionWidth, bScalePositionWidth),
-    "neomat_uram_scale_read")).io
+  private val uramAScaleRead = Module(new MatScaleLoadTaskIssue(
+    params, params.log2CountATile, aScalePositionWidth,
+    "neomat_uram_a_scale_read")).io
+  private val uramBScaleRead = Module(new MatScaleLoadTaskIssue(
+    params, params.log2CountBTile, bScalePositionWidth,
+    "neomat_uram_b_scale_read", trackPosition = false)).io
   private val uramCRead = Module(new MatCReadTaskIssue(
     params, log2CTransactionCount, "neomat_uram_c_read")).io
   private val uramCWrite = Module(new MatMemStoreTaskIssue(
@@ -88,11 +91,12 @@ class MatTop(params: MatParams) extends Module {
     val finish = Output(Bool())
 
     // URAM Ifs
-    // Stable ordering: A-read, B-read, Scale-read, C-read, C-write.
+    // Stable ordering: A-read, B-read, A-scale, B-scale, C-read, C-write.
     val uramIfs = MixedVec(Seq(
       uramARead.uramIf.cloneType,
       uramBRead.uramIf.cloneType,
-      uramScaleRead.uramIf.cloneType,
+      uramAScaleRead.uramIf.cloneType,
+      uramBScaleRead.uramIf.cloneType,
       uramCRead.uramIf.cloneType,
       uramCWrite.uramIf.cloneType
     ))
@@ -133,8 +137,19 @@ class MatTop(params: MatParams) extends Module {
     !io.instReq.bits.instWord(12)
   private val decodeCompReq      = io.instReq.bits.instWord(31, 23) === 0.U &&
     io.instReq.bits.instWord(22, 17) === 0.U
-  private val decodeIllegal      = !(decodeTaskSplit | decodeSetPtr | decodeCsrReq |
+  private val decodeBaseIllegal  = !(decodeTaskSplit | decodeSetPtr | decodeCsrReq |
     decodeContextWrite | decodeCompReq)
+  private val curDataType = csr.sel.ctrl.DataType
+  private val curIsBF16 = NeoMatDataType.isBF16(curDataType)
+  private val curUsesScale = NeoMatDataType.isMXFP8E4M3(curDataType) ||
+    NeoMatDataType.isMXFP4(curDataType)
+  private val unsupportedScaledConv = decodeConvTaskSplit && curUsesScale
+  private val unsupportedReservedType = decodeTaskSplit &&
+    NeoMatDataType.isMXFP8E5M2(curDataType)
+  private val legalTask = decodeTaskSplit &&
+    !unsupportedScaledConv && !unsupportedReservedType
+  private val decodeIllegal = decodeBaseIllegal || unsupportedScaledConv ||
+    unsupportedReservedType
 
   val scaleABasePtrs = RegInit(VecInit(Seq.fill(params.tcsrBanks)(0.U(params.addrWidth.W))))
   val scaleBBasePtrs = RegInit(VecInit(Seq.fill(params.tcsrBanks)(0.U(params.addrWidth.W))))
@@ -176,10 +191,6 @@ class MatTop(params: MatParams) extends Module {
   respArb.in(1) <> sb.instResp
 
   // unified task generator cmdIn generation
-  private val curDataType = csr.sel.ctrl.DataType
-  private val curIsBF16 = NeoMatDataType.isBF16(curDataType)
-  private val curUsesScale = NeoMatDataType.isMXFP8E4M3(curDataType) ||
-    NeoMatDataType.isMXFP4(curDataType)
   private val taskIsConv = decodeConvTaskSplit
   private val taskCmdReady = ctgen.cmdIn.ready
   private val matTaskM = csr.sel.ctrl.M + 1.U
@@ -190,23 +201,19 @@ class MatTop(params: MatParams) extends Module {
   private val taskPhysicalGroupWide = taskLogicalGroup +& csr.context.matTMap.tcsrBase
   private val taskPhysicalGroup = taskPhysicalGroupWide(physicalGroupBits - 1, 0)
   csr.sel.addr := taskLogicalGroup
-  csr.sel.read := io.instReq.fire && decodeTaskSplit
+  csr.sel.read := io.instReq.fire && legalTask
   csr.sel.info := io.instReq.bits.instWord(31, 0)
-  ctgen.cmdIn.valid := io.instReq.valid & decodeTaskSplit
+  ctgen.cmdIn.valid := io.instReq.valid && legalTask
   ctgen.cmdIn.bits.dataType := curDataType
   ctgen.cmdIn.bits.bf16 := curIsBF16
   ctgen.cmdIn.bits.mma := io.instReq.bits.instWord(12)
   ctgen.cmdIn.bits.aBaseAddr := io.instReq.bits.rs1Data
   ctgen.cmdIn.bits.bBaseAddr := io.instReq.bits.rs2Data
   ctgen.cmdIn.bits.cBaseAddr := io.instReq.bits.rdData
-  ctgen.cmdIn.bits.scaleEnable := curUsesScale
   ctgen.cmdIn.bits.aScaleBaseAddr := scaleABasePtrs(taskPhysicalGroup)
   ctgen.cmdIn.bits.bScaleBaseAddr := scaleBBasePtrs(taskPhysicalGroup)
-  ctgen.cmdIn.bits.scaleWiStride := csr.sel.ctrl.AScaleStride
-  ctgen.cmdIn.bits.scaleHiStride := Mux(taskIsConv, csr.sel.ctrl.ScaleHiStride, 0.U)
-  ctgen.cmdIn.bits.scaleWkStride := Mux(taskIsConv, csr.sel.ctrl.ScaleWkStride, 0.U)
-  ctgen.cmdIn.bits.scaleHkStride := Mux(taskIsConv, csr.sel.ctrl.ScaleHkStride, 0.U)
-  ctgen.cmdIn.bits.scaleCoStride := csr.sel.ctrl.BScaleStride
+  ctgen.cmdIn.bits.aScaleBlockStride := csr.sel.ctrl.AScaleBlockStride
+  ctgen.cmdIn.bits.bScaleBlockStride := csr.sel.ctrl.BScaleBlockStride
   ctgen.cmdIn.bits.hiStride := Mux(taskIsConv, csr.sel.ctrl.hiStride, 0.U)
   ctgen.cmdIn.bits.wiStride := Mux(taskIsConv, csr.sel.ctrl.wiStride, csr.sel.ctrl.AStride)
   ctgen.cmdIn.bits.coStride := Mux(taskIsConv, csr.sel.ctrl.coStride, csr.sel.ctrl.BStride)
@@ -255,10 +262,10 @@ class MatTop(params: MatParams) extends Module {
   exe.busAResp <> uramARead.busRResp(0)
   exe.busBReq  <> uramBRead.busRReq(0)
   exe.busBResp <> uramBRead.busRResp(0)
-  exe.busAScaleReq  <> uramScaleRead.busRReq(0)
-  exe.busAScaleResp <> uramScaleRead.busRResp(0)
-  exe.busBScaleReq  <> uramScaleRead.busRReq(1)
-  exe.busBScaleResp <> uramScaleRead.busRResp(1)
+  exe.busAScaleReq  <> uramAScaleRead.busRReq
+  exe.busAScaleResp <> uramAScaleRead.busRResp
+  exe.busBScaleReq  <> uramBScaleRead.busRReq
+  exe.busBScaleResp <> uramBScaleRead.busRResp
   pp.busRReq   <> uramCRead.busRReq
   pp.busRResp  <> uramCRead.busRResp
   pp.busWReq   <> uramCWrite.busWReq
@@ -267,11 +274,12 @@ class MatTop(params: MatParams) extends Module {
   // uram connection
   uramARead.uramIf <> io.uramIfs(0)
   uramBRead.uramIf <> io.uramIfs(1)
-  uramScaleRead.uramIf <> io.uramIfs(2)
-  uramCRead.uramIf <> io.uramIfs(3)
-  uramCWrite.uramIf <> io.uramIfs(4)
+  uramAScaleRead.uramIf <> io.uramIfs(2)
+  uramBScaleRead.uramIf <> io.uramIfs(3)
+  uramCRead.uramIf <> io.uramIfs(4)
+  uramCWrite.uramIf <> io.uramIfs(5)
 
-  io.instReq.ready := (decodeTaskSplit & taskCmdReady) |
+  io.instReq.ready := (legalTask && taskCmdReady) |
     decodeSetPtr |
     ((decodeCsrReq | decodeContextWrite) & csr.instReq.ready) |
     (decodeCompReq   & sb.instReq.ready) | decodeIllegal

@@ -18,13 +18,12 @@ class MatProducerTaskGenCmd(params: MatParams) extends Bundle {
 }
 
 class DPAScaleLoadInfo(params: MatParams) extends Bundle {
-  val enable = Bool()
-  // Modulo-affine byte address of physical lane zero.  Padding validity stays
-  // in zeroPad; a compacting scale reader must add the physical lane index
-  // before remapping valid data onto low memory ports.
-  val addr = UInt(params.addrWidth.W)
-  val stride = UInt(params.addrWidth.W)
-  val zeroPad = new ConvAZeroPadMask(params)
+  // Base of one software-packed 8-lane by 4-group owner.  MXFP4 binds one
+  // payload slot to the complete owner; MXFP8 selects one group.
+  val ownerAddr = UInt(params.addrWidth.W)
+  val ownerId = UInt(params.scaleEntryWidth.W)
+  val groupSel = UInt(2.W)
+  val ownerLast = Bool()
 }
 
 // 原始 DPArray 指令
@@ -201,11 +200,10 @@ class MatProducerTaskGen(params: MatParams, log2CountXTile: Int, sMajor: Int, sM
   io.cmdOut.bits.zeroPad.hiValid := true.B
   io.cmdOut.bits.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
 
-  io.cmdOut.bits.scale.enable := false.B
-  io.cmdOut.bits.scale.addr := 0.U
-  io.cmdOut.bits.scale.stride := 0.U
-  io.cmdOut.bits.scale.zeroPad.hiValid := true.B
-  io.cmdOut.bits.scale.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
+  io.cmdOut.bits.scale.ownerAddr := 0.U
+  io.cmdOut.bits.scale.ownerId := 0.U
+  io.cmdOut.bits.scale.groupSel := 0.U
+  io.cmdOut.bits.scale.ownerLast := false.B
 }
 
 object MatProducerTaskGen extends App {

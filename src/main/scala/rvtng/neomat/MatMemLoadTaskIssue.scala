@@ -126,6 +126,69 @@ class MatMemLoadTaskIssue(
 
 }
 
+/** Dedicated one-port scale reader.
+  *
+  * A-scale and B-scale each instantiate this leaf, so the URAM sideband no
+  * longer carries a source id and there is no request/response arbitration.
+  * Every accepted request is one aligned, full 32-byte scale micro-tile.
+  */
+class MatScaleLoadTaskIssue(
+    params: MatParams,
+    regIdWidth: Int,
+    posWidth: Int,
+    interruptSource: String = "neomat_uram_scale_read",
+    trackPosition: Boolean = true
+) extends Module {
+  require(params.channelWidth == params.uramParms.uramWord,
+    "Scale channel width must equal one physical URAM word.")
+
+  class ExtInfo extends Bundle {
+    val ownerId = UInt(regIdWidth.W)
+    val position = if (trackPosition) Some(UInt(posWidth.W)) else None
+  }
+
+  private val channelParams = URAMChannelParms(
+    portCount = 1,
+    portBytes = params.channelWidth,
+    uramParams = params.uramParms,
+    readable = true,
+    writeable = false,
+    idWidth = (new ExtInfo).getWidth,
+    fifoSize = 8
+  )
+
+  val io = IO(new Bundle {
+    val busRReq = Flipped(Decoupled(
+      new MatScaleReadReq(params, regIdWidth, posWidth)))
+    val busRResp = Decoupled(new MatScaleReadResp(params, regIdWidth, posWidth))
+    val uramIf = new URAMIf(channelParams)
+  })
+  private val uramChecker = Module(new URAMAccessChecker(channelParams, interruptSource))
+  io.uramIf <> uramChecker.io.out
+  uramChecker.io.range := io.busRReq.bits.uramRange
+  private val checkedUram = uramChecker.io.in
+
+  checkedUram.a.valid := io.busRReq.valid
+  io.busRReq.ready := checkedUram.a.ready
+
+  val inInfo = Wire(new ExtInfo)
+  inInfo.ownerId := io.busRReq.bits.ownerId
+  inInfo.position.foreach(_ := io.busRReq.bits.position)
+
+  checkedUram.a.bits.id := inInfo.asUInt
+  checkedUram.a.bits.port(0).valid := true.B
+  checkedUram.a.bits.port(0).bits.address := io.busRReq.bits.addr
+  checkedUram.a.bits.port(0).bits.byteEnable := Fill(params.channelWidth, 1.U(1.W))
+
+  val outInfo = checkedUram.d.bits.id.asTypeOf(new ExtInfo)
+  io.busRResp.valid := checkedUram.d.valid
+  checkedUram.d.ready := io.busRResp.ready
+  io.busRResp.bits.ownerId := outInfo.ownerId
+  io.busRResp.bits.position := outInfo.position.getOrElse(0.U)
+  io.busRResp.bits.data :=
+    checkedUram.d.bits.data.get(0).asTypeOf(Vec(params.channelWidth, UInt(8.W)))
+}
+
 class MatCReadReq(params: MatParams, posWidth: Int) extends Bundle {
   val position = UInt(posWidth.W)
   val addr = UInt(params.addrWidth.W)

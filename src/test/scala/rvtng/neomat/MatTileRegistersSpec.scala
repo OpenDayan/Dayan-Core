@@ -134,11 +134,10 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.io.cmdIn.bits.swizzle.poke(0.U)
         dut.io.cmdIn.bits.zeroPad.hiValid.poke(true.B)
         dut.io.cmdIn.bits.zeroPad.wiValidMask.poke(mask.U)
-        dut.io.cmdIn.bits.scale.enable.poke(false.B)
-        dut.io.cmdIn.bits.scale.addr.poke(0.U)
-        dut.io.cmdIn.bits.scale.stride.poke(0.U)
-        dut.io.cmdIn.bits.scale.zeroPad.hiValid.poke(true.B)
-        dut.io.cmdIn.bits.scale.zeroPad.wiValidMask.poke(mask.U)
+        dut.io.cmdIn.bits.scale.ownerAddr.poke(0.U)
+        dut.io.cmdIn.bits.scale.ownerId.poke(0.U)
+        dut.io.cmdIn.bits.scale.groupSel.poke(0.U)
+        dut.io.cmdIn.bits.scale.ownerLast.poke(false.B)
         dut.io.cmdIn.valid.poke(true.B)
         var guard = 0
         while (!dut.io.cmdIn.ready.peek().litToBoolean && guard < 100) {
