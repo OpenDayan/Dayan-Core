@@ -151,7 +151,8 @@ class MatScaleRegisters(
       way = 1,
       singlePort = false,
       holdRead = true,
-      bypassWrite = true
+      bypassWrite = true,
+      hasMbist = true
     ))
     storage.io.r.req.valid := io.re
     storage.io.r.req.bits(readOwner)

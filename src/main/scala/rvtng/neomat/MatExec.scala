@@ -187,16 +187,16 @@ class MatExec(params: MatParams) extends Module {
   val aTile = Module(new MatTileRegisters(
     params, params.log2CountATile, aTileSize,
     enableLaneMask = true))
+  val aScaleTile = Module(new MatScaleRegisters(
+    params, params.log2CountATile, params.cM))
   MbistPipeline.PlaceMbistPipeline(2, "TileRegFileA", true)
   val bTile = Module(new MatTileRegisters(
     params, params.log2CountBTile, bTileSize,
     enableLaneMask = false))
-  MbistPipeline.PlaceMbistPipeline(2, "TileRegFileB", true)
-  // MbistPipeline.PlaceMbistPipeline(2, "Mat", true)
-  val aScaleTile = Module(new MatScaleRegisters(
-    params, params.log2CountATile, params.cM))
   val bScaleTile = Module(new MatScaleRegisters(
     params, params.log2CountBTile, params.cN))
+  MbistPipeline.PlaceMbistPipeline(2, "TileRegFileB", true)
+  // MbistPipeline.PlaceMbistPipeline(2, "Mat", true)
 
   // Tile View
   val aTileBytes = Wire(Vec(params.cM, Vec(params.cK, UInt(8.W))))
