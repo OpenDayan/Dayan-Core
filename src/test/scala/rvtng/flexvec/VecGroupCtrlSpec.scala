@@ -138,14 +138,12 @@ class VecGroupCtrlSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
       dut.io.issueReq.bits.threadId.expect(0.U)
-      dut.io.issueReq.bits.issueDelay.expect(2.U)
+      dut.io.issueReq.bits.issueDelay.expect(1.U)
       dut.io.issueReq.ready.poke(true.B)
       dut.clock.step()
 
-      // Thread 1's second source would use bank 0 in both cycles occupied by
-      // the delayed sparse request's two RF reads.
-      dut.io.issueReq.valid.expect(false.B)
-      dut.clock.step()
+      // Thread 1's second source uses bank 0 in the cycle occupied by the
+      // delayed sparse request's second RF read.
       dut.io.issueReq.valid.expect(false.B)
       dut.clock.step()
 

@@ -296,6 +296,86 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         (BigInt(vrs1 & 0x1f) << 15) |
         (BigInt(s2 & 0x7) << 12))
 
+  it should "broadcast scalar-register data without adding a second metadata cycle" in {
+    simulate(new VecGroup(params, 0)) { dut =>
+      clearInputs(dut)
+      val fallback = laneData(0x500)
+      val allOnes = Vector.fill(params.laneWidth)(BigInt("ffffffff", 16))
+
+      enqueueTask(dut, instCount = 7)
+      val thread = feedNextInst(dut, raw(0x10), 0x1000, "broadcast fallback load")
+      issueLoadResponses(dut, fallback)
+
+      feedInst(dut, thread, scalarBitwiseRaw(dst = 1, lut = 1), 0)
+      feedInst(dut, thread, scalarBitwiseRaw(dst = 2, lut = 0), 0)
+
+      val maskedScalarBroadcast = raw(0x10,
+        (BigInt(8) << 20) | (BigInt(2) << 12) | (BigInt(1) << 7))
+      feedInst(dut, thread, maskedScalarBroadcast, 0)
+      feedInst(dut, thread, raw(0x11), 0x2000)
+      completeStore(dut, expectStoreRequests(dut, fallback, baseAddr = 0x2000))
+
+      val scalarBroadcast = raw(0x10, (BigInt(4) << 12) | (BigInt(1) << 7))
+      feedInst(dut, thread, scalarBroadcast, 0)
+      feedInst(dut, thread, raw(0x11), 0x3000)
+      completeStore(dut, expectStoreRequests(dut, allOnes, baseAddr = 0x3000))
+
+      waitForTaskResp(dut, slotId = 0, executedInsts = 7)
+    }
+  }
+
+  it should "select URAM SparseMem and GPR broadcast32 sources" in {
+    simulate(new VecGroup(params, 0)) { dut =>
+      clearInputs(dut)
+      val uramValue = BigInt("11223344", 16)
+      val sparseValue = BigInt("55667788", 16)
+      val gprValue = BigInt("99aabbcc", 16)
+
+      enqueueTask(dut, instCount = 6)
+      val thread = feedNextInst(dut, raw(0x10, BigInt(2) << 12), 0x1000,
+        "URAM broadcast instruction")
+      dut.io.uramReq.ready.poke(true.B)
+      waitFor(dut, dut.io.uramReq.valid.peek().litToBoolean, "URAM broadcast request")
+      dut.io.uramReq.bits.address.expect(0x1000.U)
+      dut.io.uramReq.bits.mask.expect(1.U)
+      val uramId = dut.io.uramReq.bits.id.peek().litValue
+      dut.clock.step()
+      dut.io.uramReq.ready.poke(false.B)
+      dut.io.uramResp.valid.poke(true.B)
+      dut.io.uramResp.bits.id.poke(uramId.U)
+      dut.io.uramResp.bits.data(0).poke(uramValue.U)
+      dut.clock.step()
+      dut.io.uramResp.valid.poke(false.B)
+      feedInst(dut, thread, raw(0x11), 0x2000)
+      completeStore(dut, expectStoreRequests(dut,
+        Vector.fill(params.laneWidth)(uramValue), baseAddr = 0x2000))
+
+      feedInst(dut, thread, raw(0x10, BigInt(3) << 12), 0x3000)
+      dut.io.sparseReq.ready.poke(true.B)
+      waitFor(dut, dut.io.sparseReq.valid.peek().litToBoolean, "SparseMem broadcast request")
+      dut.io.sparseReq.bits.req.baseAddr.expect(0x3000.U)
+      dut.io.sparseReq.bits.req.mask.expect(1.U)
+      val sparseId = dut.io.sparseReq.bits.id.peek().litValue
+      dut.clock.step()
+      dut.io.sparseReq.ready.poke(false.B)
+      dut.io.sparseResp.valid.poke(true.B)
+      dut.io.sparseResp.bits.id.poke(sparseId.U)
+      dut.io.sparseResp.bits.outData(0).poke(sparseValue.U)
+      dut.clock.step()
+      dut.io.sparseResp.valid.poke(false.B)
+      feedInst(dut, thread, raw(0x11), 0x4000)
+      completeStore(dut, expectStoreRequests(dut,
+        Vector.fill(params.laneWidth)(sparseValue), baseAddr = 0x4000))
+
+      feedInst(dut, thread, raw(0x10, BigInt(5) << 12), gprValue)
+      feedInst(dut, thread, raw(0x11), 0x5000)
+      completeStore(dut, expectStoreRequests(dut,
+        Vector.fill(params.laneWidth)(gprValue), baseAddr = 0x5000))
+
+      waitForTaskResp(dut, slotId = 0, executedInsts = 6)
+    }
+  }
+
   it should "prepare sparse dynamic base and masks from scalar registers" in {
     simulate(new VecGroup(params, 0)) { dut =>
       clearInputs(dut)

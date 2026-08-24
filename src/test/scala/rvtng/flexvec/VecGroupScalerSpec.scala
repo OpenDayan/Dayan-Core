@@ -40,10 +40,34 @@ class VecGroupScalerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.readReq.valid.poke(true.B)
     dut.io.readReq.bits.threadId.poke(thread.U)
     dut.io.readReq.bits.addr.poke(addr.U)
+    dut.io.readReq.bits.secondValid.poke(false.B)
+    dut.io.readReq.bits.secondAddr.poke(0.U)
     dut.clock.step()
     dut.io.readReq.valid.poke(false.B)
     dut.io.readResp.valid.expect(true.B)
     dut.io.readResp.bits.data.peek().litValue
+  }
+
+  it should "return two LSU metadata operands from one auxiliary read" in {
+    simulate(new VecGroupScaler(params)) { dut =>
+      clearInputs(dut)
+      val value = BigInt("12345678", 16)
+      val mask = BigInt("a55aa55aa55aa55a", 16)
+      writeScalar(dut, addr = 3, data = value, thread = 2)
+      writeScalar(dut, addr = 6, data = mask, thread = 2)
+
+      dut.io.readReq.valid.poke(true.B)
+      dut.io.readReq.bits.threadId.poke(2.U)
+      dut.io.readReq.bits.addr.poke(3.U)
+      dut.io.readReq.bits.secondValid.poke(true.B)
+      dut.io.readReq.bits.secondAddr.poke(6.U)
+      dut.clock.step()
+      dut.io.readReq.valid.poke(false.B)
+
+      dut.io.readResp.valid.expect(true.B)
+      dut.io.readResp.bits.data.expect(value.U)
+      dut.io.readResp.bits.secondData.expect(mask.U)
+    }
   }
 
   private def issue(

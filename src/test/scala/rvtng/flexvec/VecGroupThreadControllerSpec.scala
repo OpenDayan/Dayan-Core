@@ -457,10 +457,10 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
     }
   }
 
-  it should "publish scalar preparation delays for sparse LSU requests" in {
+  it should "publish one-cycle scalar metadata delays for LSU requests" in {
     simulate(new VecGroupThreadController(params)) { dut =>
       clearInputs(dut)
-      enqueueDynamicTask(dut, instCount = 2)
+      enqueueDynamicTask(dut, instCount = 4)
 
       supplyDynamicInst(dut, pc = 0, instRaw = vectorSparseRaw(op6 = 0x12))
       waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
@@ -471,7 +471,22 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
       supplyDynamicInst(dut, pc = 1, instRaw = vectorSparseRaw(op6 = 0x18))
       waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
       dut.io.issueReq.bits.subOp.expect(VecGroupSubOp.lsuSparseDyn)
-      dut.io.issueReq.bits.issueDelay.expect(2.U)
+      dut.io.issueReq.bits.issueDelay.expect(1.U)
+      dut.clock.step()
+
+      val scalarBroadcast = vectorLoadRaw | (BigInt(4) << 12) | (BigInt(1) << 7)
+      supplyDynamicInst(dut, pc = 2, instRaw = scalarBroadcast)
+      waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+      dut.io.issueReq.bits.subOp.expect(VecGroupSubOp.lsuRegularLoad)
+      dut.io.issueReq.bits.issueDelay.expect(1.U)
+      dut.clock.step()
+
+      val maskedScalarBroadcast = vectorLoadRaw |
+        (BigInt(8) << 20) | (BigInt(4) << 15) | (BigInt(2) << 12) | (BigInt(1) << 7)
+      supplyDynamicInst(dut, pc = 3, instRaw = maskedScalarBroadcast)
+      waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+      dut.io.issueReq.bits.subOp.expect(VecGroupSubOp.lsuRegularLoad)
+      dut.io.issueReq.bits.issueDelay.expect(1.U)
     }
   }
 

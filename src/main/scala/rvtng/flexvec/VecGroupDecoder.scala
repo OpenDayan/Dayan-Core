@@ -49,6 +49,48 @@ object VecGroupSubOp {
     val intMul24 = MultiplyGroupOp.IntMul24
 }
 
+object VecRegularLoadDecode {
+    private val regularLoadOp6 = "b010000".U
+
+    private def isOneOf(value: UInt, encodings: Seq[Int]): Bool =
+        VecInit(encodings.map(encoding => value === encoding.U)).asUInt.orR
+
+    def isRegularLoad(inst: VecInst): Bool = inst.op6 === regularLoadOp6
+
+    def isGlobalToScalar(inst: VecInst): Bool =
+        isRegularLoad(inst) && inst.raw(22, 18) === 0.U &&
+            inst.raw(17) && inst.raw(16, 7) === 0.U
+
+    def isToScalar(inst: VecInst): Bool =
+        isRegularLoad(inst) &&
+            (inst.subfunc3 === "b110".U || inst.subfunc3 === "b111".U || isGlobalToScalar(inst))
+
+    def isMasked(inst: VecInst): Bool =
+        isRegularLoad(inst) && !isToScalar(inst) &&
+            isOneOf(inst.raw(24, 20), Seq(1, 3, 5, 7, 8, 9))
+
+    def isBroadcast(inst: VecInst): Bool =
+        (isMasked(inst) && isOneOf(inst.raw(24, 20), Seq(5, 7, 8, 9))) ||
+            (!isMasked(inst) && isOneOf(inst.subfunc3, Seq(2, 3, 4, 5)))
+
+    def fromUram(inst: VecInst): Bool =
+        (isMasked(inst) && isOneOf(inst.raw(24, 20), Seq(1, 5))) ||
+            (!isMasked(inst) && isOneOf(inst.subfunc3, Seq(0, 2)))
+
+    def fromSparse(inst: VecInst): Bool =
+        (isMasked(inst) && isOneOf(inst.raw(24, 20), Seq(3, 7))) ||
+            (!isMasked(inst) && isOneOf(inst.subfunc3, Seq(1, 3)))
+
+    def fromScalar(inst: VecInst): Bool =
+        (isMasked(inst) && inst.raw(24, 20) === 8.U) ||
+            (!isMasked(inst) && inst.subfunc3 === 4.U)
+
+    def usesIterator(inst: VecInst): Bool =
+        isRegularLoad(inst) && !isMasked(inst) &&
+            (fromUram(inst) || fromSparse(inst) ||
+                (isToScalar(inst) && !isGlobalToScalar(inst)))
+}
+
 class VecGroupDecodedInst extends Bundle {
     val isScalar = Bool()
     val isScalarBranch = Bool()
@@ -100,10 +142,8 @@ class VecGroupDecoder(params: VecParams) extends Module {
     private val isMuxCmp = op6 === "b100011".U
     private val muxCmpKind = inst.mux_cmp_kind
 
-    private val isGlobalToScalarLoad =
-        inst.raw(22, 18) === 0.U && inst.raw(17) && inst.raw(16, 7) === 0.U
-    private val regularLoadToScalar =
-        inst.subfunc3 === "b110".U || inst.subfunc3 === "b111".U || isGlobalToScalarLoad
+    private val regularLoadToScalar = VecRegularLoadDecode.isToScalar(inst)
+    private val regularLoadMasked = VecRegularLoadDecode.isMasked(inst)
     private val regularStoreMasked = inst.raw(22)
     private val regularStoreFromScalar = !regularStoreMasked && inst.subfunc3(1)
     private val sparseIndexedWritesVec = isSparseIndexed && (op6 === "b010010".U || op6 >= "b010100".U)
@@ -116,7 +156,7 @@ class VecGroupDecoder(params: VecParams) extends Module {
     private val src1 = WireDefault(0.U(5.W))
     private val src2Valid = WireDefault(false.B)
     private val src2 = WireDefault(0.U(5.W))
-    when(isRegularLoad && inst.vrs2 =/= 0.U) {
+    when(isRegularLoad && regularLoadMasked) {
         src1Valid := true.B
         src1 := inst.vrs1
     }.elsewhen(isRegularStore && !regularStoreFromScalar) {

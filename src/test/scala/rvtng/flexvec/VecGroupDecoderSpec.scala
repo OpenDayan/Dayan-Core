@@ -42,6 +42,15 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.decoded.writesVec.expect(false.B)
       dut.io.decoded.variableLatency.expect(false.B)
 
+      // Keep scalar-destination decoding authoritative when sd contributes
+      // non-zero bits to raw[24:20].
+      dut.io.inst.raw.poke(raw(0x10, (BigInt(1) << 23) | (BigInt(6) << 12)).U)
+      dut.io.decoded.writesVec.expect(false.B)
+      dut.io.decoded.variableLatency.expect(false.B)
+      dut.io.inst.raw.poke(raw(0x10, (BigInt(1) << 23) | (BigInt(1) << 17)).U)
+      dut.io.decoded.writesVec.expect(false.B)
+      dut.io.decoded.variableLatency.expect(false.B)
+
       dut.io.inst.raw.poke(raw(0x1f, BigInt(2) << 12).U)
       dut.io.decoded.unit.expect(VecGroupIssueUnit.shuffle)
       dut.io.decoded.aluGroup.expect(VecGroupAluGroup.shuffle)
@@ -130,6 +139,37 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.decoded.src1.expect(1.U)
       dut.io.decoded.src2.expect(2.U)
       dut.io.decoded.fixedLatency.expect(params.vecMuxLatency.U)
+    }
+  }
+
+  it should "decode all broadcast32 load variants as vector-producing LSU operations" in {
+    simulate(new VecGroupDecoder(params)) { dut =>
+      dut.io.inst.poke(0.U.asTypeOf(new VecInst))
+
+      for (subfunc <- Seq(2, 3, 4, 5)) {
+        dut.io.inst.raw.poke(raw(0x10,
+          (BigInt(1) << 25) | (BigInt(2) << 15) | (BigInt(subfunc) << 12)).U)
+        dut.io.decoded.unit.expect(VecGroupIssueUnit.lsu)
+        dut.io.decoded.subOp.expect(VecGroupSubOp.lsuRegularLoad)
+        dut.io.decoded.src1Valid.expect(false.B)
+        dut.io.decoded.writesVec.expect(true.B)
+        dut.io.decoded.writeQueue.expect(1.U)
+        dut.io.decoded.variableLatency.expect(true.B)
+      }
+
+      val fallback = 17
+      val maskReg = 2
+      for (subfunc <- Seq(5, 7, 8, 9)) {
+        dut.io.inst.raw.poke(raw(0x10,
+          (BigInt(subfunc) << 20) | (BigInt(fallback) << 15) |
+            (BigInt(maskReg) << 12) | (BigInt(3) << 7)).U)
+        dut.io.decoded.unit.expect(VecGroupIssueUnit.lsu)
+        dut.io.decoded.subOp.expect(VecGroupSubOp.lsuRegularLoad)
+        dut.io.decoded.src1Valid.expect(true.B)
+        dut.io.decoded.src1.expect(fallback.U)
+        dut.io.decoded.writesVec.expect(true.B)
+        dut.io.decoded.variableLatency.expect(true.B)
+      }
     }
   }
 

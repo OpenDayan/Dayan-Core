@@ -76,18 +76,34 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     op: VecLSUOp.Type,
     vrs1: Vector[BigInt] = laneData(1000),
     vrs2: Vector[BigInt] = laneData(2000),
-    mask: BigInt = fullMask
+    mask: BigInt = fullMask,
+    scalar: BigInt = baseAddr
   ): Unit = {
     dut.io.cmd.valid.poke(true.B)
     dut.io.cmd.bits.cmd.threadId.poke(threadId.U)
     dut.io.cmd.bits.cmd.variableId.poke(variableId.U)
     dut.io.cmd.bits.cmd.op.poke(op)
     dut.io.cmd.bits.cmd.rfWriteAddr.poke(rfWriteAddr.U)
-    dut.io.cmd.bits.cmd.scalar.poke(baseAddr.U)
+    dut.io.cmd.bits.cmd.scalar.poke(scalar.U)
     dut.io.cmd.bits.cmd.mask.poke(mask.U)
     pokeRfData(dut, vrs1, vrs2)
     dut.clock.step()
     dut.io.cmd.valid.poke(false.B)
+  }
+
+  private def expectRfWrite(dut: VecLSU, expected: Vector[BigInt], clue: String): Unit = {
+    for (s <- 0 until params.maxVecSubCore) {
+      dut.io.rfWriteReq(s).ready.poke(true.B)
+    }
+    waitFor(dut, dut.io.rfWriteReq.map(_.valid.peek().litToBoolean).forall(identity), clue)
+    for (s <- 0 until params.maxVecSubCore) {
+      dut.io.rfWriteReq(s).bits.addr.expect(rfWriteAddr.U)
+      for (l <- 0 until params.subRegLaneWidth) {
+        val lane = s * params.subRegLaneWidth + l
+        dut.io.rfWriteReq(s).bits.data(l).expect(expected(lane).U)
+      }
+    }
+    dut.clock.step()
   }
 
   private def expectIssueResp(dut: VecLSU, isStore: Boolean): Unit = {
@@ -188,6 +204,103 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       }
       dut.clock.step()
 
+      expectIssueResp(dut, isStore = false)
+    }
+  }
+
+  it should "broadcast a direct scalar and preserve masked-off RF lanes" in {
+    simulate(new VecLSU(params)) { dut =>
+      clearInputs(dut)
+      val fallback = laneData(8000)
+      val scalar = BigInt("89abcdef", 16)
+      val mask = (0 until params.laneWidth)
+        .filter(lane => lane % 3 != 1)
+        .foldLeft(BigInt(0))((bits, lane) => bits.setBit(lane))
+      val expected = fallback.indices.map { lane =>
+        if (mask.testBit(lane)) scalar else fallback(lane)
+      }.toVector
+
+      issueCmd(dut, VecLSUOp.scalarBroadcast, vrs1 = fallback, mask = mask, scalar = scalar)
+      dut.io.uramReq.valid.expect(false.B)
+      dut.io.sparseReq.valid.expect(false.B)
+      expectRfWrite(dut, expected, "direct broadcast RF write")
+      expectIssueResp(dut, isStore = false)
+    }
+  }
+
+  it should "read one URAM word and broadcast it to selected lanes" in {
+    simulate(new VecLSU(params)) { dut =>
+      clearInputs(dut)
+      val fallback = laneData(9000)
+      val scalar = BigInt("deadbeef", 16)
+      val mask = (0 until params.laneWidth)
+        .filter(lane => (lane & 1) == 0)
+        .foldLeft(BigInt(0))((bits, lane) => bits.setBit(lane))
+      val expected = fallback.indices.map { lane =>
+        if (mask.testBit(lane)) scalar else fallback(lane)
+      }.toVector
+      issueCmd(dut, VecLSUOp.uramBroadcast, vrs1 = fallback, mask = mask)
+
+      dut.io.uramReq.ready.poke(true.B)
+      waitFor(dut, dut.io.uramReq.valid.peek().litToBoolean, "URAM broadcast request")
+      dut.io.uramReq.bits.id.expect(reqId(0).U)
+      dut.io.uramReq.bits.isWrite.expect(false.B)
+      dut.io.uramReq.bits.address.expect(baseAddr.U)
+      dut.io.uramReq.bits.mask.expect(1.U)
+      dut.clock.step()
+      dut.io.uramReq.ready.poke(false.B)
+      dut.io.uramReq.valid.expect(false.B)
+
+      dut.io.uramResp.valid.poke(true.B)
+      dut.io.uramResp.bits.id.poke(reqId(0).U)
+      dut.io.uramResp.bits.data(0).poke(scalar.U)
+      for (lane <- 1 until params.lsuBeatLaneWidth) {
+        dut.io.uramResp.bits.data(lane).poke((scalar + lane).U)
+      }
+      dut.clock.step()
+      dut.io.uramResp.valid.poke(false.B)
+
+      expectRfWrite(dut, expected, "URAM broadcast RF write")
+      expectIssueResp(dut, isStore = false)
+    }
+  }
+
+  it should "read one SparseMem word and broadcast it to selected lanes" in {
+    simulate(new VecLSU(params)) { dut =>
+      clearInputs(dut)
+      val fallback = laneData(10000)
+      val scalar = BigInt("13579bdf", 16)
+      val mask = (0 until params.laneWidth)
+        .filter(lane => lane % 4 < 2)
+        .foldLeft(BigInt(0))((bits, lane) => bits.setBit(lane))
+      val expected = fallback.indices.map { lane =>
+        if (mask.testBit(lane)) scalar else fallback(lane)
+      }.toVector
+      issueCmd(dut, VecLSUOp.sparseBroadcast, vrs1 = fallback, mask = mask)
+
+      dut.io.sparseReq.ready.poke(true.B)
+      waitFor(dut, dut.io.sparseReq.valid.peek().litToBoolean, "SparseMem broadcast request")
+      dut.io.sparseReq.bits.id.expect(reqId(0).U)
+      dut.io.sparseReq.bits.req.baseAddr.expect(baseAddr.U)
+      dut.io.sparseReq.bits.req.op.expect(SparseMemOp.sm2v)
+      dut.io.sparseReq.bits.req.mask.expect(1.U)
+      for (lane <- 0 until params.sparseLaneWidth) {
+        dut.io.sparseReq.bits.req.offset(lane).expect(0.U)
+      }
+      dut.clock.step()
+      dut.io.sparseReq.ready.poke(false.B)
+      dut.io.sparseReq.valid.expect(false.B)
+
+      dut.io.sparseResp.valid.poke(true.B)
+      dut.io.sparseResp.bits.id.poke(reqId(0).U)
+      dut.io.sparseResp.bits.outData(0).poke(scalar.U)
+      for (lane <- 1 until params.sparseLaneWidth) {
+        dut.io.sparseResp.bits.outData(lane).poke((scalar + lane).U)
+      }
+      dut.clock.step()
+      dut.io.sparseResp.valid.poke(false.B)
+
+      expectRfWrite(dut, expected, "SparseMem broadcast RF write")
       expectIssueResp(dut, isStore = false)
     }
   }

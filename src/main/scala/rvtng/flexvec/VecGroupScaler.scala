@@ -6,10 +6,13 @@ import chisel3.util._
 class VecGroupScalarReadReq(params: VecParams) extends Bundle {
     val threadId = UInt(math.max(1, log2Ceil(params.maxThreadCount)).W)
     val addr = UInt(3.W)
+    val secondValid = Bool()
+    val secondAddr = UInt(3.W)
 }
 
 class VecGroupScalarReadResp extends Bundle {
     val data = UInt(64.W)
+    val secondData = UInt(64.W)
 }
 
 class VecGroupScalarWriteReq(params: VecParams) extends Bundle {
@@ -37,7 +40,7 @@ private class VecGroupScalerStage1(params: VecParams) extends Bundle {
 /*
 * Group shared Scaler unit:
 *   - 每个 thread 有 8 项 64-bit scaler register。
-*   - 整个 group 共享一个 3R1W register file。
+*   - 整个 group 共享一个 scalar register file；辅助读取可同时取得两个 LSU 元数据操作数。
 *   - 标量指令统一经过三级弹性流水返回。
 */
 class VecGroupScaler(params: VecParams) extends Module {
@@ -78,8 +81,12 @@ class VecGroupScaler(params: VecParams) extends Module {
 
     private val readThread = RegEnable(io.readReq.bits.threadId, io.readReq.valid)
     private val readAddr = RegEnable(io.readReq.bits.addr, io.readReq.valid)
+    private val readSecondValid = RegEnable(io.readReq.bits.secondValid, io.readReq.valid)
+    private val readSecondAddr = RegEnable(io.readReq.bits.secondAddr, io.readReq.valid)
     io.readResp.valid := RegNext(io.readReq.valid, false.B)
     io.readResp.bits.data := readScalar(readThread, readAddr)
+    io.readResp.bits.secondData := Mux(readSecondValid,
+        readScalar(readThread, readSecondAddr), 0.U)
 
     private val src1Lo = pipe0.src1(31, 0)
     private val src2Lo = pipe0.src2(31, 0)

@@ -32,9 +32,8 @@ class VecGroupIssueReq(params: VecParams) extends Bundle {
     val writeAddr = UInt((params.log2MaxThreadCount + params.log2VecRegCount).W)
     val writeBank = UInt(2.W)
     val fixedLatency = UInt(8.W)
-    // Cycles between scheduler acceptance and the SubCore RF request. Mux and
-    // sparse-indexed spend one cycle preparing scalar metadata; sparse-dynamic
-    // reads its scalar base and mask over two cycles.
+    // Cycles between scheduler acceptance and the SubCore RF request. Scalar
+    // metadata operands are read together in one cycle.
     val issueDelay = UInt(2.W)
     val variableLatency = Bool()
     val variableId = UInt(math.max(1, log2Ceil(params.vecWriteQueueTrackDepth)).W)
@@ -207,13 +206,8 @@ class VecGroupThreadController(params: VecParams) extends Module {
 
     // Precompute iterator products while the fetched instruction is available,
     // leaving only balanced address additions in the dependency-check stage.
-    private val fetchedIsRegularLoad = respInst.op6 === "b010000".U
     private val fetchedIsRegularStore = respInst.op6 === "b010001".U
-    private val fetchedRegularLoadFromGlobal =
-        respInst.raw(22, 18) === 0.U && respInst.raw(17) && respInst.raw(16, 7) === 0.U
-    private val fetchedRegularLoadUsesIterator =
-        fetchedIsRegularLoad && respInst.vrs2 === 0.U && !fetchedRegularLoadFromGlobal &&
-        (respInst.subfunc3 <= 3.U || respInst.subfunc3 >= 6.U)
+    private val fetchedRegularLoadUsesIterator = VecRegularLoadDecode.usesIterator(respInst)
     private val fetchedRegularLsuUsesIterator =
         fetchedRegularLoadUsesIterator || fetchedIsRegularStore
     // Regular load/store opcodes differ only in op6(0). The selected value is
@@ -336,9 +330,13 @@ class VecGroupThreadController(params: VecParams) extends Module {
     preparedIssueReq.fixedLatency := decodedReg.fixedLatency
     private val issueNeedsMuxScalar =
         decodedReg.subOp(5, 3) === VecGroupSubOp.muxBase(5, 3)
+    private val regularLoadNeedsScalarMetadata =
+        VecRegularLoadDecode.fromScalar(instReg) || VecRegularLoadDecode.isMasked(instReg)
     preparedIssueReq.issueDelay := MuxCase(0.U, Seq(
-        (decodedReg.subOp === VecGroupSubOp.lsuSparseDyn) -> 2.U,
-        (issueNeedsMuxScalar || decodedReg.subOp === VecGroupSubOp.lsuSparseIndexed) -> 1.U
+        (issueNeedsMuxScalar || decodedReg.subOp === VecGroupSubOp.lsuSparseIndexed ||
+            decodedReg.subOp === VecGroupSubOp.lsuSparseDyn) -> 1.U,
+        (decodedReg.subOp === VecGroupSubOp.lsuRegularLoad &&
+            regularLoadNeedsScalarMetadata) -> 1.U
     ))
     // io.issueReq.bits.variableLatency := decodedReg.variableLatency
     // io.issueReq.bits.variableId := nextVariableId

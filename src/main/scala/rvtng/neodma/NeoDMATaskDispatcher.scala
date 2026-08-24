@@ -18,7 +18,7 @@ class NeoDMATaskDispatcher(params: NeoDMAParams) extends Module {
     readable = true,
     writeable = false,
     idWidth = params.log2MaxOutStanding,
-    fifoSize = 8,
+    fifoSize = 4,
     earlyDeallocate = true
   )
 

@@ -4,16 +4,19 @@ import chisel3._
 import chisel3.util._
 import rvtng.utils.URAMRange
 object VecLSUOp extends ChiselEnum {
-      val uramLoad     = Value
-      val uramStore    = Value
+    val uramLoad = Value
+    val uramStore = Value
+    val uramBroadcast = Value
+    val sparseBroadcast = Value
+    val scalarBroadcast = Value
 
-      val sparseLoad   = Value // sm2v
-      val sparseStore  = Value // v2sm
-      val sparseIntAdd = Value
-      val sparseIntAnd = Value
-      val sparseIntOr  = Value
-      val sparseIntXor = Value
-  }
+    val sparseLoad = Value // sm2v
+    val sparseStore = Value // v2sm
+    val sparseIntAdd = Value
+    val sparseIntAnd = Value
+    val sparseIntOr = Value
+    val sparseIntXor = Value
+}
 
 class VecLSUCmd(params: VecParams) extends Bundle {
     private val addrWidth = params.log2MaxThreadCount + params.log2VecRegCount
@@ -108,10 +111,16 @@ class VecLSU(params: VecParams) extends Module {
     // SparseMem 每拍返回半个向量。
     private val sparseRespData = Reg(Vec(params.sparseBeatCount,
       Vec(params.sparseLaneWidth, UInt(32.W))))
+    private val broadcastData = Reg(UInt(32.W))
     //rf写完成
     private val rfWriteDone = RegInit(VecInit(Seq.fill(params.maxVecSubCore)(false.B)))
     private val activeIsLoad = active.cmd.op === VecLSUOp.uramLoad
     private val activeIsStore = active.cmd.op === VecLSUOp.uramStore
+    private val activeIsUramBroadcast = active.cmd.op === VecLSUOp.uramBroadcast
+    private val activeIsSparseBroadcast = active.cmd.op === VecLSUOp.sparseBroadcast
+    private val activeIsScalarBroadcast = active.cmd.op === VecLSUOp.scalarBroadcast
+    private val activeIsBroadcast =
+        activeIsUramBroadcast || activeIsSparseBroadcast || activeIsScalarBroadcast
     private val activeIsSparseLoad = active.cmd.op === VecLSUOp.sparseLoad
     private val activeIsSparseStore = active.cmd.op === VecLSUOp.sparseStore
 
@@ -121,7 +130,8 @@ class VecLSU(params: VecParams) extends Module {
       active.cmd.op === VecLSUOp.sparseIntOr  ||
       active.cmd.op === VecLSUOp.sparseIntXor
 
-    private val activeIsSparse = activeIsSparseLoad || activeIsSparseStore || activeIsSparseAtomic
+    private val activeIsSparse =
+        activeIsSparseBroadcast || activeIsSparseLoad || activeIsSparseStore || activeIsSparseAtomic
 
     private val activeSparseWritesRf = activeIsSparseLoad || activeIsSparseAtomic
     private def beatMask(mask: UInt, beat: UInt): UInt =
@@ -214,9 +224,11 @@ class VecLSU(params: VecParams) extends Module {
                 rfWriteDone := VecInit(Seq.fill(params.maxVecSubCore)(false.B))
 
                 when(cmdQ.io.deq.bits.cmd.op === VecLSUOp.uramLoad ||
-                    cmdQ.io.deq.bits.cmd.op === VecLSUOp.uramStore) {
+                    cmdQ.io.deq.bits.cmd.op === VecLSUOp.uramStore ||
+                    cmdQ.io.deq.bits.cmd.op === VecLSUOp.uramBroadcast) {
                     state := sSendUram
                 }.elsewhen(
+                    cmdQ.io.deq.bits.cmd.op === VecLSUOp.sparseBroadcast ||
                     cmdQ.io.deq.bits.cmd.op === VecLSUOp.sparseLoad ||
                     cmdQ.io.deq.bits.cmd.op === VecLSUOp.sparseStore ||
                     cmdQ.io.deq.bits.cmd.op === VecLSUOp.sparseIntAdd ||
@@ -225,6 +237,8 @@ class VecLSU(params: VecParams) extends Module {
                     cmdQ.io.deq.bits.cmd.op === VecLSUOp.sparseIntXor
                 ) {
                     state := sSendSparse
+                }.elsewhen(cmdQ.io.deq.bits.cmd.op === VecLSUOp.scalarBroadcast) {
+                    state := sWriteRf
                 }.otherwise {
                     state := sIssueResp
                 }
@@ -232,16 +246,17 @@ class VecLSU(params: VecParams) extends Module {
         }   
 
         is(sSendUram) {
-            io.uramReq.valid := activeIsLoad || activeIsStore
+            io.uramReq.valid := activeIsLoad || activeIsStore || activeIsUramBroadcast
             io.uramReq.bits.id := beatId(active.cmd, sendBeat)
             io.uramReq.bits.isWrite := activeIsStore
             io.uramReq.bits.address := beatAddr(active.cmd.scalar, sendBeat)
-            io.uramReq.bits.mask := beatMask(active.cmd.mask, sendBeat)
+            io.uramReq.bits.mask := Mux(activeIsUramBroadcast,
+                1.U(params.lsuBeatLaneWidth.W), beatMask(active.cmd.mask, sendBeat))
             io.uramReq.bits.data := beatData(vrs1Vec, sendBeat)  
             io.uramReq.bits.uramRange := active.cmd.uramRange
 
             when(io.uramReq.fire) {
-                when(sendBeat === (params.lsuBeatCount - 1).U) {
+                when(activeIsUramBroadcast || sendBeat === (params.lsuBeatCount - 1).U) {
                     state := sWaitUramResp
                 }.otherwise {
                     sendBeat := sendBeat + 1.U
@@ -253,20 +268,26 @@ class VecLSU(params: VecParams) extends Module {
             io.uramResp.ready := true.B
             when(io.uramResp.fire) {
                 val beat = respBeat(io.uramResp.bits.id)
-                val beatOH = UIntToOH(beat, params.lsuBeatCount)
-                val nextRespDone = respDone.asUInt | beatOH
+                when(activeIsUramBroadcast) {
+                    assert(beat === 0.U, "URAM broadcast response must use beat zero")
+                    broadcastData := io.uramResp.bits.data(0)
+                    state := sWriteRf
+                }.otherwise {
+                    val beatOH = UIntToOH(beat, params.lsuBeatCount)
+                    val nextRespDone = respDone.asUInt | beatOH
 
-                respDone(beat) := true.B
+                    respDone(beat) := true.B
 
-                when(activeIsLoad) {
-                    respData(beat) := io.uramResp.bits.data
-                }
-
-                when(nextRespDone.andR) {
                     when(activeIsLoad) {
-                        state := sWriteRf
-                    }.otherwise {
-                        state := sIssueResp
+                        respData(beat) := io.uramResp.bits.data
+                    }
+
+                    when(nextRespDone.andR) {
+                        when(activeIsLoad) {
+                            state := sWriteRf
+                        }.otherwise {
+                            state := sIssueResp
+                        }
                     }
                 }
             }
@@ -278,12 +299,14 @@ class VecLSU(params: VecParams) extends Module {
 
             io.sparseReq.bits.req.baseAddr := active.cmd.scalar(params.sparsememAddrBits - 1, 0)
             io.sparseReq.bits.req.op := sparseMemOp(active.cmd.op)
-            io.sparseReq.bits.req.mask := sparseBeatMask(active.cmd.mask, sendBeat)
+            io.sparseReq.bits.req.mask := Mux(activeIsSparseBroadcast,
+                1.U(params.sparseLaneWidth.W), sparseBeatMask(active.cmd.mask, sendBeat))
             io.sparseReq.bits.req.inData := sparseBeatData(vrs1Vec, sendBeat)
 
             val offsetBeat = sparseBeatData(vrs2Vec, sendBeat)
             for (i <- 0 until params.sparseLaneWidth) {
-                io.sparseReq.bits.req.offset(i) := offsetBeat(i)(params.sparsememAddrBits - 1, 0)
+                io.sparseReq.bits.req.offset(i) := Mux(activeIsSparseBroadcast,
+                    0.U, offsetBeat(i)(params.sparsememAddrBits - 1, 0))
             }
 
             when(io.sparseReq.fire) {
@@ -298,19 +321,19 @@ class VecLSU(params: VecParams) extends Module {
                 assert(io.sparseResp.bits.id === beatId(active.cmd, sendBeat),
                   "SparseMem response ID does not match the outstanding beat")
 
-                when(activeSparseWritesRf) {
-                    sparseRespData(sendBeat) := io.sparseResp.bits.outData
-                }
-
-                when(sendBeat === (params.sparseBeatCount - 1).U) {
-                    when(activeSparseWritesRf) {
-                        state := sWriteRf
-                    }.otherwise {
-                        state := sIssueResp
-                    }
+                when(activeIsSparseBroadcast) {
+                    broadcastData := io.sparseResp.bits.outData(0)
+                    state := sWriteRf
                 }.otherwise {
-                    sendBeat := sendBeat + 1.U
-                    state := sSendSparse
+                    when(activeSparseWritesRf) {
+                        sparseRespData(sendBeat) := io.sparseResp.bits.outData
+                    }
+                    when(sendBeat === (params.sparseBeatCount - 1).U) {
+                        state := Mux(activeSparseWritesRf, sWriteRf, sIssueResp)
+                    }.otherwise {
+                        sendBeat := sendBeat + 1.U
+                        state := sSendSparse
+                    }
                 }
             }
         }
@@ -323,11 +346,14 @@ class VecLSU(params: VecParams) extends Module {
 
                 for (l <- 0 until params.subRegLaneWidth) {
                     val lane = s * params.subRegLaneWidth + l
-                    io.rfWriteReq(s).bits.data(l) := Mux(
-                        activeSparseWritesRf,
-                        sparseWritebackVec(lane),
-                        loadVec(lane)
-                    )
+                    val maskedLoadData = Mux(active.cmd.mask(lane), loadVec(lane), vrs1Vec(lane))
+                    val memoryLoadData = Mux(activeSparseWritesRf,
+                        sparseWritebackVec(lane), maskedLoadData)
+                    val scalar = Mux(activeIsScalarBroadcast,
+                        active.cmd.scalar(31, 0), broadcastData)
+                    io.rfWriteReq(s).bits.data(l) := Mux(activeIsBroadcast,
+                        Mux(active.cmd.mask(lane), scalar, vrs1Vec(lane)),
+                        memoryLoadData)
                 }
 
                 when(io.rfWriteReq(s).fire) {
