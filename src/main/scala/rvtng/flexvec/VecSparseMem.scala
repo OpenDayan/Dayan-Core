@@ -190,6 +190,7 @@ class SparseMem(params: VecParams) extends Module {
   private val bankBits = log2Ceil(bankCount)
   private val rowBits = log2Ceil(entriesPerBank)
   private val wordAddrBits = bankBits + rowBits
+  private val byteOffsetBits = log2Ceil(params.sparseWordBytes)
 
   private def lowestOneHot(value: UInt): UInt = {
     val width = value.getWidth
@@ -205,7 +206,8 @@ class SparseMem(params: VecParams) extends Module {
   require(laneCount > 0)
   require(bankCount >= 2 && isPow2(bankCount), "SparseMem bank count must be a power of two")
   require(entriesPerBank >= 2 && isPow2(entriesPerBank), "SparseMem bank depth must be a power of two")
-  require(params.sparsememAddrBits >= wordAddrBits, "SparseMem address is too narrow for its SRAM organization")
+  require(params.sparsememAddrBits >= wordAddrBits + byteOffsetBits,
+    "SparseMem byte address is too narrow for its SRAM organization")
   require(params.sparseWordBytes == 4, "SparseMem datapath requires 32-bit SRAM words")
 
   val req = IO(Flipped(Decoupled(new SparseMemReq(params))))
@@ -234,7 +236,7 @@ class SparseMem(params: VecParams) extends Module {
   private val inputRow = Wire(Vec(laneCount, UInt(rowBits.W)))
   for (lane <- 0 until laneCount) {
     fullAddr(lane) := req.bits.baseAddr + req.bits.offset(lane)
-    wordAddr(lane) := fullAddr(lane)(wordAddrBits - 1, 0)
+    wordAddr(lane) := fullAddr(lane)(wordAddrBits + byteOffsetBits - 1, byteOffsetBits)
     inputBank(lane) := wordAddr(lane)(bankBits - 1, 0)
     inputRow(lane) := wordAddr(lane)(wordAddrBits - 1, bankBits)
   }

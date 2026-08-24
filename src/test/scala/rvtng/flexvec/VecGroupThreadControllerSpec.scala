@@ -82,14 +82,20 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
     dut: VecGroupThreadController,
     instCount: Int,
     slotId: Int = 0,
+    coords: Seq[Int] = Seq.fill(4)(0),
     testParams: VecParams = params
   ): Unit = {
+    require(coords.size == 4)
     dut.io.taskIn.valid.poke(true.B)
     dut.io.taskIn.bits.poke(0.U.asTypeOf(new VecVForkTaskReq(testParams)))
     dut.io.taskIn.bits.slotId.poke(slotId.U)
     dut.io.taskIn.bits.startSlot.poke(0.U)
     dut.io.taskIn.bits.instCount.poke(instCount.U)
     dut.io.taskIn.bits.cmd.raw.poke((BigInt(1) << 40).U)
+    dut.io.taskIn.bits.coord.d2.poke(coords(0).U)
+    dut.io.taskIn.bits.coord.d3.poke(coords(1).U)
+    dut.io.taskIn.bits.coord.d4.poke(coords(2).U)
+    dut.io.taskIn.bits.coord.d5.poke(coords(3).U)
     dut.io.taskIn.ready.expect(true.B)
     dut.clock.step()
     dut.io.taskIn.valid.poke(false.B)
@@ -256,6 +262,35 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
 
       waitFor(dut.io.taskResp.valid.peek().litToBoolean, dut, maxCycles = 32)
       dut.io.taskResp.bits.executedInsts.expect(expected.size.U)
+    }
+  }
+
+  it should "select getdim coordinates with s1 without adding a control state" in {
+    simulate(new VecGroupThreadController(params)) { dut =>
+      clearInputs(dut)
+      val coords = Seq(11, 22, 33, 44)
+      enqueueDynamicTask(dut, instCount = coords.size, coords = coords)
+
+      coords.indices.foreach { selector =>
+        val getDimRaw =
+          (BigInt("111110", 2) << 26) |
+            (BigInt(1) << 15) |
+            (BigInt(3) << 10) |
+            (BigInt(selector) << 7)
+        supplyDynamicInst(dut, pc = selector, instRaw = getDimRaw)
+        waitFor(dut.io.scalarIssueReq.valid.peek().litToBoolean, dut)
+        dut.io.scalarIssueReq.bits.op.expect(VecGroupScalarOp.getDim)
+        dut.io.scalarIssueReq.bits.coord.expect(coords(selector).U)
+        dut.clock.step()
+
+        dut.io.scalarIssueResp.valid.poke(true.B)
+        dut.io.scalarIssueResp.bits.threadId.poke(0.U)
+        dut.clock.step()
+        dut.io.scalarIssueResp.valid.poke(false.B)
+      }
+
+      waitFor(dut.io.taskResp.valid.peek().litToBoolean, dut, maxCycles = 32)
+      dut.io.taskResp.bits.executedInsts.expect(coords.size.U)
     }
   }
 
@@ -482,7 +517,7 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
       dut.clock.step()
 
       val maskedScalarBroadcast = vectorLoadRaw |
-        (BigInt(8) << 20) | (BigInt(4) << 15) | (BigInt(2) << 12) | (BigInt(1) << 7)
+        (BigInt(10) << 20) | (BigInt(4) << 15) | (BigInt(2) << 12) | (BigInt(1) << 7)
       supplyDynamicInst(dut, pc = 3, instRaw = maskedScalarBroadcast)
       waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
       dut.io.issueReq.bits.subOp.expect(VecGroupSubOp.lsuRegularLoad)

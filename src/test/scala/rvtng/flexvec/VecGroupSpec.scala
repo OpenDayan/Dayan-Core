@@ -138,6 +138,72 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.uramResp.valid.poke(false.B)
   }
 
+  private def completeUramScalarRead(dut: VecGroup, address: BigInt, value: BigInt): Unit = {
+    dut.io.uramReq.ready.poke(true.B)
+    waitFor(dut, dut.io.uramReq.valid.peek().litToBoolean, "scalar URAM read")
+    dut.io.uramReq.bits.isWrite.expect(false.B)
+    dut.io.uramReq.bits.address.expect(address.U)
+    dut.io.uramReq.bits.mask.expect(3.U)
+    val id = dut.io.uramReq.bits.id.peek().litValue
+    dut.clock.step()
+    dut.io.uramReq.ready.poke(false.B)
+
+    dut.io.uramResp.valid.poke(true.B)
+    dut.io.uramResp.bits.id.poke(id.U)
+    dut.io.uramResp.bits.data(0).poke(u32(value).U)
+    dut.io.uramResp.bits.data(1).poke(u32(value >> 32).U)
+    dut.clock.step()
+    dut.io.uramResp.valid.poke(false.B)
+  }
+
+  private def completeUramScalarWrite(dut: VecGroup, address: BigInt, value: BigInt): Unit = {
+    dut.io.uramReq.ready.poke(true.B)
+    waitFor(dut, dut.io.uramReq.valid.peek().litToBoolean, "scalar URAM write")
+    dut.io.uramReq.bits.isWrite.expect(true.B)
+    dut.io.uramReq.bits.address.expect(address.U)
+    dut.io.uramReq.bits.mask.expect(3.U)
+    dut.io.uramReq.bits.data(0).expect(u32(value).U)
+    dut.io.uramReq.bits.data(1).expect(u32(value >> 32).U)
+    val id = dut.io.uramReq.bits.id.peek().litValue
+    dut.clock.step()
+    dut.io.uramReq.ready.poke(false.B)
+
+    dut.io.uramResp.valid.poke(true.B)
+    dut.io.uramResp.bits.id.poke(id.U)
+    dut.clock.step()
+    dut.io.uramResp.valid.poke(false.B)
+  }
+
+  private def completeSparseScalar(
+    dut: VecGroup,
+    isWrite: Boolean,
+    base: BigInt,
+    value: BigInt
+  ): Unit = {
+    dut.io.sparseReq.ready.poke(true.B)
+    waitFor(dut, dut.io.sparseReq.valid.peek().litToBoolean, "scalar SparseMem request")
+    dut.io.sparseReq.bits.req.baseAddr.expect(base.U)
+    dut.io.sparseReq.bits.req.op.expect(
+      (if (isWrite) SparseMemOp.v2sm else SparseMemOp.sm2v))
+    dut.io.sparseReq.bits.req.mask.expect(3.U)
+    dut.io.sparseReq.bits.req.offset(0).expect(0.U)
+    dut.io.sparseReq.bits.req.offset(1).expect(params.sparseWordBytes.U)
+    if (isWrite) {
+      dut.io.sparseReq.bits.req.inData(0).expect(u32(value).U)
+      dut.io.sparseReq.bits.req.inData(1).expect(u32(value >> 32).U)
+    }
+    val id = dut.io.sparseReq.bits.id.peek().litValue
+    dut.clock.step()
+    dut.io.sparseReq.ready.poke(false.B)
+
+    dut.io.sparseResp.valid.poke(true.B)
+    dut.io.sparseResp.bits.id.poke(id.U)
+    dut.io.sparseResp.bits.outData(0).poke(u32(value).U)
+    dut.io.sparseResp.bits.outData(1).poke(u32(value >> 32).U)
+    dut.clock.step()
+    dut.io.sparseResp.valid.poke(false.B)
+  }
+
   private def completeSparseBeat(
     dut: VecGroup,
     beat: Int,
@@ -310,7 +376,7 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       feedInst(dut, thread, scalarBitwiseRaw(dst = 2, lut = 0), 0)
 
       val maskedScalarBroadcast = raw(0x10,
-        (BigInt(8) << 20) | (BigInt(2) << 12) | (BigInt(1) << 7))
+        (BigInt(10) << 20) | (BigInt(2) << 12) | (BigInt(1) << 7))
       feedInst(dut, thread, maskedScalarBroadcast, 0)
       feedInst(dut, thread, raw(0x11), 0x2000)
       completeStore(dut, expectStoreRequests(dut, fallback, baseAddr = 0x2000))
@@ -373,6 +439,96 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         Vector.fill(params.laneWidth)(gprValue), baseAddr = 0x5000))
 
       waitForTaskResp(dut, slotId = 0, executedInsts = 6)
+    }
+  }
+
+  it should "execute regular scalar transfers through GPR URAM and SparseMem" in {
+    simulate(new VecGroup(params, 0)) { dut =>
+      clearInputs(dut)
+      val gprValue = BigInt("1122334455667788", 16)
+      val uramValue = BigInt("aabbccdd10203040", 16)
+      val sparseValue = BigInt("1234abcd55667788", 16)
+
+      enqueueTask(dut, instCount = 6)
+      val g2s = raw(0x10, (BigInt(1) << 23) | (BigInt(1) << 17))
+      val thread = feedNextInst(dut, g2s, gprValue, "g2s")
+
+      val s2uFromS1 = raw(0x11, (BigInt(1) << 15) | (BigInt(2) << 12))
+      feedInst(dut, thread, s2uFromS1, 0x1000)
+      completeUramScalarWrite(dut, address = 0x1000, value = gprValue)
+
+      val u2s = raw(0x10, (BigInt(2) << 23) | (BigInt(6) << 12))
+      feedInst(dut, thread, u2s, 0x2000)
+      completeUramScalarRead(dut, address = 0x2000, value = uramValue)
+
+      val s2smFromS2 = raw(0x11, (BigInt(2) << 15) | (BigInt(3) << 12))
+      feedInst(dut, thread, s2smFromS2, 0x3000)
+      completeSparseScalar(dut, isWrite = true, base = 0x3000, value = uramValue)
+
+      val sm2s = raw(0x10, (BigInt(3) << 23) | (BigInt(7) << 12))
+      feedInst(dut, thread, sm2s, 0x4000)
+      completeSparseScalar(dut, isWrite = false, base = 0x4000, value = sparseValue)
+
+      val s2uFromS3 = raw(0x11, (BigInt(3) << 15) | (BigInt(2) << 12))
+      feedInst(dut, thread, s2uFromS3, 0x5000)
+      completeUramScalarWrite(dut, address = 0x5000, value = sparseValue)
+
+      waitForTaskResp(dut, slotId = 0, executedInsts = 6)
+    }
+  }
+
+  it should "route regular SparseMem vectors with byte offsets" in {
+    simulate(new VecGroup(params, 0)) { dut =>
+      clearInputs(dut)
+      val zeros = Vector.fill(params.laneWidth)(BigInt(0))
+      val loaded = laneData(0x700)
+      val offsets = Vector.tabulate(params.laneWidth)(lane => BigInt(lane * params.sparseWordBytes))
+      val fullMask = (BigInt(1) << params.sparseLaneWidth) - 1
+
+      enqueueTask(dut, instCount = 2)
+      val thread = feedNextInst(dut, raw(0x10, BigInt(1) << 12), 0x6000, "sm2v")
+      for (beat <- 0 until params.sparseBeatCount) {
+        completeSparseBeat(dut, beat, expectedBase = 0x6000, expectedMask = fullMask,
+          expectedData = zeros, expectedOffsets = offsets, response = loaded)
+      }
+
+      feedInst(dut, thread, raw(0x11, BigInt(1) << 12), 0x7000)
+      for (beat <- 0 until params.sparseBeatCount) {
+        completeSparseBeat(dut, beat, expectedBase = 0x7000, expectedMask = fullMask,
+          expectedData = loaded, expectedOffsets = offsets, response = zeros)
+      }
+
+      waitForTaskResp(dut, slotId = 0, executedInsts = 2)
+    }
+  }
+
+  it should "use s6 and s7 masks for regular URAM and SparseMem stores" in {
+    simulate(new VecGroup(params, 0)) { dut =>
+      clearInputs(dut)
+      val input = laneData(0x800)
+      val fullSparseMask = (BigInt(1) << params.sparseLaneWidth) - 1
+      val offsets = Vector.tabulate(params.laneWidth)(lane => BigInt(lane * params.sparseWordBytes))
+
+      enqueueTask(dut, instCount = 5)
+      val thread = feedNextInst(dut, raw(0x10), 0x8000, "masked store source")
+      issueLoadResponses(dut, input)
+
+      feedInst(dut, thread, scalarBitwiseRaw(dst = 6, lut = 0xf), 0)
+      val v2uMaskS6 = raw(0x11,
+        (BigInt(1) << 22) | (BigInt(6) << 12))
+      feedInst(dut, thread, v2uMaskS6, 0x9000)
+      completeStore(dut, expectStoreRequests(dut, input, baseAddr = 0x9000))
+
+      feedInst(dut, thread, scalarBitwiseRaw(dst = 7, lut = 0xf), 0)
+      val v2smMaskS7 = raw(0x11,
+        (BigInt(2) << 22) | (BigInt(7) << 12))
+      feedInst(dut, thread, v2smMaskS7, 0xa000)
+      for (beat <- 0 until params.sparseBeatCount) {
+        completeSparseBeat(dut, beat, expectedBase = 0xa000, expectedMask = fullSparseMask,
+          expectedData = input, expectedOffsets = offsets, response = input)
+      }
+
+      waitForTaskResp(dut, slotId = 0, executedInsts = 5)
     }
   }
 

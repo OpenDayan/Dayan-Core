@@ -101,16 +101,35 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
     private def lsuOp(req: VecGroupIssueReq): VecLSUOp.Type = {
         val op = Wire(VecLSUOp())
         op := VecLSUOp.uramLoad
-        when(req.subOp === VecGroupSubOp.lsuRegularStore) {
-            op := VecLSUOp.uramStore
-        }.elsewhen(req.subOp === VecGroupSubOp.lsuRegularLoad &&
-            VecRegularLoadDecode.isBroadcast(req.inst)) {
-            when(VecRegularLoadDecode.fromUram(req.inst)) {
-                op := VecLSUOp.uramBroadcast
+        when(req.subOp === VecGroupSubOp.lsuRegularLoad) {
+            when(VecRegularLoadDecode.isToScalar(req.inst)) {
+                when(VecRegularLoadDecode.isGlobalToScalar(req.inst)) {
+                    op := VecLSUOp.scalarMove
+                }.elsewhen(VecRegularLoadDecode.fromSparse(req.inst)) {
+                    op := VecLSUOp.sparseScalarLoad
+                }.otherwise {
+                    op := VecLSUOp.uramScalarLoad
+                }
+            }.elsewhen(VecRegularLoadDecode.isBroadcast(req.inst)) {
+                when(VecRegularLoadDecode.fromUram(req.inst)) {
+                    op := VecLSUOp.uramBroadcast
+                }.elsewhen(VecRegularLoadDecode.fromSparse(req.inst)) {
+                    op := VecLSUOp.sparseBroadcast
+                }.otherwise {
+                    op := VecLSUOp.scalarBroadcast
+                }
             }.elsewhen(VecRegularLoadDecode.fromSparse(req.inst)) {
-                op := VecLSUOp.sparseBroadcast
+                op := VecLSUOp.sparseLinearLoad
             }.otherwise {
-                op := VecLSUOp.scalarBroadcast
+                op := VecLSUOp.uramLoad
+            }
+        }.elsewhen(req.subOp === VecGroupSubOp.lsuRegularStore) {
+            when(VecRegularStoreDecode.toSparse(req.inst)) {
+                op := Mux(VecRegularStoreDecode.fromScalar(req.inst),
+                    VecLSUOp.sparseScalarStore, VecLSUOp.sparseLinearStore)
+            }.otherwise {
+                op := Mux(VecRegularStoreDecode.fromScalar(req.inst),
+                    VecLSUOp.uramScalarStore, VecLSUOp.uramStore)
             }
         }.elsewhen(req.subOp === VecGroupSubOp.lsuSparseIndexed) {
             op := VecLSUOp.sparseLoad
@@ -151,8 +170,8 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
             mask := scalarMask
         }.elsewhen(req.subOp === VecGroupSubOp.lsuRegularLoad) {
             mask := Mux(VecRegularLoadDecode.isMasked(req.inst), scalarMask, fullMask)
-        }.elsewhen(req.subOp === VecGroupSubOp.lsuRegularStore && !req.inst.raw(22)) {
-            mask := fullMask
+        }.elsewhen(req.subOp === VecGroupSubOp.lsuRegularStore) {
+            mask := Mux(VecRegularStoreDecode.isMasked(req.inst), scalarMask, fullMask)
         }
         mask
     }
@@ -161,11 +180,18 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
     private def lsuNeedsScalarValue(req: VecGroupIssueReq): Bool =
         req.subOp === VecGroupSubOp.lsuSparseDyn ||
             (req.subOp === VecGroupSubOp.lsuRegularLoad &&
-                VecRegularLoadDecode.fromScalar(req.inst))
+                VecRegularLoadDecode.fromScalar(req.inst)) ||
+            (req.subOp === VecGroupSubOp.lsuRegularStore &&
+                VecRegularStoreDecode.fromScalar(req.inst))
     private def lsuNeedsScalarMask(req: VecGroupIssueReq): Bool =
         isLsuSparse(req) ||
             (req.subOp === VecGroupSubOp.lsuRegularLoad &&
-                VecRegularLoadDecode.isMasked(req.inst))
+                VecRegularLoadDecode.isMasked(req.inst)) ||
+            (req.subOp === VecGroupSubOp.lsuRegularStore &&
+                VecRegularStoreDecode.isMasked(req.inst))
+    private def lsuScalarValueAddr(req: VecGroupIssueReq): UInt =
+        Mux(req.subOp === VecGroupSubOp.lsuRegularStore,
+            req.inst.vrs1(2, 0), req.inst.s1)
 
     private val selectedLsuReq = Wire(new VecGroupIssueReq(params))
     selectedLsuReq := Mux(state === sWaitLsuRf || state === sWaitLsuMeta,
@@ -188,8 +214,17 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
     lsuInput.cmd.variableId := selectedLsuReq.variableId
     lsuInput.cmd.op := lsuOp(selectedLsuReq)
     lsuInput.cmd.rfWriteAddr := selectedLsuReq.writeAddr
+    lsuInput.cmd.scalarWriteAddr := selectedLsuReq.inst.raw(25, 23)
+    lsuInput.cmd.base := Mux(
+        selectedLsuReq.subOp === VecGroupSubOp.lsuSparseDyn,
+        selectedLsuScalar,
+        selectedLsuReq.inst.data
+    )
     lsuInput.cmd.scalar := Mux(
-        lsuNeedsScalarValue(selectedLsuReq),
+        (selectedLsuReq.subOp === VecGroupSubOp.lsuRegularLoad &&
+            VecRegularLoadDecode.fromScalar(selectedLsuReq.inst)) ||
+            (selectedLsuReq.subOp === VecGroupSubOp.lsuRegularStore &&
+                VecRegularStoreDecode.fromScalar(selectedLsuReq.inst)),
         selectedLsuScalar,
         selectedLsuReq.inst.data
     )
@@ -384,10 +419,16 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
     private val scalarWriteValids = VecInit(subCores.map(_.io.scalarWrite.valid))
     private val scalarWriteAnyValid = scalarWriteValids.asUInt.orR
     private val scalarWriteAllValid = scalarWriteValids.asUInt.andR
-    scaler.io.writeReq.valid := scalarWriteAllValid
-    scaler.io.writeReq.bits.threadId := subCores.head.io.scalarWrite.bits.threadId
-    scaler.io.writeReq.bits.addr := subCores.head.io.scalarWrite.bits.addr
-    scaler.io.writeReq.bits.data := Cat(subCores.reverse.map(_.io.scalarWrite.bits.data(params.subRegLaneWidth - 1, 0)))
+    lsu.io.scalarWriteReq.ready := !scalarWriteAnyValid
+    private val lsuScalarWrite = lsu.io.scalarWriteReq.fire
+    scaler.io.writeReq.valid := scalarWriteAllValid || lsuScalarWrite
+    scaler.io.writeReq.bits := lsu.io.scalarWriteReq.bits
+    when(scalarWriteAllValid) {
+        scaler.io.writeReq.bits.threadId := subCores.head.io.scalarWrite.bits.threadId
+        scaler.io.writeReq.bits.addr := subCores.head.io.scalarWrite.bits.addr
+        scaler.io.writeReq.bits.data :=
+            Cat(subCores.reverse.map(_.io.scalarWrite.bits.data(params.subRegLaneWidth - 1, 0)))
+    }
     when(scalarWriteAnyValid) {
         assert(scalarWriteAllValid, "VecGroup scalar write must return from all SubCores together")
         for (s <- 1 until params.maxVecSubCore) {
@@ -397,8 +438,9 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
                 "VecGroup scalar write address mismatch")
         }
     }
-    ctrl.io.vectorScalarResp.valid := scalarWriteAllValid
-    ctrl.io.vectorScalarResp.bits := subCores.head.io.scalarWrite.bits.threadId
+    ctrl.io.vectorScalarResp.valid := scalarWriteAllValid || lsuScalarWrite
+    ctrl.io.vectorScalarResp.bits := Mux(scalarWriteAllValid,
+        subCores.head.io.scalarWrite.bits.threadId, lsu.io.scalarWriteReq.bits.threadId)
 
     scaler.io.req <> ctrl.io.scalarIssueReq
     scaler.io.clear := ctrl.io.taskAlloc
@@ -415,7 +457,7 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
         Mux(
             readScalarForLsuStart,
             Mux(ctrlLsuNeedsScalarValue,
-                ctrl.io.issueReq.bits.inst.s1,
+                lsuScalarValueAddr(ctrl.io.issueReq.bits),
                 ctrl.io.issueReq.bits.inst.s2),
             ctrl.io.issueReq.bits.inst.s1
         )

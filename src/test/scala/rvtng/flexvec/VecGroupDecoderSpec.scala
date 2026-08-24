@@ -37,18 +37,21 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.decoded.writeQueue.expect(1.U)
       dut.io.decoded.variableLatency.expect(true.B)
 
-      // __tx_vec_lsu_g2s<sd=0>
-      dut.io.inst.raw.poke(raw(0x10, BigInt(1) << 17).U)
+      // __tx_vec_lsu_g2s<sd=0, rd=x13>: rd is payload, not part of func11.
+      dut.io.inst.raw.poke(raw(0x10, (BigInt(1) << 17) | (BigInt(13) << 7)).U)
       dut.io.decoded.writesVec.expect(false.B)
+      dut.io.decoded.writesScalar.expect(true.B)
       dut.io.decoded.variableLatency.expect(false.B)
 
       // Keep scalar-destination decoding authoritative when sd contributes
       // non-zero bits to raw[24:20].
       dut.io.inst.raw.poke(raw(0x10, (BigInt(1) << 23) | (BigInt(6) << 12)).U)
       dut.io.decoded.writesVec.expect(false.B)
+      dut.io.decoded.writesScalar.expect(true.B)
       dut.io.decoded.variableLatency.expect(false.B)
       dut.io.inst.raw.poke(raw(0x10, (BigInt(1) << 23) | (BigInt(1) << 17)).U)
       dut.io.decoded.writesVec.expect(false.B)
+      dut.io.decoded.writesScalar.expect(true.B)
       dut.io.decoded.variableLatency.expect(false.B)
 
       dut.io.inst.raw.poke(raw(0x1f, BigInt(2) << 12).U)
@@ -158,8 +161,7 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       }
 
       val fallback = 17
-      val maskReg = 2
-      for (subfunc <- Seq(5, 7, 8, 9)) {
+      for (subfunc <- Seq(5, 7, 9, 10); maskReg <- Seq(2, 6, 7)) {
         dut.io.inst.raw.poke(raw(0x10,
           (BigInt(subfunc) << 20) | (BigInt(fallback) << 15) |
             (BigInt(maskReg) << 12) | (BigInt(3) << 7)).U)
@@ -169,6 +171,43 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.io.decoded.src1.expect(fallback.U)
         dut.io.decoded.writesVec.expect(true.B)
         dut.io.decoded.variableLatency.expect(true.B)
+      }
+
+      // Bit 21 stays set for the scalar masked-broadcast encoding, so low
+      // fallback registers combined with s6/s7 cannot alias u2s/sm2s.
+      for (fallback <- 0 until 4; maskReg <- Seq(6, 7)) {
+        dut.io.inst.raw.poke(raw(0x10,
+          (BigInt(10) << 20) | (BigInt(fallback) << 15) |
+            (BigInt(maskReg) << 12) | (BigInt(3) << 7)).U)
+        dut.io.decoded.src1Valid.expect(true.B)
+        dut.io.decoded.src1.expect(fallback.U)
+        dut.io.decoded.writesVec.expect(true.B)
+        dut.io.decoded.writesScalar.expect(false.B)
+      }
+    }
+  }
+
+  it should "decode vector, scalar, sparse, and masked regular stores from complete fields" in {
+    simulate(new VecGroupDecoder(params)) { dut =>
+      dut.io.inst.poke(0.U.asTypeOf(new VecInst))
+
+      for ((subfunc, readsVector) <- Seq(0 -> true, 1 -> true, 2 -> false, 3 -> false)) {
+        dut.io.inst.raw.poke(raw(0x11,
+          (BigInt(2) << 20) | (BigInt(5) << 15) | (BigInt(subfunc) << 12)).U)
+        dut.io.decoded.unit.expect(VecGroupIssueUnit.lsu)
+        dut.io.decoded.subOp.expect(VecGroupSubOp.lsuRegularStore)
+        dut.io.decoded.src1Valid.expect(readsVector.B)
+        dut.io.decoded.writesVec.expect(false.B)
+        dut.io.decoded.writesScalar.expect(false.B)
+      }
+
+      for (subfunc4 <- Seq(1, 2); maskReg <- Seq(0, 6, 7)) {
+        dut.io.inst.raw.poke(raw(0x11,
+          (BigInt(subfunc4) << 22) | (BigInt(2) << 20) |
+            (BigInt(17) << 15) | (BigInt(maskReg) << 12)).U)
+        dut.io.decoded.src1Valid.expect(true.B)
+        dut.io.decoded.src1.expect(17.U)
+        dut.io.decoded.writesVec.expect(false.B)
       }
     }
   }

@@ -389,7 +389,10 @@ class VecGroupThreadController(params: VecParams) extends Module {
     io.scalarIssueReq.bits.src2Addr := instReg.s2
     io.scalarIssueReq.bits.logicLut := Cat(instReg.raw(16, 15), scalarFunc2)
     io.scalarIssueReq.bits.branchOffset := scalarFunc8
-    io.scalarIssueReq.bits.coord := MuxLookup(scalarFunc2, task.coord.d2)(Seq(
+    // getdim uses s1[1:0] to select Dim2..Dim5. func2 is fixed to 3 by
+    // the scalar-op encoding and therefore cannot carry the dimension selector.
+    private val getDimSelector = instReg.s1(1, 0)
+    io.scalarIssueReq.bits.coord := MuxLookup(getDimSelector, task.coord.d2)(Seq(
         1.U -> task.coord.d3,
         2.U -> task.coord.d4,
         3.U -> task.coord.d5

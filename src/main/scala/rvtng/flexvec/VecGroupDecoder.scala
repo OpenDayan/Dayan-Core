@@ -59,36 +59,58 @@ object VecRegularLoadDecode {
 
     def isGlobalToScalar(inst: VecInst): Bool =
         isRegularLoad(inst) && inst.raw(22, 18) === 0.U &&
-            inst.raw(17) && inst.raw(16, 7) === 0.U
+            inst.raw(17) && inst.raw(16, 12) === 0.U
+
+    def isMemoryToScalar(inst: VecInst): Bool =
+        isRegularLoad(inst) && inst.raw(22, 17) === 0.U &&
+            (inst.subfunc3 === "b110".U || inst.subfunc3 === "b111".U)
 
     def isToScalar(inst: VecInst): Bool =
-        isRegularLoad(inst) &&
-            (inst.subfunc3 === "b110".U || inst.subfunc3 === "b111".U || isGlobalToScalar(inst))
+        isMemoryToScalar(inst) || isGlobalToScalar(inst)
 
     def isMasked(inst: VecInst): Bool =
         isRegularLoad(inst) && !isToScalar(inst) &&
-            isOneOf(inst.raw(24, 20), Seq(1, 3, 5, 7, 8, 9))
+            isOneOf(inst.raw(24, 20), Seq(1, 3, 5, 7, 9, 10))
 
     def isBroadcast(inst: VecInst): Bool =
-        (isMasked(inst) && isOneOf(inst.raw(24, 20), Seq(5, 7, 8, 9))) ||
+        (isMasked(inst) && isOneOf(inst.raw(24, 20), Seq(5, 7, 9, 10))) ||
             (!isMasked(inst) && isOneOf(inst.subfunc3, Seq(2, 3, 4, 5)))
 
     def fromUram(inst: VecInst): Bool =
         (isMasked(inst) && isOneOf(inst.raw(24, 20), Seq(1, 5))) ||
-            (!isMasked(inst) && isOneOf(inst.subfunc3, Seq(0, 2)))
+            (!isMasked(inst) && !isGlobalToScalar(inst) &&
+                isOneOf(inst.subfunc3, Seq(0, 2, 6)))
 
     def fromSparse(inst: VecInst): Bool =
         (isMasked(inst) && isOneOf(inst.raw(24, 20), Seq(3, 7))) ||
-            (!isMasked(inst) && isOneOf(inst.subfunc3, Seq(1, 3)))
+            (!isMasked(inst) && isOneOf(inst.subfunc3, Seq(1, 3, 7)))
 
     def fromScalar(inst: VecInst): Bool =
-        (isMasked(inst) && inst.raw(24, 20) === 8.U) ||
+        (isMasked(inst) && inst.raw(24, 20) === 10.U) ||
             (!isMasked(inst) && inst.subfunc3 === 4.U)
 
     def usesIterator(inst: VecInst): Bool =
         isRegularLoad(inst) && !isMasked(inst) &&
             (fromUram(inst) || fromSparse(inst) ||
                 (isToScalar(inst) && !isGlobalToScalar(inst)))
+}
+
+object VecRegularStoreDecode {
+    private val regularStoreOp6 = "b010001".U
+
+    def isRegularStore(inst: VecInst): Bool = inst.op6 === regularStoreOp6
+
+    def isMasked(inst: VecInst): Bool =
+        isRegularStore(inst) &&
+            (inst.raw(25, 22) === "b0001".U || inst.raw(25, 22) === "b0010".U)
+
+    def toSparse(inst: VecInst): Bool =
+        Mux(isMasked(inst), inst.raw(25, 22) === "b0010".U,
+            inst.subfunc3 === 1.U || inst.subfunc3 === 3.U)
+
+    def fromScalar(inst: VecInst): Bool =
+        isRegularStore(inst) && !isMasked(inst) &&
+            (inst.subfunc3 === 2.U || inst.subfunc3 === 3.U)
 }
 
 class VecGroupDecodedInst extends Bundle {
@@ -144,8 +166,7 @@ class VecGroupDecoder(params: VecParams) extends Module {
 
     private val regularLoadToScalar = VecRegularLoadDecode.isToScalar(inst)
     private val regularLoadMasked = VecRegularLoadDecode.isMasked(inst)
-    private val regularStoreMasked = inst.raw(22)
-    private val regularStoreFromScalar = !regularStoreMasked && inst.subfunc3(1)
+    private val regularStoreFromScalar = VecRegularStoreDecode.fromScalar(inst)
     private val sparseIndexedWritesVec = isSparseIndexed && (op6 === "b010010".U || op6 >= "b010100".U)
     private val sparseDynStore =
         isSparseDyn && !inst.raw(26) && inst.raw(11, 10) === 1.U && !inst.vb
@@ -272,7 +293,7 @@ class VecGroupDecoder(params: VecParams) extends Module {
         sparseIndexedWritesVec ||
         (isSparseDyn && !sparseDynStore) ||
         isShuffle || isVectorShift || isVectorSfu || isVectorConvert || isVectorInt || isVectorFp || muxCmpWritesVec
-    io.decoded.writesScalar := cmpWritesScalar
+    io.decoded.writesScalar := cmpWritesScalar || regularLoadToScalar
     io.decoded.writeQueue := inst.vb.asUInt
     io.decoded.variableLatency :=
         (isRegularLoad && !regularLoadToScalar) || sparseIndexedWritesVec || (isSparseDyn && !sparseDynStore)

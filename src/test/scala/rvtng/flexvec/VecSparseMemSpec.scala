@@ -68,17 +68,21 @@ class SparseMemSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     opOffsets: Vector[Int],
     opData: Vector[BigInt],
     mask: BigInt,
-    base: Int = 0
+    base: Int = 0,
+    byteAddressed: Boolean = false
   ): Unit = {
     require(opOffsets.length == laneCount)
     require(opData.length == laneCount)
 
     dut.req.valid.poke(true.B)
-    dut.req.bits.baseAddr.poke(base.U)
+    val encodedBase = if (byteAddressed) base else base * params.sparseWordBytes
+    dut.req.bits.baseAddr.poke(encodedBase.U)
     dut.req.bits.op.poke(op.U)
     dut.req.bits.mask.poke(mask.U)
     for (lane <- 0 until laneCount) {
-      dut.req.bits.offset(lane).poke(opOffsets(lane).U)
+      val encodedOffset =
+        if (byteAddressed) opOffsets(lane) else opOffsets(lane) * params.sparseWordBytes
+      dut.req.bits.offset(lane).poke(encodedOffset.U)
       dut.req.bits.inData(lane).poke(u32(opData(lane)).U)
     }
 
@@ -448,6 +452,32 @@ class SparseMemSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
           base
         )
       }
+    }
+  }
+
+  it should "interpret requests as byte addresses and ignore the low two bits" in {
+    simulate(new SparseMem(params)) { dut =>
+      initDut(dut)
+      val stored = BigInt("cafef00d", 16)
+      issue(
+        dut,
+        opStore,
+        offsets(0 -> 4),
+        data(0 -> stored),
+        maskOf(0),
+        byteAddressed = true
+      )
+      awaitResponse(dut)
+
+      issue(
+        dut,
+        opLoad,
+        offsets(0 -> 7),
+        Vector.fill(laneCount)(BigInt(0)),
+        maskOf(0),
+        byteAddressed = true
+      )
+      assert(awaitResponse(dut).head == stored)
     }
   }
 
