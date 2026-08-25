@@ -126,6 +126,8 @@ class MatTopConvPackSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     writeConvCsr(dut, bank, 27, 1)     // DilationH
     writeConvCsr(dut, bank, 28, 1)     // StrideW
     writeConvCsr(dut, bank, 29, 1)     // StrideH
+    writeConvCsr(dut, bank, 30, 32)    // DilationW * WiStride
+    writeConvCsr(dut, bank, 31, 512)   // DilationH * HiStride
   }
 
   behavior of "MatTop conv command packing"

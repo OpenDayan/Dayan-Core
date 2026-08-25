@@ -95,6 +95,8 @@ class MatTopConvCommandSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     writeConvCsr(dut, bank, 27, 1)     // DilationH
     writeConvCsr(dut, bank, 28, 1)     // StrideW
     writeConvCsr(dut, bank, 29, 1)     // StrideH
+    writeConvCsr(dut, bank, 30, 10)    // DilationW * WiStride
+    writeConvCsr(dut, bank, 31, 100)   // DilationH * HiStride
   }
 
   behavior of "MatTop conv command path"
@@ -129,17 +131,17 @@ class MatTopConvCommandSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       dut.io.instReq.valid.poke(true.B)
       dut.io.instReq.bits.instWord.poke(convTaskInstWord(bank = 0).U)
-      dut.io.instReq.bits.rs1Data.poke(16.U)
+      dut.io.instReq.bits.rs1Data.poke(0.U)
       dut.io.instReq.bits.rs2Data.poke(32.U)
-      dut.io.instReq.bits.rdData.poke(100.U)
+      dut.io.instReq.bits.rdData.poke(128.U)
       while (!dut.io.instReq.ready.peek().litToBoolean) {
         dut.clock.step()
       }
 
       dut.io.ctgenCmdFire.expect(true.B)
-      dut.io.ctgenABase.expect(16.U)
+      dut.io.ctgenABase.expect(0.U)
       dut.io.ctgenBBase.expect(32.U)
-      dut.io.ctgenCBase.expect(100.U)
+      dut.io.ctgenCBase.expect(128.U)
       dut.io.ctgenWoStride.expect(20.U)
       dut.io.ctgenHoStride.expect(1000.U)
       dut.clock.step()
@@ -148,7 +150,7 @@ class MatTopConvCommandSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       var sawPp = false
       for (_ <- 0 until 8) {
         if (!sawPp && dut.io.ppCmdValid.peek().litToBoolean) {
-          dut.io.ppCmdAddr.expect(100.U)
+          dut.io.ppCmdAddr.expect(128.U)
           dut.io.ppCmdStride.expect(20.U)
           dut.io.ppCmdClear.expect(true.B)
           sawPp = true
