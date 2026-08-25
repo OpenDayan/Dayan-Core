@@ -6,7 +6,7 @@ import chisel3.util.experimental.BoringUtils
 
 import scala.collection.mutable
 
-class STD_CLKGT extends BlackBox with HasBlackBoxInline {
+class ClockGate extends BlackBox with HasBlackBoxInline {
   val io = IO(new Bundle {
     val TE = Input(Bool())
     val E  = Input(Bool())
@@ -16,28 +16,21 @@ class STD_CLKGT extends BlackBox with HasBlackBoxInline {
 
   val sverilog =
     """
-      |module STD_CLKGT (
+      |module ClockGate (
       |  input  wire TE,
       |  input  wire E,
       |  input  wire CK,
       |  output wire Q
       |);
-      |`ifdef SYNTHESIS
-      |  assign Q = CK;
-      |`elsif BYPASS_CLOCKGATE
-      |  assign Q = CK;
-      |`else
       |  reg EN;
       |  always_latch begin
       |    if(!CK) EN = TE | E;
       |  end
       |  assign Q = CK & EN;
-      |`endif
-      |
       |endmodule
       |
       |""".stripMargin
-  setInline("STD_CLKGT.sv", sverilog)
+  setInline("ClockGate.sv", sverilog)
 }
 
 class ClockGateTeBundle extends Bundle {
@@ -47,7 +40,7 @@ class ClockGateTeBundle extends Bundle {
 object ClockGate {
   private val teQueue = new mutable.Queue[ClockGateTeBundle]
   def apply(TE: Bool, E: Bool, CK: Clock) : Clock = {
-    val clock_gate = Module(new STD_CLKGT).io
+    val clock_gate = Module(new ClockGate).io
     clock_gate.TE := TE
     clock_gate.E  := E
     clock_gate.CK := CK
