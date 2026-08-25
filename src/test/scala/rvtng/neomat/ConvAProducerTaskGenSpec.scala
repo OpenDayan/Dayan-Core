@@ -75,6 +75,8 @@ class ConvAProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
     cmd.strideW.poke(1.U)
     cmd.dilationH.poke(1.U)
     cmd.dilationW.poke(1.U)
+    cmd.strideDilationH.poke(0.U)
+    cmd.strideDilationW.poke(payloadRowBytes.U)
     cmd.padU.poke(0.U)
     cmd.padL.poke(0.U)
 
@@ -107,6 +109,8 @@ class ConvAProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
     cmd.strideW.poke(1.U)
     cmd.dilationH.poke(1.U)
     cmd.dilationW.poke(1.U)
+    cmd.strideDilationH.poke(64.U)
+    cmd.strideDilationW.poke(4.U)
     cmd.padU.poke(0.U)
     cmd.padL.poke(0.U)
     dut.io.cmdIn.valid.poke(true.B)

@@ -93,6 +93,8 @@ class ConvATileLoadSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.cmdIn.bits.strideW.poke(1.U)
     dut.io.cmdIn.bits.dilationH.poke(1.U)
     dut.io.cmdIn.bits.dilationW.poke(1.U)
+    dut.io.cmdIn.bits.strideDilationH.poke(1024.U)
+    dut.io.cmdIn.bits.strideDilationW.poke(32.U)
     dut.io.cmdIn.bits.padU.poke(0.U)
     dut.io.cmdIn.bits.padL.poke(0.U)
   }

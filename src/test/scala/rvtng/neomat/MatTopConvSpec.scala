@@ -177,6 +177,8 @@ class MatTopConvSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     writeConvCsr(dut, bank, 27, 1)     // DilationH
     writeConvCsr(dut, bank, 28, 1)     // StrideW
     writeConvCsr(dut, bank, 29, 1)     // StrideH
+    writeConvCsr(dut, bank, 30, 10)    // DilationW * WiStride
+    writeConvCsr(dut, bank, 31, 100)   // DilationH * HiStride
   }
 
   behavior of "MatTop conv integration"
@@ -239,16 +241,16 @@ class MatTopConvSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     simulate(new MatTopConvProbe(params)) { dut =>
       initIO(dut)
       programConvBank(dut, bank = 0)
-      sendInst(dut, convTaskInstWord(bank = 0), rs1 = 16, rs2 = 32, rd = 100)
+      sendInst(dut, convTaskInstWord(bank = 0), rs1 = 0, rs2 = 32, rd = 128)
 
-      dut.io.ctgenCBase.expect(100.U)
+      dut.io.ctgenCBase.expect(128.U)
       dut.io.ctgenWoStride.expect(20.U)
       dut.io.ctgenHoStride.expect(1000.U)
 
       var sawPp = false
-      for (_ <- 0 until 8) {
+      for (_ <- 0 until 32) {
         if (!sawPp && dut.io.ppCmdValid.peek().litToBoolean) {
-          dut.io.ppCmdAddr.expect(100.U)
+          dut.io.ppCmdAddr.expect(128.U)
           dut.io.ppCmdStride.expect(20.U)
           dut.io.ppCmdClear.expect(true.B)
           sawPp = true
@@ -264,12 +266,12 @@ class MatTopConvSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     simulate(new MatTopConvProbe(params)) { dut =>
       initIO(dut)
       programConvBank(dut, bank = 0)
-      sendInst(dut, convTaskInstWord(bank = 0), rs1 = 16, rs2 = 32, rd = 100)
+      sendInst(dut, convTaskInstWord(bank = 0), rs1 = 0, rs2 = 32, rd = 128)
 
       var sawLdA = false
       var sawLdB = false
       var sawPp = false
-      for (_ <- 0 until 8) {
+      for (_ <- 0 until 32) {
         sawLdA ||= dut.io.exeLdAValid.peek().litToBoolean
         sawLdB ||= dut.io.exeLdBValid.peek().litToBoolean
         sawPp ||= dut.io.ppCmdValid.peek().litToBoolean

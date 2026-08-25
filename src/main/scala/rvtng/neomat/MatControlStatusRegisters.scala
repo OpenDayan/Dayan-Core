@@ -72,6 +72,8 @@ class MatCSRStorage(params: MatParams) extends Bundle {
   def dilationH: UInt = DilationH
   def strideW: UInt = StrideW
   def strideH: UInt = StrideH
+  def strideDilationW: UInt = StrideDilationW
+  def strideDilationH: UInt = StrideDilationH
 }
 
 class MatCSRGroupFetchIF(params: MatParams) extends Bundle {

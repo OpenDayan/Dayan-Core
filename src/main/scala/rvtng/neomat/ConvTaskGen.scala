@@ -61,6 +61,8 @@ class ConvTaskGen(params: MatParams) extends Module {
   aCmd.bits.dilationW := io.cmdIn.bits.dilationW
   aCmd.bits.padU := io.cmdIn.bits.padU
   aCmd.bits.padL := io.cmdIn.bits.padL
+  aCmd.bits.strideDilationH := io.cmdIn.bits.strideDilationH
+  aCmd.bits.strideDilationW := io.cmdIn.bits.strideDilationW
 
   val bCmd = Wire(DecoupledIO(new ConvBProducerTaskGenCmd(params)))
   bCmd.valid := io.cmdIn.fire

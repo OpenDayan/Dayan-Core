@@ -66,6 +66,8 @@ class ConvTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.cmdIn.bits.strideW.poke(1.U)
     dut.io.cmdIn.bits.dilationH.poke(1.U)
     dut.io.cmdIn.bits.dilationW.poke(1.U)
+    dut.io.cmdIn.bits.strideDilationH.poke(100.U)
+    dut.io.cmdIn.bits.strideDilationW.poke(10.U)
     dut.io.cmdIn.bits.padU.poke(0.U)
     dut.io.cmdIn.bits.padL.poke(padL.U)
     dut.io.cmdIn.bits.ASwizzleMBS.poke(3.U)
@@ -83,7 +85,7 @@ class ConvTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.cmdIn.valid.poke(false.B)
   }
 
-  private def stepUntil(cond: => Boolean, dut: ConvTaskGen, limit: Int = 16): Unit = {
+  private def stepUntil(cond: => Boolean, dut: ConvTaskGen, limit: Int = 64): Unit = {
     var cycles = 0
     while (!cond && cycles < limit) {
       dut.clock.step()
@@ -153,6 +155,9 @@ class ConvTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   it should "propagate A-side zero padding from the top-level conv task" in {
     simulate(new ConvTaskGen(params)) { dut =>
       initIO(dut)
+      // A performs a short multiplier-free setup phase; retain B while A is
+      // preparing so both first commands remain observable.
+      dut.io.ldB.ready.poke(false.B)
       pokeCmd(dut, padL = 1)
       issueCmd(dut)
 
@@ -245,6 +250,8 @@ class ConvTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.cmdIn.bits.strideW.poke(1.U)
       dut.io.cmdIn.bits.dilationH.poke(1.U)
       dut.io.cmdIn.bits.dilationW.poke(1.U)
+      dut.io.cmdIn.bits.strideDilationH.poke(512.U)
+      dut.io.cmdIn.bits.strideDilationW.poke(32.U)
       dut.io.cmdIn.bits.padU.poke(0.U)
       dut.io.cmdIn.bits.padL.poke(0.U)
       dut.io.cmdIn.bits.ASwizzleMBS.poke(0.U)
@@ -259,15 +266,15 @@ class ConvTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.clock.step()
       dut.io.cmdIn.valid.poke(false.B)
 
-      stepUntil(dut.io.ldA.valid.peek().litToBoolean, dut, limit = 8)
+      stepUntil(dut.io.ldA.valid.peek().litToBoolean, dut, limit = 32)
       dut.io.ldA.bits.addr.expect(0.U)
       dut.io.ldA.bits.stride.expect(32.U)
 
-      stepUntil(dut.io.ldB.valid.peek().litToBoolean, dut, limit = 8)
+      stepUntil(dut.io.ldB.valid.peek().litToBoolean, dut, limit = 32)
       dut.io.ldB.bits.addr.expect("h1000".U)
       dut.io.ldB.bits.stride.expect(32.U)
 
-      stepUntil(dut.io.pp.valid.peek().litToBoolean, dut, limit = 8)
+      stepUntil(dut.io.pp.valid.peek().litToBoolean, dut, limit = 32)
       dut.io.pp.bits.addr.expect("h2000".U)
       dut.io.pp.bits.stride.expect(64.U)
       dut.io.pp.bits.clear.expect(true.B)

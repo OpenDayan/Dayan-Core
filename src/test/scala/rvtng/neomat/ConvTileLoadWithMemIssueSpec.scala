@@ -228,6 +228,8 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChisel
     dut.io.cmdIn.bits.strideW.poke(strideW.U)
     dut.io.cmdIn.bits.dilationH.poke(dilationH.U)
     dut.io.cmdIn.bits.dilationW.poke(1.U)
+    dut.io.cmdIn.bits.strideDilationH.poke((dilationH * 0x1000).U)
+    dut.io.cmdIn.bits.strideDilationW.poke(maskedRowBytes.U)
     dut.io.cmdIn.bits.padU.poke(padU.U)
     dut.io.cmdIn.bits.padL.poke(padL.U)
 
@@ -631,6 +633,8 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChisel
       dut.io.cmdIn.bits.strideW.poke(1.U)
       dut.io.cmdIn.bits.dilationH.poke(1.U)
       dut.io.cmdIn.bits.dilationW.poke(1.U)
+      dut.io.cmdIn.bits.strideDilationH.poke(0x1000.U)
+      dut.io.cmdIn.bits.strideDilationW.poke(rowStride.U)
       dut.io.cmdIn.bits.padU.poke(0.U)
       dut.io.cmdIn.bits.padL.poke(6.U)
       dut.io.cmdIn.valid.poke(true.B)
@@ -685,6 +689,8 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChisel
       dut.io.cmdIn.bits.strideW.poke(1.U)
       dut.io.cmdIn.bits.dilationH.poke(1.U)
       dut.io.cmdIn.bits.dilationW.poke(1.U)
+      dut.io.cmdIn.bits.strideDilationH.poke(1024.U)
+      dut.io.cmdIn.bits.strideDilationW.poke(32.U)
       dut.io.cmdIn.bits.padU.poke(0.U)
       dut.io.cmdIn.bits.padL.poke(0.U)
 

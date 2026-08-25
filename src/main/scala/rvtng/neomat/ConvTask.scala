@@ -79,6 +79,8 @@ class ConvTask(params: MatParams) extends Bundle {
   val dilationW = UInt(params.MNKWidth.W)
   val padU = UInt(params.MNKWidth.W)
   val padL = UInt(params.MNKWidth.W)
+  val strideDilationH = UInt(params.addrWidth.W)
+  val strideDilationW = UInt(params.addrWidth.W)
 
   val ASwizzleMBS = UInt(24.W)
   val BSwizzleMBS = UInt(24.W)
@@ -118,6 +120,8 @@ class ConvAProducerTaskGenCmd(params: MatParams) extends Bundle {
   val dilationW = UInt(params.MNKWidth.W)
   val padU = UInt(params.MNKWidth.W)
   val padL = UInt(params.MNKWidth.W)
+  val strideDilationH = UInt(params.addrWidth.W)
+  val strideDilationW = UInt(params.addrWidth.W)
 }
 
 class ConvBProducerTaskGenCmd(params: MatParams) extends Bundle {

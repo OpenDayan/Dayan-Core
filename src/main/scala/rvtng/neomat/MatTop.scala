@@ -235,6 +235,12 @@ class MatTop(params: MatParams) extends Module {
   ctgen.cmdIn.bits.dilationW := Mux(taskIsConv, csr.sel.ctrl.dilationW, 1.U)
   ctgen.cmdIn.bits.padU := Mux(taskIsConv, csr.sel.ctrl.padU, 0.U)
   ctgen.cmdIn.bits.padL := Mux(taskIsConv, csr.sel.ctrl.padL, 0.U)
+  ctgen.cmdIn.bits.strideDilationH := Mux(taskIsConv,
+    csr.sel.ctrl.strideDilationH,
+    0.U)
+  ctgen.cmdIn.bits.strideDilationW := Mux(taskIsConv,
+    csr.sel.ctrl.strideDilationW,
+    csr.sel.ctrl.AStride)
   ctgen.cmdIn.bits.ASwizzleMBS := csr.sel.ctrl.ASwizzleMBS
   ctgen.cmdIn.bits.BSwizzleMBS := csr.sel.ctrl.BSwizzleMBS
   ctgen.cmdIn.bits.CSwizzleMBS := csr.sel.ctrl.CSwizzleMBS

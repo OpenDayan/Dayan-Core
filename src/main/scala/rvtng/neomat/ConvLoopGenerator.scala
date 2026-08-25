@@ -1,0 +1,176 @@
+package rvtng.neomat
+
+import chisel3._
+import chisel3.util._
+
+/** Ordered nested-loop core.
+  *
+  * Callers choose the number, meaning, and order of dimensions. Dimension zero
+  * is the innermost loop. `limits` returns each dimension's inclusive last
+  * ordinal and may depend on any current counter, which supports tail-dependent
+  * inner bounds without baking convolution dimensions into the loop engine.
+  *
+  * Each iterator keeps one base per loop level, following neovec.LoopGenerator.
+  * When an outer dimension advances, its next base is published directly to
+  * every inner level, so the leaf iterator is a register rather than an address
+  * adder tree.
+  */
+object ConvLoopGenerator {
+  final case class Result(
+      counters: Seq[UInt],
+      iterators: Seq[UInt],
+      lasts: Seq[Bool],
+      last: Bool
+  )
+
+  def apply(
+      start: Bool,
+      advance: Bool,
+      numDims: Int,
+      counterWidth: Int,
+      inits: Seq[UInt],
+      strides: Seq[Seq[UInt]]
+  )(
+      limits: Seq[UInt] => Seq[UInt]
+  ): Result = {
+    require(numDims > 0)
+    require(counterWidth > 0)
+    require(strides.length == numDims)
+    strides.foreach(row => require(row.length == inits.length))
+
+    val counterRegs = Reg(Vec(numDims, UInt(counterWidth.W)))
+    val counters = (0 until numDims).map(counterRegs(_))
+    val dimLimits = limits(counters)
+    require(dimLimits.length == numDims)
+
+    val lasts = counters.zip(dimLimits).map { case (counter, limit) =>
+      counter === limit
+    }
+    val carryInto = Wire(Vec(numDims, Bool()))
+    carryInto(0) := advance
+    for (dim <- 1 until numDims) {
+      carryInto(dim) := carryInto(dim - 1) && lasts(dim - 1)
+    }
+    val advanceDim = (0 until numDims).map { dim =>
+      carryInto(dim) && !lasts(dim)
+    }
+
+    when(start) {
+      counterRegs.foreach(_ := 0.U)
+    }.elsewhen(advance) {
+      for (dim <- 0 until numDims) {
+        when(carryInto(dim)) {
+          counterRegs(dim) := Mux(lasts(dim), 0.U, counterRegs(dim) + 1.U)
+        }
+      }
+    }
+
+    val iteratorOutputs = inits.indices.map { base =>
+      val levels = Reg(Vec(numDims, inits(base).cloneType))
+      val nextAtDim = Wire(Vec(numDims, inits(base).cloneType))
+      for (dim <- 0 until numDims) {
+        nextAtDim(dim) := levels(dim) + strides(dim)(base)
+      }
+
+      when(start) {
+        levels.foreach(_ := inits(base))
+      }.otherwise {
+        for (level <- 0 until numDims) {
+          val selects = advanceDim.slice(level, numDims)
+          when(VecInit(selects).asUInt.orR) {
+            levels(level) := Mux1H(selects.zip(
+              (level until numDims).map(nextAtDim(_))
+            ))
+          }
+        }
+      }
+      levels(0)
+    }
+
+    Result(counters, iteratorOutputs, lasts, VecInit(lasts).asUInt.andR)
+  }
+}
+
+/** Shared power-of-two Conv tile geometry, independent of loop ordering. */
+final class ConvLoopBounds(
+    params: MatParams,
+    wideK: Bool,
+    taskCi: UInt,
+    taskCo: UInt,
+    taskWo: UInt
+) {
+  private def scaled(value: UInt, shift: Int): UInt =
+    (value << shift)(params.MNKWidth - 1, 0)
+
+  private val taskCiLast = taskCi - 1.U
+  private val taskCoLast = taskCo - 1.U
+  private val taskWoLast = taskWo - 1.U
+
+  val ciGroupLast: UInt = Mux(wideK,
+    taskCiLast >> (params.log2CK + 2),
+    taskCiLast >> params.log2CK)
+  val ciTileLast: UInt = ciGroupLast >> params.log2SK
+  val ciTailSubLast: UInt = ciGroupLast & (params.sK - 1).U
+
+  val wGroupLast: UInt = taskWoLast >> params.log2CM
+  val wTileLast: UInt = wGroupLast >> params.log2SM
+  val wTailSubLast: UInt = wGroupLast & (params.sM - 1).U
+
+  val coGroupLast: UInt = taskCoLast >> params.log2CN
+  val coTileLast: UInt = coGroupLast >> params.log2SN
+  val coTailSubLast: UInt = coGroupLast & (params.sN - 1).U
+
+  def subCiLast(ciTileOrdinal: UInt): UInt =
+    Mux(ciTileOrdinal === ciTileLast, ciTailSubLast, (params.sK - 1).U)
+
+  def subWLast(wTileOrdinal: UInt): UInt =
+    Mux(wTileOrdinal === wTileLast, wTailSubLast, (params.sM - 1).U)
+
+  def subCoLast(coTileOrdinal: UInt): UInt =
+    Mux(coTileOrdinal === coTileLast, coTailSubLast, (params.sN - 1).U)
+
+  def ciTileValue(ordinal: UInt): UInt = Mux(wideK,
+    scaled(ordinal, params.log2SK + params.log2CK + 2),
+    scaled(ordinal, params.log2SK + params.log2CK))
+
+  def subCiValue(ordinal: UInt): UInt = Mux(wideK,
+    scaled(ordinal, params.log2CK + 2),
+    scaled(ordinal, params.log2CK))
+
+  def wTileValue(ordinal: UInt): UInt =
+    scaled(ordinal, params.log2SM + params.log2CM)
+
+  def coTileValue(ordinal: UInt): UInt =
+    scaled(ordinal, params.log2SN + params.log2CN)
+
+  def activeWBlock(wTileOrdinal: UInt): UInt = {
+    val wBlock = params.sM * params.cM
+    Mux(wTileOrdinal === wTileLast,
+      (taskWoLast & (wBlock - 1).U) + 1.U,
+      wBlock.U)
+  }
+
+  def activeCoBlock(coTileOrdinal: UInt): UInt = {
+    val coBlock = params.sN * params.cN
+    Mux(coTileOrdinal === coTileLast,
+      (taskCoLast & (coBlock - 1).U) + 1.U,
+      coBlock.U)
+  }
+}
+
+object ConvLoopBounds {
+  private def isPow2(value: Int): Boolean =
+    value > 0 && (value & (value - 1)) == 0
+
+  def apply(
+      params: MatParams,
+      wideK: Bool,
+      taskCi: UInt,
+      taskCo: UInt,
+      taskWo: UInt
+  ): ConvLoopBounds = {
+    require(isPow2(params.sM) && isPow2(params.sN) && isPow2(params.sK))
+    require(isPow2(params.cM) && isPow2(params.cN) && isPow2(params.cK))
+    new ConvLoopBounds(params, wideK, taskCi, taskCo, taskWo)
+  }
+}
