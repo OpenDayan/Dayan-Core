@@ -52,7 +52,7 @@ class MatPostProcessFPAddSpec
     dut.io.ppAlloc.ready.poke(false.B)
     dut.io.result.valid.poke(false.B)
     dut.io.result.bits.poke(0.U.asTypeOf(dut.io.result.bits))
-    dut.io.busRReq.ready.poke(true.B)
+    dut.io.busRReq.ready.poke(false.B)
     dut.io.busRResp.valid.poke(false.B)
     dut.io.busRResp.bits.poke(0.U.asTypeOf(dut.io.busRResp.bits))
     dut.io.busWReq.ready.poke(false.B)
@@ -121,7 +121,9 @@ class MatPostProcessFPAddSpec
 
     val position = dut.io.busRReq.bits.position.peek().litValue
     val rowBase = if (position == 0) 4 else 0
+    dut.io.busRReq.ready.poke(true.B)
     dut.clock.step()
+    dut.io.busRReq.ready.poke(false.B)
 
     dut.io.busRResp.valid.poke(true.B)
     dut.io.busRResp.bits.position.poke(position.U)
