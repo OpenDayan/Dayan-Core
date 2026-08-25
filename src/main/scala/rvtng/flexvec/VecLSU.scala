@@ -402,8 +402,9 @@ class VecLSU(params: VecParams) extends Module {
                 }.elsewhen(activeIsSparseScalarStore) {
                     state := sIssueResp
                 }.otherwise {
+                    val sparseBeat = sendBeat(params.sparseBeatIdWidth - 1, 0)
                     when(activeSparseWritesRf) {
-                        sparseRespData(sendBeat) := io.sparseResp.bits.outData
+                        sparseRespData(sparseBeat) := io.sparseResp.bits.outData
                     }
                     when(sendBeat === (params.sparseBeatCount - 1).U) {
                         state := Mux(activeSparseWritesRf, sWriteRf, sIssueResp)

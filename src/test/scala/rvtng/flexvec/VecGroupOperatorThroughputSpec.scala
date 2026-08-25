@@ -20,9 +20,9 @@ class VecGroupOperatorThroughputSpec extends AnyFlatSpec with rvtng.IsolatedChis
   )
 
   private val taskCount = 16
-  // Measured on 02bd4b2 with fixed one-cycle instruction and URAM responses.
-  private val siluBaselineCycles = 1000
-  private val onlineSoftmaxBaselineCycles = 10000
+  private val lsuWidths = Seq(32, 64, 128)
+  private val siluBaselineCycles = Map(32 -> 1300, 64 -> 750, 128 -> 550)
+  private val attentionBaselineCycles = Map(32 -> 8500, 64 -> 5400, 128 -> 4100)
   private val u32Mask = (BigInt(1) << 32) - 1
 
   private def raw(op6: Int, body: BigInt = 0): BigInt =
@@ -322,58 +322,65 @@ class VecGroupOperatorThroughputSpec extends AnyFlatSpec with rvtng.IsolatedChis
     }
   }
 
-  private def tasks(stride: Long): Vector[Task] =
+  private def tasks(testParams: VecParams, stride: Long): Vector[Task] =
     Vector.tabulate(taskCount) { task =>
-      Task(base = task * stride, slotId = task % params.maxInflightBlock)
+      Task(base = task * stride, slotId = task % testParams.maxInflightBlock)
     }
 
-  it should "measure deterministic multi-task SiLU cycles" in {
-    simulate(new VecGroup(params, groupId = 0)) { dut =>
-      val memory = new UramModel(params)
-      for (task <- 0 until taskCount) {
-        SiluWorkload.initialize(memory, task)
-      }
+  lsuWidths.foreach { lsuWidth =>
+    it should s"measure deterministic multi-task SiLU cycles with a ${lsuWidth}B LSU" in {
+      val testParams = params.copy(lsuPortBytes = lsuWidth)
+      simulate(new VecGroup(testParams, groupId = 0)) { dut =>
+        val memory = new UramModel(testParams)
+        for (task <- 0 until taskCount) {
+          SiluWorkload.initialize(memory, task)
+        }
 
-      val result = runWorkload(
-        dut,
-        params,
-        SiluWorkload.program,
-        tasks(SiluWorkload.taskStride),
-        memory
-      )
+        val result = runWorkload(
+          dut,
+          testParams,
+          SiluWorkload.program,
+          tasks(testParams, SiluWorkload.taskStride),
+          memory
+        )
 
-      for (task <- 0 until taskCount) {
-        SiluWorkload.check(memory, task)
+        for (task <- 0 until taskCount) {
+          SiluWorkload.check(memory, task)
+        }
+        println(s"[FlexVec LSU width] ${result.summary(s"SiLU-${lsuWidth}B")}")
+        assert(result.totalCycles <= siluBaselineCycles(lsuWidth),
+          s"${lsuWidth}B LSU SiLU throughput regressed: ${result.totalCycles} cycles, " +
+            s"baseline ${siluBaselineCycles(lsuWidth)}")
       }
-      println(s"[FlexVec throughput baseline] ${result.summary("SiLU")}")
-      assert(result.totalCycles <= siluBaselineCycles,
-        s"SiLU throughput regressed: ${result.totalCycles} cycles, baseline $siluBaselineCycles")
     }
   }
 
-  it should "measure deterministic multi-task online-Softmax cycles" in {
-    assert(SoftmaxWorkload.program.length == 73)
-    simulate(new VecGroup(params, groupId = 0)) { dut =>
-      val memory = new UramModel(params)
-      for (task <- 0 until taskCount) {
-        SoftmaxWorkload.initialize(memory, task)
-      }
+  lsuWidths.foreach { lsuWidth =>
+    it should s"measure deterministic multi-task attention cycles with a ${lsuWidth}B LSU" in {
+      val testParams = params.copy(lsuPortBytes = lsuWidth)
+      assert(SoftmaxWorkload.program.length == 73)
+      simulate(new VecGroup(testParams, groupId = 0)) { dut =>
+        val memory = new UramModel(testParams)
+        for (task <- 0 until taskCount) {
+          SoftmaxWorkload.initialize(memory, task)
+        }
 
-      val result = runWorkload(
-        dut,
-        params,
-        SoftmaxWorkload.program,
-        tasks(SoftmaxWorkload.taskStride),
-        memory
-      )
+        val result = runWorkload(
+          dut,
+          testParams,
+          SoftmaxWorkload.program,
+          tasks(testParams, SoftmaxWorkload.taskStride),
+          memory
+        )
 
-      for (task <- 0 until taskCount) {
-        SoftmaxWorkload.check(memory, task)
+        for (task <- 0 until taskCount) {
+          SoftmaxWorkload.check(memory, task)
+        }
+        println(s"[FlexVec LSU width] ${result.summary(s"attention-${lsuWidth}B")}")
+        assert(result.totalCycles <= attentionBaselineCycles(lsuWidth),
+          s"${lsuWidth}B LSU attention throughput regressed: ${result.totalCycles} cycles, " +
+            s"baseline ${attentionBaselineCycles(lsuWidth)}")
       }
-      println(s"[FlexVec throughput baseline] ${result.summary("online-Softmax")}")
-      assert(result.totalCycles <= onlineSoftmaxBaselineCycles,
-        s"online-Softmax throughput regressed: ${result.totalCycles} cycles, " +
-          s"baseline $onlineSoftmaxBaselineCycles")
     }
   }
 }

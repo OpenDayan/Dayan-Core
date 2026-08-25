@@ -109,6 +109,9 @@ case class VecParams(
   def lsuBeatIdWidth = math.max(log2LsuBeatCount, sparseBeatIdWidth)
   def lsuCmdIdWidth = log2MaxThreadCount + math.max(1, log2Ceil(vecWriteQueueTrackDepth))
   def lsuIdWidth = lsuCmdIdWidth + lsuBeatIdWidth
+  def uramChannelBytes = uramParms.uramWord
+  def uramChannelLaneWidth = uramChannelBytes / 4
+  def uramChannelsPerGroup = lsuPortBytes / uramChannelBytes
   def uramAddrBits = uramParms.addrWidth
   def log2MaxVecSubCore = math.max(1, log2Ceil(maxVecSubCore))
 
@@ -144,11 +147,12 @@ case class VecParams(
   require(subRegLaneWidth % integerRatio == 0)
   require(subRegLaneWidth % sfuRatio == 0)
   require(subRegLaneWidth % convertRatio == 0)
-  require(lsuPortBytes % uramParms.uramWord == 0,
-    "FlexVec LSU URAM channel must cover an integer number of URAM words")
-  require(laneWidth * 4 == 2 * lsuPortBytes,
-    "FlexVec LSU must transfer one complete vector in two equal URAM beats")
-  require(lsuBeatCount == 2, "FlexVec LSU requires exactly two URAM beats")
+  require(uramParms.uramWord == 32,
+    "FlexVec URAM channels must use 32-byte words")
+  require(lsuPortBytes >= uramChannelBytes && lsuPortBytes % uramChannelBytes == 0,
+    "FlexVec LSU width must contain an integer number of URAM channels")
+  require(laneWidth * 4 % lsuPortBytes == 0,
+    "FlexVec LSU URAM beats must cover one complete vector")
 }
 
 @instantiable
@@ -158,8 +162,8 @@ class FlexVecTop(params: VecParams) extends Module {
   private val countWidth = params.log2MaxInstCount + 1
   private val groupIdxWidth = math.max(1, log2Ceil(params.maxVecGroup))
   private val uramChannelParams = URAMChannelParms(
-    portCount = 1,
-    portBytes = params.lsuPortBytes,
+    portCount = params.uramChannelsPerGroup,
+    portBytes = params.uramChannelBytes,
     uramParams = params.uramParms,
     readable = true,
     writeable = true,
@@ -294,15 +298,22 @@ class FlexVecTop(params: VecParams) extends Module {
     groupUramReq.ready := checkedUram.a.ready
     checkedUram.a.valid := groupUramReq.valid
     checkedUram.a.bits.id := groupUramReq.bits.id
-    checkedUram.a.bits.port(0).valid := true.B
-    checkedUram.a.bits.port(0).bits.address := groupUramReq.bits.address
-    checkedUram.a.bits.port(0).bits.byteEnable := FillInterleaved(4, groupUramReq.bits.mask)
-    checkedUram.a.bits.port(0).bits.writeEnable.get := groupUramReq.bits.isWrite
-    checkedUram.a.bits.port(0).bits.data.get := groupUramReq.bits.data.asUInt
+    val portData = groupUramReq.bits.data.asUInt
+      .asTypeOf(Vec(params.uramChannelsPerGroup, UInt((params.uramChannelBytes * 8).W)))
+    val portByteEnable = FillInterleaved(4, groupUramReq.bits.mask)
+      .asTypeOf(Vec(params.uramChannelsPerGroup, UInt(params.uramChannelBytes.W)))
+    checkedUram.a.bits.port.zipWithIndex.foreach { case (port, channel) =>
+      port.valid := true.B
+      port.bits.address := groupUramReq.bits.address + (channel * params.uramChannelBytes).U
+      port.bits.byteEnable := portByteEnable(channel)
+      port.bits.writeEnable.get := groupUramReq.bits.isWrite
+      port.bits.data.get := portData(channel)
+    }
 
     groupUramResp.valid := checkedUram.d.valid
     groupUramResp.bits.id := checkedUram.d.bits.id
-    groupUramResp.bits.data := checkedUram.d.bits.data.get(0).asTypeOf(Vec(params.lsuBeatLaneWidth, UInt(32.W)))
+    groupUramResp.bits.data := checkedUram.d.bits.data.get.asUInt
+      .asTypeOf(groupUramResp.bits.data)
     checkedUram.d.ready := groupUramResp.ready
   }
 

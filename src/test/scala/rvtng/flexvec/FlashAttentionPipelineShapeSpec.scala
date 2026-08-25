@@ -16,7 +16,7 @@ import scala.collection.mutable
   * consumers, two KV iterations (online-softmax plus O update), and one final
   * normalization block per consumer. A two-instruction load/store body keeps the
   * test focused on VFork row expansion, iterator address generation, block-slot
-  * reuse, VecGroup arbitration, and the 128-byte/two-beat URAM interface.
+  * reuse, VecGroup arbitration, and the 128-byte LSU over four 32-byte URAM channels.
   */
 class FlashAttentionPipelineShapeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "FlashAttention FlexVec pipeline shape"
@@ -45,9 +45,9 @@ class FlashAttentionPipelineShapeSpec extends AnyFlatSpec with rvtng.IsolatedChi
   private val kvTiles = (kvLength + kvTileCols - 1) / kvTileCols
   private val vectorBytes = params.laneWidth * 4
   private val u32Mask = (BigInt(1) << 32) - 1
-  private val fullByteMask = (BigInt(1) << params.lsuPortBytes) - 1
+  private val fullByteMask = (BigInt(1) << params.uramChannelBytes) - 1
 
-  private case class UramResponse(id: BigInt, data: BigInt)
+  private case class UramResponse(id: BigInt, data: Vector[BigInt])
 
   private final class UramModel {
     private val words = mutable.Map.empty[Long, BigInt].withDefaultValue(BigInt(0))
@@ -59,12 +59,12 @@ class FlashAttentionPipelineShapeSpec extends AnyFlatSpec with rvtng.IsolatedChi
 
     def accept(address: Long, isWrite: Boolean, data: BigInt): BigInt = {
       if (isWrite) {
-        for (lane <- 0 until params.lsuBeatLaneWidth) {
+        for (lane <- 0 until params.uramChannelLaneWidth) {
           writeWord(address + lane * 4L, data >> (lane * 32))
         }
         BigInt(0)
       } else {
-        (0 until params.lsuBeatLaneWidth).foldLeft(BigInt(0)) { (packed, lane) =>
+        (0 until params.uramChannelLaneWidth).foldLeft(BigInt(0)) { (packed, lane) =>
           packed | (readWord(address + lane * 4L) << (lane * 32))
         }
       }
@@ -188,9 +188,11 @@ class FlashAttentionPipelineShapeSpec extends AnyFlatSpec with rvtng.IsolatedChi
       consumer <- 0 until qTiles
       row <- 0 until qTileRows
       beat <- 0 until params.lsuBeatCount
+      channel <- 0 until params.uramChannelsPerGroup
     } {
-      expectedReads += sourceBase(phase, consumer) + row * vectorBytes + beat * params.lsuPortBytes
-      expectedWrites += destinationBase(phase, consumer) + row * vectorBytes + beat * params.lsuPortBytes
+      val beatOffset = beat * params.lsuPortBytes + channel * params.uramChannelBytes
+      expectedReads += sourceBase(phase, consumer) + row * vectorBytes + beatOffset
+      expectedWrites += destinationBase(phase, consumer) + row * vectorBytes + beatOffset
     }
 
     enqueueConsumerBlocks(dut, phase)
@@ -213,7 +215,9 @@ class FlashAttentionPipelineShapeSpec extends AnyFlatSpec with rvtng.IsolatedChi
         if (responses(group).nonEmpty) {
           val response = responses(group).front
           uram.d.bits.id.poke(response.id.U)
-          uram.d.bits.data.get(0).poke(response.data.U)
+          uram.d.bits.data.get.zip(response.data).foreach { case (port, data) =>
+            port.poke(data.U)
+          }
         }
       }
 
@@ -223,17 +227,20 @@ class FlashAttentionPipelineShapeSpec extends AnyFlatSpec with rvtng.IsolatedChi
       val accepted = (0 until params.maxVecGroup).flatMap { group =>
         val uram = dut.io.uramIfs(group)
         if (uram.a.valid.peek().litToBoolean) {
-          uram.a.bits.port(0).valid.expect(true.B)
-          uram.a.bits.port(0).bits.byteEnable.expect(fullByteMask.U)
-          val address = uram.a.bits.port(0).bits.address.peek().litValue.toLong
-          val isWrite = uram.a.bits.port(0).bits.writeEnable.get.peek().litToBoolean
-          val data = uram.a.bits.port(0).bits.data.get.peek().litValue
-          val addresses = if (isWrite) observedWrites else observedReads
-          assert(addresses.add(address),
-            f"phase $phase saw duplicate ${if (isWrite) "write" else "read"} address 0x$address%x")
+          val responseData = uram.a.bits.port.map { port =>
+            port.valid.expect(true.B)
+            port.bits.byteEnable.expect(fullByteMask.U)
+            val address = port.bits.address.peek().litValue.toLong
+            val isWrite = port.bits.writeEnable.get.peek().litToBoolean
+            val data = port.bits.data.get.peek().litValue
+            val addresses = if (isWrite) observedWrites else observedReads
+            assert(addresses.add(address),
+              f"phase $phase saw duplicate ${if (isWrite) "write" else "read"} address 0x$address%x")
+            memory.accept(address, isWrite, data)
+          }.toVector
           Some(group -> UramResponse(
             uram.a.bits.id.peek().litValue,
-            memory.accept(address, isWrite, data)))
+            responseData))
         } else None
       }
 
@@ -243,7 +250,7 @@ class FlashAttentionPipelineShapeSpec extends AnyFlatSpec with rvtng.IsolatedChi
         if (responseFires(group)) responses(group).dequeue()
       }
       accepted.foreach { case (group, response) => responses(group).enqueue(response) }
-      acceptedRequests += accepted.size
+      acceptedRequests += accepted.size * params.uramChannelsPerGroup
       assert(acceptedRequests <= expectedRequests,
         s"phase $phase issued more than $expectedRequests requests")
       cycles += 1

@@ -135,6 +135,7 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       dut.io.cmdCredit.expect(4.U)
       assert(params.lsuPortBytes == 128)
+      assert(params.lsuBeatLaneWidth == 32)
       assert(params.lsuBeatCount == 2)
       assert(params.sparseLaneWidth == 32)
       assert(params.sparseBeatCount == 2)
@@ -148,11 +149,15 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
-  it should "split URAM stores into LSU-width beats and complete after write responses" in {
+  it should "split URAM stores into LSU-width beats and complete after all write responses" in {
     simulate(new VecLSU(params)) { dut =>
       clearInputs(dut)
       val storeData = laneData(1000)
-      issueCmd(dut, VecLSUOp.uramStore, vrs1 = storeData)
+      val storeMask = (0 until params.laneWidth)
+        .filter(lane => lane % 3 != 1)
+        .foldLeft(BigInt(0))((bits, lane) => bits.setBit(lane))
+      val beatMask = (BigInt(1) << params.lsuBeatLaneWidth) - 1
+      issueCmd(dut, VecLSUOp.uramStore, vrs1 = storeData, mask = storeMask)
 
       dut.io.uramReq.ready.poke(true.B)
       for (beat <- 0 until params.lsuBeatCount) {
@@ -160,7 +165,8 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.io.uramReq.bits.id.expect(reqId(beat).U)
         dut.io.uramReq.bits.isWrite.expect(true.B)
         dut.io.uramReq.bits.address.expect((baseAddr + beat * params.lsuPortBytes).U)
-        dut.io.uramReq.bits.mask.expect(((BigInt(1) << params.lsuBeatLaneWidth) - 1).U)
+        dut.io.uramReq.bits.mask.expect(
+          ((storeMask >> (beat * params.lsuBeatLaneWidth)) & beatMask).U)
         for (laneInBeat <- 0 until params.lsuBeatLaneWidth) {
           val lane = beat * params.lsuBeatLaneWidth + laneInBeat
           dut.io.uramReq.bits.data(laneInBeat).expect(storeData(lane).U)
@@ -169,7 +175,7 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       }
       dut.io.uramReq.ready.poke(false.B)
 
-      for (beat <- 0 until params.lsuBeatCount) {
+      for (beat <- (0 until params.lsuBeatCount).reverse) {
         dut.io.uramResp.valid.poke(true.B)
         dut.io.uramResp.bits.id.poke(reqId(beat).U)
         dut.clock.step()
@@ -180,7 +186,7 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
-  it should "write URAM load responses back through the RF write ports" in {
+  it should "reassemble out-of-order LSU-width URAM load responses for RF writeback" in {
     simulate(new VecLSU(params)) { dut =>
       clearInputs(dut)
       issueCmd(dut, VecLSUOp.uramLoad)
@@ -196,7 +202,7 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.uramReq.ready.poke(false.B)
 
       val loadData = laneData(3000)
-      for (beat <- 0 until params.lsuBeatCount) {
+      for (beat <- (0 until params.lsuBeatCount).reverse) {
         dut.io.uramResp.valid.poke(true.B)
         dut.io.uramResp.bits.id.poke(reqId(beat).U)
         for (laneInBeat <- 0 until params.lsuBeatLaneWidth) {

@@ -85,7 +85,7 @@ object FlexVecALUGroup {
     val FP32ToFP16  = 4.U(4.W)
     val FP32ToBF16  = 5.U(4.W)
     val BF16ToMXFP8 = 6.U(4.W)
-    val BF16ToNVFP4 = 7.U(4.W)
+    val BF16ToMXFP4 = 7.U(4.W)
   }
 
 @instantiable

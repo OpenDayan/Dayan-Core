@@ -126,4 +126,4 @@ Tests: succeeded 1, failed 0
 All tests passed.
 ```
 
-当前已覆盖 BF16 转 MXFP8 的 K32 block 转换及不同 `convertRatio` 下的写回。尚未覆盖的转换为 FP16 转 FP32、FP32 转 FP16 和 BF16 转 NVFP4。
+当前已覆盖 BF16 转 MXFP8 的 K32 block 转换及不同 `convertRatio` 下的写回。尚未覆盖的转换为 FP16 转 FP32、FP32 转 FP16 和 BF16 转 MXFP4。

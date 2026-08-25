@@ -167,16 +167,21 @@ ChiselSim 不能直接 peek Bank 内部的 SRAM 端口，因此 Bank 级测试�
 
 RTL 内的断言另外约束 atomic writeback 必须占用读请求后的周期，且该周期不能接收或发出另一笔 Bank 请求。
 
-## LSU 的两个 beat
+## LSU 宽度与 32B URAM Channel
 
-默认 `lsuPortBytes` 为 128，因此一个 URAM beat 包含 128 bytes，也就是 32 个 32-bit lane。64-lane 向量固定分成两个 URAM beat：
+`lsuPortBytes` 和 URAM Channel 宽度相互解耦。URAM 访问粒度固定为一个 32B word，LSU 宽度可配置为 32B、64B 或 128B，分别对应 1、2 或 4 个并行 32B 子通道。这些子通道在 `URAMIf` 中表示为多个 port，共享原有的一组 Decoupled 握手，不增加请求/响应汇合层。默认 128B LSU 中，64-lane 向量仍分成两个 LSU beat，每个 beat 原子拆分到四个 port：
 
 ```text
-beat 0: lane  0 .. 31, address = base
-beat 1: lane 32 .. 63, address = base + 128
+LSU beat 0: lane  0 .. 31
+  channel 0: lane  0 ..  7, address = base
+  channel 1: lane  8 .. 15, address = base + 32
+  channel 2: lane 16 .. 23, address = base + 64
+  channel 3: lane 24 .. 31, address = base + 96
+
+LSU beat 1: lane 32 .. 63, channel address = base + 128 + channel * 32
 ```
 
-`VecLSUSpec` 检查 URAM load/store 的两个 request ID、地址、mask 和数据切片。Store 收齐两个写响应后才完成；load 收齐两个返回 beat 后，才拼成完整 64-lane 数据并写回 RF。
+`VecLSUSpec` 检查 LSU beat 的 request ID、地址、mask、数据切片和乱序响应重组。`FlexVecTopSpec` 则检查每个 LSU beat 的四个 32B port 在同一次握手中发出，其地址和数据切片相互独立。这使每个 32B 地址都能独立参与 Swizzle 地址变换，同时保留宽 LSU 的并行带宽。
 
 SparseMem 同样使用两个 32-lane beat，但当前按 request-response 顺序逐 beat 执行：
 
@@ -187,7 +192,19 @@ SparseMem 同样使用两个 32-lane beat，但当前按 request-response 顺序
 
 两个 beat 的 ID 低位分别为 0 和 1。测试检查每个 beat 的 mask、`inData` 和 `offset` 切片；sparse store 在两笔响应完成后结束且不写 RF。Sparse load 和 sparse atomic add 都要先收齐两个 32-lane response，再重组为 64-lane 向量写回 RF。
 
-`FlexVecTopSpec` 还通过完整顶层路径检查了 128-byte URAM 接口的两 beat load/store，以及第二拍地址增加 128 bytes 的规则。
+`FlexVecTopSpec` 还通过完整顶层路径检查了默认 128B LSU 的两 beat load/store，以及每个 beat 内四个 32B Channel 的地址递增规则。
+
+## LSU 宽度性能对比
+
+`VecGroupOperatorThroughputSpec` 在 16 个 task、指令返回一拍、URAM 响应一拍的固定模型下，对 32B、64B 和 128B LSU 运行相同的 SiLU 与 attention workload：
+
+| LSU 宽度 | URAM 32B ports | SiLU cycles | Attention cycles |
+| --- | ---: | ---: | ---: |
+| 32B | 1 | 1227 | 8304 |
+| 64B | 2 | 701 | 5201 |
+| 128B | 4 | 506 | 3938 |
+
+这些数字用于 RTL 相对性能回归，不代表带完整 URAM 争用和后端延迟的系统级周期。
 
 ## 运行测试
 

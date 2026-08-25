@@ -18,6 +18,8 @@ class FlexVecTopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     subRegLaneWidth = 16,
     lsuPortBytes = 128
   )
+  private val channelBytes = 32
+  private val channelLanes = channelBytes / 4
 
   private def raw(op6: Int, body: BigInt = 0): BigInt =
     (BigInt(op6 & 0x3f) << 26) | body
@@ -75,66 +77,102 @@ class FlexVecTopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.instReq.valid.poke(false.B)
   }
 
-  private def issueLoadResponses(dut: FlexVecTop, group: Int, data: Vector[BigInt]): Unit = {
+  private def issueLoadResponses(
+    dut: FlexVecTop,
+    group: Int,
+    baseAddr: Int,
+    data: Vector[BigInt]
+  ): Unit = {
+    val uram = dut.io.uramIfs(group)
     val ids = collection.mutable.ArrayBuffer.empty[BigInt]
     for (beat <- 0 until params.lsuBeatCount) {
       waitFor(dut, s"group $group load beat $beat request") {
-        dut.io.uramIfs(group).a.valid.peek().litToBoolean
+        uram.a.valid.peek().litToBoolean
       }
-      dut.io.uramIfs(group).a.bits.port(0).bits.writeEnable.get.expect(false.B)
-      ids += dut.io.uramIfs(group).a.bits.id.peek().litValue
+      val id = uram.a.bits.id.peek().litValue
+      uram.a.bits.port.zipWithIndex.foreach { case (port, channel) =>
+        port.valid.expect(true.B)
+        port.bits.writeEnable.get.expect(false.B)
+        port.bits.address.expect(
+          (baseAddr + beat * params.lsuPortBytes + channel * channelBytes).U)
+        port.bits.byteEnable.expect(((BigInt(1) << channelBytes) - 1).U)
+      }
+      ids += id
       dut.clock.step()
     }
 
     for (beat <- 0 until params.lsuBeatCount) {
-      dut.io.uramIfs(group).d.valid.poke(true.B)
-      dut.io.uramIfs(group).d.bits.id.poke(ids(beat).U)
-      val beatData = data.slice(beat * params.lsuBeatLaneWidth, (beat + 1) * params.lsuBeatLaneWidth)
-      dut.io.uramIfs(group).d.bits.data.get(0).poke(packLanes(beatData).U)
+      uram.d.valid.poke(true.B)
+      uram.d.bits.id.poke(ids(beat).U)
+      uram.d.bits.data.get.zipWithIndex.foreach { case (channelData, channel) =>
+        val laneStart = beat * params.lsuBeatLaneWidth + channel * channelLanes
+        channelData.poke(packLanes(data.slice(laneStart, laneStart + channelLanes)).U)
+      }
       dut.clock.step()
     }
-    dut.io.uramIfs(group).d.valid.poke(false.B)
+    uram.d.valid.poke(false.B)
   }
 
   private def expectStoreRequests(dut: FlexVecTop, group: Int, expected: Vector[BigInt], baseAddr: Int): Vector[BigInt] = {
+    val uram = dut.io.uramIfs(group)
     val ids = collection.mutable.ArrayBuffer.empty[BigInt]
     for (beat <- 0 until params.lsuBeatCount) {
       waitFor(dut, s"group $group store beat $beat request") {
-        dut.io.uramIfs(group).a.valid.peek().litToBoolean
+        uram.a.valid.peek().litToBoolean
       }
-      dut.io.uramIfs(group).a.bits.port(0).bits.writeEnable.get.expect(true.B)
-      dut.io.uramIfs(group).a.bits.port(0).bits.address.expect((baseAddr + beat * params.lsuPortBytes).U)
-      dut.io.uramIfs(group).a.bits.port(0).bits.byteEnable.expect(((BigInt(1) << params.lsuPortBytes) - 1).U)
-      val beatData = expected.slice(beat * params.lsuBeatLaneWidth, (beat + 1) * params.lsuBeatLaneWidth)
-      dut.io.uramIfs(group).a.bits.port(0).bits.data.get.expect(packLanes(beatData).U)
-      ids += dut.io.uramIfs(group).a.bits.id.peek().litValue
+      val id = uram.a.bits.id.peek().litValue
+      uram.a.bits.port.zipWithIndex.foreach { case (port, channel) =>
+        val laneStart = beat * params.lsuBeatLaneWidth + channel * channelLanes
+        port.valid.expect(true.B)
+        port.bits.writeEnable.get.expect(true.B)
+        port.bits.address.expect(
+          (baseAddr + beat * params.lsuPortBytes + channel * channelBytes).U)
+        port.bits.byteEnable.expect(((BigInt(1) << channelBytes) - 1).U)
+        port.bits.data.get.expect(
+          packLanes(expected.slice(laneStart, laneStart + channelLanes)).U)
+      }
+      ids += id
       dut.clock.step()
     }
     ids.toVector
   }
 
   private def completeStore(dut: FlexVecTop, group: Int, ids: Vector[BigInt]): Unit = {
+    val uram = dut.io.uramIfs(group)
     ids.foreach { id =>
-      dut.io.uramIfs(group).d.valid.poke(true.B)
-      dut.io.uramIfs(group).d.bits.id.poke(id.U)
-      dut.io.uramIfs(group).d.bits.data.get(0).poke(0.U)
+      uram.d.valid.poke(true.B)
+      uram.d.bits.id.poke(id.U)
+      uram.d.bits.data.get.foreach(_.poke(0.U))
       dut.clock.step()
     }
-    dut.io.uramIfs(group).d.valid.poke(false.B)
+    uram.d.valid.poke(false.B)
   }
 
   private def runLoadStoreBlock(dut: FlexVecTop, expectedGroup: Int, loadBase: Int, storeBase: Int, data: Vector[BigInt]): Unit = {
     sendInst(dut, raw(0x10), loadBase)
     sendInst(dut, raw(0x11), storeBase)
+    val uram = dut.io.uramIfs(expectedGroup)
+    uram.a.ready.poke(false.B)
     sendInst(dut, tcsrInst(addr = 0, read = false), vforkPayload(epi0End = 2))
 
-    issueLoadResponses(dut, expectedGroup, data)
+    waitFor(dut, s"group $expectedGroup atomically blocked load request") {
+      uram.a.valid.peek().litToBoolean
+    }
+    uram.a.bits.port.foreach(_.valid.expect(true.B))
+    uram.a.ready.poke(true.B)
+
+    issueLoadResponses(dut, expectedGroup, loadBase, data)
     completeStore(dut, expectedGroup, expectStoreRequests(dut, expectedGroup, data, storeBase))
   }
 
   it should "dispatch vfork tasks across groups and execute through the full top path" in {
     simulate(new FlexVecTop(params)) { dut =>
       clearInputs(dut)
+      dut.io.uramIfs.foreach { uram =>
+        assert(uram.params.portBytes == 32)
+        assert(uram.params.portCount == params.uramChannelsPerGroup)
+      }
+      assert(dut.io.uramIfs.length == params.maxVecGroup)
 
       runLoadStoreBlock(dut, expectedGroup = 0, loadBase = 0x1000, storeBase = 0x2000, data = laneData(0x500))
       runLoadStoreBlock(dut, expectedGroup = 1, loadBase = 0x3000, storeBase = 0x4000, data = laneData(0x900))
