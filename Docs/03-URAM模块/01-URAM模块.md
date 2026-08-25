@@ -21,13 +21,17 @@
 
 ```scala
 case class URAMParms(
-    bankSize: Int = 16 * 1024,   // 每个 Bank 大小 (16KB)
-    bankCount: Int = 64,         // Bank 数量
-    addrWidth: Int = 17,         // 地址位宽
+    val uramWord: Int = 32,             // Bank 字宽（32B）
+    val uramBank: Int = 32,             // Bank 数量
+    val uramBankSize: Int = 1536 * 32,  // 每个 Bank 48KB
+    val implTarget: String = "ASIC"
 ) {
-    val dataBits = 64             // 数据位宽
+    val uramSize = uramBank * uramBankSize
+    val addrWidth = log2Ceil(uramSize)  // 21 位，字节寻址
 }
 ```
+
+**默认容量组织**: `32*48KB`，总容量为 1536KB（1.5MiB）。
 
 ## 传统 URAM (`src/main/scala/rvtng/uram/`)
 

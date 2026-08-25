@@ -11,14 +11,14 @@
 │                          PartialURAM                                    │
 ├─────────────────────────────────────────────────────────────────────────┤
 │                                                                         │
-│  输入通道 (11 个通道)                                                   │
+│  输入通道 (10 个通道)                                                   │
 │  ┌───────────────────────────────────────────────────────────────┐    │
 │  │ iface[0]  - SyncBar - req/resp (8 端口, 32B)                 │    │
 │  │ iface[1]  - SyncBar - req/resp (8 端口, 32B)                 │    │
 │  │ iface[2]  - SyncBar - req/resp (1 端口, 32B, 仅写)          │    │
 │  │ iface[3]  - SyncBar - req/resp (1 端口, 32B, 仅读)          │    │
-│  │ iface[4]  - SyncBar - req/resp (8 端口, 8B)                  │    │
-│  │ iface[5]  - SyncBar - req/resp (8 端口, 8B, 仅写)           │    │
+│  │ iface[4]  - SyncBar - req/resp (2 端口, 32B)                 │    │
+│  │ iface[5]  - SyncBar - req/resp (2 端口, 32B, 仅写)          │    │
 │  │ iface[6]  - SyncBar - req/resp (1 端口, 32B)                 │    │
 │  │ iface[7]  - SyncBar - req/resp (1 端口, 32B)                 │    │
 │  │ iface[8]  - SyncBar - req/resp (2 端口, 32B, 仅写)          │    │
@@ -28,8 +28,8 @@
 │                                 ▼                                       │
 │                      ┌─────────────────────┐                            │
 │                      │                     │                            │
-│                      │  64 个 URAM Bank    │ (UltraRAM1RW, 2周期延迟)  │
-│                      │  (每个 64KB)        │                            │
+│                      │  32 个 URAM Bank    │ (UltraRAM1RW, 2周期延迟)  │
+│                      │  (每个 48KB)        │                            │
 │                      │                     │                            │
 │                      └─────────────────────┘                            │
 │                                                                         │
@@ -59,10 +59,11 @@
 
 ### 3. UltraRAM1RW
 
-底层存储 Bank（基于 DPI）：
+底层存储 Bank（EMU 使用 DPI，其他目标使用 XS-SRAM）：
 
-- **数据宽度**: 64 位（8 字节）
-- **深度**: `uramBankSize / 8 = 2048` (16KB / 8B)
+- **数据宽度**: 256 位（32 字节）
+- **深度**: `uramBankSize / uramWord = 1536` (48KB / 32B)
+- **容量组织**: `32*48KB`
 - **延迟**: 2 周期
 - **寻址**: 字节（偏移 + Bank 选择 + 对齐）
 
@@ -77,7 +78,7 @@
 
 ### 输入 Bundle (`io.ifs`)
 
-每个通道的 `URAMIf` 的 `MixedVec`（共 11 个通道）：
+每个通道的 `URAMIf` 的 `MixedVec`（共 10 个通道）：
 
 ```scala
 val io = IO(new Bundle {
@@ -125,16 +126,16 @@ class URAMResp(val params: URAMChannelParms) extends Bundle {
 | 1 | Mat B | 8 | 32 | ✓ | ✗ | 矩阵 B 输入 |
 | 2 | Mat C Load | 1 | 32 | ✗ | ✓ | 矩阵 C 加载（写） |
 | 3 | Mat C Store | 1 | 32 | ✓ | ✗ | 矩阵 C 存储（读） |
-| 4 | DMA Load | 8 | 8 | ✓ | ✗ | DMA 加载通道 |
-| 5 | DMA Store | 8 | 8 | ✗ | ✓ | DMA 存储通道 |
+| 4 | DMA Load | 2 | 32 | ✓ | ✗ | DMA 加载通道 |
+| 5 | DMA Store | 2 | 32 | ✗ | ✓ | DMA 存储通道 |
 | 6 | Vec Load A | 1 | 32 | ✓ | ✗ | 向量加载 A |
 | 7 | Vec Load B | 1 | 32 | ✓ | ✗ | 向量加载 B |
 | 8 | Vec Store CE | 2 | 32 | ✗ | ✓ | 向量存储自定义元素 |
 | 9 | Direct Load/Store | 1 | 64 | ✓ | ✓ | 直接访问通道 |
 
-**总 Bank 数**: 64
-**总容量**: 64 banks × 16KB = 1MB
-**地址宽度**: log2(64 × 16KB) = 17 位（字节寻址）
+**容量组织**: `32*48KB`
+**总容量**: 1536KB（1.5MiB，此处 1KB = 1024B）
+**地址宽度**: `log2Ceil(32*48*1024) = 21` 位（字节寻址）
 
 ## 时序特性
 
@@ -259,8 +260,10 @@ when(uram.io.ifs(0).d.valid) {
 
 ```scala
 case class URAMParms(
-    val uramBank: Int = 64,          // Bank 数量
-    val uramBankSize: Int = 16 * 1024 // 每个 Bank 的字节数
+    val uramWord: Int = 32,             // Bank 字宽（32B）
+    val uramBank: Int = 32,             // Bank 数量
+    val uramBankSize: Int = 1536 * 32,  // 每个 Bank 48KB
+    val implTarget: String = "ASIC"
 )
 ```
 
@@ -269,12 +272,12 @@ case class URAMParms(
 ```scala
 case class URAMChannelParms(
     val portCount: Int = 1,       // 通道中的端口数
-    val portBytes: Int = 8,       // 每端口字节数（对齐）
-    val uramParams: URAMParms,
+    val portBytes: Int = 32,      // 每端口字节数（对齐）
+    val uramParams: URAMParms = URAMParms(),
     val readable: Boolean = true,
     val writeable: Boolean = true,
     val idWidth: Int = 4,         // 事务 ID 宽度
-    val fifoSize: Int = 16,       // SyncBar 响应队列大小
+    val fifoSize: Int = 8,        // SyncBar 响应队列大小
     val earlyDeallocate: Boolean = false  // 早期释放优化
 )
 ```
