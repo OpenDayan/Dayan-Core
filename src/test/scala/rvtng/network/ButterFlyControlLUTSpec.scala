@@ -29,7 +29,7 @@ class ButterFlyControlLUTHarness(n: Int) extends Module {
   val core = Module(new ButterflyNet(UInt(32.W), n))
   core.io.inValid := io.inValid
   core.io.in := io.in
-  core.io.inControl := ButterFlyControlLUT.compress(n, io.amount)
+  core.io.inControl := ButterFlyControlLUT(n, 6.U(3.W), io.amount)._1
 
   for (lane <- 0 until n) {
     io.out(lane) := core.io.out(bitReverse(lane))

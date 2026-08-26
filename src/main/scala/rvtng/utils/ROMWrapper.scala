@@ -1,4 +1,4 @@
-package rvtng.sfu
+package rvtng.utils
 
 import chisel3._
 import chisel3.util.log2Ceil
@@ -10,9 +10,9 @@ private object ROMWrapperVerilog {
     s"${width}'h${"0" * (digits - hex.length)}$hex"
   }
 
-  def apply(moduleName: String, depth: Int, dataWidth: Int, contents: Seq[BigInt]): String = {
+  def apply(moduleName: String, depth: Int, dataWidth: Int, contents: Seq[Option[BigInt]]): String = {
     val addrWidth = log2Ceil(depth)
-    val entries = contents.zipWithIndex.map { case (value, addr) =>
+    val entries = contents.zipWithIndex.collect { case (Some(value), addr) =>
       s"      ${addrWidth}'d$addr: data = ${hexLiteral(value, dataWidth)};"
     }.mkString("\n")
 
@@ -34,8 +34,8 @@ private object ROMWrapperVerilog {
   }
 }
 
-/** Purely combinational ROM macro boundary with generated behavioral contents. */
-class ROMWrapper(name: String, depth: Int, dataWidth: Int, contents: Seq[BigInt]) extends ExtModule {
+/** Purely combinational ROM macro boundary. Undefined rows return `x`. */
+class ROMWrapper(name: String, depth: Int, dataWidth: Int, contents: Seq[Option[BigInt]]) extends ExtModule {
   require(name.matches("[A-Za-z_][A-Za-z0-9_]*"), s"Illegal ROM wrapper name: $name")
   require(depth > 1, s"ROM depth must be greater than one, got $depth")
   require(dataWidth > 0, s"ROM data width must be positive, got $dataWidth")
@@ -43,7 +43,7 @@ class ROMWrapper(name: String, depth: Int, dataWidth: Int, contents: Seq[BigInt]
     s"ROM $name expects $depth values, got ${contents.size}")
 
   private val maxValue = (BigInt(1) << dataWidth) - 1
-  require(contents.forall(value => value >= 0 && value <= maxValue),
+  require(contents.flatten.forall(value => value >= 0 && value <= maxValue),
     s"ROM $name contains a value wider than $dataWidth bits")
 
   override val desiredName: String = s"rom_wrapper_$name"

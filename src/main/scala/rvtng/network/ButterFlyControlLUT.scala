@@ -2,6 +2,7 @@ package rvtng.network
 
 import chisel3._
 import chisel3.util._
+import rvtng.utils.ROMWrapper
 
 object ButterFlyControlLUT {
   private type Assignment = (Int, Int, Int)
@@ -114,32 +115,66 @@ object ButterFlyControlLUT {
     require(n >= 2, "ButterFlyControlLUT requires N >= 2")
   }
 
-  def ror(n: Int, amount: UInt): UInt = {
-    requireLaneCount(n)
-
-    val width = log2Ceil(n) * n
-    val entries = (0 until n).map { offset =>
-      val routes = (0 until n).map { logicalOutputLane =>
-        ((logicalOutputLane + offset) % n, logicalOutputLane)
-      }
-      offset.U -> controlValue(n, routes).U(width.W)
+  private def repeatedSwitchControl(n: Int, amount: Int, broadcast: Boolean): BigInt = {
+    val broadcastBit = if (broadcast) 2 else 0
+    val states = Seq.tabulate(log2Ceil(n)) { stage =>
+      Seq.fill(n / 2)(broadcastBit | ((amount >> stage) & 1))
     }
-
-    MuxLookup(amount, 0.U(width.W))(entries)
+    statesToControlValue(states, n)
   }
 
-  def compress(n: Int, amount: UInt): UInt = {
+  def apply(n: Int, opcode: UInt, amount: UInt): (UInt, Bool) = {
     requireLaneCount(n)
 
-    val width = log2Ceil(n) * n
-    val groupSizes = Iterator.iterate(2)(_ * 2).takeWhile(_ < n).toSeq
-    val entries = groupSizes.map { groupSize =>
-      val routes = (0 until n / groupSize).map { logicalOutputLane =>
-        (logicalOutputLane * groupSize, logicalOutputLane)
-      }
-      log2Ceil(groupSize).U -> controlValue(n, routes).U(width.W)
+    val amountWidth = log2Ceil(n)
+    require(opcode.getWidth == 3, s"Shuffle opcode must be 3 bits, got ${opcode.getWidth}")
+    require(amount.getWidth == amountWidth,
+      s"Shuffle amount must be $amountWidth bits, got ${amount.getWidth}")
+
+    val controlWidth = amountWidth * n
+    val rowWidth = controlWidth + 1
+    val depth = 1 << (opcode.getWidth + amountWidth)
+    val contents = Array.fill[Option[BigInt]](depth)(None)
+
+    def set(op: Int, value: Int, control: BigInt, decompress: Boolean = false): Unit = {
+      val addr = (op << amountWidth) | value
+      val mode = if (decompress) BigInt(1) << controlWidth else BigInt(0)
+      contents(addr) = Some(mode | control)
     }
 
-    MuxLookup(amount, 0.U(width.W))(entries)
+    for (value <- 0 until n) {
+      val xorControl = repeatedSwitchControl(n, value, broadcast = false)
+      val rorRoutes = (0 until n).map { logicalOutputLane =>
+        ((logicalOutputLane + value) % n, logicalOutputLane)
+      }
+      val rorControl = controlValue(n, rorRoutes)
+      val broadcastControl = repeatedSwitchControl(n, value, broadcast = true)
+      for (op <- Seq(0, 1)) set(op, value, xorControl)
+      for (op <- Seq(2, 3)) set(op, value, rorControl)
+      for (op <- Seq(4, 5)) set(op, value, broadcastControl)
+    }
+
+    val groupSizes = Iterator.iterate(2)(_ * 2).takeWhile(_ < n).toSeq
+    groupSizes.foreach { groupSize =>
+      val p = log2Ceil(groupSize)
+      val compressRoutes = (0 until n / groupSize).map { logicalOutputLane =>
+        (logicalOutputLane * groupSize, logicalOutputLane)
+      }
+      val compressControl = controlValue(n, compressRoutes)
+      for (op <- Seq(6, 7)) set(op, p, compressControl)
+
+      val decompressRoutes = (0 until n / groupSize).map { logicalInputLane =>
+        (
+          bitReverse(logicalInputLane, amountWidth),
+          bitReverse(logicalInputLane * groupSize, amountWidth)
+        )
+      }
+      val decompressControl = controlValue(n, decompressRoutes)
+      for (op <- Seq(6, 7)) set(op, n / 2 + p, decompressControl, decompress = true)
+    }
+
+    val rom = Module(new ROMWrapper(s"shuffle_$n", depth, rowWidth, contents.toSeq))
+    rom.io.addr := Cat(opcode, amount)
+    (rom.io.data(controlWidth - 1, 0), rom.io.data(controlWidth))
   }
 }

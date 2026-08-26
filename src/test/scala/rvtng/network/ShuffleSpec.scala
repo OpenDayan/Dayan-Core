@@ -100,4 +100,34 @@ package rvtng.network
         }
       }
     }
+
+    it should "decompress low lanes into each group zero lane" in {
+      val n = 64
+      val params = VecParams(laneWidth = n)
+
+      simulate(new Shuffle(UInt(32.W), params)) { dut =>
+        dut.io.inValid.poke(false.B)
+        dut.clock.step(4)
+
+        for (opcode <- Seq(6, 7); amount <- 1 to 5) {
+          for (lane <- 0 until n) {
+            dut.io.rs(lane).poke((0x2000 + lane).U)
+          }
+          dut.io.inValid.poke(true.B)
+          dut.io.opcode.poke(opcode.U)
+          dut.io.amount.poke((0x20 | amount).U)
+          dut.clock.step()
+          dut.io.inValid.poke(false.B)
+
+          while (!dut.io.outValid.peek().litToBoolean) {
+            dut.clock.step()
+          }
+
+          val groupSize = 1 << amount
+          for (lane <- 0 until n / groupSize) {
+            dut.io.out(lane * groupSize).expect((0x2000 + lane).U)
+          }
+        }
+      }
+    }
   }

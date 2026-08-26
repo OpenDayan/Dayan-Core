@@ -686,7 +686,12 @@ class ConvertGroup(params: VecParams) extends Module {
     for (unit <- 0 until unitCount) {
       launchVrs1(unit) := Mux1H(
         (0 until ratio).map { s =>
-          (launchSlot === s.U) -> regReq.bits.vrs1Data(unit * ratio + s)
+          val lane = unit * ratio + s
+          val packedWord = regReq.bits.vrs1Data(lane & ~1)
+          val packedHalf = if ((lane & 1) == 0) packedWord else packedWord(31, 16).pad(32)
+          val laneInput = Mux(isFP16ToFP32 || isBF16ToFP32,
+            packedHalf, regReq.bits.vrs1Data(lane))
+          (launchSlot === s.U) -> laneInput
         }
       )
     }

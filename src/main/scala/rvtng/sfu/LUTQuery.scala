@@ -2,6 +2,7 @@ package rvtng.sfu
 
 import chisel3._
 import chisel3.util._
+import rvtng.utils.ROMWrapper
 import scala.math._
 
 /** LUT查询阶段配置 */
@@ -83,7 +84,7 @@ class LUTROM(name: String, lutTables: Seq[LUTData]) extends Module {
 
   private val rows = lutTables.flatMap(_.coeffs).map(pack)
   private val flatAddr = if (tableCount == 1) io.addr else Cat(io.table, io.addr)
-  private val rom = Module(new ROMWrapper(name, rows.size, rowWidth, rows))
+  private val rom = Module(new ROMWrapper(name, rows.size, rowWidth, rows.map(Some(_))))
   rom.io.addr := flatAddr
   private val row = rom.io.data
 
