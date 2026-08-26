@@ -312,4 +312,151 @@ class MatScaleRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.busReq.bits.addr.expect(0x7000.U)
     }
   }
+
+  it should "remap a repeated logical A owner while its closed MXFP8 generation remains live" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
+    simulate(new MatScaleRegisters(
+      params, params.log2CountATile, params.cM)) { dut =>
+      init(dut)
+
+      for (group <- 0 until 4) {
+        bind(dut, slot = group, owner = 0, group = group,
+          last = group == 3, addr = 0x8000)
+        if (group == 0) {
+          assert(drainRequests(dut, 2) == Seq(
+            Request(0, 0, 0x8000), Request(0, 1, 0x8020)))
+        }
+      }
+
+      bind(dut, slot = 16, owner = 0, group = 0,
+        last = false, addr = 0x9000)
+      assert(drainRequests(dut, 2) == Seq(
+        Request(1, 0, 0x9000), Request(1, 1, 0x9020)))
+    }
+  }
+
+  it should "remap a repeated logical A owner while its MXFP4 generation remains live" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
+    simulate(new MatScaleRegisters(
+      params, params.log2CountATile, params.cM)) { dut =>
+      init(dut)
+
+      bind(dut, slot = 0, owner = 0, group = 0,
+        last = true, addr = 0xa000)
+      assert(drainRequests(dut, 2) == Seq(
+        Request(0, 0, 0xa000), Request(0, 1, 0xa020)))
+
+      bind(dut, slot = 16, owner = 0, group = 0,
+        last = true, addr = 0xb000)
+      assert(drainRequests(dut, 2) == Seq(
+        Request(1, 0, 0xb000), Request(1, 1, 0xb020)))
+    }
+  }
+
+  it should "keep remapped MXFP8 generations isolated when both remain readable" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
+    simulate(new MatScaleRegisters(
+      params, params.log2CountATile, params.cM)) { dut =>
+      init(dut)
+
+      for (group <- 0 until 4) {
+        bind(dut, slot = group, owner = 0, group = group,
+          last = group == 3, addr = 0x8000)
+      }
+      assert(drainRequests(dut, 2) == Seq(
+        Request(0, 0, 0x8000), Request(0, 1, 0x8020)))
+      respond(dut, owner = 0, position = 0, packedWord(0))
+      respond(dut, owner = 0, position = 1, packedWord(8))
+
+      // The logical owner is still referenced by slots 0..3, so the next
+      // generation must use a different physical entry.
+      bind(dut, slot = 16, owner = 0, group = 0,
+        last = false, addr = 0x9000)
+      assert(drainRequests(dut, 2) == Seq(
+        Request(1, 0, 0x9000), Request(1, 1, 0x9020)))
+      respond(dut, owner = 1, position = 0, packedWord(40))
+      respond(dut, owner = 1, position = 1, packedWord(48))
+
+      dut.io.querySlot.poke(0.U)
+      dut.io.queryReady.expect(true.B)
+      val oldData = readSlot(dut, slot = 0, isMxfp4 = false)
+      for (lane <- 0 until 16) {
+        assert(oldData(lane)(0) == lane)
+        assert(oldData(lane)(3) == 0)
+      }
+
+      dut.io.querySlot.poke(3.U)
+      dut.io.queryReady.expect(true.B)
+      val oldGroup3Data = readSlot(dut, slot = 3, isMxfp4 = false)
+      for (lane <- 0 until 16) {
+        assert(oldGroup3Data(lane)(0) == lane + 3)
+      }
+
+      dut.io.querySlot.poke(16.U)
+      dut.io.queryReady.expect(true.B)
+      val newData = readSlot(dut, slot = 16, isMxfp4 = false)
+      for (lane <- 0 until 16) {
+        assert(newData(lane)(0) == lane + 40)
+      }
+    }
+  }
+
+  it should "reuse a released remapped owner without exposing stale bytes" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
+    simulate(new MatScaleRegisters(
+      params, params.log2CountATile, params.cM)) { dut =>
+      init(dut)
+
+      bind(dut, slot = 0, owner = 0, group = 0,
+        last = true, addr = 0xa000)
+      assert(drainRequests(dut, 2) == Seq(
+        Request(0, 0, 0xa000), Request(0, 1, 0xa020)))
+      respond(dut, owner = 0, position = 0, packedWord(0))
+      respond(dut, owner = 0, position = 1, packedWord(8))
+      release(dut, slot = 0)
+
+      bind(dut, slot = 1, owner = 0, group = 0,
+        last = true, addr = 0xb000)
+      assert(drainRequests(dut, 2) == Seq(
+        Request(0, 0, 0xb000), Request(0, 1, 0xb020)))
+      respond(dut, owner = 0, position = 0, packedWord(20))
+      respond(dut, owner = 0, position = 1, packedWord(28))
+
+      dut.io.querySlot.poke(1.U)
+      dut.io.queryReady.expect(true.B)
+      val data = readSlot(dut, slot = 1, isMxfp4 = true)
+      for (lane <- 0 until 16; group <- 0 until 4) {
+        assert(data(lane)(group) == lane + 20 + group)
+      }
+    }
+  }
+
+  it should "isolate repeated logical B owners in separate physical entries" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
+    simulate(new MatScaleRegisters(
+      params, params.log2CountBTile, params.cN)) { dut =>
+      init(dut)
+
+      bind(dut, slot = 0, owner = 0, group = 0,
+        last = true, addr = 0xc000)
+      assert(drainRequests(dut, 1) == Seq(Request(0, 0, 0xc000)))
+      respond(dut, owner = 0, position = 0, packedWord(0))
+
+      bind(dut, slot = 1, owner = 0, group = 0,
+        last = true, addr = 0xd000)
+      assert(drainRequests(dut, 1) == Seq(Request(1, 0, 0xd000)))
+      respond(dut, owner = 1, position = 0, packedWord(30))
+
+      dut.io.querySlot.poke(0.U)
+      dut.io.queryReady.expect(true.B)
+      val oldData = readSlot(dut, slot = 0, isMxfp4 = false)
+      dut.io.querySlot.poke(1.U)
+      dut.io.queryReady.expect(true.B)
+      val newData = readSlot(dut, slot = 1, isMxfp4 = false)
+      for (lane <- 0 until 8) {
+        assert(oldData(lane)(0) == lane)
+        assert(newData(lane)(0) == lane + 30)
+      }
+    }
+  }
 }

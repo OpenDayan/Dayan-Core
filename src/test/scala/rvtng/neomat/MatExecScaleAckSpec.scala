@@ -117,6 +117,27 @@ class MatExecScaleAckSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     load.valid.poke(false.B)
   }
 
+  private def issueLoadWithLogicalOwner(
+    load: DecoupledIO[DPALoadCmd],
+    clock: Clock,
+    regId: Int,
+    logicalOwnerId: Int,
+    dataType: UInt,
+    wideK: Boolean
+  ): Unit = {
+    pokeLoad(load, regId, dataType, wideK)
+    load.bits.scale.ownerId.poke(logicalOwnerId.U)
+    load.valid.poke(true.B)
+    var guard = 0
+    while (!load.ready.peek().litToBoolean && guard < 100) {
+      clock.step()
+      guard += 1
+    }
+    assert(guard < 100, s"load regId=$regId did not become ready")
+    clock.step()
+    load.valid.poke(false.B)
+  }
+
   private def collectScaleRequests(
     req: DecoupledIO[MatScaleReadReq],
     clock: Clock
@@ -308,6 +329,49 @@ class MatExecScaleAckSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.ldA.ready.expect(true.B)
       dut.clock.step()
       dut.io.ldA.valid.poke(false.B)
+    }
+  }
+
+  it should "remap repeated logical A owners for MXFP8 and MXFP4" in {
+    Seq(
+      NeoMatDataType.mxfp8E4M3 -> false,
+      NeoMatDataType.mxfp4 -> true
+    ).foreach { case (dataType, wideK) =>
+      NeomatSramTestUtils.resetSramProtoDefinitions()
+      simulate(new MatExec(params)) { dut =>
+        initIO(dut)
+
+        issueLoadWithLogicalOwner(
+          dut.io.ldA, dut.clock, regId = 0, logicalOwnerId = 0,
+          dataType = dataType, wideK = wideK)
+        val firstReq = collectScaleRequests(dut.io.busAScaleReq, dut.clock).head
+        assert(firstReq.ownerId == 0)
+
+        issueLoadWithLogicalOwner(
+          dut.io.ldA, dut.clock, regId = 1, logicalOwnerId = 0,
+          dataType = dataType, wideK = wideK)
+        val secondReq = collectScaleRequests(dut.io.busAScaleReq, dut.clock).head
+        assert(secondReq.ownerId == 1)
+      }
+    }
+  }
+
+  it should "remap repeated logical B owners while the first slot remains live" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
+    simulate(new MatExec(params)) { dut =>
+      initIO(dut)
+
+      issueLoadWithLogicalOwner(
+        dut.io.ldB, dut.clock, regId = 0, logicalOwnerId = 0,
+        dataType = NeoMatDataType.mxfp8E4M3, wideK = false)
+      val firstReq = collectScaleRequests(dut.io.busBScaleReq, dut.clock).head
+      assert(firstReq.ownerId == 0)
+
+      issueLoadWithLogicalOwner(
+        dut.io.ldB, dut.clock, regId = 1, logicalOwnerId = 0,
+        dataType = NeoMatDataType.mxfp8E4M3, wideK = false)
+      val secondReq = collectScaleRequests(dut.io.busBScaleReq, dut.clock).head
+      assert(secondReq.ownerId == 1)
     }
   }
 }

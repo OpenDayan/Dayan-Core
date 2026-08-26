@@ -96,14 +96,21 @@ class MatScaleRegisters(
   val entryReady = Reg(Vec(ownerCount, Bool()))
   val entryClosed = Reg(Vec(ownerCount, Bool()))
   val entryRefCount = Reg(Vec(ownerCount, UInt(refCountWidth.W)))
+  val logicalOwnerMap = Reg(Vec(ownerCount, UInt(ownerIdWidth.W)))
 
   val cmdSlot = io.cmdIn.bits.slotId
-  val cmdOwner = io.cmdIn.bits.ownerId
+  val cmdLogicalOwner = io.cmdIn.bits.ownerId
   val cmdFirst = io.cmdIn.bits.groupSel === 0.U
   val releaseSlot = io.release.bits
   val releaseOwner = slotOwner(releaseSlot)
   val releaseFreesOwner = io.release.valid && entryClosed(releaseOwner) &&
     entryRefCount(releaseOwner) === 1.U
+  val reusableOwnerMask = (~entryLive.asUInt) | Mux(releaseFreesOwner,
+    UIntToOH(releaseOwner, ownerCount), 0.U(ownerCount.W))
+  val allocatedOwner = Mux(reusableOwnerMask(cmdLogicalOwner),
+    cmdLogicalOwner, PriorityEncoder(reusableOwnerMask))
+  val mappedOwner = logicalOwnerMap(cmdLogicalOwner)
+  val cmdOwner = Mux(cmdFirst, allocatedOwner, mappedOwner)
 
   // One descriptor is sufficient because accepted requests retain ownerId in
   // the dedicated channel.  The final request may roll directly into a new
@@ -120,8 +127,7 @@ class MatScaleRegisters(
   val issueCompletes = io.busReq.fire && issueLast
   val issueStateAvailable = !issueActive || issueCompletes
 
-  val sameCycleFinalRelease = releaseFreesOwner && releaseOwner === cmdOwner
-  val firstOwnerAvailable = !entryLive(cmdOwner) || sameCycleFinalRelease
+  val firstOwnerAvailable = reusableOwnerMask.orR
   val continuationOpen = entryLive(cmdOwner) && !entryClosed(cmdOwner)
   io.cmdIn.ready := Mux(cmdFirst,
     firstOwnerAvailable && issueStateAvailable,
@@ -209,6 +215,9 @@ class MatScaleRegisters(
   when(io.cmdIn.fire) {
     slotOwner(cmdSlot) := cmdOwner
     slotGroup(cmdSlot) := io.cmdIn.bits.groupSel
+    when(cmdFirst) {
+      logicalOwnerMap(cmdLogicalOwner) := cmdOwner
+    }
 
     when(cmdFirst) {
       entryLive(cmdOwner) := true.B
