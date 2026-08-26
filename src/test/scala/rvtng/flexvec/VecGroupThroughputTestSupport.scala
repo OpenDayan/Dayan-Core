@@ -8,7 +8,7 @@ import scala.collection.mutable
 private[flexvec] object VecGroupThroughputTestSupport {
   final case class KernelInst(name: String, raw: BigInt, data: BigInt = 0)
 
-  final case class Task(base: Long, slotId: Int)
+  final case class Task(base: Long, slotId: Int, d2: Int, d3: Int)
 
   final case class RunResult(
     taskCount: Int,
@@ -134,6 +134,8 @@ private[flexvec] object VecGroupThroughputTestSupport {
         dut.io.taskIn.bits.startSlot.poke(0.U)
         dut.io.taskIn.bits.instCount.poke(program.length.U)
         dut.io.taskIn.bits.cmd.raw.poke((BigInt(1) << 40).U)
+        dut.io.taskIn.bits.coord.d2.poke(task.d2.U)
+        dut.io.taskIn.bits.coord.d3.poke(task.d3.U)
         for (iter <- 0 until 4) {
           dut.io.taskIn.bits.sBase(iter).poke(task.base.U)
           dut.io.taskIn.bits.vBase(iter).poke(task.base.U)

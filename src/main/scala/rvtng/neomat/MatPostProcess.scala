@@ -4,6 +4,7 @@ import chisel3._
 import chisel3.util._
 import rvtng.fpmath.signedFP._
 import rvtng.utils.{URAMRange, WrappingCounter}
+import xs.utils.queue.FastQueue
 
 // 注意：该模块用于矩阵乘法后处理，包括简单激活、反量化、累加等操作
 // 目前仅实现累加
@@ -63,7 +64,7 @@ class MatPostProcess(params: MatParams) extends Module {
 
   // One four-port response is one arithmetic block. Convert on ingress and
   // retain a single data queue from URAM response through accumulation.
-  val busReadQ = Module(new Queue(new CReadBlockData, cReadTransactionCount)).io
+  val busReadQ = Module(new FastQueue(new CReadBlockData, cReadTransactionCount)).io
 
   // The collector already presents one physical 4-row block.  Preserve that
   // shape in storage instead of broadcasting it across cM row queues and
@@ -76,7 +77,7 @@ class MatPostProcess(params: MatParams) extends Module {
     "MatPostProcess result queue must reserve at least one complete result tile.")
   private val resultBlockCapacityWidth = log2Ceil(resultBlockQueueDepth + 1)
   val resultBlockQ =
-    Module(new Queue(new ResultBlockData, resultBlockQueueDepth)).io
+    Module(new FastQueue(new ResultBlockData, resultBlockQueueDepth)).io
 
   val resultOrderValid = RegInit(false.B)
   val previousRowBase = Reg(UInt(log2Ceil(params.cM).W))
@@ -112,7 +113,7 @@ class MatPostProcess(params: MatParams) extends Module {
 
   // The group-major transfer into this block queue is connected after command
   // metadata and C-read state have been prepared.
-  val resultQ = Module(new Queue(new ResultBlockData, 2)).io
+  val resultQ = Module(new FastQueue(new ResultBlockData, 2)).io
 
   // One ppAlloc reserves all row blocks that one command will eventually
   // produce. Result ingress consumes reservations, while dequeue returns
@@ -167,7 +168,7 @@ class MatPostProcess(params: MatParams) extends Module {
     val pendingIdx = UInt(pendingStorePtrWidth.W)
   }
 
-  val busWriteAddrQ = Module(new Queue(new BusWriteBlockMeta, 2)).io
+  val busWriteAddrQ = Module(new FastQueue(new BusWriteBlockMeta, 2)).io
 
   class StoreReplayCmd extends Bundle {
     val addr = UInt(params.addrWidth.W)
@@ -503,7 +504,7 @@ class MatPostProcess(params: MatParams) extends Module {
   )))
   // Match the six arithmetic stage slots and keep metadata ready independent
   // of the downstream write-channel ready chain.
-  val arithmeticMetaQ = Module(new Queue(new BusWriteBlockMeta, 8)).io
+  val arithmeticMetaQ = Module(new FastQueue(new BusWriteBlockMeta, 8)).io
 
   fpAddPipe.io.in.valid := arithmeticInputsValid && arithmeticMetaQ.enq.ready
   arithmeticMetaQ.enq.valid := arithmeticInputsValid && fpAddPipe.io.in.ready

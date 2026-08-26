@@ -4,6 +4,7 @@ import chisel3._
 import chisel3.util._
 import hardfloat._
 import hardfloat.consts._
+import xs.utils.queue.FastQueue
 
 case class SignedFPAddConfig(
   inExpWidth: Int = 9,
@@ -83,9 +84,9 @@ class PipelinedSignedFPAdder(c: SignedFPAddConfig) extends Module {
     raw
   }
 
-  // Two entries per stage break the combinational ready chain while retaining
+  // FastQueue keeps a registered driver at every stage output while retaining
   // one input per cycle in steady state.
-  val operandStage = Module(new Queue(new RawOperands, 2)).io
+  val operandStage = Module(new FastQueue(new RawOperands, 2)).io
   operandStage.enq.valid := io.in.valid
   io.in.ready := operandStage.enq.ready
   for (lane <- 0 until c.lanes) {
@@ -93,7 +94,7 @@ class PipelinedSignedFPAdder(c: SignedFPAddConfig) extends Module {
     operandStage.enq.bits.b(lane) := toRawFloat(io.in.bits.b(lane))
   }
 
-  val addStage = Module(new Queue(new RawSums, 2)).io
+  val addStage = Module(new FastQueue(new RawSums, 2)).io
   addStage.enq.valid := operandStage.deq.valid
   operandStage.deq.ready := addStage.enq.ready
   for (lane <- 0 until c.lanes) {
@@ -106,7 +107,7 @@ class PipelinedSignedFPAdder(c: SignedFPAddConfig) extends Module {
     addStage.enq.bits.value(lane) := adder.io.rawOut
   }
 
-  val resultStage = Module(new Queue(Vec(c.lanes, UInt(outputWidth.W)), 2)).io
+  val resultStage = Module(new FastQueue(Vec(c.lanes, UInt(outputWidth.W)), 2)).io
   resultStage.enq.valid := addStage.deq.valid
   addStage.deq.ready := resultStage.enq.ready
   for (lane <- 0 until c.lanes) {

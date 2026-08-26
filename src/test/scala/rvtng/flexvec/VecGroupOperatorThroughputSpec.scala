@@ -19,10 +19,14 @@ class VecGroupOperatorThroughputSpec extends AnyFlatSpec with rvtng.IsolatedChis
     lsuPortBytes = 128
   )
 
-  private val taskCount = 16
-  private val lsuWidths = Seq(32, 64, 128)
-  private val siluBaselineCycles = Map(32 -> 1300, 64 -> 750, 128 -> 550)
-  private val attentionBaselineCycles = Map(32 -> 8500, 64 -> 5400, 128 -> 4100)
+  private val dim2Size = 64
+  private val dim3Size = 4
+  private val taskCount = dim2Size * dim3Size
+  private val arithmeticIterations = 120
+  private val mixedIterations = 60
+  private val siluCycleLimit = 7200
+  private val attentionCycleLimit = 52500
+  private val mixedMinimumOpsPerCycle = 20.0
   private val u32Mask = (BigInt(1) << 32) - 1
 
   private def raw(op6: Int, body: BigInt = 0): BigInt =
@@ -48,6 +52,19 @@ class VecGroupOperatorThroughputSpec extends AnyFlatSpec with rvtng.IsolatedChis
         (BigInt(vrs2 & 0x1f) << 20) |
         (BigInt(vrs1 & 0x1f) << 15) |
         (BigInt(op & 3) << 10)))
+
+  private def int(
+    name: String,
+    op: Int,
+    vb: Int,
+    vrs2: Int,
+    vrs1: Int
+  ): KernelInst =
+    KernelInst(name, raw(0x21,
+      (BigInt(vb & 1) << 25) |
+        (BigInt(vrs2 & 0x1f) << 20) |
+        (BigInt(vrs1 & 0x1f) << 15) |
+        (BigInt(op & 0xff) << 7)))
 
   private def cmp(
     name: String,
@@ -121,7 +138,7 @@ class VecGroupOperatorThroughputSpec extends AnyFlatSpec with rvtng.IsolatedChis
     val negLog2E = 0x100L
     val one = 0x200L
     val output = 0x300L
-    val taskStride = 0x1000L
+    val taskStride = 0x400L
 
     val program: Vector[KernelInst] = Vector(
       load("x", vb = 0, sel = 0, input),
@@ -179,7 +196,7 @@ class VecGroupOperatorThroughputSpec extends AnyFlatSpec with rvtng.IsolatedChis
     val scale = 0xa00L
     val floor = 0xb00L
     val zero = 0xc00L
-    val taskStride = 0x2000L
+    val taskStride = 0x1000L
     val validLanes = 48
     val expectedTileSum: Double = 12.0 * (1.0 + 0.5 + 0.25 + 0.125)
 
@@ -322,65 +339,237 @@ class VecGroupOperatorThroughputSpec extends AnyFlatSpec with rvtng.IsolatedChis
     }
   }
 
-  private def tasks(testParams: VecParams, stride: Long): Vector[Task] =
-    Vector.tabulate(taskCount) { task =>
-      Task(base = task * stride, slotId = task % testParams.maxInflightBlock)
+  private case class PeakOperator(
+    name: String,
+    op: Int,
+    input: Float,
+    expected: Float,
+    minimumOpsPerCycle: Double
+  )
+
+  private object ArithmeticWorkload {
+    val input = 0x000L
+    val output = 0x100L
+    val taskStride = 0x200L
+
+    def program(operator: PeakOperator): Vector[KernelInst] = {
+      val isMultiply = operator.op == 2
+      val loads = if (isMultiply) {
+        Vector(load("input", vb = 0, sel = 0, input))
+      } else {
+        Vector.tabulate(params.subRegBankCount) { copy =>
+          load(s"input.$copy", vb = 1, sel = 0, input)
+        }
+      }
+      loads ++ Vector.tabulate(arithmeticIterations) { iteration =>
+        val source = if (isMultiply) 0 else 16 + iteration % params.subRegBankCount
+        fp(s"${operator.name}.$iteration", operator.op, vb = 0,
+          vrs2 = source, vrs1 = source)
+      } ++
+        Vector(store("output", sel = 1, vrs1 = 0, output))
     }
 
-  lsuWidths.foreach { lsuWidth =>
-    it should s"measure deterministic multi-task SiLU cycles with a ${lsuWidth}B LSU" in {
-      val testParams = params.copy(lsuPortBytes = lsuWidth)
-      simulate(new VecGroup(testParams, groupId = 0)) { dut =>
-        val memory = new UramModel(testParams)
-        for (task <- 0 until taskCount) {
-          SiluWorkload.initialize(memory, task)
-        }
+    def initialize(memory: UramModel, task: Int, operator: PeakOperator): Unit = {
+      val base = task * taskStride
+      memory.writeVector(base + input,
+        Vector.fill(params.laneWidth)(floatBits(operator.input)))
+    }
 
-        val result = runWorkload(
-          dut,
-          testParams,
-          SiluWorkload.program,
-          tasks(testParams, SiluWorkload.taskStride),
-          memory
+    def check(memory: UramModel, task: Int, operator: PeakOperator): Unit = {
+      val base = task * taskStride
+      checkNear(
+        memory.readVector(base + output),
+        Vector.fill(params.laneWidth)(operator.expected.toDouble),
+        absTolerance = 0.0,
+        relTolerance = 0.0,
+        clue = s"FP ${operator.name} task $task"
+      )
+    }
+  }
+
+  private object MixedAddWorkload {
+    val input = 0x000L
+    val intOutput = 0x100L
+    val fpOutput = 0x200L
+    val taskStride = 0x300L
+    val inputBits = floatBits(1.0f)
+    val intExpected = (inputBits * 2) & u32Mask
+
+    val program: Vector[KernelInst] =
+      Vector.tabulate(params.subRegBankCount) { copy =>
+        load(s"input.$copy", vb = 1, sel = 0, input)
+      } ++ Vector.tabulate(mixedIterations) { iteration =>
+        val fpSource = 16 + (2 * iteration) % params.subRegBankCount
+        val intSource = 16 + (2 * iteration + 1) % params.subRegBankCount
+        Vector(
+          fp(s"fp.add.$iteration", op = 0, vb = 0, vrs2 = fpSource, vrs1 = fpSource),
+          int(s"int.add.$iteration", op = 0x04, vb = 0, vrs2 = intSource, vrs1 = intSource)
         )
+      }.flatten ++ Vector(
+        store("int.output", sel = 1, vrs1 = 0, intOutput),
+        fp("fp.add.check", op = 0, vb = 0, vrs2 = 16, vrs1 = 16),
+        store("fp.output", sel = 2, vrs1 = 0, fpOutput)
+      )
 
-        for (task <- 0 until taskCount) {
-          SiluWorkload.check(memory, task)
-        }
-        println(s"[FlexVec LSU width] ${result.summary(s"SiLU-${lsuWidth}B")}")
-        assert(result.totalCycles <= siluBaselineCycles(lsuWidth),
-          s"${lsuWidth}B LSU SiLU throughput regressed: ${result.totalCycles} cycles, " +
-            s"baseline ${siluBaselineCycles(lsuWidth)}")
+    def initialize(memory: UramModel, task: Int): Unit = {
+      val base = task * taskStride
+      memory.writeVector(base + input, Vector.fill(params.laneWidth)(inputBits))
+    }
+
+    def check(memory: UramModel, task: Int): Unit = {
+      val base = task * taskStride
+      checkNear(
+        memory.readVector(base + fpOutput),
+        Vector.fill(params.laneWidth)(2.0),
+        absTolerance = 0.0,
+        relTolerance = 0.0,
+        clue = s"mixed FP add task $task"
+      )
+      memory.readVector(base + intOutput).zipWithIndex.foreach { case (actual, lane) =>
+        assert(actual == intExpected,
+          s"mixed Int add task $task lane $lane: got 0x${actual.toString(16)}, " +
+            s"expected 0x${intExpected.toString(16)}")
       }
     }
   }
 
-  lsuWidths.foreach { lsuWidth =>
-    it should s"measure deterministic multi-task attention cycles with a ${lsuWidth}B LSU" in {
-      val testParams = params.copy(lsuPortBytes = lsuWidth)
-      assert(SoftmaxWorkload.program.length == 73)
-      simulate(new VecGroup(testParams, groupId = 0)) { dut =>
-        val memory = new UramModel(testParams)
+  private def tasks(testParams: VecParams, stride: Long): Vector[Task] =
+    (for {
+      d3 <- 0 until dim3Size
+      d2 <- 0 until dim2Size
+    } yield {
+      val task = d3 * dim2Size + d2
+      Task(base = task * stride, slotId = task % testParams.maxInflightBlock, d2, d3)
+    }).toVector
+
+  it should "measure deterministic multi-task SiLU cycles with a 128B LSU" in {
+    simulate(new VecGroup(params, groupId = 0)) { dut =>
+      val memory = new UramModel(params)
+      for (task <- 0 until taskCount) {
+        SiluWorkload.initialize(memory, task)
+      }
+
+      val result = runWorkload(
+        dut,
+        params,
+        SiluWorkload.program,
+        tasks(params, SiluWorkload.taskStride),
+        memory
+      )
+
+      for (task <- 0 until taskCount) {
+        SiluWorkload.check(memory, task)
+      }
+      println(s"[FlexVec throughput] ${result.summary("SiLU-128B")} DIM2=$dim2Size DIM3=$dim3Size")
+      assert(result.totalCycles <= siluCycleLimit,
+        s"128B LSU SiLU throughput regressed: ${result.totalCycles} cycles, limit $siluCycleLimit")
+    }
+  }
+
+  it should "measure deterministic multi-task attention cycles with a 128B LSU" in {
+    assert(SoftmaxWorkload.program.length == 73)
+    simulate(new VecGroup(params, groupId = 0)) { dut =>
+      val memory = new UramModel(params)
+      for (task <- 0 until taskCount) {
+        SoftmaxWorkload.initialize(memory, task)
+      }
+
+      val result = runWorkload(
+        dut,
+        params,
+        SoftmaxWorkload.program,
+        tasks(params, SoftmaxWorkload.taskStride),
+        memory
+      )
+
+      for (task <- 0 until taskCount) {
+        SoftmaxWorkload.check(memory, task)
+      }
+      println(s"[FlexVec throughput] ${result.summary("attention-128B")} DIM2=$dim2Size DIM3=$dim3Size")
+      assert(result.totalCycles <= attentionCycleLimit,
+        s"128B LSU attention throughput regressed: ${result.totalCycles} cycles, limit $attentionCycleLimit")
+    }
+  }
+
+  private val peakOperators = Seq(
+    PeakOperator("add", op = 0, input = 1.0f, expected = 2.0f,
+      minimumOpsPerCycle = 30.0),
+    PeakOperator("sub", op = 1, input = 1.0f, expected = 0.0f,
+      minimumOpsPerCycle = 30.0),
+    PeakOperator("mul", op = 2, input = 1.0f, expected = 1.0f,
+      minimumOpsPerCycle = 30.0)
+  )
+
+  peakOperators.foreach { operator =>
+    it should s"measure sustained FP ${operator.name} throughput with large DIM2/DIM3 parallelism" in {
+      simulate(new VecGroup(params, groupId = 0)) { dut =>
+        val memory = new UramModel(params)
         for (task <- 0 until taskCount) {
-          SoftmaxWorkload.initialize(memory, task)
+          ArithmeticWorkload.initialize(memory, task, operator)
         }
 
         val result = runWorkload(
           dut,
-          testParams,
-          SoftmaxWorkload.program,
-          tasks(testParams, SoftmaxWorkload.taskStride),
+          params,
+          ArithmeticWorkload.program(operator),
+          tasks(params, ArithmeticWorkload.taskStride),
           memory
         )
 
         for (task <- 0 until taskCount) {
-          SoftmaxWorkload.check(memory, task)
+          ArithmeticWorkload.check(memory, task, operator)
         }
-        println(s"[FlexVec LSU width] ${result.summary(s"attention-${lsuWidth}B")}")
-        assert(result.totalCycles <= attentionBaselineCycles(lsuWidth),
-          s"${lsuWidth}B LSU attention throughput regressed: ${result.totalCycles} cycles, " +
-            s"baseline ${attentionBaselineCycles(lsuWidth)}")
+        val scalarOps = taskCount.toLong * arithmeticIterations * params.laneWidth
+        val opsPerCycle = scalarOps.toDouble / result.totalCycles
+        val peakOpsPerCycle = params.laneWidth.toDouble /
+          (if (operator.op == 2) params.multiplyRatio else params.fpAddSubRatio)
+        println(f"[FlexVec FP peak] ${operator.name} DIM2=$dim2Size DIM3=$dim3Size " +
+          f"scalarOps=$scalarOps cycles=${result.totalCycles} ops/cycle=$opsPerCycle%.3f " +
+          f"theoretical=$peakOpsPerCycle%.1f utilization=${opsPerCycle / peakOpsPerCycle * 100}%.2f%%")
+        assert(opsPerCycle >= operator.minimumOpsPerCycle,
+          f"FP ${operator.name} throughput regressed: $opsPerCycle%.3f < ${operator.minimumOpsPerCycle}%.3f")
+        assert(opsPerCycle <= peakOpsPerCycle,
+          f"FP ${operator.name} exceeded the structural peak: $opsPerCycle%.3f > $peakOpsPerCycle%.3f")
       }
+    }
+  }
+
+  it should "measure concurrent resident FP and integer add throughput" in {
+    assert(MixedAddWorkload.program.length <= params.maxInstCount)
+    simulate(new VecGroup(params, groupId = 0)) { dut =>
+      val memory = new UramModel(params)
+      for (task <- 0 until taskCount) {
+        MixedAddWorkload.initialize(memory, task)
+      }
+
+      val result = runWorkload(
+        dut,
+        params,
+        MixedAddWorkload.program,
+        tasks(params, MixedAddWorkload.taskStride),
+        memory
+      )
+
+      for (task <- 0 until taskCount) {
+        MixedAddWorkload.check(memory, task)
+      }
+      val opsPerKind = taskCount.toLong * mixedIterations * params.laneWidth
+      val fpOpsPerCycle = opsPerKind.toDouble / result.totalCycles
+      val intOpsPerCycle = opsPerKind.toDouble / result.totalCycles
+      val fpPeak = params.laneWidth.toDouble / params.fpAddSubRatio
+      val intPeak = params.laneWidth.toDouble / params.integerRatio
+      println(f"[FlexVec mixed peak] DIM2=$dim2Size DIM3=$dim3Size cycles=${result.totalCycles} " +
+        f"FP-add=$fpOpsPerCycle%.3f/$fpPeak%.1f ops/cycle " +
+        f"Int-add=$intOpsPerCycle%.3f/$intPeak%.1f ops/cycle " +
+        f"combined=${fpOpsPerCycle + intOpsPerCycle}%.3f ops/cycle")
+      assert(fpOpsPerCycle >= mixedMinimumOpsPerCycle,
+        f"mixed FP add throughput regressed: $fpOpsPerCycle%.3f < $mixedMinimumOpsPerCycle%.3f")
+      assert(intOpsPerCycle >= mixedMinimumOpsPerCycle,
+        f"mixed Int add throughput regressed: $intOpsPerCycle%.3f < $mixedMinimumOpsPerCycle%.3f")
+      assert(fpOpsPerCycle <= fpPeak,
+        f"mixed FP add exceeded the structural peak: $fpOpsPerCycle%.3f > $fpPeak%.3f")
+      assert(intOpsPerCycle <= intPeak,
+        f"mixed Int add exceeded the structural peak: $intOpsPerCycle%.3f > $intPeak%.3f")
     }
   }
 }

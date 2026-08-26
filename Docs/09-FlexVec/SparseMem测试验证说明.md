@@ -194,15 +194,36 @@ SparseMem 同样使用两个 32-lane beat，但当前按 request-response 顺序
 
 `FlexVecTopSpec` 还通过完整顶层路径检查了默认 128B LSU 的两 beat load/store，以及每个 beat 内四个 32B Channel 的地址递增规则。
 
-## LSU 宽度性能对比
+## 128B LSU 算子性能
 
-`VecGroupOperatorThroughputSpec` 在 16 个 task、指令返回一拍、URAM 响应一拍的固定模型下，对 32B、64B 和 128B LSU 运行相同的 SiLU 与 attention workload：
+`VecGroupOperatorThroughputSpec` 固定使用默认 128B LSU，每个 LSU beat 并行访问 4 个 32B URAM Channel。测试将 `DIM2=64, DIM3=4` 展开为 256 个 task，并把对应坐标送入 `VecVForkTaskReq`；单个 `VecGroup` 最多只有 8 个并行 thread，因此该规模有 32 倍的 task 级并行余量。
 
-| LSU 宽度 | URAM 32B ports | SiLU cycles | Attention cycles |
-| --- | ---: | ---: | ---: |
-| 32B | 1 | 1227 | 8304 |
-| 64B | 2 | 701 | 5201 |
-| 128B | 4 | 506 | 3938 |
+SiLU 输入为 256 个 64-lane FP32 向量，共 16,384 个元素。Attention workload 是 73 条指令的 online-softmax 更新核心，处理 256 个 64-lane row，每行 48 个有效 score，共 12,288 个有效 score。在指令返回一拍、URAM 响应一拍的固定模型下，实测如下：
+
+| Workload | Tasks | FP32 elements / valid scores | Cycles | Cycles/task |
+| --- | ---: | ---: | ---: | ---: |
+| SiLU | 256 | 16,384 elements | 7,040 | 27.500 |
+| Online-softmax | 256 | 12,288 valid scores | 51,550 | 201.367 |
+
+Add、sub、mul 分别独立运行 256 task × 120 条向量指令 × 64 lane，即每个算子 1,966,080 次标量 FP32 运算：
+
+| 算子 | Cycles | 实测 FP ops/cycle | 单 VecGroup 结构峰值 | 利用率 |
+| --- | ---: | ---: | ---: | ---: |
+| add | 64,468 | 30.497 | 32.0 | 95.30% |
+| sub | 64,468 | 30.497 | 32.0 | 95.30% |
+| mul | 64,870 | 30.308 | 32.0 | 94.71% |
+
+这三个 workload 的算术段不再访问 URAM：源操作数从 VecRF 读取，结果写回 VecRF，只有 task 边界的 load/store 计入总周期。Add/sub 使用 queue 1 中分布在四个 Bank 的只读常量，结果写 queue 0，不存在算术 RAW 依赖；mul 使用驻留在 queue 0 的 `1.0 × 1.0` 链，由 8 个 thread 隐藏固定结果延迟。`fpAddSubRatio=2` 和 `multiplyRatio=2`，因此单 `VecGroup` 中每类资源的结构上限均为 64 lane / 2 = 32 FP ops/cycle。
+
+混合基准在每个 task 中交错执行 60 条 FP add 和 60 条 Int add，每类共 983,040 次标量运算。测试先在 VecRF queue 1 的四个 Bank 各驻留一份只读常量，算术结果写 queue 0，并轮换源 Bank 消除 RAW 依赖。FP add 和 Int add 使用独立 ALU group，但共享单发射端口，所以结构理想值是 32 FP + 32 Int = 64 ops/cycle：
+
+| Workload | Cycles | FP add ops/cycle | Int add ops/cycle | Combined | 结构理想值 | 利用率 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| FP add + Int add | 48,341 | 20.336 | 20.336 | 40.671 | 64.0 | 63.55% |
+
+混合实测尚未接近 32+32，差距不来自 LSU 或算术 RAW 依赖，可作为后续分析共享 issue、VecRF Bank reservation 和 thread fetch 调度的回归基线。
+
+上表测量的是单个 `VecGroup`。默认顶层有两个 `VecGroup`，对应理论合计峰值为 64 FP ops/cycle，但不对单组实测结果乘二。`FlashAttentionPipelineShapeSpec` 另外经过完整 `FlexVecTop`/`VecVFork` 路径验证 `B=1, Hq=1, Hkv=1, Nq=192, Nk=128, D=64`：每个 vFork 的真实 `DIM2=64`，共 3 个 Q tile consumer、2 个 KV tile 和 5 个执行 phase。
 
 这些数字用于 RTL 相对性能回归，不代表带完整 URAM 争用和后端延迟的系统级周期。
 
@@ -212,6 +233,8 @@ SparseMem 同样使用两个 32-lane beat，但当前按 request-response 顺序
 ./mill --no-server test.testOnly rvtng.flexvec.SparseMemSpec
 ./mill --no-server test.testOnly rvtng.flexvec.VecLSUSpec
 ./mill --no-server test.testOnly rvtng.flexvec.FlexVecTopSpec
+./mill --no-server test.testOnly rvtng.flexvec.FlashAttentionPipelineShapeSpec
+./mill --no-server test.testOnly rvtng.flexvec.VecGroupOperatorThroughputSpec
 ```
 
 ## 当前未覆盖项

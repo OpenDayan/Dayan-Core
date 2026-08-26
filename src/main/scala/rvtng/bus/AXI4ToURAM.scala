@@ -198,7 +198,7 @@ class AXI4ToURAM(
   writeRequest.bits.id := writeInfo.asUInt
   for (port <- 0 until uramPortCount) {
     val localAddress =
-      writeAddress(uramParms.addrWidth - 1, 0) + (port * uramPortBytes).U
+      Cat(writeAddress(uramParms.addrWidth - 1, axiOffsetBits), (port * uramPortBytes).U(axiOffsetBits.W))
     val swizzledAddress = SwizzleAddr(
       localAddress,
       aw.bits.user(AXI4URAMSwizzleMBS)

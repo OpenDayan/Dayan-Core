@@ -4,9 +4,10 @@ import chisel3._
 import chisel3.util._
 import _root_.circt.stage.ChiselStage
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
-import rvtng.neouram.{PartialURAM, URAMParms, SwizzleAddr}
+import rvtng.neouram.{PartialURAM, URAMIf, URAMParms, URAMReq, SwizzleAddr}
 import rvtng.utils.{Context, InstScoreboard, RVTIntPlacer}
 import xs.utils.mbist.MbistPipeline
+import xs.utils.queue.FastQueue
 
 case class MatParams(
   // 地址位宽
@@ -278,12 +279,28 @@ class MatTop(params: MatParams) extends Module {
   pp.busWResp  := uramCWrite.busWResp
 
   // uram connection
-  uramARead.uramIf <> io.uramIfs(0)
-  uramBRead.uramIf <> io.uramIfs(1)
-  uramAScaleRead.uramIf <> io.uramIfs(2)
-  uramBScaleRead.uramIf <> io.uramIfs(3)
-  uramCRead.uramIf <> io.uramIfs(4)
-  uramCWrite.uramIf <> io.uramIfs(5)
+  // Keep every outward request signal behind the FastQueue driver register.
+  // Two entries preserve one request per cycle while isolating address,
+  // byte-enable, id, and valid generation from the MatTop output boundary.
+  private def connectRegisteredUramRequest(
+      name: String,
+      internal: URAMIf,
+      external: URAMIf
+  ): Unit = {
+    require(internal.params == external.params)
+    val requestQ = Module(new FastQueue(new URAMReq(internal.params), 2))
+    requestQ.suggestName(name)
+    requestQ.io.enq <> internal.a
+    external.a <> requestQ.io.deq
+    internal.d <> external.d
+  }
+
+  connectRegisteredUramRequest("uramAReadReqQ", uramARead.uramIf, io.uramIfs(0))
+  connectRegisteredUramRequest("uramBReadReqQ", uramBRead.uramIf, io.uramIfs(1))
+  connectRegisteredUramRequest("uramAScaleReadReqQ", uramAScaleRead.uramIf, io.uramIfs(2))
+  connectRegisteredUramRequest("uramBScaleReadReqQ", uramBScaleRead.uramIf, io.uramIfs(3))
+  connectRegisteredUramRequest("uramCReadReqQ", uramCRead.uramIf, io.uramIfs(4))
+  connectRegisteredUramRequest("uramCWriteReqQ", uramCWrite.uramIf, io.uramIfs(5))
 
   io.instReq.ready := (legalTask && taskCmdReady) |
     decodeSetPtr |

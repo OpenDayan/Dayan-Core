@@ -71,6 +71,73 @@ class AXI4ToURAMSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.uramIf.d.bits.data.get(1).poke(highData.U)
   }
 
+  private def waitFor(dut: AXI4ToURAM, clue: String)(condition: => Boolean): Unit = {
+    var cycles = 0
+    while (!condition) {
+      assert(cycles < 100, s"timeout waiting for $clue")
+      dut.clock.step()
+      cycles += 1
+    }
+  }
+
+  private def issueScalarWrite(
+      dut: AXI4ToURAM,
+      id: Int,
+      address: Int,
+      data: BigInt,
+      uram: Array[Int]
+  ): Unit = {
+    val beatOffset = address & 63
+
+    dut.io.axi4.aw.valid.poke(true.B)
+    dut.io.axi4.aw.bits.poke(0.U.asTypeOf(dut.io.axi4.aw.bits))
+    dut.io.axi4.aw.bits.id.poke(id.U)
+    dut.io.axi4.aw.bits.addr.poke(address.U)
+    dut.io.axi4.aw.bits.len.poke(0.U)
+    dut.io.axi4.aw.bits.size.poke(2.U)
+    dut.io.axi4.aw.bits.burst.poke(AXI4Parameters.BURST_INCR)
+    dut.io.axi4.aw.bits.user(AXI4URAMSwizzleMBS).poke(0.U)
+
+    dut.io.axi4.w.valid.poke(true.B)
+    dut.io.axi4.w.bits.poke(0.U.asTypeOf(dut.io.axi4.w.bits))
+    dut.io.axi4.w.bits.data.poke((data << (beatOffset * 8)).U)
+    dut.io.axi4.w.bits.strb.poke((BigInt(0xf) << beatOffset).U)
+    dut.io.axi4.w.bits.last.poke(true.B)
+
+    dut.io.axi4.aw.ready.expect(true.B)
+    dut.io.axi4.w.ready.expect(true.B)
+    dut.clock.step()
+    dut.io.axi4.aw.valid.poke(false.B)
+    dut.io.axi4.w.valid.poke(false.B)
+
+    waitFor(dut, s"scalar write request at 0x${address.toHexString}") {
+      dut.io.uramIf.a.valid.peek().litToBoolean
+    }
+    val requestId = dut.io.uramIf.a.bits.id.peek().litValue
+    dut.io.uramIf.a.bits.port.foreach { port =>
+      if (port.valid.peek().litToBoolean) {
+        val portAddress = port.bits.address.peek().litValue.toInt
+        val byteEnable = port.bits.byteEnable.peek().litValue
+        val portData = port.bits.data.get.peek().litValue
+        for (byte <- 0 until 32 if byteEnable.testBit(byte)) {
+          uram(portAddress + byte) = ((portData >> (byte * 8)) & 0xff).toInt
+        }
+      }
+    }
+    dut.clock.step()
+
+    driveResponse(dut, requestId)
+    dut.io.uramIf.d.ready.expect(true.B)
+    dut.clock.step()
+    dut.io.uramIf.d.valid.poke(false.B)
+
+    waitFor(dut, s"scalar write response at 0x${address.toHexString}") {
+      dut.io.axi4.b.valid.peek().litToBoolean
+    }
+    dut.io.axi4.b.bits.id.expect(id.U)
+    dut.clock.step()
+  }
+
   it should "expand a read burst at one 512-bit beat per cycle without waiting for responses" in {
     simulate(new AXI4ToURAM(axiParams, uramParams)) { dut =>
       initialize(dut)
@@ -232,6 +299,43 @@ class AXI4ToURAMSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.uramIf.d.ready.expect(true.B)
       dut.clock.step()
       dut.io.uramIf.d.valid.poke(false.B)
+    }
+  }
+
+  it should "preserve a 256-byte tile copied with scalar 32-bit stores" in {
+    simulate(new AXI4ToURAM(axiParams, uramParams)) { dut =>
+      initialize(dut)
+      dut.io.uramIf.a.ready.poke(true.B)
+
+      val tileBytes = 256
+      val outputBase = 0x400
+      val poison = 0xa5
+      val uram = Array.fill(outputBase + tileBytes + 64)(poison)
+      val expected = Array.tabulate(tileBytes)(byte => (byte * 37 + 11) & 0xff)
+
+      // Mirrors the failing operator's scalar-copy phase. DMA-in is represented
+      // by `expected`; applying emitted URAM writes and reading the array back
+      // represents DMA-out.
+      for (word <- 0 until tileBytes / 4) {
+        val bytes = expected.slice(word * 4, word * 4 + 4)
+        val data = bytes.zipWithIndex.foldLeft(BigInt(0)) { case (packed, (byte, lane)) =>
+          packed | (BigInt(byte) << (lane * 8))
+        }
+        issueScalarWrite(
+          dut,
+          id = word & 0x3f,
+          address = outputBase + word * 4,
+          data = data,
+          uram = uram
+        )
+      }
+
+      val actual = uram.slice(outputBase, outputBase + tileBytes)
+      assert(
+        actual.sameElements(expected),
+        s"scalar URAM copy corrupted ${actual.zip(expected).count { case (got, want) => got != want }}" +
+          s"/$tileBytes bytes"
+      )
     }
   }
 }
