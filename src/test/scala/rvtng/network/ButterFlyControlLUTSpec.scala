@@ -40,7 +40,7 @@ class ButterFlyControlLUTHarness(n: Int) extends Module {
 class ButterFlyControlLUTSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "ButterFlyControlLUT"
 
-  it should "route each compress group zero lane into the low output lanes" in {
+  it should "route and repeat every compressed group-zero lane" in {
     val n = 64
 
     simulate(new ButterFlyControlLUTHarness(n)) { dut =>
@@ -62,8 +62,10 @@ class ButterFlyControlLUTSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         }
 
         val groupSize = 1 << amount
-        for (lane <- 0 until n / groupSize) {
-          dut.io.out(lane).expect((0x1000 + lane * groupSize).U)
+        val packedLaneCount = n / groupSize
+        for (lane <- 0 until n) {
+          val packedLane = lane % packedLaneCount
+          dut.io.out(lane).expect((0x1000 + packedLane * groupSize).U)
         }
       }
     }

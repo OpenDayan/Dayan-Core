@@ -70,7 +70,7 @@ package rvtng.network
       }
     }
 
-    it should "compress each group zero lane into the low output lanes" in {
+    it should "compress group-zero lanes and repeat the packed result" in {
       val n = 64
       val params = VecParams(laneWidth = n)
 
@@ -94,14 +94,16 @@ package rvtng.network
           }
 
           val groupSize = 1 << amount
-          for (lane <- 0 until n / groupSize) {
-            dut.io.out(lane).expect((0x1000 + lane * groupSize).U)
+          val packedLaneCount = n / groupSize
+          for (lane <- 0 until n) {
+            val packedLane = lane % packedLaneCount
+            dut.io.out(lane).expect((0x1000 + packedLane * groupSize).U)
           }
         }
       }
     }
 
-    it should "decompress low lanes into each group zero lane" in {
+    it should "decompress and broadcast each packed lane across its group" in {
       val n = 64
       val params = VecParams(laneWidth = n)
 
@@ -124,8 +126,8 @@ package rvtng.network
           }
 
           val groupSize = 1 << amount
-          for (lane <- 0 until n / groupSize) {
-            dut.io.out(lane * groupSize).expect((0x2000 + lane).U)
+          for (lane <- 0 until n) {
+            dut.io.out(lane).expect((0x2000 + lane / groupSize).U)
           }
         }
       }

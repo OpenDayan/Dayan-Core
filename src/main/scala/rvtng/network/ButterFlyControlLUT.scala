@@ -5,7 +5,14 @@ import chisel3.util._
 import rvtng.utils.ROMWrapper
 
 object ButterFlyControlLUT {
-  private type Assignment = (Int, Int, Int)
+  private case class RouteStep(stage: Int, switchIdx: Int, inputPort: Int, outputPort: Int)
+
+  private val switchConnectionsByState = Seq(
+    Set(0 -> 0, 1 -> 1), // direct
+    Set(0 -> 1, 1 -> 0), // swap
+    Set(0 -> 0, 0 -> 1), // broadcast upper
+    Set(1 -> 0, 1 -> 1)  // broadcast lower
+  )
 
   private def isPow2(value: Int): Boolean =
     value > 0 && (value & (value - 1)) == 0
@@ -51,12 +58,12 @@ object ButterFlyControlLUT {
       }
   }
 
-  private def routePath(n: Int, inputLane: Int, logicalOutputLane: Int): Seq[Assignment] = {
+  private def routePath(n: Int, inputLane: Int, logicalOutputLane: Int): Seq[RouteStep] = {
     val numStages = log2Ceil(n)
     val tag = inputLane ^ logicalOutputLane
     val internalOutputLane = bitReverse(logicalOutputLane, numStages)
     var lane = inputLane
-    val assignments = scala.collection.mutable.ArrayBuffer.empty[Assignment]
+    val steps = scala.collection.mutable.ArrayBuffer.empty[RouteStep]
 
     for (stage <- 0 until numStages) {
       val state = (tag >> stage) & 1
@@ -64,7 +71,7 @@ object ButterFlyControlLUT {
       val inputPort = lane & 1
       val outputPort = inputPort ^ state
       val stageOutputLane = switchIdx * 2 + outputPort
-      assignments += ((stage, switchIdx, state))
+      steps += RouteStep(stage, switchIdx, inputPort, outputPort)
 
       lane =
         if (stage == numStages - 1) stageOutputLane
@@ -72,26 +79,39 @@ object ButterFlyControlLUT {
     }
 
     require(lane == internalOutputLane, s"route ended at internal output $lane, expected $internalOutputLane")
-    assignments.toSeq
+    steps.toSeq
   }
 
   private def calculateRoute(n: Int, routes: Seq[(Int, Int)]): Seq[Seq[Int]] = {
     val numStages = log2Ceil(n)
     val switchesPerStage = n / 2
-    val states = Array.fill(numStages, switchesPerStage)(-1)
+    val connections = Array.fill(numStages, switchesPerStage)(
+      scala.collection.mutable.Set.empty[(Int, Int)]
+    )
+    val inputSources = Array.fill(numStages, switchesPerStage, 2)(-1)
 
     for ((inputLane, logicalOutputLane) <- routes) {
-      for ((stage, switchIdx, state) <- routePath(n, inputLane, logicalOutputLane)) {
-        val currentState = states(stage)(switchIdx)
+      for (step <- routePath(n, inputLane, logicalOutputLane)) {
+        val currentSource = inputSources(step.stage)(step.switchIdx)(step.inputPort)
         require(
-          currentState == -1 || currentState == state,
-          s"route conflict at stage $stage switch $switchIdx"
+          currentSource == -1 || currentSource == inputLane,
+          s"route source conflict at stage ${step.stage} switch ${step.switchIdx}"
         )
-        states(stage)(switchIdx) = state
+        inputSources(step.stage)(step.switchIdx)(step.inputPort) = inputLane
+        connections(step.stage)(step.switchIdx) += step.inputPort -> step.outputPort
       }
     }
 
-    states.map(_.map(state => if (state < 0) 0 else state).toSeq).toSeq
+    connections.zipWithIndex.map { case (stageConnections, stage) =>
+      stageConnections.zipWithIndex.map { case (required, switchIdx) =>
+        val state = switchConnectionsByState.indexWhere(required.subsetOf)
+        require(
+          state >= 0,
+          s"route conflict at stage $stage switch $switchIdx for connections ${required.mkString(", ")}"
+        )
+        state
+      }.toSeq
+    }.toSeq
   }
 
   private def statesToControlValue(states: Seq[Seq[Int]], n: Int): BigInt = {
@@ -157,17 +177,22 @@ object ButterFlyControlLUT {
     val groupSizes = Iterator.iterate(2)(_ * 2).takeWhile(_ < n).toSeq
     groupSizes.foreach { groupSize =>
       val p = log2Ceil(groupSize)
-      val compressRoutes = (0 until n / groupSize).map { logicalOutputLane =>
-        (logicalOutputLane * groupSize, logicalOutputLane)
+      val packedLaneCount = n / groupSize
+      val compressRoutes = for {
+        copy <- 0 until groupSize
+        packedLane <- 0 until packedLaneCount
+      } yield {
+        (packedLane * groupSize, copy * packedLaneCount + packedLane)
       }
       val compressControl = controlValue(n, compressRoutes)
       for (op <- Seq(6, 7)) set(op, p, compressControl)
 
-      val decompressRoutes = (0 until n / groupSize).map { logicalInputLane =>
-        (
-          bitReverse(logicalInputLane, amountWidth),
-          bitReverse(logicalInputLane * groupSize, amountWidth)
-        )
+      val decompressRoutes = for {
+        packedLane <- 0 until packedLaneCount
+        groupLane <- 0 until groupSize
+      } yield {
+        val logicalOutputLane = packedLane * groupSize + groupLane
+        (bitReverse(packedLane, amountWidth), bitReverse(logicalOutputLane, amountWidth))
       }
       val decompressControl = controlValue(n, decompressRoutes)
       for (op <- Seq(6, 7)) set(op, n / 2 + p, decompressControl, decompress = true)
