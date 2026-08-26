@@ -217,6 +217,26 @@ class VecInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
+  it should "reset and snapshot one URAM channel stride per iterator selector" in {
+    simulate(new VecInstDispatch(params)) { dut =>
+      clearInputs(dut)
+
+      for (sel <- 0 until 4) {
+        assert(executeRead(dut, tcsrInst(addr = 65 + sel, read = true)) == 32)
+      }
+
+      executeWrite(dut, tcsrInst(addr = 67, read = false), 512)
+      enqueue(dut, vecInst(1), 0x1111)
+      acceptVec(dut, vecInst(1), 0x1111)
+      enqueue(dut, tcsrInst(addr = 0, read = false), vforkPayload(epi0End = 1))
+      dut.io.vForkReq.valid.expect(true.B)
+      dut.io.vForkReq.bits.csr.uramChannelStride(0).expect(32.U)
+      dut.io.vForkReq.bits.csr.uramChannelStride(1).expect(32.U)
+      dut.io.vForkReq.bits.csr.uramChannelStride(2).expect(512.U)
+      dut.io.vForkReq.bits.csr.uramChannelStride(3).expect(32.U)
+    }
+  }
+
   it should "treat Context as write-only without producing a local response" in {
     simulate(new VecInstDispatch(params)) { dut =>
       clearInputs(dut)

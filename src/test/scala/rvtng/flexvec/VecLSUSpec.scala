@@ -80,7 +80,8 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     vrs2: Vector[BigInt] = laneData(2000),
     mask: BigInt = fullMask,
     scalar: BigInt = baseAddr,
-    base: BigInt = baseAddr
+    base: BigInt = baseAddr,
+    channelStride: BigInt = params.uramChannelBytes
   ): Unit = {
     dut.io.cmd.valid.poke(true.B)
     dut.io.cmd.bits.cmd.threadId.poke(threadId.U)
@@ -90,6 +91,7 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.cmd.bits.cmd.scalarWriteAddr.poke(scalarWriteAddr.U)
     dut.io.cmd.bits.cmd.base.poke(base.U)
     dut.io.cmd.bits.cmd.scalar.poke(scalar.U)
+    dut.io.cmd.bits.cmd.uramChannelStride.poke(channelStride.U)
     dut.io.cmd.bits.cmd.mask.poke(mask.U)
     pokeRfData(dut, vrs1, vrs2)
     dut.clock.step()
@@ -165,6 +167,7 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.io.uramReq.bits.id.expect(reqId(beat).U)
         dut.io.uramReq.bits.isWrite.expect(true.B)
         dut.io.uramReq.bits.address.expect((baseAddr + beat * params.lsuPortBytes).U)
+        dut.io.uramReq.bits.channelStride.expect(params.uramChannelBytes.U)
         dut.io.uramReq.bits.mask.expect(
           ((storeMask >> (beat * params.lsuBeatLaneWidth)) & beatMask).U)
         for (laneInBeat <- 0 until params.lsuBeatLaneWidth) {
@@ -197,6 +200,7 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.io.uramReq.bits.id.expect(reqId(beat).U)
         dut.io.uramReq.bits.isWrite.expect(false.B)
         dut.io.uramReq.bits.address.expect((baseAddr + beat * params.lsuPortBytes).U)
+        dut.io.uramReq.bits.channelStride.expect(params.uramChannelBytes.U)
         dut.clock.step()
       }
       dut.io.uramReq.ready.poke(false.B)
@@ -226,6 +230,36 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       }
       dut.clock.step()
 
+      expectIssueResp(dut, isStore = false)
+    }
+  }
+
+  it should "space URAM beats by four programmable channel strides" in {
+    simulate(new VecLSU(params)) { dut =>
+      clearInputs(dut)
+      val channelStride = 512
+      issueCmd(dut, VecLSUOp.uramLoad, channelStride = channelStride)
+
+      dut.io.uramReq.ready.poke(true.B)
+      val ids = collection.mutable.ArrayBuffer.empty[BigInt]
+      for (beat <- 0 until params.lsuBeatCount) {
+        waitFor(dut, dut.io.uramReq.valid.peek().litToBoolean,
+          s"strided URAM load beat $beat")
+        dut.io.uramReq.bits.address.expect(
+          (baseAddr + beat * params.uramChannelsPerGroup * channelStride).U)
+        dut.io.uramReq.bits.channelStride.expect(channelStride.U)
+        ids += dut.io.uramReq.bits.id.peek().litValue
+        dut.clock.step()
+      }
+      dut.io.uramReq.ready.poke(false.B)
+
+      ids.foreach { id =>
+        dut.io.uramResp.valid.poke(true.B)
+        dut.io.uramResp.bits.id.poke(id.U)
+        dut.clock.step()
+      }
+      dut.io.uramResp.valid.poke(false.B)
+      expectRfWrite(dut, Vector.fill(params.laneWidth)(BigInt(0)), "strided load RF write")
       expectIssueResp(dut, isStore = false)
     }
   }

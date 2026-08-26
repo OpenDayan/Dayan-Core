@@ -62,6 +62,7 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.taskIn.bits.startSlot.poke(startSlot.U)
     dut.io.taskIn.bits.instCount.poke(instCount.U)
     dut.io.taskIn.bits.cmd.raw.poke(dynamicTaskCmd.U)
+    dut.io.taskIn.bits.csr.uramChannelStride.foreach(_.poke(params.uramChannelBytes.U))
     dut.io.taskIn.ready.expect(true.B)
     dut.clock.step()
     dut.io.taskIn.valid.poke(false.B)
@@ -439,6 +440,53 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         Vector.fill(params.laneWidth)(gprValue), baseAddr = 0x5000))
 
       waitForTaskResp(dut, slotId = 0, executedInsts = 6)
+    }
+  }
+
+  it should "pipeline independent local broadcasts on consecutive cycles" in {
+    simulate(new VecGroup(params, 0)) { dut =>
+      clearInputs(dut)
+      enqueueTask(dut, instCount = 1, slotId = 0)
+      enqueueTask(dut, instCount = 1, slotId = 1)
+
+      waitFor(dut,
+        dut.io.instReq(0).valid.peek().litToBoolean && dut.io.instReq(1).valid.peek().litToBoolean,
+        "two local-broadcast fetch requests")
+      dut.io.instReq(0).ready.poke(true.B)
+      dut.io.instReq(1).ready.poke(true.B)
+      dut.clock.step()
+      dut.io.instReq(0).ready.poke(false.B)
+      dut.io.instReq(1).ready.poke(false.B)
+
+      val gprBroadcast = raw(0x10, BigInt(5) << 12)
+      dut.io.instResp(0).dst(0).poke(true.B)
+      dut.io.instResp(0).inst.raw.poke(gprBroadcast.U)
+      dut.io.instResp(0).inst.data.poke(BigInt("11223344", 16).U)
+      dut.io.instResp(1).dst(1).poke(true.B)
+      dut.io.instResp(1).inst.raw.poke(gprBroadcast.U)
+      dut.io.instResp(1).inst.data.poke(BigInt("aabbccdd", 16).U)
+      dut.clock.step()
+      dut.io.instResp.poke(0.U.asTypeOf(Vec(params.instQueueBank, new VecInstFetchResp(params))))
+
+      val responseCycles = collection.mutable.ArrayBuffer[Int]()
+      val responseSlots = collection.mutable.Set[BigInt]()
+      var cycle = 0
+      while (responseSlots.size < 2) {
+        assert(cycle < 32, "timeout waiting for pipelined local-broadcast responses")
+        dut.io.uramReq.valid.expect(false.B)
+        dut.io.sparseReq.valid.expect(false.B)
+        if (dut.io.taskResp.valid.peek().litToBoolean) {
+          dut.io.taskResp.bits.executedInsts.expect(1.U)
+          responseCycles += cycle
+          responseSlots += dut.io.taskResp.bits.slotId.peek().litValue
+        }
+        dut.clock.step()
+        cycle += 1
+      }
+
+      assert(responseSlots.toSet == Set(BigInt(0), BigInt(1)))
+      assert(responseCycles(1) == responseCycles(0) + 1,
+        s"local broadcasts retired at cycles ${responseCycles.mkString(", ")}")
     }
   }
 
@@ -851,6 +899,7 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
           dut.io.taskIn.bits.startSlot.poke(0.U)
           dut.io.taskIn.bits.instCount.poke(program.length.U)
           dut.io.taskIn.bits.cmd.raw.poke(dynamicTaskCmd.U)
+          dut.io.taskIn.bits.csr.uramChannelStride.foreach(_.poke(params.uramChannelBytes.U))
         }
 
         dut.io.instResp.poke(0.U.asTypeOf(Vec(params.instQueueBank, new VecInstFetchResp(params))))

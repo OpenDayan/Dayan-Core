@@ -133,12 +133,16 @@ class MuxMinMaxCompareGroup(params: VecParams) extends Module {
     (io.req.bits.cmd.groupOp === MuxMinMaxCompareOp.FloatCmp) ||
     (io.req.bits.cmd.groupOp === MuxMinMaxCompareOp.FloatMaxMin)
   val reqIsMux = io.req.bits.cmd.groupOp === MuxMinMaxCompareOp.Mux2
+  // Private FP32 func5 encodes max/min as 00100/00101. The internal integer
+  // max/min operation retains its existing 1=max convention.
+  val reqMaxMinIsMax = Mux(reqIsFloat,
+    !io.req.bits.cmd.imm(0), io.req.bits.cmd.imm(0))
   val reqLess =
-    (reqIsMaxMin && !io.req.bits.cmd.imm(0)) ||
+    (reqIsMaxMin && !reqMaxMinIsMax) ||
     (reqIsCmp && io.req.bits.cmd.imm(2))
   val reqEqual = reqIsCmp && io.req.bits.cmd.imm(1)
   val reqGreater =
-    (reqIsMaxMin && io.req.bits.cmd.imm(0)) ||
+    (reqIsMaxMin && reqMaxMinIsMax) ||
     (reqIsCmp && io.req.bits.cmd.imm(0))
   val reqLaneSelect = Wire(Vec(params.subRegLaneWidth, Bool()))
   val reqLaneResultSelectB = Wire(Vec(params.subRegLaneWidth, Bool()))

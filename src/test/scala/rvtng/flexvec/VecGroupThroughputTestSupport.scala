@@ -8,7 +8,13 @@ import scala.collection.mutable
 private[flexvec] object VecGroupThroughputTestSupport {
   final case class KernelInst(name: String, raw: BigInt, data: BigInt = 0)
 
-  final case class Task(base: Long, slotId: Int, d2: Int, d3: Int)
+  final case class Task(
+    base: Long,
+    slotId: Int,
+    d2: Int,
+    d3: Int,
+    uramChannelStrides: Vector[Long] = Vector.empty
+  )
 
   final case class RunResult(
     taskCount: Int,
@@ -16,7 +22,9 @@ private[flexvec] object VecGroupThroughputTestSupport {
     lastDoneCycle: Int,
     totalCycles: Int,
     acceptCycles: Vector[Int],
-    doneCycles: Vector[Int]
+    doneCycles: Vector[Int],
+    uramReadRequests: Int,
+    uramWriteRequests: Int
   ) {
     val tasksPerCycle: Double = taskCount.toDouble / totalCycles
     val cyclesPerTask: Double = totalCycles.toDouble / taskCount
@@ -42,20 +50,27 @@ private[flexvec] object VecGroupThroughputTestSupport {
 
     def accept(
       address: Long,
+      channelStride: Long,
       isWrite: Boolean,
       mask: BigInt,
       data: Vector[BigInt]
     ): Vector[BigInt] = {
       require(data.length == params.lsuBeatLaneWidth)
+      require(channelStride >= params.uramChannelBytes)
+      def laneAddress(lane: Int): Long = {
+        val channel = lane / params.uramChannelLaneWidth
+        val channelLane = lane % params.uramChannelLaneWidth
+        address + channel * channelStride + channelLane * 4L
+      }
       if (isWrite) {
         data.zipWithIndex.foreach { case (value, lane) =>
           if (mask.testBit(lane)) {
-            words(address + lane * 4L) = value & wordMask
+            words(laneAddress(lane)) = value & wordMask
           }
         }
         Vector.fill(params.lsuBeatLaneWidth)(BigInt(0))
       } else {
-        Vector.tabulate(params.lsuBeatLaneWidth)(lane => words(address + lane * 4L))
+        Vector.tabulate(params.lsuBeatLaneWidth)(lane => words(laneAddress(lane)))
       }
     }
   }
@@ -108,6 +123,8 @@ private[flexvec] object VecGroupThroughputTestSupport {
     require(uramResponseLatency >= 1)
     require(instResponseLatency >= 1)
     require(tasks.forall(task => task.slotId >= 0 && task.slotId < params.maxInflightBlock))
+    require(tasks.forall(task => task.uramChannelStrides.isEmpty ||
+      task.uramChannelStrides.length == FlexVecTCSR.bankCount))
 
     clearInputs(dut, params)
 
@@ -120,6 +137,8 @@ private[flexvec] object VecGroupThroughputTestSupport {
     val bankMask = params.instQueueBank - 1
     var nextTask = 0
     var completedTasks = 0
+    var uramReadRequests = 0
+    var uramWriteRequests = 0
     var cycle = 0
 
     while (completedTasks < tasks.length) {
@@ -136,6 +155,11 @@ private[flexvec] object VecGroupThroughputTestSupport {
         dut.io.taskIn.bits.cmd.raw.poke((BigInt(1) << 40).U)
         dut.io.taskIn.bits.coord.d2.poke(task.d2.U)
         dut.io.taskIn.bits.coord.d3.poke(task.d3.U)
+        dut.io.taskIn.bits.csr.uramChannelStride.zipWithIndex.foreach { case (stride, selector) =>
+          val channelStride = task.uramChannelStrides.lift(selector)
+            .getOrElse(params.uramChannelBytes.toLong)
+          stride.poke(channelStride.U)
+        }
         for (iter <- 0 until 4) {
           dut.io.taskIn.bits.sBase(iter).poke(task.base.U)
           dut.io.taskIn.bits.vBase(iter).poke(task.base.U)
@@ -214,6 +238,7 @@ private[flexvec] object VecGroupThroughputTestSupport {
 
       val acceptedUramResponse = if (uramReqFire) {
         val address = dut.io.uramReq.bits.address.peek().litValue.toLong
+        val channelStride = dut.io.uramReq.bits.channelStride.peek().litValue.toLong
         val isWrite = dut.io.uramReq.bits.isWrite.peek().litToBoolean
         val mask = dut.io.uramReq.bits.mask.peek().litValue
         val data = Vector.tabulate(params.lsuBeatLaneWidth) { lane =>
@@ -222,7 +247,7 @@ private[flexvec] object VecGroupThroughputTestSupport {
         Some(UramResponse(
           dueCycle = cycle + uramResponseLatency,
           id = dut.io.uramReq.bits.id.peek().litValue,
-          data = memory.accept(address, isWrite, mask, data)
+          data = memory.accept(address, channelStride, isWrite, mask, data)
         ))
       } else None
 
@@ -234,6 +259,10 @@ private[flexvec] object VecGroupThroughputTestSupport {
         dut.io.taskResp.bits.executedInsts.expect(program.length.U)
         doneCycles += cycle
         completedTasks += 1
+      }
+      if (uramReqFire) {
+        if (dut.io.uramReq.bits.isWrite.peek().litToBoolean) uramWriteRequests += 1
+        else uramReadRequests += 1
       }
 
       dut.clock.step()
@@ -268,7 +297,9 @@ private[flexvec] object VecGroupThroughputTestSupport {
       lastDoneCycle = lastDoneCycle,
       totalCycles = lastDoneCycle - firstAcceptCycle,
       acceptCycles = acceptCycles.toVector,
-      doneCycles = doneCycles.toVector
+      doneCycles = doneCycles.toVector,
+      uramReadRequests = uramReadRequests,
+      uramWriteRequests = uramWriteRequests
     )
   }
 }

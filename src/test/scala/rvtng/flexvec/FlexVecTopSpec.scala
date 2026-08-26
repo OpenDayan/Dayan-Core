@@ -81,7 +81,8 @@ class FlexVecTopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut: FlexVecTop,
     group: Int,
     baseAddr: Int,
-    data: Vector[BigInt]
+    data: Vector[BigInt],
+    channelStride: Int = channelBytes
   ): Unit = {
     val uram = dut.io.uramIfs(group)
     val ids = collection.mutable.ArrayBuffer.empty[BigInt]
@@ -94,7 +95,7 @@ class FlexVecTopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         port.valid.expect(true.B)
         port.bits.writeEnable.get.expect(false.B)
         port.bits.address.expect(
-          (baseAddr + beat * params.lsuPortBytes + channel * channelBytes).U)
+          (baseAddr + (beat * params.uramChannelsPerGroup + channel) * channelStride).U)
         port.bits.byteEnable.expect(((BigInt(1) << channelBytes) - 1).U)
       }
       ids += id
@@ -183,6 +184,35 @@ class FlexVecTopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.io.instResp.valid.peek().litToBoolean
       }
       dut.io.instResp.bits.rd.expect(5.U)
+      dut.io.instResp.bits.data.expect(params.maxInstCount.U)
+    }
+  }
+
+  it should "load eight 32-byte row blocks with a selected programmable URAM stride" in {
+    simulate(new FlexVecTop(params)) { dut =>
+      clearInputs(dut)
+      val baseAddr = 0x1000
+      val rowStride = 512
+      val sel = 2
+
+      sendInst(dut, tcsrInst(addr = 65 + sel, read = false), rowStride)
+      sendInst(dut, raw(0x10, BigInt(sel) << 15), baseAddr)
+      sendInst(dut, tcsrInst(addr = 0, read = false), vforkPayload(epi0End = 1))
+
+      issueLoadResponses(
+        dut,
+        group = 0,
+        baseAddr = baseAddr,
+        data = laneData(0x700),
+        channelStride = rowStride
+      )
+
+      dut.clock.step(20)
+      sendInst(dut, tcsrInst(addr = 0, read = true, rd = 6))
+      waitFor(dut, "strided load retirement") {
+        dut.io.instResp.valid.peek().litToBoolean
+      }
+      dut.io.instResp.bits.rd.expect(6.U)
       dut.io.instResp.bits.data.expect(params.maxInstCount.U)
     }
   }

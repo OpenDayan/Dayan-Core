@@ -37,6 +37,7 @@ class VecGroupIssueReq(params: VecParams) extends Bundle {
     val issueDelay = UInt(2.W)
     val variableLatency = Bool()
     val variableId = UInt(math.max(1, log2Ceil(params.vecWriteQueueTrackDepth)).W)
+    val uramChannelStride = UInt(20.W)
     val uramRange = new URAMRange
 }
 
@@ -238,16 +239,25 @@ class VecGroupThreadController(params: VecParams) extends Module {
         !sourceWaits(decodedReg.src1Valid, decodedReg.src1) &&
         !sourceWaits(decodedReg.src2Valid, decodedReg.src2)
     private val destQueue = decodedReg.writeQueue
+    private val rfBankBits = log2Ceil(params.subRegBankCount)
+    private val threadBankXor = io.threadId.pad(rfBankBits)(rfBankBits - 1, 0)
+    private def physicalBank(bank: UInt): UInt =
+        bank ^ threadBankXor
+    // Keep queue offsets logical while spreading synchronized resident
+    // threads over the physical RF banks.
+    private def physicalRegIdx(regIdx: UInt): UInt =
+        Cat(regIdx(regIdx.getWidth - 1, rfBankBits),
+            physicalBank(regIdx(rfBankBits - 1, 0)))
     private def sourceBank(vrs: UInt): UInt = {
         val q0Bank = (writeHead(0) - vrs(3, 0))(1, 0)
         val q1Bank = (writeHead(1) - vrs(3, 0))(1, 0)
-        Mux(vrs(4), q1Bank, q0Bank)
+        physicalBank(Mux(vrs(4), q1Bank, q0Bank))
     }
     private def sourceAddr(vrs: UInt): UInt = {
         val q0Idx = writeHead(0) - vrs(3, 0)
         val q1Idx = writeHead(1) - vrs(3, 0)
         val regIdx = Cat(vrs(4), Mux(vrs(4), q1Idx, q0Idx))
-        Cat(io.threadId, regIdx)(rfAddrWidth - 1, 0)
+        Cat(io.threadId, physicalRegIdx(regIdx))(rfAddrWidth - 1, 0)
     }
     private val src1Bank = sourceBank(decodedReg.src1)
     private val src2Bank = sourceBank(decodedReg.src2)
@@ -255,8 +265,9 @@ class VecGroupThreadController(params: VecParams) extends Module {
     private val src2Addr = sourceAddr(decodedReg.src2)
     private val writeIdx = Mux(destQueue.asBool, writeHead(1) + 1.U, writeHead(0) + 1.U)
     private val writeRegIdx = Cat(destQueue, writeIdx)
-    private val writeAddr = Cat(io.threadId, writeRegIdx)(rfAddrWidth - 1, 0)
-    private val writeBank = writeIdx(1, 0)
+    private val physicalWriteRegIdx = physicalRegIdx(writeRegIdx)
+    private val writeAddr = Cat(io.threadId, physicalWriteRegIdx)(rfAddrWidth - 1, 0)
+    private val writeBank = physicalWriteRegIdx(rfBankBits - 1, 0)
     private val destOverflowDone = Mux(destQueue.asBool, trackDone(1)(trackDepth - 1), trackDone(0)(trackDepth - 1))
     private val variableIdBusy = Wire(Vec(trackDepth, Bool()))
     for (id <- 0 until trackDepth) {
@@ -343,6 +354,19 @@ class VecGroupThreadController(params: VecParams) extends Module {
     // io.issueReq.bits.uramRange := task.uramRange
     preparedIssueReq.variableLatency := decodedReg.variableLatency
     preparedIssueReq.variableId := nextVariableId
+    private val regularUramUsesChannelStride =
+        (decodedReg.subOp === VecGroupSubOp.lsuRegularLoad &&
+            !VecRegularLoadDecode.isMasked(instReg)) ||
+        decodedReg.subOp === VecGroupSubOp.lsuRegularStore
+    private val regularLsuSelector =
+        Mux(instReg.op6(0), instReg.raw(21, 20), instReg.raw(16, 15))
+    private val regularUramChannelStride =
+        task.csr.uramChannelStride(regularLsuSelector)
+    preparedIssueReq.uramChannelStride := Mux(
+        regularUramUsesChannelStride,
+        regularUramChannelStride,
+        params.uramChannelBytes.U
+    )
     preparedIssueReq.uramRange := task.uramRange
 
     io.issueReq.valid := state === sIssue

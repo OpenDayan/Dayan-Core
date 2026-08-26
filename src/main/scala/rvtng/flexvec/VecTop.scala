@@ -304,10 +304,14 @@ class FlexVecTop(params: VecParams) extends Module {
       .asTypeOf(Vec(params.uramChannelsPerGroup, UInt(params.uramChannelBytes.W)))
     checkedUram.a.bits.port.zipWithIndex.foreach { case (port, channel) =>
       port.valid := true.B
-      port.bits.address := groupUramReq.bits.address + (channel * params.uramChannelBytes).U
+      port.bits.address := groupUramReq.bits.address + channel.U * groupUramReq.bits.channelStride
       port.bits.byteEnable := portByteEnable(channel)
       port.bits.writeEnable.get := groupUramReq.bits.isWrite
       port.bits.data.get := portData(channel)
+    }
+    when(groupUramReq.fire) {
+      assert(groupUramReq.bits.channelStride(log2Ceil(params.uramChannelBytes) - 1, 0) === 0.U,
+        "FlexVec URAM channel stride must be 32-byte aligned")
     }
 
     groupUramResp.valid := checkedUram.d.valid

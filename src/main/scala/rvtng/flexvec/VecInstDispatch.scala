@@ -27,6 +27,7 @@ class FlexVecTCSR(params: VecParams) extends Bundle {
     val implDefHint = UInt(24.W)
     val s = Vec(4, new FlexVecIter(params))
     val v = Vec(4, new FlexVecIter(params))
+    val uramChannelStride = Vec(4, UInt(20.W))
 }
 
 object FlexVecTCSR {
@@ -161,9 +162,9 @@ class VecInstDispatch(params: VecParams) extends Module {
     io.context := tcsrContext
 
     // FlexVec exposes one logical TCSR window selected from four physical banks.
-    val tcsrBanks = RegInit(VecInit(Seq.fill(FlexVecTCSR.bankCount)(
-        0.U.asTypeOf(new FlexVecTCSR(params))
-    )))
+    private val tcsrReset = WireDefault(0.U.asTypeOf(new FlexVecTCSR(params)))
+    tcsrReset.uramChannelStride := VecInit(Seq.fill(4)(32.U))
+    val tcsrBanks = RegInit(VecInit(Seq.fill(FlexVecTCSR.bankCount)(tcsrReset)))
     val activeTcsrBank = tcsrContext.vecTMap.tcsrBase(tcsrBankBits - 1, 0)
     val activeTcsr = tcsrBanks(activeTcsrBank)
     def flattenFields(data: Data): Seq[Data] = data match {

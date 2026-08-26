@@ -4,13 +4,15 @@ import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
+import scala.collection.mutable
+
 class VecGroupCtrlSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "VecGroupCtrl"
 
   private val params = VecParams(
-    maxInstCount = 16,
+    maxInstCount = 128,
     maxInflightBlock = 2,
-    maxThreadCount = 2,
+    maxThreadCount = 8,
     maxVecGroup = 1,
     maxVecSubCore = 4
   )
@@ -19,9 +21,11 @@ class VecGroupCtrlSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private def intAddRaw: BigInt =
     (BigInt("100001", 2) << 26) | (BigInt(0x04) << 7)
   private def sparseDynamicLoadRaw: BigInt =
-    BigInt("011000", 2) << 26
-  private def intAddWithBank3ThenBank0Raw: BigInt =
-    intAddRaw | (BigInt(1) << 15)
+    (BigInt("011000", 2) << 26) | (BigInt(4) << 20)
+  private def intAddWithPhysicalBank2ThenBank0Raw: BigInt =
+    intAddRaw | (BigInt(1) << 15) | (BigInt(3) << 20)
+  private def fpRaw(op: Int): BigInt =
+    (BigInt(0x22) << 26) | (BigInt(op & 3) << 10)
 
   private def clearInputs(dut: VecGroupCtrl): Unit = {
     dut.io.groupId.poke(0.U)
@@ -42,12 +46,12 @@ class VecGroupCtrlSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.vectorScalarResp.bits.poke(0.U)
   }
 
-  private def enqueueTask(dut: VecGroupCtrl, slotId: Int): Unit = {
+  private def enqueueTask(dut: VecGroupCtrl, slotId: Int, instCount: Int = 1): Unit = {
     dut.io.taskIn.valid.poke(true.B)
     dut.io.taskIn.bits.poke(0.U.asTypeOf(new VecVForkTaskReq(params)))
     dut.io.taskIn.bits.slotId.poke(slotId.U)
     dut.io.taskIn.bits.startSlot.poke(slotId.U)
-    dut.io.taskIn.bits.instCount.poke(1.U)
+    dut.io.taskIn.bits.instCount.poke(instCount.U)
     dut.io.taskIn.bits.cmd.raw.poke(dynamicPayload.U)
     dut.io.taskIn.ready.expect(true.B)
     dut.clock.step()
@@ -134,7 +138,7 @@ class VecGroupCtrlSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       enqueueTask(dut, slotId = 1)
 
       feedInst(dut, thread = 0, instRaw = sparseDynamicLoadRaw)
-      feedInst(dut, thread = 1, instRaw = intAddWithBank3ThenBank0Raw)
+      feedInst(dut, thread = 1, instRaw = intAddWithPhysicalBank2ThenBank0Raw)
 
       waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
       dut.io.issueReq.bits.threadId.expect(0.U)
@@ -150,6 +154,120 @@ class VecGroupCtrlSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.issueReq.valid.expect(true.B)
       dut.io.issueReq.bits.threadId.expect(1.U)
       dut.io.issueReq.bits.issueDelay.expect(0.U)
+    }
+  }
+
+  it should "dephase resident thread RF banks for consecutive FP add and multiply issue" in {
+    simulate(new VecGroupCtrl(params)) { dut =>
+      clearInputs(dut)
+      dut.io.issueReq.ready.poke(false.B)
+
+      for (_ <- 0 until params.maxThreadCount) {
+        enqueueTask(dut, slotId = 0)
+      }
+      feedInst(dut, thread = 0, instRaw = fpRaw(op = 0))
+      feedInst(dut, thread = 1, instRaw = fpRaw(op = 2))
+      feedInst(dut, thread = 2, instRaw = fpRaw(op = 0))
+      feedInst(dut, thread = 3, instRaw = fpRaw(op = 2))
+
+      waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+      dut.io.issueReq.ready.poke(true.B)
+      val issueOrder = Seq(1, 2, 3, 0)
+      for (thread <- issueOrder) {
+        dut.io.issueReq.valid.expect(true.B)
+        dut.io.issueReq.bits.threadId.expect(thread.U)
+        dut.io.issueReq.bits.aluGroup.expect(
+          if ((thread & 1) == 0) VecGroupAluGroup.fpAddSub else VecGroupAluGroup.multiply)
+        dut.io.issueReq.bits.writeBank.expect((1 ^ thread).U)
+        dut.clock.step()
+      }
+    }
+  }
+
+  it should "sustain alternating FP add and multiply issue across resident threads" in {
+    val program = Vector.tabulate(120) { index =>
+      val op = if ((index & 1) == 0) 0 else 2
+      val source = 16 + index % params.subRegBankCount
+      fpRaw(op) | (BigInt(source) << 15) | (BigInt(source) << 20)
+    }
+    final case class PendingInst(dueCycle: Int, ptr: Int, threads: Vector[Int])
+
+    simulate(new VecGroupCtrl(params)) { dut =>
+      clearInputs(dut)
+      for (_ <- 0 until params.maxThreadCount) {
+        enqueueTask(dut, slotId = 0, instCount = program.length)
+      }
+
+      val pending = Array.fill(params.instQueueBank)(mutable.Queue.empty[PendingInst])
+      val issueCycles = mutable.ArrayBuffer.empty[Int]
+      val bankMask = params.instQueueBank - 1
+      var completed = 0
+      var cycle = 0
+
+      while (completed < params.maxThreadCount) {
+        assert(cycle < 10000,
+          s"timed out after $cycle cycles with $completed/${params.maxThreadCount} tasks complete")
+        dut.io.instResp.poke(
+          0.U.asTypeOf(Vec(params.instQueueBank, new VecInstFetchResp(params))))
+        val droveResponse = Array.fill(params.instQueueBank)(false)
+        for (bank <- 0 until params.instQueueBank) {
+          pending(bank).headOption.filter(_.dueCycle <= cycle).foreach { response =>
+            response.threads.foreach(thread => dut.io.instResp(bank).dst(thread).poke(true.B))
+            dut.io.instResp(bank).inst.raw.poke(program(response.ptr).U)
+            droveResponse(bank) = true
+          }
+        }
+
+        for (thread <- 0 until params.maxThreadCount) {
+          dut.io.instReq(thread).ready.poke(false.B)
+        }
+        val acceptedRequests = mutable.ArrayBuffer.empty[(Int, Int, Vector[Int])]
+        for (bank <- 0 until params.instQueueBank) {
+          val candidates = (0 until params.maxThreadCount).filter { thread =>
+            dut.io.instReq(thread).valid.peek().litToBoolean &&
+              ((dut.io.instReq(thread).bits.ptr.peek().litValue.toInt & bankMask) == bank)
+          }
+          candidates.headOption.foreach { first =>
+            val ptr = dut.io.instReq(first).bits.ptr.peek().litValue.toInt
+            val merged = candidates.filter { thread =>
+              dut.io.instReq(thread).bits.ptr.peek().litValue.toInt == ptr
+            }.toVector
+            merged.foreach(thread => dut.io.instReq(thread).ready.poke(true.B))
+            acceptedRequests += ((bank, ptr, merged))
+          }
+        }
+
+        dut.io.issueReq.ready.poke(true.B)
+        if (dut.io.issueReq.valid.peek().litToBoolean) {
+          issueCycles += cycle
+        }
+        if (dut.io.taskResp.valid.peek().litToBoolean) {
+          dut.io.taskResp.bits.executedInsts.expect(program.length.U)
+          completed += 1
+        }
+
+        dut.clock.step()
+
+        for (bank <- 0 until params.instQueueBank) {
+          if (droveResponse(bank)) {
+            pending(bank).dequeue()
+          }
+        }
+        acceptedRequests.foreach { case (bank, ptr, threads) =>
+          pending(bank).enqueue(PendingInst(cycle + 1, ptr, threads))
+        }
+        cycle += 1
+      }
+
+      assert(issueCycles.length == params.maxThreadCount * program.length)
+      val steadyIssues = issueCycles.drop(256).dropRight(128)
+      val steadyCycles = steadyIssues.last - steadyIssues.head + 1
+      val issueUtilization = steadyIssues.length.toDouble / steadyCycles
+      println(f"[FlexVec Ctrl mixed FP] issues=${issueCycles.length} cycles=$cycle " +
+        f"steadyUtilization=${issueUtilization * 100}%.2f%%")
+      assert(steadyIssues.sliding(2).forall { window =>
+        window(1) == window(0) + 1
+      }, f"alternating FP issue utilization regressed: ${issueUtilization * 100}%.2f%%")
     }
   }
 }

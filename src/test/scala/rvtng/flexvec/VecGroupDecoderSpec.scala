@@ -145,11 +145,11 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
-  it should "decode all broadcast32 load variants as vector-producing LSU operations" in {
+  it should "route unmasked local broadcast32 loads through Shuffle" in {
     simulate(new VecGroupDecoder(params)) { dut =>
       dut.io.inst.poke(0.U.asTypeOf(new VecInst))
 
-      for (subfunc <- Seq(2, 3, 4, 5)) {
+      for (subfunc <- Seq(2, 3)) {
         dut.io.inst.raw.poke(raw(0x10,
           (BigInt(1) << 25) | (BigInt(2) << 15) | (BigInt(subfunc) << 12)).U)
         dut.io.decoded.unit.expect(VecGroupIssueUnit.lsu)
@@ -158,6 +158,18 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.io.decoded.writesVec.expect(true.B)
         dut.io.decoded.writeQueue.expect(1.U)
         dut.io.decoded.variableLatency.expect(true.B)
+      }
+
+      for (subfunc <- Seq(4, 5)) {
+        dut.io.inst.raw.poke(raw(0x10,
+          (BigInt(1) << 25) | (BigInt(2) << 15) | (BigInt(subfunc) << 12)).U)
+        dut.io.decoded.unit.expect(VecGroupIssueUnit.shuffle)
+        dut.io.decoded.subOp.expect(36.U)
+        dut.io.decoded.src1Valid.expect(false.B)
+        dut.io.decoded.writesVec.expect(true.B)
+        dut.io.decoded.writeQueue.expect(1.U)
+        dut.io.decoded.variableLatency.expect(false.B)
+        dut.io.decoded.fixedLatency.expect(params.vecShuffleLatency.U)
       }
 
       val fallback = 17
@@ -238,10 +250,26 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       // LUT=6 has the same low func8 nibble as mul24, but is still an integer bitwise op.
       expectAlu("84208b0b", VecGroupAluGroup.integer, 22.U, IntegerGroupOp.VvBitwise, params.vecIntLatency)
 
-      // __tx_vec_vv_fp32_{add,sub,mul}<vb=0, vrs2=2, vrs1=1, rm=3>
+      // __tx_vec_vv_fp32_{add,sub,mul,max,min}<vb=0, vrs2=2, vrs1=1, rm=3>
       expectAlu("8820818b", VecGroupAluGroup.fpAddSub, 24.U, FPAddSubGroupOp.Add, params.vecFpLatency)
       expectAlu("8820858b", VecGroupAluGroup.fpAddSub, 25.U, FPAddSubGroupOp.Sub, params.vecFpLatency)
       expectAlu("8820898b", VecGroupAluGroup.multiply, 26.U, MultiplyGroupOp.FP32Mul, params.vecMultiplyLatency)
+      expectAlu("8820918b", VecGroupAluGroup.muxMinMaxCompare, 28.U,
+        MuxMinMaxCompareOp.FloatMaxMin, params.vecMuxLatency)
+      expectAlu("8820958b", VecGroupAluGroup.muxMinMaxCompare, 29.U,
+        MuxMinMaxCompareOp.FloatMaxMin, params.vecMuxLatency)
+
+      // Adjacent unassigned FP32 func5 encodings remain illegal.
+      for (func5 <- Seq(3, 6, 7, 31)) {
+        dut.io.inst.raw.poke(raw(0x22,
+          (BigInt(2) << 20) | (BigInt(1) << 15) |
+            (BigInt(func5) << 10) | (BigInt(3) << 7)).U)
+        dut.io.decoded.aluGroup.expect(VecGroupAluGroup.none)
+        dut.io.decoded.src1Valid.expect(false.B)
+        dut.io.decoded.src2Valid.expect(false.B)
+        dut.io.decoded.writesVec.expect(false.B)
+        dut.io.decoded.fixedLatency.expect(0.U)
+      }
 
       // Shuffle is a distinct raw[31:26]=011111 class, not a unary/SFU word.
       dut.io.inst.raw.poke(BigInt("7c00000b", 16).U)

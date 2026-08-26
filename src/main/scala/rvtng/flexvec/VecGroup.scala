@@ -70,6 +70,8 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
     private val ctrlIssueToSubCore = ctrl.io.issueReq.bits.unit === VecGroupIssueUnit.subCore
     private val ctrlIssueToLSU = ctrl.io.issueReq.bits.unit === VecGroupIssueUnit.lsu
     private val ctrlIssueToShuffle = ctrl.io.issueReq.bits.unit === VecGroupIssueUnit.shuffle
+    private val ctrlIssueIsLocalBroadcast =
+        ctrlIssueToShuffle && VecRegularLoadDecode.isLocalUnmaskedBroadcast(ctrl.io.issueReq.bits.inst)
     private val sIdle :: sWaitLsuRf :: sWaitShuffleRf :: sWaitMuxScalar :: sWaitLsuMeta :: Nil =
         Enum(5)
     private val shuffleAmountWidth = math.max(1, log2Ceil(params.laneWidth))
@@ -81,6 +83,15 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
     private val activeMuxReq = Reg(new VecGroupIssueReq(params))
     private val activeShuffleAmount = Reg(UInt(shuffleAmountWidth.W))
     private val activeShuffleAmountValid = RegInit(false.B)
+    private val localBroadcastPipeDepth = FlexVecTiming.subCoreRfReadLatency
+    require(localBroadcastPipeDepth >= 2)
+    // Match the SubCore RF operand latency so local and regular Shuffle writes
+    // use the same fixed-latency reservation contract.
+    private val localBroadcastValid = RegInit(VecInit(Seq.fill(localBroadcastPipeDepth)(false.B)))
+    private val localBroadcastWriteAddr = Reg(Vec(localBroadcastPipeDepth,
+        UInt((params.log2MaxThreadCount + params.log2VecRegCount).W)))
+    private val localBroadcastFromScalar = Reg(Vec(localBroadcastPipeDepth, Bool()))
+    private val localBroadcastScalar = Reg(Vec(localBroadcastPipeDepth, UInt(32.W)))
     private val shuffleWriteAddrQ = Module(new Queue(
         UInt((params.log2MaxThreadCount + params.log2VecRegCount).W),
         params.vecShuffleLatency + 2,
@@ -228,6 +239,7 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
         selectedLsuScalar,
         selectedLsuReq.inst.data
     )
+    lsuInput.cmd.uramChannelStride := selectedLsuReq.uramChannelStride
     lsuInput.cmd.mask := lsuMask(selectedLsuReq, selectedLsuMask)
     lsuInput.cmd.uramRange := selectedLsuReq.uramRange
     lsuInput.rfData := 0.U.asTypeOf(lsuInput.rfData)
@@ -268,7 +280,7 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
         lsuMetaResp && !lsuNeedsRfData(activeLsuReq) && lsuCanAccept
     private val issueShuffleRfRead =
         state === sIdle && !lsuRfWritePending && ctrl.io.issueReq.valid && ctrlIssueToShuffle &&
-            subCoreReadyAll && shuffleWriteAddrQ.io.enq.ready
+            !ctrlIssueIsLocalBroadcast && subCoreReadyAll && shuffleWriteAddrQ.io.enq.ready
     private val issueShuffleDyn = ctrl.io.issueReq.bits.subOp(0)
     for (i <- 0 until params.maxVecSubCore) {
         val coreIssueBits = Wire(new VecGroupIssueReq(params))
@@ -309,7 +321,9 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
             subCoreReadyAll,
             Mux(ctrlIssueToLSU,
                 Mux(ctrlLsuNeedsRf, lsuCanAccept && subCoreReadyAll, lsuCanAccept),
-                Mux(ctrlIssueToShuffle, subCoreReadyAll && shuffleWriteAddrQ.io.enq.ready, io.issueReq.ready)
+                Mux(ctrlIssueToShuffle,
+                    ctrlIssueIsLocalBroadcast || (subCoreReadyAll && shuffleWriteAddrQ.io.enq.ready),
+                    io.issueReq.ready)
             )
         ),
         false.B
@@ -324,7 +338,8 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
     }.elsewhen(state === sIdle && ctrl.io.issueReq.fire && ctrlLsuNeedsRf) {
         activeLsuReq := ctrl.io.issueReq.bits
         state := sWaitLsuRf
-    }.elsewhen(state === sIdle && ctrl.io.issueReq.fire && ctrlIssueToShuffle) {
+    }.elsewhen(state === sIdle && ctrl.io.issueReq.fire && ctrlIssueToShuffle &&
+        !ctrlIssueIsLocalBroadcast) {
         activeShuffleReq := ctrl.io.issueReq.bits
         activeShuffleAmount := ctrl.io.issueReq.bits.inst.data(shuffleAmountWidth - 1, 0)
         activeShuffleAmountValid := !issueShuffleDyn
@@ -365,17 +380,57 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
         }
     }
 
-    shuffle.io.inValid := state === sWaitShuffleRf && extReadAllValid && activeShuffleAmountValid
-    shuffle.io.opcode := activeShuffleReq.subOp(2, 0)
-    shuffle.io.amount := activeShuffleAmount
+    private val localBroadcastIssue = ctrl.io.issueReq.fire && ctrlIssueIsLocalBroadcast
+    localBroadcastValid(0) := localBroadcastIssue
+    when(localBroadcastIssue) {
+        localBroadcastWriteAddr(0) := ctrl.io.issueReq.bits.writeAddr
+        localBroadcastFromScalar(0) := VecRegularLoadDecode.fromScalar(ctrl.io.issueReq.bits.inst)
+        localBroadcastScalar(0) := ctrl.io.issueReq.bits.inst.data(31, 0)
+    }
+    for (stage <- 1 until localBroadcastPipeDepth) {
+        localBroadcastValid(stage) := localBroadcastValid(stage - 1)
+        when(localBroadcastValid(stage - 1)) {
+            localBroadcastWriteAddr(stage) := localBroadcastWriteAddr(stage - 1)
+            localBroadcastFromScalar(stage) := localBroadcastFromScalar(stage - 1)
+            localBroadcastScalar(stage) := (if (stage == 1) {
+                Mux(localBroadcastFromScalar(stage - 1),
+                    scaler.io.readResp.bits.data(31, 0), localBroadcastScalar(stage - 1))
+            } else {
+                localBroadcastScalar(stage - 1)
+            })
+        }
+    }
+    when(localBroadcastValid(0) && localBroadcastFromScalar(0)) {
+        assert(scaler.io.readResp.valid,
+            "VecGroup local scalar broadcast did not receive its scalar-RF response")
+    }
+
+    private val localBroadcastOutValid = localBroadcastValid.last
+    private val localBroadcastOutWriteAddr = localBroadcastWriteAddr.last
+    private val localBroadcastOutScalar = localBroadcastScalar.last
+    private val regularShuffleInValid =
+        state === sWaitShuffleRf && extReadAllValid && activeShuffleAmountValid
+    assert(!(localBroadcastOutValid && regularShuffleInValid),
+        "VecGroup local broadcast collided with a regular Shuffle input")
+
+    shuffle.io.inValid := localBroadcastOutValid || regularShuffleInValid
+    shuffle.io.opcode := Mux(localBroadcastOutValid, 4.U, activeShuffleReq.subOp(2, 0))
+    shuffle.io.amount := Mux(localBroadcastOutValid, 0.U, activeShuffleAmount)
     for (s <- 0 until params.maxVecSubCore) {
         for (l <- 0 until params.subRegLaneWidth) {
-            shuffle.io.rs(s * params.subRegLaneWidth + l) := subCores(s).io.extReadResp.bits.vrs1Data(l)
+            val lane = s * params.subRegLaneWidth + l
+            val rfData = subCores(s).io.extReadResp.bits.vrs1Data(l)
+            shuffle.io.rs(lane) := (if (lane == 0) {
+                Mux(localBroadcastOutValid, localBroadcastOutScalar, rfData)
+            } else {
+                rfData
+            })
         }
     }
 
     shuffleWriteAddrQ.io.enq.valid := shuffle.io.inValid
-    shuffleWriteAddrQ.io.enq.bits := activeShuffleReq.writeAddr
+    shuffleWriteAddrQ.io.enq.bits := Mux(localBroadcastOutValid,
+        localBroadcastOutWriteAddr, activeShuffleReq.writeAddr)
     shuffleWriteAddrQ.io.deq.ready := shuffle.io.outValid
 
     when(shuffle.io.inValid) {
@@ -447,19 +502,25 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
     private val readScalarForMux = state === sIdle && ctrl.io.issueReq.fire && ctrlIssueNeedsScalarMask
     private val readScalarForLsuStart =
         state === sIdle && ctrl.io.issueReq.fire && ctrlLsuNeedsMetadata
+    private val readScalarForLocalBroadcast =
+        localBroadcastIssue && VecRegularLoadDecode.fromScalar(ctrl.io.issueReq.bits.inst)
     scaler.io.readReq.valid :=
-        readScalarForMux || readScalarForLsuStart ||
+        readScalarForMux || readScalarForLsuStart || readScalarForLocalBroadcast ||
             (issueShuffleRfRead && issueShuffleDyn)
     scaler.io.readReq.bits.threadId := ctrl.io.issueReq.bits.threadId
     scaler.io.readReq.bits.addr := Mux(
-        readScalarForMux,
-        ctrl.io.issueReq.bits.inst.s2,
+        readScalarForLocalBroadcast,
+        ctrl.io.issueReq.bits.inst.s1,
         Mux(
-            readScalarForLsuStart,
-            Mux(ctrlLsuNeedsScalarValue,
-                lsuScalarValueAddr(ctrl.io.issueReq.bits),
-                ctrl.io.issueReq.bits.inst.s2),
-            ctrl.io.issueReq.bits.inst.s1
+            readScalarForMux,
+            ctrl.io.issueReq.bits.inst.s2,
+            Mux(
+                readScalarForLsuStart,
+                Mux(ctrlLsuNeedsScalarValue,
+                    lsuScalarValueAddr(ctrl.io.issueReq.bits),
+                    ctrl.io.issueReq.bits.inst.s2),
+                ctrl.io.issueReq.bits.inst.s1
+            )
         )
     )
     scaler.io.readReq.bits.secondValid :=

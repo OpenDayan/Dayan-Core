@@ -80,7 +80,11 @@ class SubRegisterFile(params:VecParams) extends Module{
     val s1Vrs1Bank = s1Req.vrs1Addr(bankBits - 1, 0)
     val s1Vrs1Entry = s1Req.vrs1Addr(addrWidth - 1, bankBits)
     
-    val s2Vrs2Valid = s2Valid && s2Req.vrs2Valid
+    // A same-address second source reuses the first read result instead of
+    // consuming the same single-port bank again in s2.
+    val s2SameSource =
+        s2Req.vrs1Valid && s2Req.vrs2Valid && s2Req.vrs1Addr === s2Req.vrs2Addr
+    val s2Vrs2Valid = s2Valid && s2Req.vrs2Valid && !s2SameSource
     val s2Vrs2Bank = s2Req.vrs2Addr(bankBits - 1, 0)
     val s2Vrs2Entry = s2Req.vrs2Addr(addrWidth - 1, bankBits)
 
@@ -194,6 +198,7 @@ class SubRegisterFile(params:VecParams) extends Module{
     val s3Valid = RegNext(s2Valid, false.B)
     val s3Vrs1Valid = RegNext(s2Valid && s2Req.vrs1Valid, false.B)
     val s3Vrs2Valid = RegNext(s2Valid && s2Req.vrs2Valid, false.B)
+    val s3Vrs2FromVrs1 = RegNext(s2Valid && s2SameSource, false.B)
     val readRespReg = Reg(new SubRegfileReadResp(params))
     val readRespValidReg = RegNext(s3Valid, false.B)
     when(s3Valid) {
@@ -203,11 +208,13 @@ class SubRegisterFile(params:VecParams) extends Module{
             0.U.asTypeOf(readRespReg.vrs1Data)
         )
 
-        readRespReg.vrs2Data := Mux(
-            s3Vrs2Valid,
-            vrs2BankRespData,
-            0.U.asTypeOf(readRespReg.vrs2Data)
-        )
+        readRespReg.vrs2Data := Mux(s3Vrs2FromVrs1,
+            vrs1DataReg,
+            Mux(
+                s3Vrs2Valid,
+                vrs2BankRespData,
+                0.U.asTypeOf(readRespReg.vrs2Data)
+            ))
     }
     readResp.valid := readRespValidReg
     readResp.bits := readRespReg

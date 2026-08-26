@@ -192,6 +192,27 @@ class VecSubRegieterFileSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
+  it should "reuse one RF read for identical source addresses" in {
+    simulate(new SubRegisterFile(params)) { dut =>
+      val model = Array.fill(registerCount)(zeroData)
+      clearRead(dut)
+      clearNbWrites(dut)
+      clearBlockWrite(dut)
+      dut.clock.step(5)
+
+      val sourceAddresses = Seq(0, 4, 8, 12)
+      sourceAddresses.foreach { addr =>
+        writeWithBlockPort(dut, model, addr, dataPattern(0x180 + addr))
+      }
+      runReadStream(
+        dut,
+        model,
+        sourceAddresses.map(addr =>
+          ReadCase(addr, vrs1Valid = true, addr, vrs2Valid = true))
+      )
+    }
+  }
+
   it should "support conflict-free fully pipelined reads and both write interfaces" in {
     simulate(new SubRegisterFile(params)) { dut =>
       val model = Array.fill(registerCount)(zeroData)

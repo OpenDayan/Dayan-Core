@@ -68,13 +68,15 @@ class VecGroupCtrl(params: VecParams) extends Module {
     }
 
     private def bankMask(bank: UInt): UInt = UIntToOH(bank, rfBankCount)
+    private def src2NeedsRfRead(req: VecGroupIssueReq): Bool =
+        req.src2Valid && !(req.src1Valid && req.src1Addr === req.src2Addr)
 
     private def issueHasStructuralConflict(req: VecGroupIssueReq): Bool = {
         val issueDelayExt = req.issueDelay.pad(rfReserveIdxWidth)
         val src1Offset = issueDelayExt + 1.U(rfReserveIdxWidth.W)
         val src2Offset = issueDelayExt + 2.U(rfReserveIdxWidth.W)
         val src1Conflict = req.src1Valid && rfReserved(src1Offset)(req.src1Bank)
-        val src2Conflict = req.src2Valid && rfReserved(src2Offset)(req.src2Bank)
+        val src2Conflict = src2NeedsRfRead(req) && rfReserved(src2Offset)(req.src2Bank)
         val writeOffset =
             (req.fixedLatency + subCoreRfReadLatency.U + req.issueDelay)(rfReserveIdxWidth - 1, 0)
         val writeConflict =
@@ -127,7 +129,7 @@ class VecGroupCtrl(params: VecParams) extends Module {
                 }
             }
         }
-        when(io.issueReq.bits.src2Valid) {
+        when(src2NeedsRfRead(io.issueReq.bits)) {
             val src2OffsetAfterShift = io.issueReq.bits.issueDelay + 1.U
             for (i <- 0 until rfReserveDepth) {
                 when(src2OffsetAfterShift === i.U) {

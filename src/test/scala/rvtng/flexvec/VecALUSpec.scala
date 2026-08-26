@@ -288,7 +288,7 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
             })
           case 3 | 4 =>
             val isFloat = request.op == 4
-            val wantMax = (request.imm & 1) != 0
+            val wantMax = if (isFloat) (request.imm & 1) == 0 else (request.imm & 1) != 0
             Exact(Vector.tabulate(laneCount) { lane =>
               val selectA = if (isFloat) {
                 val af = bitsFloat(request.a(lane))

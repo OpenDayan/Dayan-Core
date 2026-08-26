@@ -37,6 +37,7 @@ class VecLSUCmd(params: VecParams) extends Bundle {
     val scalarWriteAddr = UInt(3.W)
     val base = UInt(64.W)
     val scalar = UInt(64.W)
+    val uramChannelStride = UInt(20.W)
 
     val mask = UInt(params.laneWidth.W)
     val uramRange = new URAMRange
@@ -54,6 +55,7 @@ class VecLSUUramReq(params: VecParams) extends Bundle {
     val id = UInt(params.lsuIdWidth.W)//id 包含了 threadId + variableId + beatIdx
     val isWrite = Bool()
     val address = UInt(params.uramAddrBits.W)
+    val channelStride = UInt(20.W)
     val mask = UInt(params.lsuBeatLaneWidth.W)
     val data = Vec(params.lsuBeatLaneWidth, UInt(32.W))
     val uramRange = new URAMRange
@@ -165,8 +167,8 @@ class VecLSU(params: VecParams) extends Module {
     private val activeIsSparseScalar = activeIsSparseScalarLoad || activeIsSparseScalarStore
     private def beatMask(mask: UInt, beat: UInt): UInt =
         (mask >> (beat * params.lsuBeatLaneWidth.U))(params.lsuBeatLaneWidth - 1, 0)
-    private def beatAddr(base: UInt, beat: UInt): UInt =
-        (base + beat * params.lsuPortBytes.U)(params.uramAddrBits - 1, 0)
+    private def beatAddr(base: UInt, beat: UInt, channelStride: UInt): UInt =
+        (base + beat * params.uramChannelsPerGroup.U * channelStride)(params.uramAddrBits - 1, 0)
     private def beatId(cmd: VecLSUCmd, beat: UInt): UInt =
         Cat(cmd.threadId, cmd.variableId, beat)
     private def respBeat(id: UInt): UInt =
@@ -293,7 +295,9 @@ class VecLSU(params: VecParams) extends Module {
                 activeIsUramScalarLoad || activeIsUramScalarStore || activeIsUramBroadcast
             io.uramReq.bits.id := beatId(active.cmd, sendBeat)
             io.uramReq.bits.isWrite := activeIsUramStore || activeIsUramScalarStore
-            io.uramReq.bits.address := beatAddr(active.cmd.base, sendBeat)
+            io.uramReq.bits.address := beatAddr(
+                active.cmd.base, sendBeat, active.cmd.uramChannelStride)
+            io.uramReq.bits.channelStride := active.cmd.uramChannelStride
             io.uramReq.bits.mask := Mux(activeIsUramScalar,
                 3.U(params.lsuBeatLaneWidth.W),
                 Mux(activeIsUramBroadcast,
