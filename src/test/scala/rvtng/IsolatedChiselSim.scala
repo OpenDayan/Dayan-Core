@@ -9,11 +9,7 @@ import chisel3.simulator.{
 }
 import chisel3.simulator.scalatest.ChiselSim
 import chisel3.testing.HasTestingDirectory
-import org.scalatest.{BeforeAndAfterEach, TestSuite}
-
-private object ChiselSimRegistryLock {
-  val lock = new java.util.concurrent.locks.ReentrantLock
-}
+import org.scalatest.TestSuite
 
 private object ChiselSimResourceLimits {
   private val defaultJobs = 8
@@ -50,10 +46,8 @@ private object ChiselSimResourceLimits {
     }
 }
 
-/** Isolates process-global hardware registries between ChiselSim elaborations. */
-trait IsolatedChiselSim extends ChiselSim with BeforeAndAfterEach { this: TestSuite =>
-  private val registryLockHeld = ThreadLocal.withInitial[Boolean](() => false)
-
+/** Clears process-global hardware registries between ChiselSim elaborations. */
+trait IsolatedChiselSim extends ChiselSim { this: TestSuite =>
   protected final def resetElaborationState(): Unit =
     neomat.NeomatSramTestUtils.resetElaborationState()
 
@@ -95,30 +89,4 @@ trait IsolatedChiselSim extends ChiselSim with BeforeAndAfterEach { this: TestSu
     }
   }
 
-  override protected def beforeEach(): Unit = {
-    ChiselSimRegistryLock.lock.lock()
-    registryLockHeld.set(true)
-    try {
-      resetElaborationState()
-      super.beforeEach()
-    } catch {
-      case error: Throwable =>
-        registryLockHeld.remove()
-        ChiselSimRegistryLock.lock.unlock()
-        throw error
-    }
-  }
-
-  override protected def afterEach(): Unit = {
-    try super.afterEach()
-    finally {
-      try resetElaborationState()
-      finally {
-        if (registryLockHeld.get()) {
-          registryLockHeld.remove()
-          ChiselSimRegistryLock.lock.unlock()
-        }
-      }
-    }
-  }
 }

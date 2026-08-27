@@ -23,9 +23,9 @@ metadata 中的 tier 不是运行时测试阶段；所有可执行 Spec 仍由�
 当前 MBIST/SRAM 集成会在 XS-Utils 中维护进程级 registry。Mill 在同一个 JVM 中连续 elaboration 多个 DUT 时，残留节点可能串入下一个测试。
 
 - 可执行 Spec 统一混入 `rvtng.IsolatedChiselSim`。
-- `IsolatedChiselSim` 在每个测试前调用 `NeomatSramTestUtils.resetSramProtoDefinitions()`。
-- `IsolatedChiselSim` 在测试执行期间持有全局互斥，避免并行 elaboration 与 registry 清理互相干扰。
-- 同一测试内多次调用 `simulate` 时，在后续 elaboration 前调用 `resetSramElaborationState()`。
+- `IsolatedChiselSim` 在每次 `simulate` 前后清理 process-global elaboration state。
+- 同一测试内多次调用 `simulate` 时无需额外清理；`resetSramElaborationState()` 仅为旧测试保留兼容入口。
+- 当前测试不在同一 JVM 内并行 elaboration；不要在 Spec 中启用 `ParallelTestExecution`。
 - SRAM/MBIST registry 的反射访问只保留在 `NeomatSramTestUtils`，不要复制到各个 Spec。
 
 ## 当前审核记录

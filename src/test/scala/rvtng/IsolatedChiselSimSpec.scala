@@ -30,15 +30,17 @@ class IsolatedChiselSimSpec extends AnyFlatSpec with IsolatedChiselSim {
       .size
 
   it should "release module-holding registries after every simulation" in {
-    simulate(new SramQueueV3(UInt(8.W), entries = 4, hasMbist = true, suffix = "_isolation")) { dut =>
-      assert(mbistNodeCount > 0)
-      assert(sramDefinitionCount > 0)
-      xs.utils.FileRegisters.add("isolation-probe.txt", dut.toString)
-      assert(xs.utils.FileRegisters.files.nonEmpty)
-    }
+    for (_ <- 0 until 2) {
+      simulate(new SramQueueV3(UInt(8.W), entries = 4, hasMbist = true, suffix = "_isolation")) { dut =>
+        assert(mbistNodeCount > 0)
+        assert(sramDefinitionCount > 0)
+        xs.utils.FileRegisters.add("isolation-probe.txt", dut.toString)
+        assert(xs.utils.FileRegisters.files.nonEmpty)
+      }
 
-    assert(mbistNodeCount == 0)
-    assert(sramDefinitionCount == 0)
-    assert(xs.utils.FileRegisters.files.isEmpty)
+      assert(mbistNodeCount == 0)
+      assert(sramDefinitionCount == 0)
+      assert(xs.utils.FileRegisters.files.isEmpty)
+    }
   }
 }
