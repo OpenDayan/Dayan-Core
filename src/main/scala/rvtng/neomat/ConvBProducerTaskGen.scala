@@ -26,7 +26,8 @@ class ConvBProducerTaskGen(params: MatParams) extends Module {
   val wideK = NeoMatDataType.is4BitK(cmd.dataType)
   val usesScale = NeoMatDataType.isMXFP8E4M3(cmd.dataType) ||
     NeoMatDataType.isMXFP4(cmd.dataType)
-  val ciByteAddressed = cmd.bf16 || NeoMatDataType.isFP8(cmd.dataType) ||
+  val ciByteAddressed = NeoMatDataType.is16BitFloat(cmd.dataType) ||
+    NeoMatDataType.isFP8(cmd.dataType) ||
     NeoMatDataType.isMXFP8E4M3(cmd.dataType) || wideK
 
   val trFreeCount = RegInit((1 << params.log2CountBTile).U)

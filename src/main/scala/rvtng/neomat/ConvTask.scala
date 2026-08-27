@@ -26,6 +26,8 @@ object NeoMatDataType {
   def uint8: UInt = 11.U(width.W)
   def sint4: UInt = 12.U(width.W)
   def isBF16(x: UInt): Bool = x === bf16
+  def isFP16(x: UInt): Bool = x === fp16
+  def is16BitFloat(x: UInt): Bool = isBF16(x) || isFP16(x)
   def isFP8(x: UInt): Bool = x === fp8E4M3 || x === fp8E5M2
   def isFP4(x: UInt): Bool = x === fp4
   def isMXFP4(x: UInt): Bool = x === mxfp4

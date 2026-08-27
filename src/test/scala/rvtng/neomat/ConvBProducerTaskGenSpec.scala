@@ -127,7 +127,32 @@ class ConvBProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
     result.toSeq
   }
 
+  private def collectAddresses(dut: ConvBProducerTaskGen, count: Int): Seq[BigInt] = {
+    val result = collection.mutable.ArrayBuffer.empty[BigInt]
+    var guard = 0
+    while (result.size < count && guard < 2000) {
+      val valid = dut.io.cmdOut.valid.peek().litToBoolean
+      dut.io.releaseIn.poke(valid.B)
+      if (valid)
+        result += dut.io.cmdOut.bits.addr.peek().litValue
+      dut.clock.step()
+      guard += 1
+    }
+    dut.io.releaseIn.poke(false.B)
+    assert(result.size == count, s"collected ${result.size}/$count B addresses")
+    result.toSeq
+  }
+
   behavior of "ConvBProducerTaskGen GEMM packed scale metadata"
+
+  it should "advance FP16 K blocks in bytes" in {
+    simulate(new ConvBProducerTaskGen(params)) { dut =>
+      init(dut)
+      issueGemm(dut, NeoMatDataType.fp16.litValue,
+        m = 16, n = 8, k = 64, scaleBase = 0, scaleBlockStride = 0)
+      assert(collectAddresses(dut, 2) == Seq(0x6000, 0x6020))
+    }
+  }
 
   it should "share MXFP8 owners across groups and close a one-group final block" in {
     simulate(new ConvBProducerTaskGen(params)) { dut =>

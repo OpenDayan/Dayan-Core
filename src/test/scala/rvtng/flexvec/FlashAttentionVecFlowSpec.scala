@@ -54,4 +54,5 @@ class FlashAttentionVecFlowSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim
       }
     }
   }
+
 }

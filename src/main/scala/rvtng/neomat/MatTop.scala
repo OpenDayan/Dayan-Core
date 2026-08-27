@@ -142,6 +142,7 @@ class MatTop(params: MatParams) extends Module {
     decodeContextWrite | decodeCompReq)
   private val curDataType = csr.sel.ctrl.DataType
   private val curIsBF16 = NeoMatDataType.isBF16(curDataType)
+  private val curIs16BitFloat = NeoMatDataType.is16BitFloat(curDataType)
   private val curUsesScale = NeoMatDataType.isMXFP8E4M3(curDataType) ||
     NeoMatDataType.isMXFP4(curDataType)
   private val unsupportedScaledConv = decodeConvTaskSplit && curUsesScale
@@ -196,7 +197,7 @@ class MatTop(params: MatParams) extends Module {
   private val taskCmdReady = ctgen.cmdIn.ready && !sb.instStall
   private val matTaskM = csr.sel.ctrl.M + 1.U
   private val matTaskN = csr.sel.ctrl.N + 1.U
-  private val matTaskKBytes = Mux(curIsBF16, (csr.sel.ctrl.K << 1) + 2.U, csr.sel.ctrl.K + 1.U)
+  private val matTaskKBytes = Mux(curIs16BitFloat, (csr.sel.ctrl.K << 1) + 2.U, csr.sel.ctrl.K + 1.U)
 
   private val taskLogicalGroup = io.instReq.bits.instWord(27, 25)
   private val taskPhysicalGroupWide = taskLogicalGroup +& csr.context.matTMap.tcsrBase
@@ -224,7 +225,7 @@ class MatTop(params: MatParams) extends Module {
   ctgen.cmdIn.bits.woStride := Mux(taskIsConv, csr.sel.ctrl.woStride, csr.sel.ctrl.CStride)
   ctgen.cmdIn.bits.taskHi := Mux(taskIsConv, csr.sel.ctrl.taskHi, 1.U)
   ctgen.cmdIn.bits.taskWi := Mux(taskIsConv, csr.sel.ctrl.taskWi, matTaskM)
-  ctgen.cmdIn.bits.taskCi := Mux(taskIsConv, Mux(curIsBF16, csr.sel.ctrl.taskCi << 1, csr.sel.ctrl.taskCi), matTaskKBytes)
+  ctgen.cmdIn.bits.taskCi := Mux(taskIsConv, Mux(curIs16BitFloat, csr.sel.ctrl.taskCi << 1, csr.sel.ctrl.taskCi), matTaskKBytes)
   ctgen.cmdIn.bits.taskCo := Mux(taskIsConv, csr.sel.ctrl.taskCo, matTaskN)
   ctgen.cmdIn.bits.taskHk := Mux(taskIsConv, csr.sel.ctrl.taskHk, 1.U)
   ctgen.cmdIn.bits.taskWk := Mux(taskIsConv, csr.sel.ctrl.taskWk, 1.U)

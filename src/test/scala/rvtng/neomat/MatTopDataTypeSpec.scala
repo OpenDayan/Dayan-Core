@@ -128,6 +128,7 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   Seq(
     ("BF16", NeoMatDataType.bf16.litValue, true, 32),
+    ("FP16", NeoMatDataType.fp16.litValue, false, 32),
     ("FP8 E4M3", NeoMatDataType.fp8E4M3.litValue, false, 16),
     ("FP4", NeoMatDataType.fp4.litValue, false, 16),
     ("SINT4", NeoMatDataType.sint4.litValue, false, 16)
