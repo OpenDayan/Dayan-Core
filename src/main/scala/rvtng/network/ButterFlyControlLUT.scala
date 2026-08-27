@@ -177,6 +177,7 @@ object ButterFlyControlLUT {
     val groupSizes = Iterator.iterate(2)(_ * 2).takeWhile(_ < n).toSeq
     groupSizes.foreach { groupSize =>
       val p = log2Ceil(groupSize)
+      val encodedGroupSize = p - 1
       val packedLaneCount = n / groupSize
       val compressRoutes = for {
         copy <- 0 until groupSize
@@ -185,7 +186,7 @@ object ButterFlyControlLUT {
         (packedLane * groupSize, copy * packedLaneCount + packedLane)
       }
       val compressControl = controlValue(n, compressRoutes)
-      for (op <- Seq(6, 7)) set(op, p, compressControl)
+      for (op <- Seq(6, 7)) set(op, encodedGroupSize, compressControl)
 
       val decompressRoutes = for {
         packedLane <- 0 until packedLaneCount
@@ -195,7 +196,24 @@ object ButterFlyControlLUT {
         (bitReverse(packedLane, amountWidth), bitReverse(logicalOutputLane, amountWidth))
       }
       val decompressControl = controlValue(n, decompressRoutes)
-      for (op <- Seq(6, 7)) set(op, n / 2 + p, decompressControl, decompress = true)
+      for (op <- Seq(6, 7)) {
+        set(op, n / 2 + encodedGroupSize, decompressControl, decompress = true)
+      }
+    }
+
+    // Group-size-2 decompress is the 4/8 scatter. Append the remaining
+    // sub-byte ratios after the power-of-two decompress encodings.
+    val ratioScatterBase = n / 2 + amountWidth - 1
+    if (ratioScatterBase + 2 < n) {
+      for (numerator <- 5 to 7) {
+        val scatterRoutes = (0 until n).map { logicalOutputLane =>
+          val inputLane = numerator * logicalOutputLane / 8
+          (bitReverse(inputLane, amountWidth), bitReverse(logicalOutputLane, amountWidth))
+        }
+        val scatterControl = controlValue(n, scatterRoutes)
+        val encodedAmount = ratioScatterBase + numerator - 5
+        for (op <- Seq(6, 7)) set(op, encodedAmount, scatterControl, decompress = true)
+      }
     }
 
     val rom = Module(new ROMWrapper(s"shuffle_$n", depth, rowWidth, contents.toSeq))

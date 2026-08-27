@@ -51,7 +51,7 @@ class ButterFlyControlLUTSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.io.in(lane).poke((0x1000 + lane).U)
       }
 
-      for (amount <- 1 to 5) {
+      for (amount <- 0 to 4) {
         dut.io.inValid.poke(true.B)
         dut.io.amount.poke(amount.U)
         dut.clock.step()
@@ -61,7 +61,7 @@ class ButterFlyControlLUTSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
           dut.clock.step()
         }
 
-        val groupSize = 1 << amount
+        val groupSize = 1 << (amount + 1)
         val packedLaneCount = n / groupSize
         for (lane <- 0 until n) {
           val packedLane = lane % packedLaneCount

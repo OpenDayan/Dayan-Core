@@ -82,7 +82,7 @@ package rvtng.network
           dut.io.rs(lane).poke((0x1000 + lane).U)
         }
 
-        for (opcode <- Seq(6, 7); amount <- 1 to 5) {
+        for (opcode <- Seq(6, 7); amount <- 0 to 4) {
           dut.io.inValid.poke(true.B)
           dut.io.opcode.poke(opcode.U)
           dut.io.amount.poke(amount.U)
@@ -93,7 +93,7 @@ package rvtng.network
             dut.clock.step()
           }
 
-          val groupSize = 1 << amount
+          val groupSize = 1 << (amount + 1)
           val packedLaneCount = n / groupSize
           for (lane <- 0 until n) {
             val packedLane = lane % packedLaneCount
@@ -111,13 +111,13 @@ package rvtng.network
         dut.io.inValid.poke(false.B)
         dut.clock.step(4)
 
-        for (opcode <- Seq(6, 7); amount <- 1 to 5) {
+        for (opcode <- Seq(6, 7); amount <- 0 to 4) {
           for (lane <- 0 until n) {
             dut.io.rs(lane).poke((0x2000 + lane).U)
           }
           dut.io.inValid.poke(true.B)
           dut.io.opcode.poke(opcode.U)
-          dut.io.amount.poke((0x20 | amount).U)
+          dut.io.amount.poke((n / 2 + amount).U)
           dut.clock.step()
           dut.io.inValid.poke(false.B)
 
@@ -125,9 +125,46 @@ package rvtng.network
             dut.clock.step()
           }
 
-          val groupSize = 1 << amount
+          val groupSize = 1 << (amount + 1)
           for (lane <- 0 until n) {
             dut.io.out(lane).expect((0x2000 + lane / groupSize).U)
+          }
+        }
+      }
+    }
+
+    it should "scatter packed sub-byte words at four-eighths through seven-eighths ratios" in {
+      val n = 64
+      val amountWidth = 6
+      val params = VecParams(laneWidth = n)
+      val ratioAmounts = Seq(
+        4 -> (n / 2),
+        5 -> (n / 2 + amountWidth - 1),
+        6 -> (n / 2 + amountWidth),
+        7 -> (n / 2 + amountWidth + 1)
+      )
+
+      simulate(new Shuffle(UInt(32.W), params)) { dut =>
+        dut.io.inValid.poke(false.B)
+        dut.clock.step(4)
+
+        for (lane <- 0 until n) {
+          dut.io.rs(lane).poke((0x3000 + lane).U)
+        }
+
+        for (opcode <- Seq(6, 7); (numerator, amount) <- ratioAmounts) {
+          dut.io.inValid.poke(true.B)
+          dut.io.opcode.poke(opcode.U)
+          dut.io.amount.poke(amount.U)
+          dut.clock.step()
+          dut.io.inValid.poke(false.B)
+
+          while (!dut.io.outValid.peek().litToBoolean) {
+            dut.clock.step()
+          }
+
+          for (lane <- 0 until n) {
+            dut.io.out(lane).expect((0x3000 + numerator * lane / 8).U)
           }
         }
       }
