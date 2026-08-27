@@ -140,58 +140,66 @@ class MatTopMatCommandSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   behavior of "MatTop MAT command packing"
 
-  it should "pack BF16 GEMM CSR aliases into a non-conv task generator command" in {
+  it should "pack GEMM aliases and preserve the MMA mode bit" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatTopMatCommandHarness(params)) { dut =>
       initIO(dut)
-      writeCsr(dut, bank = 0, subAddr = 0, data = 15)  // K -> 32 BF16 bytes
-      writeCsr(dut, bank = 0, subAddr = 3, data = 7)   // M -> 8 columns
-      writeCsr(dut, bank = 0, subAddr = 7, data = 3)   // N -> 4 columns
-      writeCsr(dut, bank = 0, subAddr = 8, data = 64)  // AStride
-      writeCsr(dut, bank = 0, subAddr = 12, data = 96) // BStride
-      writeCsr(dut, bank = 0, subAddr = 13, data = 32) // CStride
-      writeCsr(dut, bank = 0, subAddr = 18, data = NeoMatDataType.bf16.litValue)
+      def scenario(name: String)(body: => Unit): Unit = {
+        dut.reset.poke(true.B)
+        dut.clock.step(2)
+        dut.reset.poke(false.B)
+        initIO(dut)
+        withClue(s"$name: ")(body)
+      }
 
-      pokeTaskForSnapshot(dut, NeoMatTestSupport.matTaskInstWord(bank = 0, mma = false))
+      scenario("BF16 GEMM CSR aliases") {
+        writeCsr(dut, bank = 0, subAddr = 0, data = 15)  // K -> 32 BF16 bytes
+        writeCsr(dut, bank = 0, subAddr = 3, data = 7)   // M -> 8 columns
+        writeCsr(dut, bank = 0, subAddr = 7, data = 3)   // N -> 4 columns
+        writeCsr(dut, bank = 0, subAddr = 8, data = 64)  // AStride
+        writeCsr(dut, bank = 0, subAddr = 12, data = 96) // BStride
+        writeCsr(dut, bank = 0, subAddr = 13, data = 32) // CStride
+        writeCsr(dut, bank = 0, subAddr = 18, data = NeoMatDataType.bf16.litValue)
 
-      dut.ctgenDataType.expect(NeoMatDataType.bf16)
-      dut.ctgenBF16.expect(true.B)
-      dut.ctgenMMA.expect(false.B)
-      dut.ctgenTaskHi.expect(1.U)
-      dut.ctgenTaskWi.expect(8.U)
-      dut.ctgenTaskCi.expect(32.U)
-      dut.ctgenTaskCo.expect(4.U)
-      dut.ctgenTaskHk.expect(1.U)
-      dut.ctgenTaskWk.expect(1.U)
-      dut.ctgenTaskHo.expect(1.U)
-      dut.ctgenTaskWo.expect(8.U)
-      dut.ctgenWiStride.expect(64.U)
-      dut.ctgenCoStride.expect(96.U)
-      dut.ctgenWoStride.expect(32.U)
-      dut.ctgenHiStride.expect(0.U)
-      dut.ctgenWkStride.expect(0.U)
-      dut.ctgenHkStride.expect(0.U)
-      dut.ctgenHoStride.expect(0.U)
-      dut.ctgenStrideH.expect(1.U)
-      dut.ctgenStrideW.expect(1.U)
-      dut.ctgenDilationH.expect(1.U)
-      dut.ctgenDilationW.expect(1.U)
-      dut.ctgenPadU.expect(0.U)
-      dut.ctgenPadL.expect(0.U)
-    }
-  }
+        pokeTaskForSnapshot(dut, NeoMatTestSupport.matTaskInstWord(bank = 0, mma = false))
 
-  it should "preserve the MMA mode bit for host-encoded MAT accumulation" in {
-    simulate(new MatTopMatCommandHarness(params)) { dut =>
-      initIO(dut)
-      writeCsr(dut, bank = 1, subAddr = 0, data = 31)
-      writeCsr(dut, bank = 1, subAddr = 3, data = 1)
-      writeCsr(dut, bank = 1, subAddr = 7, data = 1)
-      writeCsr(dut, bank = 1, subAddr = 18, data = NeoMatDataType.bf16.litValue)
+        dut.ctgenDataType.expect(NeoMatDataType.bf16)
+        dut.ctgenBF16.expect(true.B)
+        dut.ctgenMMA.expect(false.B)
+        dut.ctgenTaskHi.expect(1.U)
+        dut.ctgenTaskWi.expect(8.U)
+        dut.ctgenTaskCi.expect(32.U)
+        dut.ctgenTaskCo.expect(4.U)
+        dut.ctgenTaskHk.expect(1.U)
+        dut.ctgenTaskWk.expect(1.U)
+        dut.ctgenTaskHo.expect(1.U)
+        dut.ctgenTaskWo.expect(8.U)
+        dut.ctgenWiStride.expect(64.U)
+        dut.ctgenCoStride.expect(96.U)
+        dut.ctgenWoStride.expect(32.U)
+        dut.ctgenHiStride.expect(0.U)
+        dut.ctgenWkStride.expect(0.U)
+        dut.ctgenHkStride.expect(0.U)
+        dut.ctgenHoStride.expect(0.U)
+        dut.ctgenStrideH.expect(1.U)
+        dut.ctgenStrideW.expect(1.U)
+        dut.ctgenDilationH.expect(1.U)
+        dut.ctgenDilationW.expect(1.U)
+        dut.ctgenPadU.expect(0.U)
+        dut.ctgenPadL.expect(0.U)
+      }
 
-      pokeTaskForSnapshot(dut, NeoMatTestSupport.matTaskInstWord(bank = 1, mma = true))
+      scenario("host-encoded MAT accumulation") {
+        writeCsr(dut, bank = 1, subAddr = 0, data = 31)
+        writeCsr(dut, bank = 1, subAddr = 3, data = 1)
+        writeCsr(dut, bank = 1, subAddr = 7, data = 1)
+        writeCsr(dut, bank = 1, subAddr = 18, data = NeoMatDataType.bf16.litValue)
 
-      dut.ctgenMMA.expect(true.B)
-      dut.ctgenTaskCi.expect(64.U)
+        pokeTaskForSnapshot(dut, NeoMatTestSupport.matTaskInstWord(bank = 1, mma = true))
+
+        dut.ctgenMMA.expect(true.B)
+        dut.ctgenTaskCi.expect(64.U)
+      }
     }
   }
 }

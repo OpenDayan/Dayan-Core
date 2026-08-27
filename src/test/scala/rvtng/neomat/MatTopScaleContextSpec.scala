@@ -113,56 +113,58 @@ class MatTopScaleContextSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   behavior of "MatTop GEMM scale context snapshot"
 
-  it should "snapshot same-group setptr bases into an MXFP8 GEMM task" in {
+  it should "snapshot bank-local scale bases and block-plane strides" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatTopScaleContextHarness(params)) { dut =>
       initIO(dut)
-      writeCsr(dut, bank = 2, subAddr = 18, data = NeoMatDataType.mxfp8E4M3.litValue)
-      sendSetPtr(dut, bank = 2, aBase = 0xabcde12345L, bBase = 0x777654321L)
+      def scenario(name: String)(body: => Unit): Unit = {
+        dut.reset.poke(true.B)
+        dut.clock.step(2)
+        dut.reset.poke(false.B)
+        initIO(dut)
+        withClue(s"$name: ")(body)
+      }
 
-      pokeGemmForSnapshot(dut, bank = 2)
-      dut.ctgenAScaleBaseAddr.expect(0x12345.U)
-      dut.ctgenBScaleBaseAddr.expect(0x54321.U)
-    }
-  }
+      scenario("same-bank MXFP8 scale bases") {
+        writeCsr(dut, bank = 2, subAddr = 18, data = NeoMatDataType.mxfp8E4M3.litValue)
+        sendSetPtr(dut, bank = 2, aBase = 0xabcde12345L, bBase = 0x777654321L)
 
-  it should "keep setptr bases independent per physical group" in {
-    NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatTopScaleContextHarness(params)) { dut =>
-      initIO(dut)
-      writeCsr(dut, bank = 1, subAddr = 18, data = NeoMatDataType.mxfp8E4M3.litValue)
-      writeCsr(dut, bank = 5, subAddr = 18, data = NeoMatDataType.mxfp8E4M3.litValue)
-      sendSetPtr(dut, bank = 1, aBase = 0x11111, bBase = 0x22222)
-      sendSetPtr(dut, bank = 5, aBase = 0x33333, bBase = 0x44444)
+        pokeGemmForSnapshot(dut, bank = 2)
+        dut.ctgenAScaleBaseAddr.expect(0x12345.U)
+        dut.ctgenBScaleBaseAddr.expect(0x54321.U)
+      }
 
-      pokeGemmForSnapshot(dut, bank = 5)
-      dut.ctgenAScaleBaseAddr.expect(0x33333.U)
-      dut.ctgenBScaleBaseAddr.expect(0x44444.U)
+      scenario("scale bases remain independent per bank") {
+        writeCsr(dut, bank = 1, subAddr = 18, data = NeoMatDataType.mxfp8E4M3.litValue)
+        writeCsr(dut, bank = 5, subAddr = 18, data = NeoMatDataType.mxfp8E4M3.litValue)
+        sendSetPtr(dut, bank = 1, aBase = 0x11111, bBase = 0x22222)
+        sendSetPtr(dut, bank = 5, aBase = 0x33333, bBase = 0x44444)
 
-      dut.io.instReq.valid.poke(false.B)
-      pokeGemmForSnapshot(dut, bank = 1)
-      dut.ctgenAScaleBaseAddr.expect(0x11111.U)
-      dut.ctgenBScaleBaseAddr.expect(0x22222.U)
-    }
-  }
+        pokeGemmForSnapshot(dut, bank = 5)
+        dut.ctgenAScaleBaseAddr.expect(0x33333.U)
+        dut.ctgenBScaleBaseAddr.expect(0x44444.U)
 
-  it should "snapshot offsets 19 and 23 as block-plane strides only" in {
-    NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatTopScaleContextHarness(params)) { dut =>
-      initIO(dut)
-      writeCsr(dut, bank = 4, subAddr = 18, data = NeoMatDataType.mxfp4.litValue)
-      writeCsr(dut, bank = 4, subAddr = 19, data = 0x80)
-      writeCsr(dut, bank = 4, subAddr = 20, data = 0xdead)
-      writeCsr(dut, bank = 4, subAddr = 21, data = 0xbeef)
-      writeCsr(dut, bank = 4, subAddr = 22, data = 0xface)
-      writeCsr(dut, bank = 4, subAddr = 23, data = 0x40)
-      sendSetPtr(dut, bank = 4, aBase = 0x40000, bBase = 0x50000)
+        dut.io.instReq.valid.poke(false.B)
+        pokeGemmForSnapshot(dut, bank = 1)
+        dut.ctgenAScaleBaseAddr.expect(0x11111.U)
+        dut.ctgenBScaleBaseAddr.expect(0x22222.U)
+      }
 
-      pokeGemmForSnapshot(dut, bank = 4)
-      dut.ctgenAScaleBaseAddr.expect(0x40000.U)
-      dut.ctgenBScaleBaseAddr.expect(0x50000.U)
-      dut.ctgenAScaleBlockStride.expect(0x80.U)
-      dut.ctgenBScaleBlockStride.expect(0x40.U)
+      scenario("offsets 19 and 23 select block-plane strides") {
+        writeCsr(dut, bank = 4, subAddr = 18, data = NeoMatDataType.mxfp4.litValue)
+        writeCsr(dut, bank = 4, subAddr = 19, data = 0x80)
+        writeCsr(dut, bank = 4, subAddr = 20, data = 0xdead)
+        writeCsr(dut, bank = 4, subAddr = 21, data = 0xbeef)
+        writeCsr(dut, bank = 4, subAddr = 22, data = 0xface)
+        writeCsr(dut, bank = 4, subAddr = 23, data = 0x40)
+        sendSetPtr(dut, bank = 4, aBase = 0x40000, bBase = 0x50000)
+
+        pokeGemmForSnapshot(dut, bank = 4)
+        dut.ctgenAScaleBaseAddr.expect(0x40000.U)
+        dut.ctgenBScaleBaseAddr.expect(0x50000.U)
+        dut.ctgenAScaleBlockStride.expect(0x80.U)
+        dut.ctgenBScaleBlockStride.expect(0x40.U)
+      }
     }
   }
 }

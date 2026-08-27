@@ -24,32 +24,12 @@ class MatExecBF16OneHotProbeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
     cK = 32
   )
 
-  it should "produce true zeroes outside the BF16 one-hot dot product" in {
-    NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatExecBF16OneHotProbe(params)) { dut =>
-      dut.io.start.poke(false.B)
-      dut.io.regC.poke(0.U)
-      dut.io.aValue.poke("h3f80".U)
-      dut.io.bValue.poke("h3f80".U)
-      dut.clock.step(2)
-
-      dut.io.start.poke(true.B)
-      var cycles = 0
-      while (!dut.io.done.peek().litToBoolean && cycles < 200) {
-        dut.clock.step()
-        cycles += 1
-      }
-      assert(cycles < 200, "MatExecBF16OneHotProbe did not finish")
-
-      for (m <- 0 until params.cM; n <- 0 until params.cN) {
-        val expected = if (m == 3 && n == 7) BigInt("3f800000", 16) else BigInt(0)
-        dut.io.out(m)(n).expect(expected.U(32.W))
-      }
-    }
-  }
-
-  it should "preserve BF16 bit values through a one-hot identity multiply" in {
-    val cases = Seq(0x0001, 0x0010, 0x001f, 0x0020, 0x0040, 0x007f, 0x0080, 0x0100, 0x7dff)
+  it should "preserve BF16 values and true zeroes through one-hot identity multiplies" in {
+    val cases = Seq(
+      0x3f80,
+      0x0001, 0x0010, 0x001f, 0x0020, 0x0040,
+      0x007f, 0x0080, 0x0100, 0x7dff
+    )
 
     NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatExecBF16OneHotProbe(params)) { dut =>

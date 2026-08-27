@@ -367,9 +367,20 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         (BigInt(vrs1 & 0x1f) << 15) |
         (BigInt(s2 & 0x7) << 12))
 
-  it should "broadcast scalar-register data without adding a second metadata cycle" in {
+  it should "cover scalar, LSU, ALU, SFU, mux, shuffle, and multi-task group flows" in {
     simulate(new VecGroup(params, 0)) { dut =>
       clearInputs(dut)
+      def scenario(name: String)(body: => Unit): Unit = {
+        clearInputs(dut)
+        dut.reset.poke(true.B)
+        dut.clock.step(2)
+        dut.reset.poke(false.B)
+        clearInputs(dut)
+        dut.clock.step(2)
+        withClue(s"$name: ")(body)
+      }
+
+      scenario("scalar-register broadcast metadata timing") {
       val fallback = laneData(0x500)
       val allOnes = Vector.fill(params.laneWidth)(BigInt("ffffffff", 16))
 
@@ -392,11 +403,9 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       completeStore(dut, expectStoreRequests(dut, allOnes, baseAddr = 0x3000))
 
       waitForTaskResp(dut, slotId = 0, executedInsts = 7)
-    }
-  }
+      }
 
-  it should "select URAM SparseMem and GPR broadcast32 sources" in {
-    simulate(new VecGroup(params, 0)) { dut =>
+      scenario("URAM SparseMem and GPR broadcast32 sources") {
       clearInputs(dut)
       val uramValue = BigInt("11223344", 16)
       val sparseValue = BigInt("55667788", 16)
@@ -444,11 +453,9 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         Vector.fill(params.laneWidth)(gprValue), baseAddr = 0x5000))
 
       waitForTaskResp(dut, slotId = 0, executedInsts = 6)
-    }
-  }
+      }
 
-  it should "pipeline independent local broadcasts on consecutive cycles" in {
-    simulate(new VecGroup(params, 0)) { dut =>
+      scenario("consecutive independent local broadcasts") {
       clearInputs(dut)
       enqueueTask(dut, instCount = 1, slotId = 0)
       enqueueTask(dut, instCount = 1, slotId = 1)
@@ -491,11 +498,9 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       assert(responseSlots.toSet == Set(BigInt(0), BigInt(1)))
       assert(responseCycles(1) == responseCycles(0) + 1,
         s"local broadcasts retired at cycles ${responseCycles.mkString(", ")}")
-    }
-  }
+      }
 
-  it should "execute regular scalar transfers through GPR URAM and SparseMem" in {
-    simulate(new VecGroup(params, 0)) { dut =>
+      scenario("regular scalar transfers through GPR URAM and SparseMem") {
       clearInputs(dut)
       val gprValue = BigInt("1122334455667788", 16)
       val uramValue = BigInt("aabbccdd10203040", 16)
@@ -526,11 +531,9 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       completeUramScalarWrite(dut, address = 0x5000, value = sparseValue)
 
       waitForTaskResp(dut, slotId = 0, executedInsts = 6)
-    }
-  }
+      }
 
-  it should "route regular SparseMem vectors with byte offsets" in {
-    simulate(new VecGroup(params, 0)) { dut =>
+      scenario("regular SparseMem vectors with byte offsets") {
       clearInputs(dut)
       val zeros = Vector.fill(params.laneWidth)(BigInt(0))
       val loaded = laneData(0x700)
@@ -551,11 +554,9 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       }
 
       waitForTaskResp(dut, slotId = 0, executedInsts = 2)
-    }
-  }
+      }
 
-  it should "use s6 and s7 masks for regular URAM and SparseMem stores" in {
-    simulate(new VecGroup(params, 0)) { dut =>
+      scenario("s6 and s7 masks for regular URAM and SparseMem stores") {
       clearInputs(dut)
       val input = laneData(0x800)
       val fullSparseMask = (BigInt(1) << params.sparseLaneWidth) - 1
@@ -581,11 +582,9 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       }
 
       waitForTaskResp(dut, slotId = 0, executedInsts = 5)
-    }
-  }
+      }
 
-  it should "prepare sparse dynamic base and masks from scalar registers" in {
-    simulate(new VecGroup(params, 0)) { dut =>
+      scenario("sparse dynamic base and masks from scalar registers") {
       clearInputs(dut)
 
       val offsets = Vector.tabulate(params.laneWidth)(lane => BigInt(lane * 4))
@@ -645,11 +644,9 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       completeStore(dut, expectStoreRequests(dut, sparseResult, baseAddr = 0x3000))
       waitForTaskResp(dut, slotId = 0, executedInsts = 8)
-    }
-  }
+      }
 
-  it should "execute a continuous dependency chain across both vector queues" in {
-    simulate(new VecGroup(params, 0)) { dut =>
+      scenario("continuous dependency chain across both vector queues") {
       clearInputs(dut)
 
       val loadQ0 = raw(0x10)
@@ -688,11 +685,9 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       completeStore(dut, expectStoreRequests(dut, expected, baseAddr = 0x3000))
       waitForTaskResp(dut, slotId = 0, executedInsts = 9)
-    }
-  }
+      }
 
-  it should "execute unsigned and signed int32 max and min encodings" in {
-    simulate(new VecGroup(params, 0)) { dut =>
+      scenario("unsigned and signed int32 max and min encodings") {
       clearInputs(dut)
 
       val loadQ0 = raw(0x10)
@@ -739,11 +734,9 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       }
 
       waitForTaskResp(dut, slotId = 0, executedInsts = 10)
-    }
-  }
+      }
 
-  it should "execute an exp2 and reciprocal dependency chain through the SFU" in {
-    simulate(new VecGroup(params, 0)) { dut =>
+      scenario("exp2 and reciprocal dependency chain through the SFU") {
       clearInputs(dut)
 
       val input = Vector.fill(params.laneWidth)(BigInt(0))
@@ -760,11 +753,9 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       completeStore(dut, expectStoreRequests(dut, expected, baseAddr = 0x2000))
       waitForTaskResp(dut, slotId = 0, executedInsts = 4)
-    }
-  }
+      }
 
-  it should "execute Convert through register-file writeback and task retirement" in {
-    simulate(new VecGroup(params, 0)) { dut =>
+      scenario("Convert through register-file writeback and task retirement") {
       clearInputs(dut)
 
       val cases = Vector(
@@ -786,11 +777,9 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       completeStore(dut, expectStoreRequests(dut, expected, baseAddr = 0x2000))
       waitForTaskResp(dut, slotId = 0, executedInsts = 3)
-    }
-  }
+      }
 
-  it should "hold a mux request and its scalar mask while another thread is ready" in {
-    simulate(new VecGroup(params, 0)) { dut =>
+      scenario("held mux request and scalar mask across thread arbitration") {
       clearInputs(dut)
       dut.io.taskResp.ready.poke(false.B)
 
@@ -843,11 +832,9 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       dut.io.taskResp.ready.poke(true.B)
       expectTaskRespCounts(dut, Map(0 -> 5, 1 -> 1))
-    }
-  }
+      }
 
-  it should "execute LSU, shuffle, and paced multi-task paths through VecGroup" in {
-    simulate(new VecGroup(params, 0)) { dut =>
+      scenario("LSU shuffle and paced multi-task paths") {
       clearInputs(dut)
       enqueueTask(dut, instCount = 2)
 
@@ -1043,6 +1030,7 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       assert(storeBeatCount == taskCount * params.lsuBeatCount,
         s"observed $storeBeatCount store beats, expected ${taskCount * params.lsuBeatCount}")
       assert(seenRespSlots == (0 until taskCount).toSet, s"completed slots $seenRespSlots")
+      }
     }
   }
 }

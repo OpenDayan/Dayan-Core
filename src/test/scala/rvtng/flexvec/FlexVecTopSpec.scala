@@ -166,9 +166,19 @@ class FlexVecTopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     completeStore(dut, expectedGroup, expectStoreRequests(dut, expectedGroup, data, storeBase))
   }
 
-  it should "dispatch vfork tasks across groups and execute through the full top path" in {
+  it should "cover cross-group dispatch and programmable URAM stride through the full top" in {
     simulate(new FlexVecTop(params)) { dut =>
       clearInputs(dut)
+      def scenario(name: String)(body: => Unit): Unit = {
+        dut.reset.poke(true.B)
+        dut.clock.step(2)
+        dut.reset.poke(false.B)
+        clearInputs(dut)
+        dut.clock.step(2)
+        withClue(s"$name: ")(body)
+      }
+
+      scenario("vfork dispatch across groups") {
       dut.io.uramIfs.foreach { uram =>
         assert(uram.params.portBytes == 32)
         assert(uram.params.portCount == params.uramChannelsPerGroup)
@@ -185,12 +195,9 @@ class FlexVecTopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       }
       dut.io.instResp.bits.rd.expect(5.U)
       dut.io.instResp.bits.data.expect(params.maxInstCount.U)
-    }
-  }
+      }
 
-  it should "load eight 32-byte row blocks with a selected programmable URAM stride" in {
-    simulate(new FlexVecTop(params)) { dut =>
-      clearInputs(dut)
+      scenario("selected programmable URAM stride") {
       val baseAddr = 0x1000
       val rowStride = 512
       val sel = 2
@@ -214,6 +221,7 @@ class FlexVecTopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       }
       dut.io.instResp.bits.rd.expect(6.U)
       dut.io.instResp.bits.data.expect(params.maxInstCount.U)
+      }
     }
   }
 }

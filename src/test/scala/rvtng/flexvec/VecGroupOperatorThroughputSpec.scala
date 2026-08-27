@@ -1,5 +1,6 @@
 package rvtng.flexvec
 
+import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
@@ -309,8 +310,25 @@ class VecGroupOperatorThroughputSpec extends AnyFlatSpec with rvtng.IsolatedChis
       )
     }
 
-  it should "measure deterministic multi-task SiLU cycles with a 128B LSU" in {
+  private val peakOperators = Seq(
+    PeakOperator("add", op = 0, input = 1.0f, expected = 2.0f,
+      minimumOpsPerCycle = 30.0),
+    PeakOperator("sub", op = 1, input = 1.0f, expected = 0.0f,
+      minimumOpsPerCycle = 30.0),
+    PeakOperator("mul", op = 2, input = 1.0f, expected = 1.0f,
+      minimumOpsPerCycle = 30.0)
+  )
+
+  it should "cover sustained SiLU, attention, FP, and mixed-operator throughput" in {
     simulate(new VecGroup(params, groupId = 0)) { dut =>
+      def scenario(name: String)(body: => Unit): Unit = {
+        dut.reset.poke(true.B)
+        dut.clock.step(2)
+        dut.reset.poke(false.B)
+        withClue(s"$name: ")(body)
+      }
+
+      scenario("deterministic multi-task SiLU with a 128B LSU") {
       val memory = new UramModel(params)
       for (task <- 0 until taskCount) {
         SiluWorkload.initialize(memory, task)
@@ -330,14 +348,12 @@ class VecGroupOperatorThroughputSpec extends AnyFlatSpec with rvtng.IsolatedChis
       println(s"[FlexVec throughput] ${result.summary("SiLU-128B")} DIM2=$dim2Size DIM3=$dim3Size")
       assert(result.totalCycles <= siluCycleLimit,
         s"128B LSU SiLU throughput regressed: ${result.totalCycles} cycles, limit $siluCycleLimit")
-    }
-  }
+      }
 
-  it should "sustain eight-row D=128/256 attention throughput" in {
-    Seq(128, 256).foreach { d =>
+      Seq(128, 256).foreach { d =>
+        scenario(s"eight-row D=$d attention throughput") {
       val workload = Workload(d)
       val blockTasks = attentionTasks(workload)
-      simulate(new VecGroup(params, groupId = 0)) { dut =>
         val memory = new UramModel(params)
         blockTasks.foreach(task => workload.initialize(memory, task.base))
         val result = runWorkload(
@@ -372,22 +388,11 @@ class VecGroupOperatorThroughputSpec extends AnyFlatSpec with rvtng.IsolatedChis
             f"$attentionMinimumScoresPerCyclePerGroup%.3f Scores/(Cycle*Group)")
         assert(groupIpc >= attentionMinimumGroupIpc,
           f"D=$d attention IPC regressed: $groupIpc%.3f < $attentionMinimumGroupIpc%.3f per group")
+        }
       }
-    }
-  }
 
-  private val peakOperators = Seq(
-    PeakOperator("add", op = 0, input = 1.0f, expected = 2.0f,
-      minimumOpsPerCycle = 30.0),
-    PeakOperator("sub", op = 1, input = 1.0f, expected = 0.0f,
-      minimumOpsPerCycle = 30.0),
-    PeakOperator("mul", op = 2, input = 1.0f, expected = 1.0f,
-      minimumOpsPerCycle = 30.0)
-  )
-
-  peakOperators.foreach { operator =>
-    it should s"measure sustained FP ${operator.name} throughput with large DIM2/DIM3 parallelism" in {
-      simulate(new VecGroup(params, groupId = 0)) { dut =>
+      peakOperators.foreach { operator =>
+        scenario(s"sustained FP ${operator.name} throughput") {
         val memory = new UramModel(params)
         for (task <- 0 until taskCount) {
           ArithmeticWorkload.initialize(memory, task, operator)
@@ -415,13 +420,11 @@ class VecGroupOperatorThroughputSpec extends AnyFlatSpec with rvtng.IsolatedChis
           f"FP ${operator.name} throughput regressed: $opsPerCycle%.3f < ${operator.minimumOpsPerCycle}%.3f")
         assert(opsPerCycle <= peakOpsPerCycle,
           f"FP ${operator.name} exceeded the structural peak: $opsPerCycle%.3f > $peakOpsPerCycle%.3f")
+        }
       }
-    }
-  }
 
-  it should "measure concurrent resident FP and integer add throughput" in {
-    assert(MixedAddWorkload.program.length <= params.maxInstCount)
-    simulate(new VecGroup(params, groupId = 0)) { dut =>
+      scenario("concurrent resident FP and integer add throughput") {
+      assert(MixedAddWorkload.program.length <= params.maxInstCount)
       val memory = new UramModel(params)
       for (task <- 0 until taskCount) {
         MixedAddWorkload.initialize(memory, task)
@@ -455,12 +458,10 @@ class VecGroupOperatorThroughputSpec extends AnyFlatSpec with rvtng.IsolatedChis
         f"mixed FP add exceeded the structural peak: $fpOpsPerCycle%.3f > $fpPeak%.3f")
       assert(intOpsPerCycle <= intPeak,
         f"mixed Int add exceeded the structural peak: $intOpsPerCycle%.3f > $intPeak%.3f")
-    }
-  }
+      }
 
-  it should "measure concurrent resident FP add and FP multiply throughput" in {
-    assert(MixedFpAddMulWorkload.program.length <= params.maxInstCount)
-    simulate(new VecGroup(params, groupId = 0)) { dut =>
+      scenario("concurrent resident FP add and FP multiply throughput") {
+      assert(MixedFpAddMulWorkload.program.length <= params.maxInstCount)
       val memory = new UramModel(params)
       for (task <- 0 until taskCount) {
         MixedFpAddMulWorkload.initialize(memory, task)
@@ -495,6 +496,7 @@ class VecGroupOperatorThroughputSpec extends AnyFlatSpec with rvtng.IsolatedChis
         f"mixed FP add exceeded the structural peak: $addOpsPerCycle%.3f > $addPeak%.3f")
       assert(mulOpsPerCycle <= mulPeak,
         f"mixed FP mul exceeded the structural peak: $mulOpsPerCycle%.3f > $mulPeak%.3f")
+      }
     }
   }
 }

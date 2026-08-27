@@ -132,7 +132,7 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       (BigInt((if (bMX) 0x20 else 0) | bBase) << 6) |
       BigInt((if (aMX) 0x20 else 0) | aBase)
 
-  Seq(
+  private val validConvCases = Seq(
     ("BF16", NeoMatDataType.bf16.litValue, true, 32),
     ("FP16", NeoMatDataType.fp16.litValue, false, 32),
     ("FP8 E4M3", NeoMatDataType.fp8E4M3.litValue, false, 16),
@@ -142,11 +142,29 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     ("paired S8/U8", paired(0x08, 0x09), false, 16),
     ("paired TF16/E4M3", paired(0x0a, 0x04), false, 16),
     ("paired E2M1/U4", paired(0x18, 0x1a), false, 16)
-  ).foreach { case (name, dataType, expectBf16, expectedTaskCi) =>
-    it should s"pack $name datatype metadata into a conv task" in {
-      NeomatSramTestUtils.resetSramProtoDefinitions()
-      simulate(new MatTopDataTypeHarness(params)) { dut =>
+  )
+
+  private val invalidConvCases = Seq(
+    ("unsupported legacy FP32", NeoMatDataType.fp32.litValue),
+    ("cross-class paired BF16/S8", paired(0x12, 0x08)),
+    ("reserved paired BaseFormat", paired(0x0b, 0x0b)),
+    ("MX-enabled paired FP16", paired(0x11, 0x11, aMX = true))
+  )
+
+  it should "pack every supported datatype and retire invalid encodings as no-ops" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
+    simulate(new MatTopDataTypeHarness(params)) { dut =>
+      initIO(dut)
+      def scenario(name: String)(body: => Unit): Unit = {
+        dut.reset.poke(true.B)
+        dut.clock.step(2)
+        dut.reset.poke(false.B)
         initIO(dut)
+        withClue(s"$name: ")(body)
+      }
+
+      validConvCases.foreach { case (name, dataType, expectBf16, expectedTaskCi) =>
+        scenario(s"valid conv datatype $name") {
         writeConvCsr(dut, bank = 2, subAddr = 0, data = 16)
         writeConvCsr(dut, bank = 2, subAddr = 18, data = dataType)
 
@@ -156,20 +174,11 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.ctgenBf16.expect(expectBf16.B)
         dut.ctgenTaskCi.expect(expectedTaskCi.U)
         dut.csrTaskRead.expect(true.B)
+        }
       }
-    }
-  }
 
-  Seq(
-    ("unsupported legacy FP32", NeoMatDataType.fp32.litValue),
-    ("cross-class paired BF16/S8", paired(0x12, 0x08)),
-    ("reserved paired BaseFormat", paired(0x0b, 0x0b)),
-    ("MX-enabled paired FP16", paired(0x11, 0x11, aMX = true))
-  ).foreach { case (name, dataType) =>
-    it should s"complete $name as an invalid no-op without task admission" in {
-      NeomatSramTestUtils.resetSramProtoDefinitions()
-      simulate(new MatTopDataTypeHarness(params)) { dut =>
-        initIO(dut)
+      invalidConvCases.foreach { case (name, dataType) =>
+        scenario(s"invalid conv datatype $name") {
         writeConvCsr(dut, bank = 2, subAddr = 0, data = 16)
         writeConvCsr(dut, bank = 2, subAddr = 18, data = dataType)
 
@@ -181,27 +190,24 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.clock.step()
         dut.io.instReq.valid.poke(false.B)
         dut.scoreboardIssue.expect(false.B)
+        }
       }
-    }
-  }
 
-  it should "complete a reserved paired GEMM datatype without task admission" in {
-    NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatTopDataTypeHarness(params)) { dut =>
-      initIO(dut)
-      writeConvCsr(dut, bank = 2, subAddr = 18,
-        data = paired(0x0f, 0x0f))
+      scenario("reserved paired GEMM datatype") {
+        writeConvCsr(dut, bank = 2, subAddr = 18,
+          data = paired(0x0f, 0x0f))
 
-      dut.io.instReq.valid.poke(true.B)
-      dut.io.instReq.bits.instWord.poke(gemmTaskInstWord(bank = 2).U)
-      dut.io.instReq.ready.expect(true.B)
-      dut.ctgenCmdValid.expect(false.B)
-      dut.csrTaskRead.expect(false.B)
-      dut.scoreboardIssue.expect(false.B)
-      dut.io.finish.expect(true.B)
-      dut.clock.step()
-      dut.io.instReq.valid.poke(false.B)
-      dut.scoreboardIssue.expect(false.B)
+        dut.io.instReq.valid.poke(true.B)
+        dut.io.instReq.bits.instWord.poke(gemmTaskInstWord(bank = 2).U)
+        dut.io.instReq.ready.expect(true.B)
+        dut.ctgenCmdValid.expect(false.B)
+        dut.csrTaskRead.expect(false.B)
+        dut.scoreboardIssue.expect(false.B)
+        dut.io.finish.expect(true.B)
+        dut.clock.step()
+        dut.io.instReq.valid.poke(false.B)
+        dut.scoreboardIssue.expect(false.B)
+      }
     }
   }
 }

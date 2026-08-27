@@ -183,10 +183,37 @@ class MatTopConvSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   behavior of "MatTop conv integration"
 
-  it should "decode func3=010 into ctgen and route the shared backend to conv" in {
+  it should "cover conv decode, command packing, and shared backend traffic" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatTopConvProbe(params)) { dut =>
       initIO(dut)
+      def scenario(name: String)(body: => Unit): Unit = {
+        dut.reset.poke(true.B)
+        dut.clock.step(2)
+        dut.reset.poke(false.B)
+        initIO(dut)
+        dut.clock.step(2)
+        withClue(s"$name: ")(body)
+      }
+
+      scenario("MAT CSR writes do not misfire task generators") {
+        dut.io.instReq.valid.poke(true.B)
+        dut.io.instReq.bits.instWord.poke(csrInstWord(bank = 0, subAddr = 13).U)
+        dut.io.instReq.bits.rs1Data.poke(0.U)
+        dut.io.instReq.bits.rs2Data.poke(0.U)
+        dut.io.instReq.bits.rdData.poke(20.U)
+
+        while (!dut.io.instReq.ready.peek().litToBoolean) {
+          dut.clock.step()
+        }
+
+        dut.io.ctgenCmdFire.expect(false.B)
+        dut.io.tgenCmdFire.expect(false.B)
+        dut.clock.step()
+        dut.io.instReq.valid.poke(false.B)
+      }
+
+      scenario("func3=010 routes the shared backend to conv") {
       programConvBank(dut, bank = 0)
 
       dut.io.instReq.valid.poke(true.B)
@@ -211,13 +238,9 @@ class MatTopConvSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.ownerIsConv.expect(true.B)
       dut.io.activeTaskValid.expect(true.B)
       dut.io.routeConv.expect(true.B)
-    }
-  }
+      }
 
-  it should "scale BF16 taskCi from CSR elements into internal byte count" in {
-    NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatTopConvProbe(params)) { dut =>
-      initIO(dut)
+      scenario("BF16 taskCi scales from elements to bytes") {
       programConvBank(dut, bank = 0)
       writeConvCsr(dut, bank = 0, subAddr = 0, data = 16) // C / taskCi elements
       writeConvCsr(dut, bank = 0, subAddr = 18, data = 2) // DataType = BF16 (0x02)
@@ -233,16 +256,14 @@ class MatTopConvSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       dut.io.ctgenCmdFire.expect(true.B)
       dut.io.ctgenTaskCi.expect(32.U)
-    }
-  }
+      }
 
-  it should "preserve conv C base and strides into the first pp command under host encoding" in {
-    NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatTopConvProbe(params)) { dut =>
-      initIO(dut)
+      scenario("host operands reach ctgen and the first pp command") {
       programConvBank(dut, bank = 0)
       sendInst(dut, convTaskInstWord(bank = 0), rs1 = 0, rs2 = 32, rd = 128)
 
+      dut.io.ctgenABase.expect(0.U)
+      dut.io.ctgenBBase.expect(32.U)
       dut.io.ctgenCBase.expect(128.U)
       dut.io.ctgenWoStride.expect(20.U)
       dut.io.ctgenHoStride.expect(1000.U)
@@ -258,13 +279,9 @@ class MatTopConvSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.clock.step()
       }
       assert(sawPp, "conv issue should eventually produce the first pp command")
-    }
-  }
+      }
 
-  it should "drive conv ldA/ldB/pp traffic onto the shared backend after a conv issue" in {
-    NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatTopConvProbe(params)) { dut =>
-      initIO(dut)
+      scenario("conv drives ldA ldB and pp onto the shared backend") {
       programConvBank(dut, bank = 0)
       sendInst(dut, convTaskInstWord(bank = 0), rs1 = 0, rs2 = 32, rd = 128)
 
@@ -281,6 +298,7 @@ class MatTopConvSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       assert(sawLdA, "conv issue should eventually drive exe.ldA")
       assert(sawLdB, "conv issue should eventually drive exe.ldB")
       assert(sawPp, "conv issue should eventually drive pp.cmdIn")
+      }
     }
   }
 }
