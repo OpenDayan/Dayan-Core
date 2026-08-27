@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.util._
 import _root_.circt.stage.ChiselStage
 
-class RVTNGScoreBoard(queueSz: Int = 8, N: Int = 3) extends Module {
+class RVTNGScoreBoard(queueSz: Int = 16, N: Int = 3) extends Module {
   val sbComp  = IO(Vec(N, Flipped(Decoupled(new ScoreboardComp()))))
   val instReq = IO(Flipped(Decoupled(new TensorInst())))
   val instResp = IO(Decoupled(new TensorResp()))

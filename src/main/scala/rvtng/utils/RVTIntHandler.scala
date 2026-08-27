@@ -198,15 +198,27 @@ object RVTIntHandler {
   }
 }
 
+object RVTGlobalControlStatusRegisters {
+  val UnitId = RVTIntHandler.UnitId
+  val ControlAddress = RVTIntHandler.ControlAddress
+  val EarliestBaseAddress = RVTIntHandler.EarliestBaseAddress
+  val RecentBaseAddress = RVTIntHandler.RecentBaseAddress
+  val LastRecordAddress = RVTIntHandler.LastRecordAddress
+  val InterruptCountAddress = RVTIntHandler.InterruptCountAddress
+  val ProduceOutstandingAddress = InterruptCountAddress + 1
+  val LastAddress = ProduceOutstandingAddress
+}
+
 /**
-  * Collects pulse interrupts registered through [[RVTIntPlacer]].
+  * Provides global status together with pulse interrupts from [[RVTIntPlacer]].
   *
   * Register address 0 is control/status. Writing bit 0 clears pending; a
   * concurrently accepted interrupt takes precedence. Addresses 1 through 16
   * contain the first 16 accepted interrupts. Addresses 17 through 32 contain
   * the latest 16 accepted interrupts in chronological order. Address 33 is a
   * read-only 48-bit count of all source pulses, including requests discarded
-  * by same-cycle arbitration.
+  * by same-cycle arbitration. Address 34 reports per-unit and total outstanding
+  * produce instruction counts.
   *
   * Every registered valid/info pair is captured by a source-local register
   * before crossing hierarchy through BoringUtils. `pipelineStages` adds
@@ -218,7 +230,8 @@ object RVTIntHandler {
   *   - bits 13:9: recent record count
   *   - bits 17:14: recent physical write pointer
   */
-class RVTIntHandler(val pipelineStages: Int = RVTIntHandler.DefaultPipelineStages)
+class RVTGlobalControlStatusRegisters(
+    val pipelineStages: Int = RVTIntHandler.DefaultPipelineStages)
     extends Module {
   import RVTIntHandler._
 
@@ -235,6 +248,7 @@ class RVTIntHandler(val pipelineStages: Int = RVTIntHandler.DefaultPipelineStage
   val instReq = IO(Flipped(Decoupled(new TensorInst)))
   val instResp = IO(Decoupled(new TensorResp))
   val interrupt = IO(Output(Bool()))
+  val produceOutstanding = IO(Input(new ProduceOutstandingStatus))
 
   private val sourceValids = sources.map { case (_, valid, _) =>
     val source = BoringUtils.bore(valid)
@@ -322,6 +336,17 @@ class RVTIntHandler(val pipelineStages: Int = RVTIntHandler.DefaultPipelineStage
     response.bits.data := interruptCount
   }
 
+  when(requestAddress === RVTGlobalControlStatusRegisters.ProduceOutstandingAddress.U) {
+    response.bits.data := Cat(
+      0.U(24.W),
+      produceOutstanding.total,
+      produceOutstanding.macroUnit,
+      produceOutstanding.dma,
+      produceOutstanding.vec,
+      produceOutstanding.mat
+    )
+  }
+
   when(clearPending) {
     pending := false.B
   }
@@ -355,4 +380,31 @@ class RVTIntHandler(val pipelineStages: Int = RVTIntHandler.DefaultPipelineStage
   def writeCsv(path: Path): Unit = exportCsv(path)
 
   def writeCsv(path: String): Unit = exportCsv(path)
+}
+
+/** Compatibility wrapper for users that only need interrupt registers. */
+class RVTIntHandler(val pipelineStages: Int = RVTIntHandler.DefaultPipelineStages)
+    extends Module {
+  private val globalCsr = Module(new RVTGlobalControlStatusRegisters(pipelineStages))
+
+  val totalPipelineStages: Int = globalCsr.totalPipelineStages
+  val sourceNames: Seq[String] = globalCsr.sourceNames
+  val sourceMap: Seq[(Int, String)] = globalCsr.sourceMap
+
+  val instReq = IO(Flipped(Decoupled(new TensorInst)))
+  val instResp = IO(Decoupled(new TensorResp))
+  val interrupt = IO(Output(Bool()))
+
+  globalCsr.instReq <> instReq
+  globalCsr.instResp <> instResp
+  globalCsr.produceOutstanding := 0.U.asTypeOf(globalCsr.produceOutstanding)
+  interrupt := globalCsr.interrupt
+
+  def exportCsv(path: Path): Unit = globalCsr.exportCsv(path)
+
+  def exportCsv(path: String): Unit = globalCsr.exportCsv(path)
+
+  def writeCsv(path: Path): Unit = globalCsr.writeCsv(path)
+
+  def writeCsv(path: String): Unit = globalCsr.writeCsv(path)
 }

@@ -107,6 +107,36 @@ class PartialURAMSpec extends AnyFlatSpec with ChiselSim {
 - `./mill test.testOnly <pattern>`
 - `./mill test.testOnly <pattern> -- -DemitVcd=1`
 
+### FlexVec 吞吐测试
+
+以下命令均在 RVTNG 仓库根目录执行。只编译测试代码：
+
+```bash
+./mill --no-server test.compile
+```
+
+运行完整的 FlexVec 算子吞吐测试：
+
+```bash
+./mill --no-server test.testOnly rvtng.flexvec.VecGroupOperatorThroughputSpec
+```
+
+只运行 eight-row Attention 的 D=128/256 吞吐测试：
+
+```bash
+./mill --no-server test.testOnly rvtng.flexvec.VecGroupOperatorThroughputSpec -- \
+  -z 'sustain eight-row D=128/256 attention throughput'
+```
+
+Attention 测试使用一个 VecGroup、8 个并行 thread 和 32 个 eight-row task。输出同时汇报 `IPC/group` 和 `Scores/(Cycle*Group)`：
+
+```text
+IPC/Group = 已发射指令数 / 总周期数
+Scores/(Cycle*Group) = task 数 * 8 rows * D / 总周期数
+```
+
+当前回归门槛为 `IPC/Group >= 0.65` 且 `Scores/(Cycle*Group) >= 2.7`。首次运行需要编译 Verilator 模型，耗时会明显长于后续的 Scala 增量编译。上述命令使用默认 SFU 配置，不包含 `sfuRatio=4` 变体。Attention 的工作负载、调度事件和性能基线见 [Attention 算子实现说明](Docs/09-FlexVec/Attention算子实现说明.md)。
+
 ## 查看波形
 
 推荐使用 `surfer` / `surver` 查看波形。

@@ -196,7 +196,7 @@ SparseMem 同样使用两个 32-lane beat，但当前按 request-response 顺序
 
 ## 128B LSU 算子性能
 
-`VecGroupOperatorThroughputSpec` 固定使用默认 128B LSU，每个 LSU beat 并行访问 4 个 32B URAM Channel。SiLU 输入为 256 个 64-lane FP32 向量，共 16,384 个元素。Attention 回归只保留新的 eight-row workload：一个 thread 处理 8 行，D 支持 128/256，最低吞吐要求为 2.7 row-elements/cycle。
+`VecGroupOperatorThroughputSpec` 固定使用默认 128B LSU，每个 LSU beat 并行访问 4 个 32B URAM Channel。SiLU 输入为 256 个 64-lane FP32 向量，共 16,384 个元素。Attention 回归只保留新的 eight-row workload：一个 thread 处理 8 行，D 支持 128/256，最低吞吐要求为 2.7 Scores/(Cycle*Group)。
 
 Attention 的数据布局、stride u2v 地址映射、三级规约、Clock-Hands 规划、精确 URAM 请求数和新旧性能对比见 [Attention算子实现说明](Attention算子实现说明.md)。
 

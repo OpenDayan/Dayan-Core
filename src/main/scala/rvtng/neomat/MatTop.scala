@@ -193,7 +193,7 @@ class MatTop(params: MatParams) extends Module {
 
   // unified task generator cmdIn generation
   private val taskIsConv = decodeConvTaskSplit
-  private val taskCmdReady = ctgen.cmdIn.ready
+  private val taskCmdReady = ctgen.cmdIn.ready && !sb.instStall
   private val matTaskM = csr.sel.ctrl.M + 1.U
   private val matTaskN = csr.sel.ctrl.N + 1.U
   private val matTaskKBytes = Mux(curIsBF16, (csr.sel.ctrl.K << 1) + 2.U, csr.sel.ctrl.K + 1.U)
@@ -204,7 +204,7 @@ class MatTop(params: MatParams) extends Module {
   csr.sel.addr := taskLogicalGroup
   csr.sel.read := io.instReq.fire && legalTask
   csr.sel.info := io.instReq.bits.instWord(31, 0)
-  ctgen.cmdIn.valid := io.instReq.valid && legalTask
+  ctgen.cmdIn.valid := io.instReq.valid && legalTask && !sb.instStall
   ctgen.cmdIn.bits.dataType := curDataType
   ctgen.cmdIn.bits.bf16 := curIsBF16
   ctgen.cmdIn.bits.mma := io.instReq.bits.instWord(12)

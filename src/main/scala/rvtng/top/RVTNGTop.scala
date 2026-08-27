@@ -11,11 +11,14 @@ import rvtng.neouram.{URAMParms, PartialURAM}
 import rvtng.utils.{
   genPipe,
   PerformanceCounterUnit,
+  ProduceOutstandingTracker,
+  RVTGlobalControlStatusRegisters,
   RVTNGPerformanceEvent,
   RVTIntHandler,
   RVTIntPlacer,
   RVTPerfEvent,
-  RVTPerfPlacer
+  RVTPerfPlacer,
+  TensorInstWatchdog
 }
 import freechips.rocketchip.amba.apb.APBBundleParameters
 import _root_.circt.stage.ChiselStage
@@ -82,7 +85,7 @@ class RVTNGTop(
   uramRamctl := DontCare
   SramHelper.genSramCtrlBundleTop() := uramRamctl
   // Scoreboard
-  private val sb = Module(new RVTNGScoreBoard(8, 4))
+  private val sb = Module(new RVTNGScoreBoard(16, 4))
 
   val instReq = IO(Flipped(Decoupled(new TensorInst)))
   val instResp = IO(Decoupled(new TensorResp))
@@ -100,7 +103,10 @@ class RVTNGTop(
     enableVec = config.enableVec,
     enableMacro = config.enableMacro
   ))
-  disp.instReq  <> instReq
+  private val instWatchdog = Module(new TensorInstWatchdog)
+  instWatchdog.io.in <> instReq
+  disp.instReq <> instWatchdog.io.out
+  RVTIntPlacer("tensor_inst_watchdog_timeout", instWatchdog.io.timeout)
   disp.instResp <> instResp
 
   mat match {
@@ -164,6 +170,23 @@ class RVTNGTop(
   sb.instReq <> disp.sbReq
   sb.instResp <> disp.sbResp
 
+  private def isLocalProduce(inst: UInt, unitId: Int): Bool =
+    inst(31, 23) === 0.U && inst(22, 13) === unitId.U && !inst(12)
+
+  private val produceOutstanding = Module(new ProduceOutstandingTracker)
+  produceOutstanding.io.issue := VecInit(Seq(
+    disp.matReq.fire && isLocalProduce(disp.matReq.bits.instWord, unitId = 2),
+    disp.vecReq.fire && isLocalProduce(disp.vecReq.bits.instWord, unitId = 3),
+    disp.dmaReq.fire && isLocalProduce(disp.dmaReq.bits.instWord, unitId = 1),
+    disp.macroReq.fire && isLocalProduce(disp.macroReq.bits.instWord, unitId = 4)
+  ))
+  produceOutstanding.io.response := VecInit(Seq(
+    sb.sbComp(0).fire,
+    sb.sbComp(1).fire,
+    sb.sbComp(2).fire,
+    sb.sbComp(3).fire
+  ))
+
   perf := genPipe(RVTPerfPlacer.gen(), 4)(4)
   // MbistPipeline.PlaceMbistPipeline(6, "RVTNGTopMBist", true)
   SramHelper.sramCtrlQueue.enqueue(matRamctl)
@@ -171,10 +194,11 @@ class RVTNGTop(
   SramHelper.sramCtrlQueue.enqueue(vecRamctl)
   SramHelper.sramCtrlQueue.enqueue(uramRamctl)
 
-  private val intHandler = Module(new RVTIntHandler)
-  intHandler.instReq <> disp.intReq
-  intHandler.instResp <> disp.intResp
-  interrupt := intHandler.interrupt
+  private val globalCsr = Module(new RVTGlobalControlStatusRegisters)
+  globalCsr.instReq <> disp.intReq
+  globalCsr.instResp <> disp.intResp
+  globalCsr.produceOutstanding := produceOutstanding.io.status
+  interrupt := globalCsr.interrupt
 }
 
 object RVTNGTop extends App {

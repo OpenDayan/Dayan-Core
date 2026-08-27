@@ -220,8 +220,8 @@ class FlexVecTop(params: VecParams) extends Module {
   instQueue.io.instReq <> dispatch.io.instQEnq
   dispatch.io.sbReq <> scoreboard.io.instReq
 
-  dispatch.io.vForkReq.ready := vfork.io.req.ready
-  vfork.io.req.valid := dispatch.io.vForkReq.valid
+  dispatch.io.vForkReq.ready := vfork.io.req.ready && !scoreboard.io.instStall
+  vfork.io.req.valid := dispatch.io.vForkReq.valid && !scoreboard.io.instStall
   vfork.io.req.bits := dispatch.io.vForkReq.bits
 
   scoreboard.io.instIssue := dispatch.io.vForkReq.fire

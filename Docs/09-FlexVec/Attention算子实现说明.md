@@ -141,9 +141,9 @@ CLI 的每个性能窗口分别显示 `Vec G0 IPC` 和 `Vec G1 IPC`，并紧凑�
 
 ## 性能
 
-吞吐测试使用一个 VecGroup、8 个并行 thread、32 个 task，共处理 256 行；URAM 和取指响应延迟均固定为一拍。吞吐按实际参与计算的 row element 计数：
+吞吐测试使用一个 VecGroup、8 个并行 thread、32 个 task，共处理 256 行；URAM 和取指响应延迟均固定为一拍。吞吐按实际参与计算的 score 标量计数，每个 `(row, column)` 对应 1 score：
 
-| 实现 | D | 指令/task | Cycles | IPC/Group | Elements/cycle |
+| 实现 | D | 指令/task | Cycles | IPC/Group | Scores/(Cycle*Group) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | eight-row，串行 LSU/RF | 128 | 132 | 11,792 | 0.358 | 2.779 |
 | eight-row，URAM outstanding、RF 取数仍串行 | 128 | 131 | 8,597 | 0.488 | 3.812 |
@@ -155,7 +155,7 @@ CLI 的每个性能窗口分别显示 `Vec G0 IPC` 和 `Vec G1 IPC`，并紧凑�
 | eight-row，同 bank 写回屏蔽 | 256 | 243 | 12,032 | 0.646 | 5.447 |
 | eight-row，RF 写回预约表 | 256 | 243 | 11,512 | 0.675 | 5.693 |
 
-相对最初的 eight-row 实现，最终 D=128/256 的周期数分别减少 48.0% 和 48.2%，元素吞吐分别提高 92.5% 和 93.0%。与同 bank 写回屏蔽相比，预约表又将周期数降低 4.8% 和 4.3%。旧 one-row Attention 测试已经删除，只保留 eight-row D=128/256 回归；门槛为 `IPC/Group >= 0.65`。
+相对最初的 eight-row 实现，最终 D=128/256 的周期数分别减少 48.0% 和 48.2%，score 吞吐分别提高 92.5% 和 93.0%。与同 bank 写回屏蔽相比，预约表又将周期数降低 4.8% 和 4.3%。旧 one-row Attention 测试已经删除，只保留 eight-row D=128/256 回归；门槛为 `IPC/Group >= 0.65` 且 `Scores/(Cycle*Group) >= 2.7`。
 
 最终调度事件分布如下。表中比例以单 Group 总周期为分母，“其他”合并了未单列的事件：
 
@@ -173,7 +173,7 @@ ALU 冲突明细如下，“重叠”表示同拍既有 Thread 等待 FP Add/Sub
 
 其他四类 ALU 在这两个 workload 中均为 0。`LsuData` 已从 D=128 优化前的 1,905 cycles（22.2%）降为 0。D=128/256 的 `Writeback` 只占 3.1%/1.4%，不再是主要停顿。当前较大的两项是 `RfWait` 和 `AluConflict`；后者几乎全部来自 SFU 的 `sfuRatio=8`，而不是 FP add/multiply 或 max/min。
 
-默认顶层有两个 VecGroup，因此合计实测速率估算为 D=128 的 10.696 elements/cycle 和 D=256 的 11.386 elements/cycle。NeoMat 的核心峰值是每拍生成 `16 * 8` 个 D=16 partial score；计入 FlashAttention 的 QK 和 PV 两次矩阵乘法后，对应的完整 score 速率是：
+默认顶层有两个 VecGroup，因此合计实测速率估算为 D=128 的 10.696 scores/cycle 和 D=256 的 11.386 scores/cycle。单 Group 回归同时直接汇报 `Scores/(Cycle*Group)`。NeoMat 的核心峰值是每拍生成 `16 * 8` 个 D=16 partial score；计入 FlashAttention 的 QK 和 PV 两次矩阵乘法后，对应的完整 score 速率是：
 
 ```text
 matrix score rate = 16 * 8 / (2 * D / 16)
@@ -181,14 +181,20 @@ matrix score rate = 16 * 8 / (2 * D / 16)
 
 | D | 双 VecGroup Attention | QK+PV BF16 矩阵段 | 覆盖率 |
 | ---: | ---: | ---: | ---: |
-| 128 | 10.696 elements/cycle | 8 scores/cycle | 133.7% |
-| 256 | 11.386 elements/cycle | 4 scores/cycle | 284.6% |
+| 128 | 10.696 scores/cycle | 8 scores/cycle | 133.7% |
+| 256 | 11.386 scores/cycle | 4 scores/cycle | 284.6% |
 
 D=128 和 D=256 均能跟上对应 QK+PV BF16 矩阵段。这里的双 Group 数字按两个独立 VecGroup 的单 Group 实测速率相加；两个 Group 有各自的 LSU 与 URAM 接口。
 
 ## 验证入口
 
-`FlashAttentionVecFlowSpec` 分别验证 D=128/256 的 P、M、L 数值、Clock-Hands 范围和精确 URAM 请求数。`VecGroupOperatorThroughputSpec` 中只保留新版 Attention workload，并检查 PMU issue 计数与最低吞吐：
+测试按职责分成两层，不重复执行相同的结果检查：
+
+- `FlashAttentionVecFlowSpec` 对 D=128/256 各运行一个 eight-row task，验证 P、M、L 数值、Clock-Hands 范围和精确 URAM 请求数；无 spill 约束只在这里检查。
+- `VecGroupOperatorThroughputSpec` 对 D=128/256 各运行 32 个 eight-row task，只检查 PMU issue 计数、IPC 和元素吞吐，不再逐 task 回读 P/M/L，也不重复检查 URAM 请求数。
+- `FlashAttentionEightRowTestSupport` 只提供两层测试共享的指令流、地址布局、初始化数据和参考模型，本身不包含测试用例。
+
+验证命令如下：
 
 ```bash
 ./mill --no-server test.testOnly rvtng.flexvec.FlashAttentionVecFlowSpec

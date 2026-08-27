@@ -2,7 +2,7 @@ package rvtng.top
 
 import chisel3._
 import chisel3.util._
-import rvtng.utils.{Context, RVTIntHandler, RVTIntPlacer}
+import rvtng.utils.{Context, RVTGlobalControlStatusRegisters, RVTIntPlacer}
 
 class RVTNGInstDispatch(
   enableMat: Boolean = true,
@@ -43,8 +43,8 @@ class RVTNGInstDispatch(
     inst(22, 13) === Context.address.U && decodeIs32B
   private val decodeIsContextRead = decodeIsContext && inst(12)
   private val decodeIsContextWrite = decodeIsContext && !inst(12)
-  private val decodeIsInterrupt = decodeIsTCSRorScoreboard &&
-    decodeUnit === RVTIntHandler.UnitId.U && decodeIs32B
+  private val decodeIsGlobalCsr = decodeIsTCSRorScoreboard &&
+    decodeUnit === RVTGlobalControlStatusRegisters.UnitId.U && decodeIs32B
   private val decodeIsDmaTcsr = decodeIsTCSRorScoreboard && (decodeUnit === 1.U || decodeUnit === 0.U && decodeUnitSb === 1.U) && decodeIs32B
   private val decodeIsDmaInst = (inst & "hff00007f".U) === "h0800000b".U
   private val decodeIsDma = decodeIsDmaTcsr || decodeIsDmaInst
@@ -55,7 +55,7 @@ class RVTNGInstDispatch(
   private val decodeIsVecInst = decodeIs32B && !decodeIsTCSRorScoreboard && !decodeIsDma && !decodeIsMat
   private val decodeIsVec = decodeIsVecTcsr || decodeIsVecInst
   private val decodeIsMacro = (decodeIsTCSRorScoreboard && (decodeUnit === 4.U || decodeUnit === 0.U && decodeUnitSb === 4.U) && decodeIs32B) || decodeIs64B
-  private val illegal = !(decodeIsScoreboard | decodeIsContext | decodeIsInterrupt |
+  private val illegal = !(decodeIsScoreboard | decodeIsContext | decodeIsGlobalCsr |
     decodeIsMat | decodeIsDma | decodeIsVec | decodeIsMacro)
 
   sbReq.bits    := instQ.bits
@@ -73,7 +73,7 @@ class RVTNGInstDispatch(
     vecContextReady && macroContextReady
 
   sbReq.valid := instQ.valid && decodeIsScoreboard
-  intReq.valid := instQ.valid && decodeIsInterrupt
+  intReq.valid := instQ.valid && decodeIsGlobalCsr
   matReq.valid := instQ.valid && decodeIsMat ||
     (if (enableMat) contextWriteValid && dmaContextReady && vecContextReady && macroContextReady else false.B)
   dmaReq.valid := instQ.valid && decodeIsDma ||
@@ -94,7 +94,7 @@ class RVTNGInstDispatch(
   instQ.ready := (sbReq.ready  & decodeIsScoreboard) | (matReq.ready & decodeIsMat) |
                  (dmaReq.ready & decodeIsDma)        | (vecReq.ready & decodeIsVec)     |
                  (macroReq.ready & decodeIsMacro)    |
-                 (intReq.ready & decodeIsInterrupt)  |
+                 (intReq.ready & decodeIsGlobalCsr)  |
                  (allContextTargetsReady & decodeIsContextWrite) |
                  (contextResp.ready & decodeIsContextRead) |
                   illegal

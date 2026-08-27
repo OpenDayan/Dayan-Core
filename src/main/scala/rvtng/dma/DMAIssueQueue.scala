@@ -50,6 +50,7 @@ class DMAIssueQueue(params: DMAParams) extends Module {
   private val compResp = Wire(DecoupledIO(new TensorResp()))
 
   private val respArb = Module(new RRArbiter(instResp.bits.cloneType, 2, initLastGrant = true)).io
+  private val sb = Module(new InstScoreboard(1 << params.log2MaxOutStanding)).io
   instResp <> respArb.out
   respArb.in(0) <> csrResp
   respArb.in(1) <> compResp
@@ -63,18 +64,17 @@ class DMAIssueQueue(params: DMAParams) extends Module {
   private val decodeCompReq   = instReq.bits.instWord(31, 27) === 0b00000.U && instReq.bits.instWord(26, 23) === 0b0000.U
   private val decodeIllegal   = !(decodeTaskSpilt | decodeCsrReq | decodeCompReq)
 
-  taskSpiltReq.valid := instReq.valid & decodeTaskSpilt
+  taskSpiltReq.valid := instReq.valid & decodeTaskSpilt & !sb.instStall
   csrReq.valid       := instReq.valid & decodeCsrReq
   compReq.valid      := instReq.valid & decodeCompReq // Produce or Bar
 
-  instReq.ready := (decodeTaskSpilt & taskSpiltReq.ready) |
+  instReq.ready := (decodeTaskSpilt & taskSpiltReq.ready & !sb.instStall) |
                    (decodeCsrReq    & csrReq.ready) |
                    (decodeCompReq   & compReq.ready) | decodeIllegal
 
   chisel3.assert(!(instReq.valid & decodeIllegal))
 
   // ScoreBoard
-  val sb = Module(new InstScoreboard(1 << params.log2MaxOutStanding)).io
   sb.instReq <> compReq
   sb.instResp <> compResp
   sb.sbComp <> sbComp

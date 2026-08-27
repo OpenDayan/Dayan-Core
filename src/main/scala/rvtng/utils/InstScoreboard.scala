@@ -5,26 +5,70 @@ import chisel3._
 import chisel3.util._
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
 
-// Note: Scoreboard write back can be reordered with CSR Instruction write back.
-class InstScoreboard(val maxOnTheFlyInst: Int = 32) extends Module {
+/** Tracks instruction completion using cumulative issue and commit watermarks.
+  *
+  * `instIssue` is a one-cycle pulse for each instruction accepted by the tracked
+  * execution pipeline. `instCommit` is a one-cycle pulse when the oldest issued
+  * instruction completes. Both events must use the same instruction granularity,
+  * and every issue must eventually receive exactly one in-order commit.
+  *
+  * `maxOnTheFlyInst` is the maximum number of issued instructions that have not
+  * committed, i.e. `issueCount - commitCount`. `instStall` is asserted at that
+  * limit so the caller can block the Decoupled handshake that creates
+  * `instIssue`. A same-cycle commit releases one credit combinationally. The
+  * module also asserts that `instStall` remains low in a correctly sized system.
+  *
+  * An accepted scoreboard instruction snapshots the current issue watermark and
+  * is released after the commit watermark reaches it. If `instReq.fire` and
+  * `instIssue` occur in the same cycle, the snapshot excludes that cycle's issue.
+  * Scoreboard and CSR responses may be written back out of order.
+  *
+  * @param maxOnTheFlyInst maximum number of issued but uncommitted instructions
+  * @param completionQueueDepth number of pending scoreboard instructions retained
+  */
+class InstScoreboard(
+  val maxOnTheFlyInst: Int = 32,
+  val completionQueueDepth: Int = 32
+) extends Module {
+  require(maxOnTheFlyInst > 0, "maxOnTheFlyInst must be positive")
+  require(completionQueueDepth > 0, "completionQueueDepth must be positive")
+
   val io = IO(new Bundle{
       val instReq = Flipped(Decoupled(new TensorInst()))
       val instResp = Decoupled(new TensorResp())
       val sbComp  = Decoupled(new ScoreboardComp())
 
       val instIssue  = Input(Bool())
-      val instCommit =  Input(Bool())
+      val instCommit = Input(Bool())
+      val instStall = Output(Bool())
   })
 
-  private val log2MaxOnTheFlyInst = log2Ceil(maxOnTheFlyInst)
-  private val isCounter = RegInit(0.U((log2MaxOnTheFlyInst + 2).W))
-  private val cmCounter = RegInit(0.U((log2MaxOnTheFlyInst + 2).W))
+  // Keep the configured inflight and queued-completion capacity strictly
+  // within one half of the ring used by the modular comparison below.
+  private val counterWidth = log2Ceil(maxOnTheFlyInst + completionQueueDepth + 1) + 1
+  private val isCounter = RegInit(0.U(counterWidth.W))
+  private val cmCounter = RegInit(0.U(counterWidth.W))
 
   isCounter := isCounter + io.instIssue.asUInt
   cmCounter := cmCounter + io.instCommit.asUInt
 
+  private val onTheFlyWidth = log2Ceil(maxOnTheFlyInst + 1)
+  private val onTheFly = RegInit(0.U(onTheFlyWidth.W))
+  private val onTheFlyFull = onTheFly === maxOnTheFlyInst.U
+
+  io.instStall := onTheFlyFull && !io.instCommit
+
+  when(io.instIssue =/= io.instCommit) {
+    onTheFly := Mux(io.instIssue, onTheFly + 1.U, onTheFly - 1.U)
+  }
+
+  assert(!io.instStall,
+    "InstScoreboard exhausted its outstanding window; increase maxOnTheFlyInst or check commit progress")
+  assert(!(io.instCommit && !io.instIssue && onTheFly === 0.U),
+    "InstScoreboard received a commit without an outstanding instruction")
+
   class ScoreBoardInst extends Bundle {
-    val isCount = UInt((log2MaxOnTheFlyInst + 2).W)
+    val isCount = UInt(counterWidth.W)
     val isBar = Bool()
     val rd = UInt(5.W)
     val rdData = UInt(64.W)
@@ -38,9 +82,9 @@ class InstScoreboard(val maxOnTheFlyInst: Int = 32) extends Module {
   sbInst.bits.rd      := io.instReq.bits.instWord(11, 7)
   sbInst.bits.rdData  := Mux(sbInst.bits.isBar, 0.U, io.instReq.bits.rdData)
 
-  private val compQ = Queue(sbInst, 8)
-  private val lowBitsCmp  = cmCounter(log2MaxOnTheFlyInst, 0) >= compQ.bits.isCount(log2MaxOnTheFlyInst, 0)
-  private val highBitsCmp = cmCounter(log2MaxOnTheFlyInst + 1) === compQ.bits.isCount(log2MaxOnTheFlyInst + 1)
+  private val compQ = Queue(sbInst, completionQueueDepth)
+  private val lowBitsCmp  = cmCounter(counterWidth - 2, 0) >= compQ.bits.isCount(counterWidth - 2, 0)
+  private val highBitsCmp = cmCounter(counterWidth - 1) === compQ.bits.isCount(counterWidth - 1)
   private val hasCommit = Mux(highBitsCmp, lowBitsCmp, !lowBitsCmp)
 
   io.instResp.valid := compQ.valid & compQ.bits.isBar & hasCommit

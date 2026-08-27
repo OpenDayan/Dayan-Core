@@ -108,7 +108,7 @@ private[flexvec] object FlashAttentionEightRowTestSupport {
     )
     val expectedReadRequestsPerTask: Int = 4 * layout.slices + 4
     val expectedWriteRequestsPerTask: Int = 2 * layout.slices + 4
-    val rowElementsPerTask: Int = RowsPerThread * d
+    val scoresPerTask: Int = RowsPerThread * d
 
     require(program.length == 7 * layout.slices + 19)
     require(program.length == instructionBreakdown.total)

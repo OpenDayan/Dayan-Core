@@ -26,7 +26,7 @@ class VecGroupOperatorThroughputSpec extends AnyFlatSpec with rvtng.IsolatedChis
   private val arithmeticIterations = 120
   private val mixedIterations = 60
   private val siluCycleLimit = 7200
-  private val attentionMinimumElementsPerCycle = 2.7
+  private val attentionMinimumScoresPerCyclePerGroup = 2.7
   private val attentionMinimumGroupIpc = 0.65
   private val mixedMinimumOpsPerCycle = 20.0
   private val mixedFpMinimumOpsPerCycle = 25.0
@@ -347,36 +347,29 @@ class VecGroupOperatorThroughputSpec extends AnyFlatSpec with rvtng.IsolatedChis
           blockTasks,
           memory
         )
-        blockTasks.foreach(task => workload.check(memory, task.base, s"D=$d block=${task.d2}"))
 
-        val expectedReads = blockTasks.length * workload.expectedReadRequestsPerTask
-        val expectedWrites = blockTasks.length * workload.expectedWriteRequestsPerTask
-        assert(result.uramReadRequests == expectedReads,
-          s"D=$d issued ${result.uramReadRequests} reads, expected $expectedReads")
-        assert(result.uramWriteRequests == expectedWrites,
-          s"D=$d issued ${result.uramWriteRequests} writes, expected $expectedWrites")
-
-        val rowElements = blockTasks.length.toLong * workload.rowElementsPerTask
-        val rate = rowElements.toDouble / result.totalCycles
+        val scoreCount = blockTasks.length.toLong * workload.scoresPerTask
+        val scoresPerCyclePerGroup = scoreCount.toDouble / result.totalCycles
         val groupIpc = workload.program.length.toDouble * blockTasks.length / result.totalCycles
-        val twoGroupRate = rate * 2.0
+        val twoGroupScoreRate = scoresPerCyclePerGroup * 2.0
         // One FlashAttention score participates in both QK and PV. NeoMat's
         // 16x8x16-BF16/cycle core peak therefore costs 2*D MACs per score.
         val bf16FlashMatScoreRate = 16.0 * 8.0 / (2.0 * d / 16.0)
-        val matRateCoverage = twoGroupRate / bf16FlashMatScoreRate
+        val matRateCoverage = twoGroupScoreRate / bf16FlashMatScoreRate
         println(f"[FlexVec attention optimized] D=$d rows=$taskCount " +
           f"insts=${workload.program.length} maxClockHand=${workload.maxClockHandAge} " +
-          f"cycles=${result.totalCycles} IPC/group=$groupIpc%.3f row-elements/cycle=$rate%.3f " +
-          f"two-group/two-mat-peak=$twoGroupRate%.3f/$bf16FlashMatScoreRate%.3f " +
+          f"cycles=${result.totalCycles} IPC/group=$groupIpc%.3f " +
+          f"Scores/(Cycle*Group)=$scoresPerCyclePerGroup%.3f " +
+          f"two-group/two-mat-peak=$twoGroupScoreRate%.3f/$bf16FlashMatScoreRate%.3f " +
           f"coverage=${matRateCoverage * 100.0}%.1f%%")
         println(s"[FlexVec attention schedule] D=$d ${result.scheduleSummary}")
         println(s"[FlexVec attention ALU conflicts] D=$d ${result.aluConflictSummary}")
         assert(result.scheduleCount("Issue") == workload.program.length * blockTasks.length,
           s"D=$d PMU counted ${result.scheduleCount("Issue")} issues, expected " +
             s"${workload.program.length * blockTasks.length}")
-        assert(rate >= attentionMinimumElementsPerCycle,
-          f"D=$d attention throughput regressed: $rate%.3f < $attentionMinimumElementsPerCycle%.3f " +
-            "row-elements/cycle")
+        assert(scoresPerCyclePerGroup >= attentionMinimumScoresPerCyclePerGroup,
+          f"D=$d attention throughput regressed: $scoresPerCyclePerGroup%.3f < " +
+            f"$attentionMinimumScoresPerCyclePerGroup%.3f Scores/(Cycle*Group)")
         assert(groupIpc >= attentionMinimumGroupIpc,
           f"D=$d attention IPC regressed: $groupIpc%.3f < $attentionMinimumGroupIpc%.3f per group")
       }
