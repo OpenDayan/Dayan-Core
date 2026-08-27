@@ -25,6 +25,12 @@ class RVTPerfEvent extends Bundle {
   val vecGroup0Scalar = Bool()
   val vecGroup0Writeback = Bool()
   val vecGroup0Other = Bool()
+  val vecGroup0AluConflictMuxMinMax = Bool()
+  val vecGroup0AluConflictFpAddSub = Bool()
+  val vecGroup0AluConflictMultiply = Bool()
+  val vecGroup0AluConflictInteger = Bool()
+  val vecGroup0AluConflictSfu = Bool()
+  val vecGroup0AluConflictConvert = Bool()
 
   val vecGroup1Issue = Bool()
   val vecGroup1Idle = Bool()
@@ -40,6 +46,12 @@ class RVTPerfEvent extends Bundle {
   val vecGroup1Scalar = Bool()
   val vecGroup1Writeback = Bool()
   val vecGroup1Other = Bool()
+  val vecGroup1AluConflictMuxMinMax = Bool()
+  val vecGroup1AluConflictFpAddSub = Bool()
+  val vecGroup1AluConflictMultiply = Bool()
+  val vecGroup1AluConflictInteger = Bool()
+  val vecGroup1AluConflictSfu = Bool()
+  val vecGroup1AluConflictConvert = Bool()
 
   val uramBankRd0  = Bool()
   val uramBankRd1  = Bool()
@@ -126,6 +138,14 @@ object RVTPerfEvent {
     "Writeback",
     "Other"
   )
+  val VecGroupAluConflictSuffixes = Seq(
+    "AluConflictMuxMinMax",
+    "AluConflictFpAddSub",
+    "AluConflictMultiply",
+    "AluConflictInteger",
+    "AluConflictSfu",
+    "AluConflictConvert"
+  )
 
   def vecGroupScheduleName(groupId: Int, suffix: String): String = {
     require(groupId >= 0 && groupId < VecGroupCount,
@@ -138,6 +158,20 @@ object RVTPerfEvent {
   def vecGroupScheduleNames: Seq[String] =
     (0 until VecGroupCount).flatMap { groupId =>
       VecGroupScheduleSuffixes.map(vecGroupScheduleName(groupId, _))
+    }
+
+  def vecGroupAluConflictName(groupId: Int, suffix: String): String = {
+    require(groupId >= 0 && groupId < VecGroupCount,
+      s"VecGroup PMU group ID must be in [0, $VecGroupCount), got $groupId")
+    require(VecGroupAluConflictSuffixes.contains(suffix),
+      s"Unknown VecGroup ALU conflict PMU event suffix '$suffix'")
+    s"vecGroup$groupId$suffix"
+  }
+
+  def vecGroupPerfNames: Seq[String] =
+    (0 until VecGroupCount).flatMap { groupId =>
+      VecGroupScheduleSuffixes.map(vecGroupScheduleName(groupId, _)) ++
+        VecGroupAluConflictSuffixes.map(vecGroupAluConflictName(groupId, _))
     }
 
   private lazy val prototype = new RVTPerfEvent

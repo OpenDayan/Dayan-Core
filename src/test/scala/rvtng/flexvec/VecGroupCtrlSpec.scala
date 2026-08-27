@@ -26,6 +26,8 @@ class VecGroupCtrlSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     intAddRaw | (BigInt(1) << 15) | (BigInt(3) << 20)
   private def fpRaw(op: Int): BigInt =
     (BigInt(0x22) << 26) | (BigInt(op & 3) << 10)
+  private def sfuRaw(op: Int): BigInt =
+    (BigInt(0x20) << 26) | (BigInt(0x02) << 20) | (BigInt(op & 0x3f) << 12)
 
   private def clearInputs(dut: VecGroupCtrl): Unit = {
     dut.io.groupId.poke(0.U)
@@ -130,6 +132,38 @@ class VecGroupCtrlSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
       dut.io.issueReq.bits.threadId.expect(1.U)
+    }
+  }
+
+  it should "report all ALU groups blocking different resident threads" in {
+    simulate(new VecGroupCtrl(params)) { dut =>
+      clearInputs(dut)
+      dut.io.issueReq.ready.poke(false.B)
+
+      for (_ <- 0 until 4) {
+        enqueueTask(dut, slotId = 0)
+      }
+      feedInst(dut, thread = 0, instRaw = fpRaw(op = 0))
+      feedInst(dut, thread = 1, instRaw = sfuRaw(op = 1))
+      feedInst(dut, thread = 2, instRaw = fpRaw(op = 0))
+      feedInst(dut, thread = 3, instRaw = sfuRaw(op = 1))
+
+      waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+      dut.io.issueReq.bits.threadId.expect(1.U)
+      dut.io.issueReq.bits.aluGroup.expect(VecGroupAluGroup.sfu)
+      dut.io.issueReq.ready.poke(true.B)
+      dut.clock.step()
+
+      dut.io.issueReq.valid.expect(true.B)
+      dut.io.issueReq.bits.threadId.expect(2.U)
+      dut.io.issueReq.bits.aluGroup.expect(VecGroupAluGroup.fpAddSub)
+      dut.clock.step()
+
+      dut.io.issueReq.valid.expect(false.B)
+      dut.io.scheduleStatus.issueCandidate.expect(true.B)
+      dut.io.scheduleStatus.aluConflict.expect(true.B)
+      dut.io.scheduleStatus.aluConflictMask.expect(
+        ((1 << FlexVecALUGroup.FPAddSubId) | (1 << FlexVecALUGroup.SFUId)).U)
     }
   }
 

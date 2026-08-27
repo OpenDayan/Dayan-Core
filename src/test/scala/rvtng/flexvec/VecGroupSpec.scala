@@ -347,6 +347,10 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   private val u32Mask = (BigInt(1) << 32) - 1
   private def u32(value: BigInt): BigInt = value & u32Mask
+  private def signed32(value: BigInt): BigInt = {
+    val word = u32(value)
+    if (word.testBit(31)) word - (BigInt(1) << 32) else word
+  }
 
   private def sparseDynLoadRaw(vrs1: Int, vrs2: Int, s1: Int, s2: Int, vb: Boolean = false): BigInt =
     raw(0x18,
@@ -684,6 +688,57 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       completeStore(dut, expectStoreRequests(dut, expected, baseAddr = 0x3000))
       waitForTaskResp(dut, slotId = 0, executedInsts = 9)
+    }
+  }
+
+  it should "execute unsigned and signed int32 max and min encodings" in {
+    simulate(new VecGroup(params, 0)) { dut =>
+      clearInputs(dut)
+
+      val loadQ0 = raw(0x10)
+      val loadQ1 = raw(0x10, BigInt(1) << 25)
+      val inputA = Vector.tabulate(params.laneWidth) { lane =>
+        Seq[BigInt](0xffffffffL, 0x80000000L, 7, 0x7fffffffL)(lane & 3)
+      }
+      val inputB = Vector.tabulate(params.laneWidth) { lane =>
+        Seq[BigInt](0, 0x7fffffffL, 0xfffffffeL, 0x80000001L)(lane & 3)
+      }
+      val expectedMax = inputA.zip(inputB).map { case (a, b) =>
+        if (signed32(a) > signed32(b)) u32(a) else u32(b)
+      }
+      val expectedMin = inputA.zip(inputB).map { case (a, b) =>
+        if (signed32(a) < signed32(b)) u32(a) else u32(b)
+      }
+      val expectedMaxU = inputA.zip(inputB).map { case (a, b) =>
+        if (u32(a) > u32(b)) u32(a) else u32(b)
+      }
+      val expectedMinU = inputA.zip(inputB).map { case (a, b) =>
+        if (u32(a) < u32(b)) u32(a) else u32(b)
+      }
+
+      enqueueTask(dut, instCount = 10)
+      val thread = feedNextInst(dut, loadQ0, 0x1000, "int32 max/min q0 load")
+      feedInst(dut, thread, loadQ1, 0x2000)
+      feedInst(dut, thread, vectorIntRaw(0x08, vrs1 = 0, vrs2 = 16), 0)
+
+      issueLoadResponses(dut, inputA)
+      issueLoadResponses(dut, inputB)
+
+      feedInst(dut, thread, vectorIntRaw(0x09, vrs1 = 1, vrs2 = 16, vb = true), 0)
+      feedInst(dut, thread, vectorIntRaw(0x0a, vrs1 = 1, vrs2 = 17), 0)
+      feedInst(dut, thread, vectorIntRaw(0x0b, vrs1 = 2, vrs2 = 17, vb = true), 0)
+
+      Seq(
+        (1, 0x3000, expectedMaxU),
+        (17, 0x4000, expectedMinU),
+        (0, 0x5000, expectedMax),
+        (16, 0x6000, expectedMin)
+      ).foreach { case (vrs1, address, expected) =>
+        feedInst(dut, thread, raw(0x11, BigInt(vrs1) << 15), address)
+        completeStore(dut, expectStoreRequests(dut, expected, baseAddr = address))
+      }
+
+      waitForTaskResp(dut, slotId = 0, executedInsts = 10)
     }
   }
 

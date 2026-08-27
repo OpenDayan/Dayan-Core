@@ -286,14 +286,18 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
             Exact(Vector.tabulate(laneCount) { lane =>
               if (request.scalarMask.testBit(lane)) request.b(lane) else request.a(lane)
             })
-          case 3 | 4 =>
+          case 3 | 4 | 5 =>
             val isFloat = request.op == 4
+            val isUnsigned = request.op == 5
             val wantMax = if (isFloat) (request.imm & 1) == 0 else (request.imm & 1) != 0
             Exact(Vector.tabulate(laneCount) { lane =>
               val selectA = if (isFloat) {
                 val af = bitsFloat(request.a(lane))
                 val bf = bitsFloat(request.b(lane))
                 if (wantMax) af > bf else af < bf
+              } else if (isUnsigned) {
+                if (wantMax) u32(request.a(lane)) > u32(request.b(lane))
+                else u32(request.a(lane)) < u32(request.b(lane))
               } else if (wantMax) {
                 signed32(request.a(lane)) > signed32(request.b(lane))
               } else {
@@ -523,6 +527,8 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       directed(Request(0, 3, intA, intB, imm = 1))
       directed(Request(0, 4, fpA, fpB, imm = 0))
       directed(Request(0, 4, fpA, fpB, imm = 1))
+      directed(Request(0, 5, intA, intB, imm = 0))
+      directed(Request(0, 5, intA, intB, imm = 1))
 
       val fpCornerA = vector(
         0x7fc12345L, 0x7f812345L, 0xffc54321L, 0x00000000L,
@@ -603,7 +609,7 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       def randomRequest(group: Int, serial: Int): Request = {
         val op = group match {
-          case 0 => random.nextInt(5)
+          case 0 => random.nextInt(6)
           case 1 => random.nextInt(2)
           case 2 => random.nextInt(3)
           case 3 => random.nextInt(10)
@@ -724,7 +730,7 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       drain()
 
       val requiredOps = Seq(
-        0 -> (0 to 4),
+        0 -> (0 to 5),
         1 -> (0 to 1),
         2 -> (0 to 2),
         3 -> (0 to 9),

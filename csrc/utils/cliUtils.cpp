@@ -59,7 +59,12 @@ double npu_cycle = 1000.f / 1000.f, dram_cycle = 2000.f / 6400.f,
 #define PERF_EVENT_MATMUL_EXEC 0
 #define PERF_EVENT_MEM_READ 1
 #define PERF_EVENT_MEM_WRITE 2
-#define PERF_EVENT_URAM_BANK_RD_BASE 3
+#define PERF_VEC_GROUP_COUNT 2
+#define PERF_VEC_GROUP_EVENT_COUNT 20
+#define PERF_EVENT_VEC_GROUP_BASE 3
+#define PERF_EVENT_URAM_BANK_RD_BASE \
+  (PERF_EVENT_VEC_GROUP_BASE + \
+   PERF_VEC_GROUP_COUNT * PERF_VEC_GROUP_EVENT_COUNT)
 #define PERF_EVENT_URAM_BANK_WR_BASE \
   (PERF_EVENT_URAM_BANK_RD_BASE + PERF_URAM_BANK_COUNT)
 #define PERF_EVENT_AXI_SLAVE_READ_BEAT \
@@ -67,6 +72,31 @@ double npu_cycle = 1000.f / 1000.f, dram_cycle = 2000.f / 6400.f,
 #define PERF_EVENT_AXI_SLAVE_WRITE_BEAT \
   (PERF_EVENT_AXI_SLAVE_READ_BEAT + 1)
 #define PERF_AXI_SLAVE_BYTES_PER_BEAT 64
+
+enum PerfVecGroupEvent {
+  PERF_VEC_ISSUE = 0,
+  PERF_VEC_IDLE,
+  PERF_VEC_FETCH_WAIT,
+  PERF_VEC_SOURCE_DEPENDENCY,
+  PERF_VEC_DESTINATION_QUEUE,
+  PERF_VEC_VARIABLE_ID,
+  PERF_VEC_RF_WAIT,
+  PERF_VEC_ALU_CONFLICT,
+  PERF_VEC_LSU_CREDIT,
+  PERF_VEC_LSU_DATA,
+  PERF_VEC_SHUFFLE_DATA,
+  PERF_VEC_SCALAR,
+  PERF_VEC_WRITEBACK,
+  PERF_VEC_OTHER,
+  PERF_VEC_ALU_MUX_MIN_MAX,
+  PERF_VEC_ALU_FP_ADD_SUB,
+  PERF_VEC_ALU_MULTIPLY,
+  PERF_VEC_ALU_INTEGER,
+  PERF_VEC_ALU_SFU,
+  PERF_VEC_ALU_CONVERT,
+};
+
+static_assert(PERF_VEC_ALU_CONVERT + 1 == PERF_VEC_GROUP_EVENT_COUNT);
 
 typedef struct {
   char commands[MAX_HISTORY_SIZE][MAX_LINE_LENGTH];
@@ -109,6 +139,9 @@ struct PerfCoreCounters {
   uint64_t dma_write_complete = 0;
   std::array<uint64_t, PERF_URAM_BANK_COUNT> uram_bank_read = {};
   std::array<uint64_t, PERF_URAM_BANK_COUNT> uram_bank_write = {};
+  std::array<std::array<uint64_t, PERF_VEC_GROUP_EVENT_COUNT>,
+             PERF_VEC_GROUP_COUNT>
+      vec_group = {};
   uint64_t matmul_exec = 0;
   uint64_t axi_slave_read_beats = 0;
   uint64_t axi_slave_write_beats = 0;
@@ -189,7 +222,13 @@ void record_perf_increment(uint32_t core_id, uint32_t event_id,
       counters.axi_slave_write_beats += increment;
       break;
     default:
-      if (event_id >= PERF_EVENT_URAM_BANK_RD_BASE &&
+      if (event_id >= PERF_EVENT_VEC_GROUP_BASE &&
+          event_id < PERF_EVENT_URAM_BANK_RD_BASE) {
+        const uint32_t vec_event = event_id - PERF_EVENT_VEC_GROUP_BASE;
+        const uint32_t group = vec_event / PERF_VEC_GROUP_EVENT_COUNT;
+        const uint32_t event = vec_event % PERF_VEC_GROUP_EVENT_COUNT;
+        counters.vec_group[group][event] += increment;
+      } else if (event_id >= PERF_EVENT_URAM_BANK_RD_BASE &&
           event_id < PERF_EVENT_URAM_BANK_RD_BASE + PERF_URAM_BANK_COUNT) {
         counters.uram_bank_read[event_id - PERF_EVENT_URAM_BANK_RD_BASE] +=
             increment;
@@ -329,6 +368,13 @@ PerfSnapshot get_perf_snapshot_for_render() {
             current.uram_bank_read[bank] - previous.uram_bank_read[bank];
         delta.uram_bank_write[bank] =
             current.uram_bank_write[bank] - previous.uram_bank_write[bank];
+      }
+      for (size_t group = 0; group < PERF_VEC_GROUP_COUNT; ++group) {
+        for (size_t event = 0; event < PERF_VEC_GROUP_EVENT_COUNT; ++event) {
+          delta.vec_group[group][event] =
+              current.vec_group[group][event] -
+              previous.vec_group[group][event];
+        }
       }
     }
 
@@ -622,6 +668,39 @@ Element render_uram_bank_chart(const PerfCoreCounters& delta,
   });
 }
 
+Element render_vec_group_window(const PerfCoreCounters& delta,
+                                uint64_t delta_cycles, size_t group) {
+  const auto& events = delta.vec_group[group];
+  const auto fraction = [delta_cycles](uint64_t cycles) {
+    return delta_cycles > 0
+               ? static_cast<double>(cycles) / static_cast<double>(delta_cycles)
+               : 0.0;
+  };
+
+  char ipc[16];
+  snprintf(ipc, sizeof(ipc), "%.3f", fraction(events[PERF_VEC_ISSUE]));
+  constexpr std::array<const char*, 6> kAluLabels = {
+      "MUX", "FP", "MUL", "INT", "SFU", "CVT"};
+  size_t top_alu = 0;
+  for (size_t alu = 1; alu < kAluLabels.size(); ++alu) {
+    if (events[PERF_VEC_ALU_MUX_MIN_MAX + alu] >
+        events[PERF_VEC_ALU_MUX_MIN_MAX + top_alu]) {
+      top_alu = alu;
+    }
+  }
+  const uint64_t top_alu_cycles = events[PERF_VEC_ALU_MUX_MIN_MAX + top_alu];
+  const std::string detail =
+      "RF" + format_compact_percent(fraction(events[PERF_VEC_RF_WAIT])) + " A" +
+      format_compact_percent(fraction(events[PERF_VEC_ALU_CONFLICT])) +
+      (top_alu_cycles == 0
+           ? ""
+           : "(" + std::string(kAluLabels[top_alu]) +
+                 format_compact_percent(fraction(top_alu_cycles)) + ")") +
+      " D" +
+      format_compact_percent(fraction(events[PERF_VEC_SOURCE_DEPENDENCY]));
+  return metric_line("Vec G" + std::to_string(group) + " IPC", ipc, detail);
+}
+
 Element render_perf_core_panel(size_t core_id, const PerfSnapshot& snapshot,
                                int panel_width) {
   using namespace ftxui;
@@ -671,6 +750,8 @@ Element render_perf_core_panel(size_t core_id, const PerfSnapshot& snapshot,
 	                 separator(),
 	                 metric_line("IPC", ipc_buffer,
 	                             "scalar off"),
+	                 render_vec_group_window(delta, snapshot.delta_cycles, 0),
+	                 render_vec_group_window(delta, snapshot.delta_cycles, 1),
 	                 metric_line("DMA R BW", format_gb_per_second(dma_read_bandwidth),
 	                             "req " + format_count(delta.dma_read_complete)),
 	                 metric_line("DMA W BW", format_gb_per_second(dma_write_bandwidth),

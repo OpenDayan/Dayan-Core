@@ -24,7 +24,7 @@ object PerformanceCounterUnit {
       "matExecEvent" -> event.matExecEvent.asUInt,
       "memoryReadEvent" -> event.memoryReadEvent.asUInt,
       "memoryWriteEvent" -> event.memoryWriteEvent.asUInt,
-    ) ++ RVTPerfEvent.vecGroupScheduleNames.map { name =>
+    ) ++ RVTPerfEvent.vecGroupPerfNames.map { name =>
       name -> event.elements(name).asUInt
     } ++
       (0 until UramBankCount).map { bank =>

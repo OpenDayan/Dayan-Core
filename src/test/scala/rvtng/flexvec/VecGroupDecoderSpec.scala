@@ -87,6 +87,16 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.decoded.aluOp.expect(MultiplyGroupOp.IntMul24)
       dut.io.decoded.fixedLatency.expect(params.vecMultiplyLatency.U)
 
+      for (func8 <- 0x08 to 0x0b) {
+        dut.io.inst.raw.poke(raw(0x21, BigInt(func8) << 7).U)
+        dut.io.decoded.aluGroup.expect(VecGroupAluGroup.muxMinMaxCompare)
+        dut.io.decoded.subOp.expect((16 + func8).U)
+        dut.io.decoded.aluOp.expect(
+          if (func8 < 0x0a) MuxMinMaxCompareOp.UIntMaxMin
+          else MuxMinMaxCompareOp.IntMaxMin)
+        dut.io.decoded.fixedLatency.expect(params.vecMuxLatency.U)
+      }
+
       // __tx_vec_v_int32_srl<vb=0, sft=27, vrs1=0>
       dut.io.inst.raw.poke(BigInt("8017b00b", 16).U)
       dut.io.decoded.aluGroup.expect(VecGroupAluGroup.int)
@@ -243,10 +253,18 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.io.decoded.fixedLatency.expect(latency.U)
       }
 
-      // __tx_vec_vv_int32_{add,mulu24,mul24,bitwise}<vb=0, vrs2=2, vrs1=1>
+      // __tx_vec_vv_int32_{add,mulu24,mul24,maxu,minu,max,min,bitwise}<vb=0, vrs2=2, vrs1=1>
       expectAlu("8420820b", VecGroupAluGroup.integer, 20.U, IntegerGroupOp.VvAdd, params.vecIntLatency)
       expectAlu("8420830b", VecGroupAluGroup.multiply, 22.U, MultiplyGroupOp.UIntMul24, params.vecMultiplyLatency)
       expectAlu("8420838b", VecGroupAluGroup.multiply, 23.U, MultiplyGroupOp.IntMul24, params.vecMultiplyLatency)
+      expectAlu("8420840b", VecGroupAluGroup.muxMinMaxCompare, 24.U,
+        MuxMinMaxCompareOp.UIntMaxMin, params.vecMuxLatency)
+      expectAlu("8420848b", VecGroupAluGroup.muxMinMaxCompare, 25.U,
+        MuxMinMaxCompareOp.UIntMaxMin, params.vecMuxLatency)
+      expectAlu("8420850b", VecGroupAluGroup.muxMinMaxCompare, 26.U,
+        MuxMinMaxCompareOp.IntMaxMin, params.vecMuxLatency)
+      expectAlu("8420858b", VecGroupAluGroup.muxMinMaxCompare, 27.U,
+        MuxMinMaxCompareOp.IntMaxMin, params.vecMuxLatency)
       // LUT=6 has the same low func8 nibble as mul24, but is still an integer bitwise op.
       expectAlu("84208b0b", VecGroupAluGroup.integer, 22.U, IntegerGroupOp.VvBitwise, params.vecIntLatency)
 

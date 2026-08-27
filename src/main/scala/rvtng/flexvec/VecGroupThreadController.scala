@@ -343,11 +343,19 @@ class VecGroupThreadController(params: VecParams) extends Module {
     private val issueIsIntBitwise =
         decodedReg.aluGroup === VecGroupAluGroup.int &&
         decodedReg.aluOp === IntegerGroupOp.VvBitwise
+    private val issueIsIntMaxMin =
+        decodedReg.aluGroup === VecGroupAluGroup.muxMinMaxCompare &&
+        (decodedReg.aluOp === MuxMinMaxCompareOp.IntMaxMin ||
+            decodedReg.aluOp === MuxMinMaxCompareOp.UIntMaxMin)
     preparedIssueReq.imm := Mux(issueIsShift,
         instReg.shift_amount,
         Mux(issueIsCmp,
             instReg.raw(9, 7),
-            Mux(issueIsIntBitwise, instReg.raw(10, 7), instReg.raw(14, 10))))
+            Mux(issueIsIntBitwise,
+                instReg.raw(10, 7),
+                Mux(issueIsIntMaxMin,
+                    Cat(0.U(4.W), !instReg.func8(0)),
+                    instReg.raw(14, 10)))))
     preparedIssueReq.scalarMask := instReg.data(params.subRegLaneWidth - 1, 0)
     preparedIssueReq.subOp := decodedReg.subOp
     preparedIssueReq.src1Valid := decodedReg.src1Valid

@@ -370,6 +370,7 @@ class VecGroupOperatorThroughputSpec extends AnyFlatSpec with rvtng.IsolatedChis
           f"two-group/two-mat-peak=$twoGroupRate%.3f/$bf16FlashMatScoreRate%.3f " +
           f"coverage=${matRateCoverage * 100.0}%.1f%%")
         println(s"[FlexVec attention schedule] D=$d ${result.scheduleSummary}")
+        println(s"[FlexVec attention ALU conflicts] D=$d ${result.aluConflictSummary}")
         assert(result.scheduleCount("Issue") == workload.program.length * blockTasks.length,
           s"D=$d PMU counted ${result.scheduleCount("Issue")} issues, expected " +
             s"${workload.program.length * blockTasks.length}")

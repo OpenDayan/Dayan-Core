@@ -205,6 +205,9 @@ class FlexVecTop(params: VecParams) extends Module {
     group.io.schedulePerf.namedEvents.foreach { case (suffix, event) =>
       RVTPerfPlacer(RVTPerfEvent.vecGroupScheduleName(groupId, suffix), event)
     }
+    group.io.aluConflictPerf.namedEvents.foreach { case (suffix, event) =>
+      RVTPerfPlacer(RVTPerfEvent.vecGroupAluConflictName(groupId, suffix), event)
+    }
   }
   // for (g <- 0 until params.maxVecGroup) {
   //   groups(g).io.groupId := g.U

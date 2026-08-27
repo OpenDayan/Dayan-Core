@@ -25,7 +25,8 @@ private[flexvec] object VecGroupThroughputTestSupport {
     doneCycles: Vector[Int],
     uramReadRequests: Int,
     uramWriteRequests: Int,
-    scheduleCounts: Vector[(String, Int)]
+    scheduleCounts: Vector[(String, Int)],
+    aluConflictCounts: Vector[(String, Int)]
   ) {
     val tasksPerCycle: Double = taskCount.toDouble / totalCycles
     val cyclesPerTask: Double = totalCycles.toDouble / taskCount
@@ -39,6 +40,11 @@ private[flexvec] object VecGroupThroughputTestSupport {
 
     def scheduleSummary: String =
       scheduleCounts.collect { case (name, count) if count > 0 =>
+        f"$name=$count(${count.toDouble / totalCycles * 100.0}%.1f%%)"
+      }.mkString(" ")
+
+    def aluConflictSummary: String =
+      aluConflictCounts.collect { case (name, count) if count > 0 =>
         f"$name=$count(${count.toDouble / totalCycles * 100.0}%.1f%%)"
       }.mkString(" ")
   }
@@ -143,7 +149,9 @@ private[flexvec] object VecGroupThroughputTestSupport {
     val acceptCycles = mutable.ArrayBuffer.empty[Int]
     val doneCycles = mutable.ArrayBuffer.empty[Int]
     val scheduleTimeline = mutable.ArrayBuffer.empty[String]
+    val aluConflictTimeline = mutable.ArrayBuffer.empty[Set[String]]
     val scheduleEventNames = dut.io.schedulePerf.namedEvents.map(_._1)
+    val aluConflictEventNames = dut.io.aluConflictPerf.namedEvents.map(_._1)
 
     val bankMask = params.instQueueBank - 1
     var nextTask = 0
@@ -249,6 +257,13 @@ private[flexvec] object VecGroupThroughputTestSupport {
         s"cycle $cycle has ${scheduleReasons.length} VecGroup schedule reasons: " +
           scheduleReasons.mkString(", "))
       scheduleTimeline += scheduleReasons.head
+      val aluConflictReasons = dut.io.aluConflictPerf.namedEvents.collect {
+        case (name, event) if event.peek().litToBoolean => name
+      }.toSet
+      assert(aluConflictReasons.nonEmpty == scheduleReasons.contains("AluConflict"),
+        s"cycle $cycle ALU conflict details do not match the aggregate reason: " +
+          aluConflictReasons.mkString(", "))
+      aluConflictTimeline += aluConflictReasons
 
       assert(!dut.io.issueReq.valid.peek().litToBoolean,
         "operator benchmark emitted an unexpected external issue request")
@@ -311,8 +326,12 @@ private[flexvec] object VecGroupThroughputTestSupport {
     val firstAcceptCycle = acceptCycles.head
     val lastDoneCycle = doneCycles.last
     val measuredSchedule = scheduleTimeline.slice(firstAcceptCycle, lastDoneCycle)
+    val measuredAluConflicts = aluConflictTimeline.slice(firstAcceptCycle, lastDoneCycle)
     val scheduleCounts = scheduleEventNames.map { name =>
       name -> measuredSchedule.count(_ == name)
+    }.toVector
+    val aluConflictCounts = aluConflictEventNames.map { name =>
+      name -> measuredAluConflicts.count(_.contains(name))
     }.toVector
     assert(scheduleCounts.map(_._2).sum == lastDoneCycle - firstAcceptCycle,
       "VecGroup schedule counters do not cover the complete measurement interval")
@@ -325,7 +344,8 @@ private[flexvec] object VecGroupThroughputTestSupport {
       doneCycles = doneCycles.toVector,
       uramReadRequests = uramReadRequests,
       uramWriteRequests = uramWriteRequests,
-      scheduleCounts = scheduleCounts
+      scheduleCounts = scheduleCounts,
+      aluConflictCounts = aluConflictCounts
     )
   }
 }

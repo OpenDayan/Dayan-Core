@@ -44,6 +44,7 @@ object FlexVecALUGroup {
     val FloatCmp    = 2.U(4.W)
     val IntMaxMin   = 3.U(4.W)
     val FloatMaxMin = 4.U(4.W)
+    val UIntMaxMin  = 5.U(4.W)
   }
   object FPAddSubGroupOp {
     val Add = 0.U(4.W)
@@ -128,7 +129,8 @@ class MuxMinMaxCompareGroup(params: VecParams) extends Module {
     (io.req.bits.cmd.groupOp === MuxMinMaxCompareOp.FloatCmp)
   val reqIsMaxMin =
     (io.req.bits.cmd.groupOp === MuxMinMaxCompareOp.IntMaxMin) ||
-    (io.req.bits.cmd.groupOp === MuxMinMaxCompareOp.FloatMaxMin)
+    (io.req.bits.cmd.groupOp === MuxMinMaxCompareOp.FloatMaxMin) ||
+    (io.req.bits.cmd.groupOp === MuxMinMaxCompareOp.UIntMaxMin)
   val reqIsFloat =
     (io.req.bits.cmd.groupOp === MuxMinMaxCompareOp.FloatCmp) ||
     (io.req.bits.cmd.groupOp === MuxMinMaxCompareOp.FloatMaxMin)
@@ -152,6 +154,8 @@ class MuxMinMaxCompareGroup(params: VecParams) extends Module {
     compare.a := io.req.bits.vrs1Data(lane)
     compare.b := io.req.bits.vrs2Data(lane)
     compare.isFloat := reqIsFloat
+    compare.isUnsigned :=
+      io.req.bits.cmd.groupOp === MuxMinMaxCompareOp.UIntMaxMin
     reqLaneSelect(lane) :=
       (reqLess && compare.less) ||
       (reqEqual && compare.equal) ||

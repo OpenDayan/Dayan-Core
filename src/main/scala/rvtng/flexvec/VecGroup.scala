@@ -40,6 +40,24 @@ class VecGroupSchedulePerf extends Bundle {
     )
 }
 
+class VecGroupAluConflictPerf extends Bundle {
+    val muxMinMax = Bool()
+    val fpAddSub = Bool()
+    val multiply = Bool()
+    val integer = Bool()
+    val sfu = Bool()
+    val convert = Bool()
+
+    def namedEvents: Seq[(String, Bool)] = Seq(
+        "AluConflictMuxMinMax" -> muxMinMax,
+        "AluConflictFpAddSub" -> fpAddSub,
+        "AluConflictMultiply" -> multiply,
+        "AluConflictInteger" -> integer,
+        "AluConflictSfu" -> sfu,
+        "AluConflictConvert" -> convert
+    )
+}
+
 private class VecGroupExtReadMeta(params: VecParams) extends Bundle {
     val req = new VecGroupIssueReq(params)
     val scalar = UInt(64.W)
@@ -66,6 +84,7 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
         val sparseResp = Flipped(Decoupled(new VecLSUSparseResp(params)))
 
         val schedulePerf = Output(new VecGroupSchedulePerf)
+        val aluConflictPerf = Output(new VecGroupAluConflictPerf)
     })
 
     private val ctrl = Module(new VecGroupCtrl(params))
@@ -507,6 +526,24 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
     }
     assert(PopCount(io.schedulePerf.asUInt) === 1.U,
         "VecGroup schedule performance reasons must be one-hot")
+
+    io.aluConflictPerf := 0.U.asTypeOf(io.aluConflictPerf)
+    when(io.schedulePerf.aluConflict) {
+        io.aluConflictPerf.muxMinMax :=
+            ctrl.io.scheduleStatus.aluConflictMask(VecGroupAluGroup.muxMinMaxCompare)
+        io.aluConflictPerf.fpAddSub :=
+            ctrl.io.scheduleStatus.aluConflictMask(VecGroupAluGroup.fpAddSub)
+        io.aluConflictPerf.multiply :=
+            ctrl.io.scheduleStatus.aluConflictMask(VecGroupAluGroup.multiply)
+        io.aluConflictPerf.integer :=
+            ctrl.io.scheduleStatus.aluConflictMask(VecGroupAluGroup.integer)
+        io.aluConflictPerf.sfu :=
+            ctrl.io.scheduleStatus.aluConflictMask(VecGroupAluGroup.sfu)
+        io.aluConflictPerf.convert :=
+            ctrl.io.scheduleStatus.aluConflictMask(VecGroupAluGroup.convert)
+        assert(io.aluConflictPerf.asUInt.orR,
+            "VecGroup ALU conflict cycle has no blocked ALU group")
+    }
 
     when(state === sIdle && ctrl.io.issueReq.fire && ctrlIssueNeedsScalarMask) {
         activeMuxReq := ctrl.io.issueReq.bits

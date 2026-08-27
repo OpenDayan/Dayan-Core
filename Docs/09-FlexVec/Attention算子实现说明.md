@@ -133,6 +133,12 @@ LSU load 的返回时间不固定，但数据到达 LSU 后，RF 写回时间可
 
 硬件对这组信号做 one-hot 断言。测试也按同一组事件统计，不使用波形后的软件推断。
 
+这 14 个主事件的统计单位是 Group-cycle，不是 Thread-cycle。一个 Group 每拍最多发射一条指令：只要 8 个 Thread 中有一个实际发射，该拍就只计 `Issue`；只有整个 Group 没有发射时，才按调度优先级选一个主暂停原因。因此主事件的总和恰好等于窗口周期数，`Issue / window cycles` 就是该 Group 的 IPC。
+
+`AluConflict` 另有 6 个诊断事件：`MuxMinMax`、`FpAddSub`、`Multiply`、`Integer`、`Sfu` 和 `Convert`。调度器会检查全部 8 个 Thread，对每类 ALU 做 OR；这些明细仅在主原因为 `AluConflict` 的周期计数，但不是 one-hot。例如同一拍 Thread 0 等待 FP Add/Sub、Thread 3 等待 SFU，则总 `AluConflict` 增加 1，`FpAddSub` 和 `Sfu` 也各增加 1。所以 6 个明细事件的和可以大于总 `AluConflict`；它们表示“该类冲突在本拍是否存在”，不表示被阻塞的 Thread 数。
+
+CLI 的每个性能窗口分别显示 `Vec G0 IPC` 和 `Vec G1 IPC`，并紧凑列出 RF 暂停比例、总 ALU 暂停比例、占比最高的 ALU 明细以及源依赖比例。
+
 ## 性能
 
 吞吐测试使用一个 VecGroup、8 个并行 thread、32 个 task，共处理 256 行；URAM 和取指响应延迟均固定为一拍。吞吐按实际参与计算的 row element 计数：
@@ -158,7 +164,14 @@ LSU load 的返回时间不固定，但数据到达 LSU 后，RF 写回时间可
 | 128 | 4,192 / 68.4% | 191 / 3.1% | 932 / 15.2% | 663 / 10.8% | 64 / 1.0% | 85 / 1.4% |
 | 256 | 7,776 / 67.5% | 161 / 1.4% | 1,893 / 16.4% | 1,523 / 13.2% | 93 / 0.8% | 66 / 0.6% |
 
-`LsuData` 已从 D=128 优化前的 1,905 cycles（22.2%）降为 0。D=128/256 的 `Writeback` 只占 3.1%/1.4%，不再是主要停顿。当前较大的两项是 `RfWait` 和 `AluConflict`，分别来自单端口 RF 的固定访问冲突和 ALU group initiation interval。
+ALU 冲突明细如下，“重叠”表示同拍既有 Thread 等待 FP Add/Sub，又有 Thread 等待 SFU：
+
+| D | 总 AluConflict | FP Add/Sub | SFU | 重叠 |
+| ---: | ---: | ---: | ---: | ---: |
+| 128 | 663 | 26 | 655 | 18 |
+| 256 | 1,523 | 33 | 1,506 | 16 |
+
+其他四类 ALU 在这两个 workload 中均为 0。`LsuData` 已从 D=128 优化前的 1,905 cycles（22.2%）降为 0。D=128/256 的 `Writeback` 只占 3.1%/1.4%，不再是主要停顿。当前较大的两项是 `RfWait` 和 `AluConflict`；后者几乎全部来自 SFU 的 `sfuRatio=8`，而不是 FP add/multiply 或 max/min。
 
 默认顶层有两个 VecGroup，因此合计实测速率估算为 D=128 的 10.696 elements/cycle 和 D=256 的 11.386 elements/cycle。NeoMat 的核心峰值是每拍生成 `16 * 8` 个 D=16 partial score；计入 FlashAttention 的 QK 和 PV 两次矩阵乘法后，对应的完整 score 速率是：
 

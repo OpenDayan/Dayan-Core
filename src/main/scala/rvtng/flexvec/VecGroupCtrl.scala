@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.experimental.hierarchy.{Definition, Instance}
 import chisel3.util._
 
-class VecGroupCtrlScheduleStatus extends Bundle {
+class VecGroupCtrlScheduleStatus(params: VecParams) extends Bundle {
     val active = Bool()
     val issueCandidate = Bool()
     val fetchWait = Bool()
@@ -14,6 +14,7 @@ class VecGroupCtrlScheduleStatus extends Bundle {
     val rfConflict = Bool()
     val lsuWriteConflict = Bool()
     val aluConflict = Bool()
+    val aluConflictMask = UInt(params.aluGroupCount.W)
     val scalar = Bool()
     val drain = Bool()
 }
@@ -39,7 +40,7 @@ class VecGroupCtrl(params: VecParams) extends Module {
         val lsuWriteReq = Flipped(Valid(new VecLSURfWriteInfo(params)))
         val lsuWriteFire = Input(Bool())
         val lsuWriteGrant = Output(Bool())
-        val scheduleStatus = Output(new VecGroupCtrlScheduleStatus)
+        val scheduleStatus = Output(new VecGroupCtrlScheduleStatus(params))
     })
 
     private val threadDef = Definition(new VecGroupThreadController(params))
@@ -211,9 +212,14 @@ class VecGroupCtrl(params: VecParams) extends Module {
     io.scheduleStatus.lsuWriteConflict := VecInit((0 until params.maxThreadCount).map { t =>
         threads(t).io.issueReq.valid && issueLsuWriteConflict(t)
     }).asUInt.orR
-    io.scheduleStatus.aluConflict := VecInit((0 until params.maxThreadCount).map { t =>
-        threads(t).io.issueReq.valid && issueAluConflict(t)
-    }).asUInt.orR
+    private val aluConflictByGroup = VecInit.tabulate(params.aluGroupCount) { group =>
+        VecInit((0 until params.maxThreadCount).map { t =>
+            threads(t).io.issueReq.valid && issueAluConflict(t) &&
+                threads(t).io.issueReq.bits.aluGroup === group.U
+        }).asUInt.orR
+    }
+    io.scheduleStatus.aluConflictMask := aluConflictByGroup.asUInt
+    io.scheduleStatus.aluConflict := aluConflictByGroup.asUInt.orR
     io.scheduleStatus.scalar := anyThreadStatus(_.scalar)
     io.scheduleStatus.drain := anyThreadStatus(_.drain)
 

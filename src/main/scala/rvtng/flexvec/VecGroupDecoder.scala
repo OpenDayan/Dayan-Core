@@ -163,6 +163,8 @@ class VecGroupDecoder(params: VecParams) extends Module {
     private val isVectorUIntMul24 = isVectorInt && inst.func8 === 0x06.U
     private val isVectorIntMul24 = isVectorInt && inst.func8 === 0x07.U
     private val isVectorMul24 = isVectorUIntMul24 || isVectorIntMul24
+    private val isVectorIntMaxMin =
+        isVectorInt && inst.func8 >= 0x08.U && inst.func8 <= 0x0b.U
     private val isVectorFpClass = op6 === "b100010".U
     private val fpFunc5 = inst.raw(14, 10)
     private val isVectorFpAddSub =
@@ -265,6 +267,12 @@ class VecGroupDecoder(params: VecParams) extends Module {
         subOp := VecGroupSubOp.intBase | inst.func8(5, 0)
         aluOp := Mux(isVectorIntMul24, MultiplyGroupOp.IntMul24, MultiplyGroupOp.UIntMul24)
         latency := FlexVecTiming.multiplyResultLatency(params.multiplyRatio).U
+    }.elsewhen(isVectorIntMaxMin) {
+        group := VecGroupAluGroup.muxMinMaxCompare
+        subOp := VecGroupSubOp.intBase | inst.func8(5, 0)
+        aluOp := Mux(inst.func8(1),
+            MuxMinMaxCompareOp.IntMaxMin, MuxMinMaxCompareOp.UIntMaxMin)
+        latency := FlexVecTiming.muxMinMaxResultLatency(params.muxMinMaxRatio).U
     }.elsewhen(isVectorInt) {
         group := VecGroupAluGroup.integer
         subOp := VecGroupSubOp.intBase | inst.func8(5, 0)
