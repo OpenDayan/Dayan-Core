@@ -26,7 +26,8 @@ class VecGroupOperatorThroughputSpec extends AnyFlatSpec with rvtng.IsolatedChis
   private val arithmeticIterations = 120
   private val mixedIterations = 60
   private val siluCycleLimit = 7200
-  private val attentionCycleLimit = 52500
+  private val attentionMinimumElementsPerCycle = 2.7
+  private val attentionMinimumGroupIpc = 0.65
   private val mixedMinimumOpsPerCycle = 20.0
   private val mixedFpMinimumOpsPerCycle = 25.0
   private val u32Mask = (BigInt(1) << 32) - 1
@@ -67,43 +68,6 @@ class VecGroupOperatorThroughputSpec extends AnyFlatSpec with rvtng.IsolatedChis
         (BigInt(vrs2 & 0x1f) << 20) |
         (BigInt(vrs1 & 0x1f) << 15) |
         (BigInt(op & 0xff) << 7)))
-
-  private def cmp(
-    name: String,
-    isFp: Boolean,
-    vrs2: Int,
-    vrs1: Int,
-    sd: Int,
-    pred: Int
-  ): KernelInst =
-    KernelInst(name, raw(0x23,
-      (BigInt(vrs2 & 0x1f) << 20) |
-        (BigInt(vrs1 & 0x1f) << 15) |
-        (BigInt(sd & 7) << 12) |
-        (BigInt(if (isFp) 2 else 1) << 10) |
-        (BigInt(pred & 7) << 7)))
-
-  private def mux(
-    name: String,
-    vb: Int,
-    vrs2: Int,
-    vrs1: Int,
-    s2: Int
-  ): KernelInst =
-    KernelInst(name, raw(0x23,
-      (BigInt(vb & 1) << 25) |
-        (BigInt(vrs2 & 0x1f) << 20) |
-        (BigInt(vrs1 & 0x1f) << 15) |
-        (BigInt(s2 & 7) << 12)))
-
-  private def shuffleXor(
-    name: String,
-    vb: Int,
-    vrs1: Int,
-    amount: Int
-  ): KernelInst =
-    KernelInst(name, raw(0x1f,
-      (BigInt(vb & 1) << 25) | (BigInt(vrs1 & 0x1f) << 15)), amount)
 
   private def sfu(name: String, vb: Int, op: Int, vrs1: Int): KernelInst =
     KernelInst(name, raw(0x20,
@@ -180,163 +144,6 @@ class VecGroupOperatorThroughputSpec extends AnyFlatSpec with rvtng.IsolatedChis
         absTolerance = 0.12,
         relTolerance = 0.15,
         clue = s"SiLU task $task"
-      )
-    }
-  }
-
-  private object LegacySoftmaxWorkload {
-    val score = 0x000L
-    val pv = 0x100L
-    val o = 0x200L
-    val m = 0x300L
-    val l = 0x400L
-    val newM = 0x500L
-    val tileSum = 0x600L
-    val alpha = 0x700L
-    val threshold = 0x800L
-    val lane = 0x900L
-    val scale = 0xa00L
-    val floor = 0xb00L
-    val zero = 0xc00L
-    val taskStride = 0x1000L
-    val validLanes = 48
-    val expectedTileSum: Double = 12.0 * (1.0 + 0.5 + 0.25 + 0.125)
-
-    private def maxStage(mask: Int): Vector[KernelInst] = Vector(
-      shuffleXor(s"max.shuffle.$mask", vb = 1, vrs1 = 0, mask),
-      cmp(s"max.cmp.$mask", isFp = true, vrs2 = 16, vrs1 = 0, sd = 0, pred = 0x4),
-      mux(s"max.mux.$mask", vb = 0, vrs2 = 16, vrs1 = 0, s2 = 0)
-    )
-
-    private def sumStage(mask: Int): Vector[KernelInst] = Vector(
-      shuffleXor(s"sum.shuffle.$mask", vb = 1, vrs1 = 0, mask),
-      fp(s"sum.add.$mask", op = 0, vb = 0, vrs2 = 16, vrs1 = 0)
-    )
-
-    val program: Vector[KernelInst] = {
-      val prefix = Vector(
-        load("score", vb = 0, sel = 0, score),
-        load("scale", vb = 1, sel = 1, scale),
-        fp("score*scale", op = 2, vb = 0, vrs2 = 16, vrs1 = 0),
-        load("lane", vb = 1, sel = 1, lane),
-        load("threshold", vb = 1, sel = 2, threshold),
-        cmp("lane<=threshold", isFp = false, vrs2 = 16, vrs1 = 17, sd = 0, pred = 0x6),
-        load("mask.floor", vb = 1, sel = 1, floor),
-        mux("mask.score", vb = 0, vrs2 = 0, vrs1 = 16, s2 = 0),
-        store("spill.masked.score", sel = 0, vrs1 = 0, score)
-      )
-      val rowMax = Vector(32, 16, 8, 4, 2, 1).flatMap(maxStage)
-      val probability = Vector(
-        load("old.m", vb = 1, sel = 3, m),
-        cmp("max(rowmax,m)", isFp = true, vrs2 = 16, vrs1 = 0, sd = 0, pred = 0x4),
-        mux("new.m", vb = 0, vrs2 = 16, vrs1 = 0, s2 = 0),
-        store("spill.new.m", sel = 3, vrs1 = 0, newM),
-        load("masked.score", vb = 0, sel = 0, score),
-        load("reload.new.m", vb = 1, sel = 3, newM),
-        fp("score-new.m", op = 1, vb = 0, vrs2 = 16, vrs1 = 0),
-        load("exp.floor", vb = 1, sel = 1, floor),
-        cmp("clamp.exp.input", isFp = true, vrs2 = 16, vrs1 = 0, sd = 0, pred = 0x4),
-        mux("clamped.exp.input", vb = 0, vrs2 = 16, vrs1 = 0, s2 = 0),
-        sfu("exp2.probability", vb = 0, op = 1, vrs1 = 0),
-        load("remask.lane", vb = 1, sel = 1, lane),
-        load("remask.threshold", vb = 1, sel = 2, threshold),
-        cmp("remask.valid", isFp = false, vrs2 = 16, vrs1 = 17, sd = 0, pred = 0x6),
-        load("zero", vb = 1, sel = 1, zero),
-        mux("clear.invalid.p", vb = 0, vrs2 = 0, vrs1 = 16, s2 = 0),
-        store("spill.p", sel = 0, vrs1 = 0, score)
-      )
-      val rowSum = Vector(32, 16, 8, 4, 2, 1).flatMap(sumStage) ++ Vector(
-        store("spill.tile.sum", sel = 3, vrs1 = 0, tileSum)
-      )
-      val stateUpdate = Vector(
-        load("alpha.old.m", vb = 0, sel = 3, m),
-        load("alpha.new.m", vb = 1, sel = 3, newM),
-        fp("old.m-new.m", op = 1, vb = 0, vrs2 = 16, vrs1 = 0),
-        load("alpha.floor", vb = 1, sel = 1, floor),
-        cmp("clamp.alpha.input", isFp = true, vrs2 = 16, vrs1 = 0, sd = 0, pred = 0x4),
-        mux("clamped.alpha.input", vb = 0, vrs2 = 16, vrs1 = 0, s2 = 0),
-        sfu("exp2.alpha", vb = 0, op = 1, vrs1 = 0),
-        store("spill.alpha", sel = 3, vrs1 = 0, alpha),
-        load("alpha", vb = 0, sel = 3, alpha),
-        load("old.l", vb = 1, sel = 3, l),
-        fp("alpha*old.l", op = 2, vb = 0, vrs2 = 16, vrs1 = 0),
-        load("tile.sum", vb = 1, sel = 3, tileSum),
-        fp("new.l", op = 0, vb = 0, vrs2 = 16, vrs1 = 0),
-        store("spill.new.l", sel = 3, vrs1 = 0, l),
-        load("commit.new.m", vb = 0, sel = 3, newM),
-        store("spill.m", sel = 3, vrs1 = 0, m)
-      )
-      prefix ++ rowMax ++ probability ++ rowSum ++ stateUpdate
-    }
-
-    def initialize(memory: UramModel, task: Int): Unit = {
-      val base = task * taskStride
-      memory.writeVector(base + score,
-        Vector.tabulate(params.laneWidth)(laneIdx => floatBits(-(laneIdx % 4).toFloat)))
-      memory.writeVector(base + scale,
-        Vector.fill(params.laneWidth)(floatBits(1.0f)))
-      memory.writeVector(base + lane,
-        Vector.tabulate(params.laneWidth)(BigInt(_)))
-      memory.writeVector(base + threshold,
-        Vector.fill(params.laneWidth)(BigInt(validLanes - 1)))
-      memory.writeVector(base + floor,
-        Vector.fill(params.laneWidth)(BigInt("ff7fffff", 16)))
-      memory.writeVector(base + zero,
-        Vector.fill(params.laneWidth)(BigInt(0)))
-      memory.writeVector(base + m,
-        Vector.fill(params.laneWidth)(floatBits(0.0f)))
-      memory.writeVector(base + l,
-        Vector.fill(params.laneWidth)(floatBits(0.0f)))
-    }
-
-    def check(memory: UramModel, task: Int): Unit = {
-      val base = task * taskStride
-      val probabilities = memory.readVector(base + score)
-      probabilities.zipWithIndex.foreach { case (bits, laneIdx) =>
-        if (laneIdx < validLanes) {
-          val expected = math.pow(2.0, -(laneIdx % 4).toDouble)
-          val got = bitsFloat(bits).toDouble
-          assert(math.abs(got - expected) <= 0.03,
-            f"Softmax task $task lane $laneIdx: got=$got%.7f expected=$expected%.7f")
-        } else {
-          assert(bits == 0,
-            s"Softmax task $task masked lane $laneIdx is 0x${bits.toString(16)}")
-        }
-      }
-      checkNear(
-        memory.readVector(base + newM),
-        Vector.fill(params.laneWidth)(0.0),
-        absTolerance = 0.0,
-        relTolerance = 0.0,
-        clue = s"Softmax task $task newM"
-      )
-      checkNear(
-        memory.readVector(base + m),
-        Vector.fill(params.laneWidth)(0.0),
-        absTolerance = 0.0,
-        relTolerance = 0.0,
-        clue = s"Softmax task $task m"
-      )
-      checkNear(
-        memory.readVector(base + alpha),
-        Vector.fill(params.laneWidth)(1.0),
-        absTolerance = 0.03,
-        relTolerance = 0.03,
-        clue = s"Softmax task $task alpha"
-      )
-      checkNear(
-        memory.readVector(base + tileSum),
-        Vector.fill(params.laneWidth)(expectedTileSum),
-        absTolerance = 0.15,
-        relTolerance = 0.02,
-        clue = s"Softmax task $task tileSum"
-      )
-      checkNear(
-        memory.readVector(base + l),
-        Vector.fill(params.laneWidth)(expectedTileSum),
-        absTolerance = 0.15,
-        relTolerance = 0.02,
-        clue = s"Softmax task $task l"
       )
     }
   }
@@ -526,37 +333,7 @@ class VecGroupOperatorThroughputSpec extends AnyFlatSpec with rvtng.IsolatedChis
     }
   }
 
-  it should "compare eight-row D=128/256 attention against the one-row baseline" in {
-    assert(LegacySoftmaxWorkload.program.length == 73)
-    var legacyResult = Option.empty[RunResult]
-    simulate(new VecGroup(params, groupId = 0)) { dut =>
-      val memory = new UramModel(params)
-      for (task <- 0 until taskCount) {
-        LegacySoftmaxWorkload.initialize(memory, task)
-      }
-
-      val result = runWorkload(
-        dut,
-        params,
-        LegacySoftmaxWorkload.program,
-        tasks(params, LegacySoftmaxWorkload.taskStride),
-        memory
-      )
-
-      for (task <- 0 until taskCount) {
-        LegacySoftmaxWorkload.check(memory, task)
-      }
-      println(s"[FlexVec throughput] ${result.summary("attention-legacy-1row")} " +
-        s"DIM2=$dim2Size DIM3=$dim3Size")
-      assert(result.totalCycles <= attentionCycleLimit,
-        s"128B LSU attention throughput regressed: ${result.totalCycles} cycles, limit $attentionCycleLimit")
-      legacyResult = Some(result)
-    }
-
-    val baseline = legacyResult.get
-    val baselineScores = taskCount.toLong * LegacySoftmaxWorkload.validLanes
-    val baselineRate = baselineScores.toDouble / baseline.totalCycles
-
+  it should "sustain eight-row D=128/256 attention throughput" in {
     Seq(128, 256).foreach { d =>
       val workload = Workload(d)
       val blockTasks = attentionTasks(workload)
@@ -581,16 +358,26 @@ class VecGroupOperatorThroughputSpec extends AnyFlatSpec with rvtng.IsolatedChis
 
         val rowElements = blockTasks.length.toLong * workload.rowElementsPerTask
         val rate = rowElements.toDouble / result.totalCycles
-        val normalizedSpeedup = rate / baselineRate
+        val groupIpc = workload.program.length.toDouble * blockTasks.length / result.totalCycles
         val twoGroupRate = rate * 2.0
-        val bf16MatScoreRate = 16.0 * 8.0 / (d / 16.0)
+        // One FlashAttention score participates in both QK and PV. NeoMat's
+        // 16x8x16-BF16/cycle core peak therefore costs 2*D MACs per score.
+        val bf16FlashMatScoreRate = 16.0 * 8.0 / (2.0 * d / 16.0)
+        val matRateCoverage = twoGroupRate / bf16FlashMatScoreRate
         println(f"[FlexVec attention optimized] D=$d rows=$taskCount " +
           f"insts=${workload.program.length} maxClockHand=${workload.maxClockHandAge} " +
-          f"cycles=${result.totalCycles} row-elements/cycle=$rate%.3f " +
-          f"normalized-speedup=$normalizedSpeedup%.2fx " +
-          f"two-group/mat-rate=$twoGroupRate%.3f/$bf16MatScoreRate%.3f")
-        assert(normalizedSpeedup >= 4.0,
-          f"D=$d normalized attention speedup regressed: $normalizedSpeedup%.2fx < 4.00x")
+          f"cycles=${result.totalCycles} IPC/group=$groupIpc%.3f row-elements/cycle=$rate%.3f " +
+          f"two-group/two-mat-peak=$twoGroupRate%.3f/$bf16FlashMatScoreRate%.3f " +
+          f"coverage=${matRateCoverage * 100.0}%.1f%%")
+        println(s"[FlexVec attention schedule] D=$d ${result.scheduleSummary}")
+        assert(result.scheduleCount("Issue") == workload.program.length * blockTasks.length,
+          s"D=$d PMU counted ${result.scheduleCount("Issue")} issues, expected " +
+            s"${workload.program.length * blockTasks.length}")
+        assert(rate >= attentionMinimumElementsPerCycle,
+          f"D=$d attention throughput regressed: $rate%.3f < $attentionMinimumElementsPerCycle%.3f " +
+            "row-elements/cycle")
+        assert(groupIpc >= attentionMinimumGroupIpc,
+          f"D=$d attention IPC regressed: $groupIpc%.3f < $attentionMinimumGroupIpc%.3f per group")
       }
     }
   }

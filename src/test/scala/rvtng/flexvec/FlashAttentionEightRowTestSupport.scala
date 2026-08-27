@@ -27,6 +27,20 @@ private[flexvec] object FlashAttentionEightRowTestSupport {
       Vector(rowBytes, 32L, 32L, 32L)
   }
 
+  final case class InstructionBreakdown(
+    loads: Int,
+    stores: Int,
+    max: Int,
+    add: Int,
+    subtract: Int,
+    multiply: Int,
+    shuffle: Int,
+    sfu: Int
+  ) {
+    val lsu: Int = loads + stores
+    val total: Int = lsu + max + add + subtract + multiply + shuffle + sfu
+  }
+
   final case class Workload(d: Int) {
     val layout = Layout(d)
     private val builder = new ClockHandsBuilder
@@ -45,18 +59,14 @@ private[flexvec] object FlashAttentionEightRowTestSupport {
       }
 
       val oldM = builder.load("state.m", queue = 1, selector = 1, layout.m)
-      val newM = builder.fpBinary("state.new.m", fpMax, queue = 0, rowMax, oldM)
-      // Renew the long-lived value in queue 1. This is a register-only self
-      // copy and avoids the old newM spill/reload pair.
-      val residentNewM = builder.fpBinary(
-        "state.renew.new.m", fpMax, queue = 1, newM, newM)
+      val newM = builder.fpBinary("state.new.m", fpMax, queue = 1, rowMax, oldM)
 
       var tileSum = Option.empty[ClockReg]
       for (slice <- 0 until layout.slices) {
         val address = layout.score + slice * ElemsPerRowSlice * 4L
         val score = builder.load(s"prob.score.$slice", queue = 0, selector = 0, address)
         val centered = builder.fpBinary(
-          s"prob.center.$slice", fpSub, queue = 0, score, residentNewM)
+          s"prob.center.$slice", fpSub, queue = 0, score, newM)
         val probability = builder.sfu(
           s"prob.exp2.$slice", queue = 0, op = 1, centered)
         builder.store(s"prob.store.$slice", selector = 0, probability, address)
@@ -72,7 +82,7 @@ private[flexvec] object FlashAttentionEightRowTestSupport {
       }
 
       val alphaDelta = builder.fpBinary(
-        "state.alpha.delta", fpSub, queue = 0, oldM, residentNewM)
+        "state.alpha.delta", fpSub, queue = 0, oldM, newM)
       val alpha = builder.sfu("state.alpha", queue = 0, op = 1, alphaDelta)
       val oldL = builder.load("state.l", queue = 1, selector = 1, layout.l)
       val scaledOldL = builder.fpBinary(
@@ -80,17 +90,28 @@ private[flexvec] object FlashAttentionEightRowTestSupport {
       val newL = builder.fpBinary(
         "state.new.l", fpAdd, queue = 0, scaledOldL, reducedSum)
       builder.store("state.commit.l", selector = 1, newL, layout.l)
-      builder.store("state.commit.m", selector = 1, residentNewM, layout.m)
+      builder.store("state.commit.m", selector = 1, newM, layout.m)
 
       builder.result()
     }
 
     val maxClockHandAge: Int = builder.maxSourceAge
+    val instructionBreakdown = InstructionBreakdown(
+      loads = 2 * layout.slices + 2,
+      stores = layout.slices + 2,
+      max = layout.slices + 3,
+      add = layout.slices + 3,
+      subtract = layout.slices + 1,
+      multiply = 1,
+      shuffle = 6,
+      sfu = layout.slices + 1
+    )
     val expectedReadRequestsPerTask: Int = 4 * layout.slices + 4
     val expectedWriteRequestsPerTask: Int = 2 * layout.slices + 4
     val rowElementsPerTask: Int = RowsPerThread * d
 
-    require(program.length == 7 * layout.slices + 20)
+    require(program.length == 7 * layout.slices + 19)
+    require(program.length == instructionBreakdown.total)
     require(program.forall(inst => !inst.name.contains("spill") && !inst.name.contains("reload")))
 
     private def oldM(row: Int): Float = (row % 3) match {

@@ -24,7 +24,8 @@ private[flexvec] object VecGroupThroughputTestSupport {
     acceptCycles: Vector[Int],
     doneCycles: Vector[Int],
     uramReadRequests: Int,
-    uramWriteRequests: Int
+    uramWriteRequests: Int,
+    scheduleCounts: Vector[(String, Int)]
   ) {
     val tasksPerCycle: Double = taskCount.toDouble / totalCycles
     val cyclesPerTask: Double = totalCycles.toDouble / taskCount
@@ -32,6 +33,14 @@ private[flexvec] object VecGroupThroughputTestSupport {
     def summary(name: String): String =
       f"$name tasks=$taskCount totalCycles=$totalCycles " +
         f"tasks/cycle=$tasksPerCycle%.6f cycles/task=$cyclesPerTask%.3f"
+
+    def scheduleCount(name: String): Int =
+      scheduleCounts.collectFirst { case (`name`, count) => count }.getOrElse(0)
+
+    def scheduleSummary: String =
+      scheduleCounts.collect { case (name, count) if count > 0 =>
+        f"$name=$count(${count.toDouble / totalCycles * 100.0}%.1f%%)"
+      }.mkString(" ")
   }
 
   final class UramModel(params: VecParams) {
@@ -133,6 +142,8 @@ private[flexvec] object VecGroupThroughputTestSupport {
     val pendingUramResponses = mutable.Queue.empty[UramResponse]
     val acceptCycles = mutable.ArrayBuffer.empty[Int]
     val doneCycles = mutable.ArrayBuffer.empty[Int]
+    val scheduleTimeline = mutable.ArrayBuffer.empty[String]
+    val scheduleEventNames = dut.io.schedulePerf.namedEvents.map(_._1)
 
     val bankMask = params.instQueueBank - 1
     var nextTask = 0
@@ -231,6 +242,14 @@ private[flexvec] object VecGroupThroughputTestSupport {
       val uramRespFire =
         driveUramResponse && dut.io.uramResp.ready.peek().litToBoolean
 
+      val scheduleReasons = dut.io.schedulePerf.namedEvents.collect {
+        case (name, event) if event.peek().litToBoolean => name
+      }
+      assert(scheduleReasons.length == 1,
+        s"cycle $cycle has ${scheduleReasons.length} VecGroup schedule reasons: " +
+          scheduleReasons.mkString(", "))
+      scheduleTimeline += scheduleReasons.head
+
       assert(!dut.io.issueReq.valid.peek().litToBoolean,
         "operator benchmark emitted an unexpected external issue request")
       assert(!dut.io.sparseReq.valid.peek().litToBoolean,
@@ -291,6 +310,12 @@ private[flexvec] object VecGroupThroughputTestSupport {
 
     val firstAcceptCycle = acceptCycles.head
     val lastDoneCycle = doneCycles.last
+    val measuredSchedule = scheduleTimeline.slice(firstAcceptCycle, lastDoneCycle)
+    val scheduleCounts = scheduleEventNames.map { name =>
+      name -> measuredSchedule.count(_ == name)
+    }.toVector
+    assert(scheduleCounts.map(_._2).sum == lastDoneCycle - firstAcceptCycle,
+      "VecGroup schedule counters do not cover the complete measurement interval")
     RunResult(
       taskCount = tasks.length,
       firstAcceptCycle = firstAcceptCycle,
@@ -299,7 +324,8 @@ private[flexvec] object VecGroupThroughputTestSupport {
       acceptCycles = acceptCycles.toVector,
       doneCycles = doneCycles.toVector,
       uramReadRequests = uramReadRequests,
-      uramWriteRequests = uramWriteRequests
+      uramWriteRequests = uramWriteRequests,
+      scheduleCounts = scheduleCounts
     )
   }
 }

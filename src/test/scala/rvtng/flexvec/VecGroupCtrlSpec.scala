@@ -44,6 +44,9 @@ class VecGroupCtrlSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.scalarIssueResp.bits.poke(0.U.asTypeOf(new VecGroupScalarIssueResp(params)))
     dut.io.vectorScalarResp.valid.poke(false.B)
     dut.io.vectorScalarResp.bits.poke(0.U)
+    dut.io.lsuWriteReq.valid.poke(false.B)
+    dut.io.lsuWriteReq.bits.poke(0.U.asTypeOf(new VecLSURfWriteInfo(params)))
+    dut.io.lsuWriteFire.poke(false.B)
   }
 
   private def enqueueTask(dut: VecGroupCtrl, slotId: Int, instCount: Int = 1): Unit = {
@@ -154,6 +157,49 @@ class VecGroupCtrlSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.issueReq.valid.expect(true.B)
       dut.io.issueReq.bits.threadId.expect(1.U)
       dut.io.issueReq.bits.issueDelay.expect(0.U)
+    }
+  }
+
+  it should "reserve one RF slot for each pending LSU write" in {
+    simulate(new VecGroupCtrl(params)) { dut =>
+      clearInputs(dut)
+      dut.io.issueReq.ready.poke(false.B)
+      enqueueTask(dut, slotId = 0)
+      enqueueTask(dut, slotId = 1)
+
+      feedInst(dut, thread = 0, instRaw = sparseDynamicLoadRaw)
+      feedInst(dut, thread = 1, instRaw = intAddRaw)
+
+      waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+      dut.io.issueReq.bits.threadId.expect(0.U)
+      val loadVariableId = dut.io.issueReq.bits.variableId.peek().litValue
+      val loadWriteAddr = dut.io.issueReq.bits.writeAddr.peek().litValue
+      dut.io.issueReq.ready.poke(true.B)
+      dut.clock.step()
+
+      waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+      dut.io.issueReq.bits.threadId.expect(1.U)
+      dut.io.issueReq.bits.src1Bank.expect(1.U)
+      dut.clock.step()
+
+      // The fixed instruction occupies bank 1 now, so this write is reserved
+      // for the following cycle. Keeping valid asserted must not reserve or
+      // notify the variable dependency a second time.
+      dut.io.lsuWriteReq.valid.poke(true.B)
+      dut.io.lsuWriteReq.bits.threadId.poke(0.U)
+      dut.io.lsuWriteReq.bits.variableId.poke(loadVariableId.U)
+      dut.io.lsuWriteReq.bits.addr.poke(loadWriteAddr.U)
+      dut.io.lsuWriteGrant.expect(false.B)
+      dut.clock.step()
+
+      dut.io.lsuWriteGrant.expect(true.B)
+      dut.io.lsuWriteFire.poke(true.B)
+      dut.clock.step()
+      dut.io.lsuWriteReq.valid.poke(false.B)
+      dut.io.lsuWriteFire.poke(false.B)
+
+      waitFor(dut.io.taskResp.valid.peek().litToBoolean, dut)
+      dut.io.taskResp.bits.slotId.expect(0.U)
     }
   }
 

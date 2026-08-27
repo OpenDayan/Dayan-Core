@@ -25,6 +25,7 @@ class FlashAttentionVecFlowSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim
       val workload = Workload(d)
       assert(workload.maxClockHandAge < 16)
       assert(workload.program.length <= params.maxInstCount)
+      assert(workload.instructionBreakdown.lsu == 3 * workload.layout.slices + 4)
 
       simulate(new VecGroup(params, groupId = 0)) { dut =>
         val memory = new UramModel(params)

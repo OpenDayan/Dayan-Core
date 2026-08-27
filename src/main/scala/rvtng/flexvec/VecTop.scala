@@ -6,7 +6,7 @@ import chisel3.experimental.hierarchy.{instantiable, public}
 import chisel3.util._
 import rvtng.fpmath.vec.{CvtLatency, PipelinedF32AddSubUnit, PipelinedF32MulUnit, PipelinedFloatConvertLane}
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
-import rvtng.utils.InstScoreboard
+import rvtng.utils.{InstScoreboard, RVTPerfEvent, RVTPerfPlacer}
 import rvtng.neouram.{URAMAccessChecker, URAMChannelParms, URAMIf, URAMParms}
 import xs.utils.mbist.MbistPipeline
 import xs.utils.sram.SramCtrlBundle
@@ -158,6 +158,8 @@ case class VecParams(
 @instantiable
 class FlexVecTop(params: VecParams) extends Module {
   require(params.maxVecGroup > 0, "FlexVecTop needs at least one VecGroup")
+  require(params.maxVecGroup <= RVTPerfEvent.VecGroupCount,
+    s"FlexVec PMU supports at most ${RVTPerfEvent.VecGroupCount} groups")
 
   private val countWidth = params.log2MaxInstCount + 1
   private val groupIdxWidth = math.max(1, log2Ceil(params.maxVecGroup))
@@ -198,6 +200,11 @@ class FlexVecTop(params: VecParams) extends Module {
     val m = Module(new VecGroup(params, iter))
     SramHelper.genSramCtrlBundleTop() := vecGroupRamctls(iter)
     m
+  }
+  groups.zipWithIndex.foreach { case (group, groupId) =>
+    group.io.schedulePerf.namedEvents.foreach { case (suffix, event) =>
+      RVTPerfPlacer(RVTPerfEvent.vecGroupScheduleName(groupId, suffix), event)
+    }
   }
   // for (g <- 0 until params.maxVecGroup) {
   //   groups(g).io.groupId := g.U

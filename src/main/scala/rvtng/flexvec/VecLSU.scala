@@ -3,6 +3,7 @@ package rvtng.flexvec
 import chisel3._
 import chisel3.util._
 import rvtng.utils.URAMRange
+
 object VecLSUOp extends ChiselEnum {
     val uramLoad = Value
     val uramStore = Value
@@ -17,8 +18,8 @@ object VecLSUOp extends ChiselEnum {
     val scalarBroadcast = Value
     val scalarMove = Value
 
-    val sparseLoad = Value // sm2v
-    val sparseStore = Value // v2sm
+    val sparseLoad = Value
+    val sparseStore = Value
     val sparseIntAdd = Value
     val sparseIntAnd = Value
     val sparseIntOr = Value
@@ -28,9 +29,7 @@ object VecLSUOp extends ChiselEnum {
 class VecLSUCmd(params: VecParams) extends Bundle {
     private val addrWidth = params.log2MaxThreadCount + params.log2VecRegCount
     val threadId = UInt(math.max(1, log2Ceil(params.maxThreadCount)).W)
-    //依赖信息
     val variableId = UInt(math.max(1, log2Ceil(params.vecWriteQueueTrackDepth)).W)
-    //sm相关指令
     val op = VecLSUOp()
 
     val rfWriteAddr = UInt(addrWidth.W)
@@ -42,17 +41,25 @@ class VecLSUCmd(params: VecParams) extends Bundle {
     val mask = UInt(params.laneWidth.W)
     val uramRange = new URAMRange
 }
+
 class VecLSURFData(params: VecParams) extends Bundle {
-      val vrs1Data = Vec(params.subRegLaneWidth, UInt(32.W))
-      val vrs2Data = Vec(params.subRegLaneWidth, UInt(32.W))
-  }
+    val vrs1Data = Vec(params.subRegLaneWidth, UInt(32.W))
+    val vrs2Data = Vec(params.subRegLaneWidth, UInt(32.W))
+}
+
 class VecLSUInput(params: VecParams) extends Bundle {
-      val cmd = new VecLSUCmd(params)
-      val rfData = Vec(params.maxVecSubCore, new VecLSURFData(params))
-  }
+    val cmd = new VecLSUCmd(params)
+    val rfData = Vec(params.maxVecSubCore, new VecLSURFData(params))
+}
+
+class VecLSURfWriteInfo(params: VecParams) extends Bundle {
+    val threadId = UInt(math.max(1, log2Ceil(params.maxThreadCount)).W)
+    val variableId = UInt(math.max(1, log2Ceil(params.vecWriteQueueTrackDepth)).W)
+    val addr = UInt((params.log2MaxThreadCount + params.log2VecRegCount).W)
+}
+
 class VecLSUUramReq(params: VecParams) extends Bundle {
-    // def lsuIdWidth =log2MaxThreadCount +math.max(1, log2Ceil(vecWriteQueueTrackDepth)) +lsuBeatIdWidth
-    val id = UInt(params.lsuIdWidth.W)//id 包含了 threadId + variableId + beatIdx
+    val id = UInt(params.lsuIdWidth.W)
     val isWrite = Bool()
     val address = UInt(params.uramAddrBits.W)
     val channelStride = UInt(20.W)
@@ -76,109 +83,255 @@ class VecLSUSparseResp(params: VecParams) extends Bundle {
     val outData = Vec(params.sparseLaneWidth, UInt(32.W))
 }
 
+private class VecLSUUramPipeline(params: VecParams, outstandingDepth: Int) extends Module {
+    require(outstandingDepth > 1 && isPow2(outstandingDepth))
+    private val slotWidth = log2Ceil(outstandingDepth)
+    require(slotWidth <= params.lsuCmdIdWidth)
+
+    val io = IO(new Bundle {
+        val cmd = Flipped(Decoupled(new VecLSUInput(params)))
+        val rfWriteReq = Vec(params.maxVecSubCore,
+            Decoupled(new SubRegfileWriteReq(params)))
+        val rfWriteInfo = Valid(new VecLSURfWriteInfo(params))
+        val scalarWriteReq = Decoupled(new VecGroupScalarWriteReq(params))
+        val issueResp = Valid(new VecGroupIssueResp(params))
+        val uramReq = Decoupled(new VecLSUUramReq(params))
+        val uramResp = Flipped(Decoupled(new VecLSUUramResp(params)))
+        val busy = Output(Bool())
+    })
+
+    private def isLoad(op: VecLSUOp.Type): Bool = op === VecLSUOp.uramLoad
+    private def isStore(op: VecLSUOp.Type): Bool =
+        op === VecLSUOp.uramStore || op === VecLSUOp.uramScalarStore
+    private def isScalarLoad(op: VecLSUOp.Type): Bool =
+        op === VecLSUOp.uramScalarLoad
+    private def isBroadcast(op: VecLSUOp.Type): Bool =
+        op === VecLSUOp.uramBroadcast
+    private def isSingleBeat(op: VecLSUOp.Type): Bool =
+        isScalarLoad(op) || op === VecLSUOp.uramScalarStore || isBroadcast(op)
+    private def beatMask(mask: UInt, beat: UInt): UInt =
+        (mask >> (beat * params.lsuBeatLaneWidth.U))(params.lsuBeatLaneWidth - 1, 0)
+    private def beatAddr(base: UInt, beat: UInt, channelStride: UInt): UInt =
+        (base + beat * params.uramChannelsPerGroup.U * channelStride)(params.uramAddrBits - 1, 0)
+    private def beatData(data: Vec[UInt], beat: UInt): Vec[UInt] = {
+        val beatBits = params.lsuBeatLaneWidth * 32
+        val shifted = data.asUInt >> (beat * beatBits.U)
+        shifted(beatBits - 1, 0).asTypeOf(Vec(params.lsuBeatLaneWidth, UInt(32.W)))
+    }
+    private val contextCmd = Reg(Vec(outstandingDepth, new VecLSUCmd(params)))
+    private val contextFallback = Reg(Vec(outstandingDepth,
+        Vec(params.laneWidth, UInt(32.W))))
+    private val contextComplete = RegInit(VecInit(Seq.fill(outstandingDepth)(false.B)))
+    private val contextRespData = Reg(Vec(outstandingDepth,
+        Vec(params.lsuBeatCount, Vec(params.lsuBeatLaneWidth, UInt(32.W)))))
+    private val contextCountWidth = log2Ceil(outstandingDepth + 1)
+    private val contextCount = RegInit(0.U(contextCountWidth.W))
+    private val pendingResponseCount = RegInit(0.U(contextCountWidth.W))
+    private val allocatePtr = RegInit(0.U(slotWidth.W))
+    private val responsePtr = RegInit(0.U(slotWidth.W))
+    private val retirePtr = RegInit(0.U(slotWidth.W))
+    private val responseBeat = RegInit(0.U(params.lsuBeatIdWidth.W))
+    private val hasFreeSlot = contextCount < outstandingDepth.U
+
+    private val sendActive = RegInit(false.B)
+    private val sendInput = Reg(new VecLSUInput(params))
+    private val sendBeat = RegInit(0.U(params.lsuBeatIdWidth.W))
+    private val sendVrs1 = Wire(Vec(params.laneWidth, UInt(32.W)))
+    for (subCore <- 0 until params.maxVecSubCore) {
+        for (laneInSubCore <- 0 until params.subRegLaneWidth) {
+            val lane = subCore * params.subRegLaneWidth + laneInSubCore
+            sendVrs1(lane) := sendInput.rfData(subCore).vrs1Data(laneInSubCore)
+        }
+    }
+
+    private val sendLastBeat = isSingleBeat(sendInput.cmd.op) ||
+        sendBeat === (params.lsuBeatCount - 1).U
+    io.cmd.ready := hasFreeSlot && (!sendActive || (io.uramReq.fire && sendLastBeat))
+
+    io.uramReq.valid := sendActive
+    io.uramReq.bits.id := 0.U
+    io.uramReq.bits.isWrite := isStore(sendInput.cmd.op)
+    io.uramReq.bits.address := beatAddr(
+        sendInput.cmd.base, sendBeat, sendInput.cmd.uramChannelStride)
+    io.uramReq.bits.channelStride := sendInput.cmd.uramChannelStride
+    io.uramReq.bits.mask := Mux(
+        sendInput.cmd.op === VecLSUOp.uramScalarLoad ||
+            sendInput.cmd.op === VecLSUOp.uramScalarStore,
+        3.U(params.lsuBeatLaneWidth.W),
+        Mux(isBroadcast(sendInput.cmd.op),
+            1.U(params.lsuBeatLaneWidth.W), beatMask(sendInput.cmd.mask, sendBeat)))
+    io.uramReq.bits.data := beatData(sendVrs1, sendBeat)
+    when(sendInput.cmd.op === VecLSUOp.uramScalarStore) {
+        io.uramReq.bits.data := 0.U.asTypeOf(io.uramReq.bits.data)
+        io.uramReq.bits.data(0) := sendInput.cmd.scalar(31, 0)
+        io.uramReq.bits.data(1) := sendInput.cmd.scalar(63, 32)
+    }
+    io.uramReq.bits.uramRange := sendInput.cmd.uramRange
+
+    when(io.uramReq.fire) {
+        when(sendLastBeat) {
+            sendActive := false.B
+            sendBeat := 0.U
+        }.otherwise {
+            sendBeat := sendBeat + 1.U
+        }
+    }
+
+    when(io.cmd.fire) {
+        sendActive := true.B
+        sendInput := io.cmd.bits
+        sendBeat := 0.U
+
+        contextCmd(allocatePtr) := io.cmd.bits.cmd
+        contextComplete(allocatePtr) := false.B
+        for (subCore <- 0 until params.maxVecSubCore) {
+            for (laneInSubCore <- 0 until params.subRegLaneWidth) {
+                val lane = subCore * params.subRegLaneWidth + laneInSubCore
+                contextFallback(allocatePtr)(lane) :=
+                    io.cmd.bits.rfData(subCore).vrs1Data(laneInSubCore)
+            }
+        }
+        allocatePtr := allocatePtr + 1.U
+    }
+
+    io.uramResp.ready := pendingResponseCount =/= 0.U
+    private val responseFinishesContext = io.uramResp.fire &&
+        (isSingleBeat(contextCmd(responsePtr).op) ||
+            responseBeat === (params.lsuBeatCount - 1).U)
+    when(io.uramResp.fire) {
+        contextRespData(responsePtr)(responseBeat) := io.uramResp.bits.data
+        when(responseFinishesContext) {
+            contextComplete(responsePtr) := true.B
+            responsePtr := responsePtr + 1.U
+            responseBeat := 0.U
+        }.otherwise {
+            responseBeat := responseBeat + 1.U
+        }
+    }
+
+    private val rfWriteDone = RegInit(VecInit(Seq.fill(params.maxVecSubCore)(false.B)))
+    private val retireHeadValid = contextCount =/= 0.U && contextComplete(retirePtr)
+    private val selectedCmd = contextCmd(retirePtr)
+    private val responseBypassesHead = responseFinishesContext &&
+        responsePtr === retirePtr && !contextComplete(retirePtr)
+    private val writebackValid = (retireHeadValid || responseBypassesHead) &&
+        !isStore(selectedCmd.op)
+    private val selectedIsScalar = isScalarLoad(selectedCmd.op)
+    private val selectedIsBroadcast = isBroadcast(selectedCmd.op)
+
+    io.rfWriteInfo.valid := writebackValid && !selectedIsScalar
+    io.rfWriteInfo.bits.threadId := selectedCmd.threadId
+    io.rfWriteInfo.bits.variableId := selectedCmd.variableId
+    io.rfWriteInfo.bits.addr := selectedCmd.rfWriteAddr
+
+    private val selectedLoadData = Wire(Vec(params.laneWidth, UInt(32.W)))
+    for (beat <- 0 until params.lsuBeatCount) {
+        for (laneInBeat <- 0 until params.lsuBeatLaneWidth) {
+            val lane = beat * params.lsuBeatLaneWidth + laneInBeat
+            selectedLoadData(lane) := Mux(
+                responseBypassesHead && responseBeat === beat.U,
+                io.uramResp.bits.data(laneInBeat),
+                contextRespData(retirePtr)(beat)(laneInBeat))
+        }
+    }
+    private val selectedScalar = Cat(
+        Mux(responseBypassesHead,
+            io.uramResp.bits.data(1), contextRespData(retirePtr)(0)(1)),
+        Mux(responseBypassesHead,
+            io.uramResp.bits.data(0), contextRespData(retirePtr)(0)(0)))
+
+    for (subCore <- 0 until params.maxVecSubCore) {
+        io.rfWriteReq(subCore).valid := writebackValid && !selectedIsScalar &&
+            !rfWriteDone(subCore)
+        io.rfWriteReq(subCore).bits.addr := selectedCmd.rfWriteAddr
+        for (laneInSubCore <- 0 until params.subRegLaneWidth) {
+            val lane = subCore * params.subRegLaneWidth + laneInSubCore
+            val fallback = contextFallback(retirePtr)(lane)
+            val loadData = Mux(selectedCmd.mask(lane), selectedLoadData(lane), fallback)
+            val broadcastData = Mux(selectedCmd.mask(lane), selectedScalar(31, 0), fallback)
+            io.rfWriteReq(subCore).bits.data(laneInSubCore) :=
+                Mux(selectedIsBroadcast, broadcastData, loadData)
+        }
+    }
+
+    io.scalarWriteReq.valid := writebackValid && selectedIsScalar
+    io.scalarWriteReq.bits.threadId := selectedCmd.threadId
+    io.scalarWriteReq.bits.addr := selectedCmd.scalarWriteAddr
+    io.scalarWriteReq.bits.data := selectedScalar
+
+    private val rfFireMask = VecInit.tabulate(params.maxVecSubCore) { subCore =>
+        io.rfWriteReq(subCore).fire
+    }.asUInt
+    private val nextRfDone = rfWriteDone.asUInt | rfFireMask
+    private val writebackCompletes = writebackValid && Mux(
+        selectedIsScalar, io.scalarWriteReq.fire, nextRfDone.andR)
+
+    when(writebackCompletes) {
+        rfWriteDone := VecInit(Seq.fill(params.maxVecSubCore)(false.B))
+    }.elsewhen(writebackValid && !selectedIsScalar) {
+        rfWriteDone := VecInit(nextRfDone.asBools)
+    }
+
+    private val storeRetires = (retireHeadValid || responseBypassesHead) &&
+        isStore(selectedCmd.op)
+    private val contextRetires = writebackCompletes || storeRetires
+    private val issueRespValid = RegInit(false.B)
+    private val issueRespBits = RegInit(0.U.asTypeOf(new VecGroupIssueResp(params)))
+    io.issueResp.valid := issueRespValid
+    io.issueResp.bits := issueRespBits
+    issueRespValid := false.B
+
+    when(contextRetires) {
+        contextComplete(retirePtr) := false.B
+        retirePtr := retirePtr + 1.U
+        issueRespValid := true.B
+        issueRespBits.threadId := selectedCmd.threadId
+        issueRespBits.variableId := selectedCmd.variableId
+        issueRespBits.isStore := isStore(selectedCmd.op)
+    }
+
+    when(io.cmd.fire =/= contextRetires) {
+        contextCount := Mux(io.cmd.fire, contextCount + 1.U, contextCount - 1.U)
+    }
+    when(io.cmd.fire =/= responseFinishesContext) {
+        pendingResponseCount := Mux(
+            io.cmd.fire, pendingResponseCount + 1.U, pendingResponseCount - 1.U)
+    }
+
+    io.busy := sendActive || contextCount =/= 0.U || issueRespValid
+}
 
 class VecLSU(params: VecParams) extends Module {
     private val cmdFifoDepth = 4
+    private val uramOutstandingDepth = 8
+
     val io = IO(new Bundle {
-        //从 instquee 译码得到的指令
         val cmd = Flipped(Valid(new VecLSUInput(params)))
         val cmdCredit = Output(UInt(log2Ceil(cmdFifoDepth + 1).W))
-        //rf写请求 连接subrf的阻塞写口
-        val rfWriteReq = Vec(params.maxVecSubCore, Decoupled(new SubRegfileWriteReq(params)))
+        val rfWriteReq = Vec(params.maxVecSubCore,
+            Decoupled(new SubRegfileWriteReq(params)))
+        val rfWriteInfo = Valid(new VecLSURfWriteInfo(params))
         val scalarWriteReq = Decoupled(new VecGroupScalarWriteReq(params))
-        //告诉threadctrl 我这个lsu完成了 ，用于 依赖分析放置 有依赖的指令提前issue
         val issueResp = Valid(new VecGroupIssueResp(params))
-
-        //向uram和sparsemem发送的 请求和返回的相应
         val uramReq = Decoupled(new VecLSUUramReq(params))
         val uramResp = Flipped(Decoupled(new VecLSUUramResp(params)))
         val sparseReq = Decoupled(new VecLSUSparseReq(params))
         val sparseResp = Flipped(Decoupled(new VecLSUSparseResp(params)))
     })
-    private val cmdQ = Module(new Queue(new VecLSUInput(params), cmdFifoDepth))
-    private val cmdCredit = RegInit(cmdFifoDepth.U(log2Ceil(cmdFifoDepth + 1).W))
-    private val cmdPush = io.cmd.valid && cmdQ.io.enq.ready
-    private val cmdPop = cmdQ.io.deq.fire
-    cmdQ.io.enq.valid := io.cmd.valid
-    cmdQ.io.enq.bits := io.cmd.bits
-    io.cmdCredit := cmdCredit
-    when(cmdPush && !cmdPop) {
-      cmdCredit := cmdCredit - 1.U
-    }.elsewhen(!cmdPush && cmdPop) {
-      cmdCredit := cmdCredit + 1.U
-    }
-    when(io.cmd.valid) {
-      assert(cmdQ.io.enq.ready, "VecLSU cmd valid without available credit")
-    } 
 
-    private val sIdle :: sSendUram :: sWaitUramResp :: sSendSparse :: sWaitSparseResp :: sWriteRf :: sIssueResp :: Nil = Enum(7)
-    private val state = RegInit(sIdle)
-    private val active = Reg(new VecLSUInput(params))
-    // 当前正在发送的 URAM 或 SparseMem beat。
-    private val sendBeat = RegInit(0.U(params.lsuBeatIdWidth.W))
-    //每个 URAM beat 的 response 是否已经回来
-    private val respDone = RegInit(VecInit(Seq.fill(params.lsuBeatCount)(false.B)))
-    //load 返回的uram数据。
-    private val respData = Reg(Vec(params.lsuBeatCount, Vec(params.lsuBeatLaneWidth, UInt(32.W))))
-    // SparseMem 每拍返回半个向量。
-    private val sparseRespData = Reg(Vec(params.sparseBeatCount,
-      Vec(params.sparseLaneWidth, UInt(32.W))))
-    private val scalarData = Reg(UInt(64.W))
-    //rf写完成
-    private val rfWriteDone = RegInit(VecInit(Seq.fill(params.maxVecSubCore)(false.B)))
-    private val activeIsUramLoad = active.cmd.op === VecLSUOp.uramLoad
-    private val activeIsUramStore = active.cmd.op === VecLSUOp.uramStore
-    private val activeIsUramScalarLoad = active.cmd.op === VecLSUOp.uramScalarLoad
-    private val activeIsUramScalarStore = active.cmd.op === VecLSUOp.uramScalarStore
-    private val activeIsUramBroadcast = active.cmd.op === VecLSUOp.uramBroadcast
-    private val activeIsSparseLinearLoad = active.cmd.op === VecLSUOp.sparseLinearLoad
-    private val activeIsSparseLinearStore = active.cmd.op === VecLSUOp.sparseLinearStore
-    private val activeIsSparseScalarLoad = active.cmd.op === VecLSUOp.sparseScalarLoad
-    private val activeIsSparseScalarStore = active.cmd.op === VecLSUOp.sparseScalarStore
-    private val activeIsSparseBroadcast = active.cmd.op === VecLSUOp.sparseBroadcast
-    private val activeIsScalarBroadcast = active.cmd.op === VecLSUOp.scalarBroadcast
-    private val activeIsScalarMove = active.cmd.op === VecLSUOp.scalarMove
-    private val activeIsBroadcast =
-        activeIsUramBroadcast || activeIsSparseBroadcast || activeIsScalarBroadcast
-    private val activeIsSparseLoad = active.cmd.op === VecLSUOp.sparseLoad
-    private val activeIsSparseStore = active.cmd.op === VecLSUOp.sparseStore
-
-    private val activeIsSparseAtomic =
-      active.cmd.op === VecLSUOp.sparseIntAdd ||
-      active.cmd.op === VecLSUOp.sparseIntAnd ||
-      active.cmd.op === VecLSUOp.sparseIntOr  ||
-      active.cmd.op === VecLSUOp.sparseIntXor
-
-    private val activeIsSparse =
-        activeIsSparseLinearLoad || activeIsSparseLinearStore ||
-            activeIsSparseScalarLoad || activeIsSparseScalarStore ||
-            activeIsSparseBroadcast || activeIsSparseLoad || activeIsSparseStore || activeIsSparseAtomic
-
-    private val activeSparseWritesRf =
-        activeIsSparseLinearLoad || activeIsSparseLoad || activeIsSparseAtomic
-    private val activeWritesScalar =
-        activeIsUramScalarLoad || activeIsSparseScalarLoad || activeIsScalarMove
-    private val activeIsStore =
-        activeIsUramStore || activeIsUramScalarStore ||
-            activeIsSparseLinearStore || activeIsSparseScalarStore || activeIsSparseStore
-    private val activeUramSingleBeat =
-        activeIsUramScalarLoad || activeIsUramScalarStore || activeIsUramBroadcast
-    private val activeIsUramScalar = activeIsUramScalarLoad || activeIsUramScalarStore
-    private val activeIsSparseScalar = activeIsSparseScalarLoad || activeIsSparseScalarStore
-    private def beatMask(mask: UInt, beat: UInt): UInt =
-        (mask >> (beat * params.lsuBeatLaneWidth.U))(params.lsuBeatLaneWidth - 1, 0)
-    private def beatAddr(base: UInt, beat: UInt, channelStride: UInt): UInt =
-        (base + beat * params.uramChannelsPerGroup.U * channelStride)(params.uramAddrBits - 1, 0)
-    private def beatId(cmd: VecLSUCmd, beat: UInt): UInt =
+    private def isUramOp(op: VecLSUOp.Type): Bool =
+        op === VecLSUOp.uramLoad || op === VecLSUOp.uramStore ||
+            op === VecLSUOp.uramScalarLoad || op === VecLSUOp.uramScalarStore ||
+            op === VecLSUOp.uramBroadcast
+    private def isSparseOp(op: VecLSUOp.Type): Bool =
+        op === VecLSUOp.sparseLinearLoad || op === VecLSUOp.sparseLinearStore ||
+            op === VecLSUOp.sparseScalarLoad || op === VecLSUOp.sparseScalarStore ||
+            op === VecLSUOp.sparseBroadcast || op === VecLSUOp.sparseLoad ||
+            op === VecLSUOp.sparseStore || op === VecLSUOp.sparseIntAdd ||
+            op === VecLSUOp.sparseIntAnd || op === VecLSUOp.sparseIntOr ||
+            op === VecLSUOp.sparseIntXor
+    private def sparseBeatId(cmd: VecLSUCmd, beat: UInt): UInt =
         Cat(cmd.threadId, cmd.variableId, beat)
-    private def respBeat(id: UInt): UInt =
-        id(params.lsuBeatIdWidth - 1, 0)
-    private def beatData(data: Vec[UInt], beat: UInt): Vec[UInt] = {
-        val dataUInt = data.asUInt
-        val beatBits = params.lsuBeatLaneWidth * 32
-        val shifted = dataUInt >> (beat * beatBits.U)
-        shifted(beatBits - 1, 0).asTypeOf(Vec(params.lsuBeatLaneWidth, UInt(32.W)))
-    }
     private def sparseBeatMask(mask: UInt, beat: UInt): UInt =
         (mask >> (beat * params.sparseLaneWidth.U))(params.sparseLaneWidth - 1, 0)
     private def sparseBeatData(data: Vec[UInt], beat: UInt): Vec[UInt] = {
@@ -187,184 +340,152 @@ class VecLSU(params: VecParams) extends Module {
         shifted(beatBits - 1, 0).asTypeOf(Vec(params.sparseLaneWidth, UInt(32.W)))
     }
     private def sparseMemOp(op: VecLSUOp.Type): UInt = {
-        val smOp = Wire(UInt(6.W))
-        smOp := SparseMemOp.sm2v
-
-        when(op === VecLSUOp.sparseLinearLoad ||
-            op === VecLSUOp.sparseScalarLoad ||
-            op === VecLSUOp.sparseBroadcast ||
-            op === VecLSUOp.sparseLoad) {
-            smOp := SparseMemOp.sm2v
-        }.elsewhen(op === VecLSUOp.sparseLinearStore ||
-            op === VecLSUOp.sparseScalarStore ||
-            op === VecLSUOp.sparseStore) {
-            smOp := SparseMemOp.v2sm
+        val result = WireDefault(SparseMemOp.sm2v)
+        when(op === VecLSUOp.sparseLinearStore ||
+            op === VecLSUOp.sparseScalarStore || op === VecLSUOp.sparseStore) {
+            result := SparseMemOp.v2sm
         }.elsewhen(op === VecLSUOp.sparseIntAdd) {
-            smOp := SparseMemOp.intAdd
+            result := SparseMemOp.intAdd
         }.elsewhen(op === VecLSUOp.sparseIntAnd) {
-            smOp := SparseMemOp.intAnd
+            result := SparseMemOp.intAnd
         }.elsewhen(op === VecLSUOp.sparseIntOr) {
-            smOp := SparseMemOp.intOr
+            result := SparseMemOp.intOr
         }.elsewhen(op === VecLSUOp.sparseIntXor) {
-            smOp := SparseMemOp.intXor
+            result := SparseMemOp.intXor
         }
-
-        smOp
+        result
     }
-    val vrs1Vec = Wire(Vec(params.laneWidth, UInt(32.W)))
-    val vrs2Vec = Wire(Vec(params.laneWidth, UInt(32.W)))
 
-    for (s <- 0 until params.maxVecSubCore) {
-        for (l <- 0 until params.subRegLaneWidth) {
-            val lane = s * params.subRegLaneWidth + l
-            vrs1Vec(lane) := active.rfData(s).vrs1Data(l)
-            vrs2Vec(lane) := active.rfData(s).vrs2Data(l)
+    private val cmdQ = Module(new Queue(new VecLSUInput(params), cmdFifoDepth))
+    private val cmdCredit = RegInit(cmdFifoDepth.U(log2Ceil(cmdFifoDepth + 1).W))
+    private val cmdPush = io.cmd.valid && cmdQ.io.enq.ready
+    private val cmdPop = cmdQ.io.deq.fire
+    cmdQ.io.enq.valid := io.cmd.valid
+    cmdQ.io.enq.bits := io.cmd.bits
+    io.cmdCredit := cmdCredit
+    when(cmdPush && !cmdPop) {
+        cmdCredit := cmdCredit - 1.U
+    }.elsewhen(!cmdPush && cmdPop) {
+        cmdCredit := cmdCredit + 1.U
+    }
+    when(io.cmd.valid) {
+        assert(cmdQ.io.enq.ready, "VecLSU cmd valid without available credit")
+    }
+
+    private val uramPipeline = Module(new VecLSUUramPipeline(
+        params, uramOutstandingDepth))
+    private val sIdle :: sSendSparse :: sWaitSparseResp :: sWriteRf :: sIssueResp :: Nil = Enum(5)
+    private val state = RegInit(sIdle)
+    private val active = Reg(new VecLSUInput(params))
+    private val sendBeat = RegInit(0.U(params.lsuBeatIdWidth.W))
+    private val sparseRespData = Reg(Vec(params.sparseBeatCount,
+        Vec(params.sparseLaneWidth, UInt(32.W))))
+    private val scalarData = Reg(UInt(64.W))
+    private val rfWriteDone = RegInit(VecInit(Seq.fill(params.maxVecSubCore)(false.B)))
+
+    private val activeIsSparseLinearLoad = active.cmd.op === VecLSUOp.sparseLinearLoad
+    private val activeIsSparseLinearStore = active.cmd.op === VecLSUOp.sparseLinearStore
+    private val activeIsSparseScalarLoad = active.cmd.op === VecLSUOp.sparseScalarLoad
+    private val activeIsSparseScalarStore = active.cmd.op === VecLSUOp.sparseScalarStore
+    private val activeIsSparseBroadcast = active.cmd.op === VecLSUOp.sparseBroadcast
+    private val activeIsScalarBroadcast = active.cmd.op === VecLSUOp.scalarBroadcast
+    private val activeIsScalarMove = active.cmd.op === VecLSUOp.scalarMove
+    private val activeIsSparseLoad = active.cmd.op === VecLSUOp.sparseLoad
+    private val activeIsSparseStore = active.cmd.op === VecLSUOp.sparseStore
+    private val activeIsSparseAtomic =
+        active.cmd.op === VecLSUOp.sparseIntAdd ||
+            active.cmd.op === VecLSUOp.sparseIntAnd ||
+            active.cmd.op === VecLSUOp.sparseIntOr ||
+            active.cmd.op === VecLSUOp.sparseIntXor
+    private val activeIsSparse =
+        activeIsSparseLinearLoad || activeIsSparseLinearStore ||
+            activeIsSparseScalarLoad || activeIsSparseScalarStore ||
+            activeIsSparseBroadcast || activeIsSparseLoad ||
+            activeIsSparseStore || activeIsSparseAtomic
+    private val activeSparseWritesRf =
+        activeIsSparseLinearLoad || activeIsSparseLoad || activeIsSparseAtomic
+    private val activeWritesScalar = activeIsSparseScalarLoad || activeIsScalarMove
+    private val activeIsStore =
+        activeIsSparseLinearStore || activeIsSparseScalarStore || activeIsSparseStore
+    private val activeIsSparseScalar =
+        activeIsSparseScalarLoad || activeIsSparseScalarStore
+    private val activeIsBroadcast = activeIsSparseBroadcast || activeIsScalarBroadcast
+
+    private val vrs1Vec = Wire(Vec(params.laneWidth, UInt(32.W)))
+    private val vrs2Vec = Wire(Vec(params.laneWidth, UInt(32.W)))
+    for (subCore <- 0 until params.maxVecSubCore) {
+        for (laneInSubCore <- 0 until params.subRegLaneWidth) {
+            val lane = subCore * params.subRegLaneWidth + laneInSubCore
+            vrs1Vec(lane) := active.rfData(subCore).vrs1Data(laneInSubCore)
+            vrs2Vec(lane) := active.rfData(subCore).vrs2Data(laneInSubCore)
         }
     }
-    val loadVec = Wire(Vec(params.laneWidth, UInt(32.W)))
-    for (b <- 0 until params.lsuBeatCount) {
-        for (l <- 0 until params.lsuBeatLaneWidth) {
-            loadVec(b * params.lsuBeatLaneWidth + l) := respData(b)(l)
+    io.rfWriteInfo := uramPipeline.io.rfWriteInfo
+    private val sparseWritebackVec = Wire(Vec(params.laneWidth, UInt(32.W)))
+    for (beat <- 0 until params.sparseBeatCount) {
+        for (laneInBeat <- 0 until params.sparseLaneWidth) {
+            sparseWritebackVec(beat * params.sparseLaneWidth + laneInBeat) :=
+                sparseRespData(beat)(laneInBeat)
         }
     }
-    val sparseWritebackVec = Wire(Vec(params.laneWidth, UInt(32.W)))
-    for (b <- 0 until params.sparseBeatCount) {
-        for (l <- 0 until params.sparseLaneWidth) {
-            sparseWritebackVec(b * params.sparseLaneWidth + l) := sparseRespData(b)(l)
-        }
-    }
-    //默认值
-    for (i <- 0 until params.maxVecSubCore) {
-        io.rfWriteReq(i).valid := false.B
-        io.rfWriteReq(i).bits := 0.U.asTypeOf(new SubRegfileWriteReq(params))
-    }
-    io.scalarWriteReq.valid := false.B
-    io.scalarWriteReq.bits := 0.U.asTypeOf(new VecGroupScalarWriteReq(params))
 
-    io.issueResp.valid := false.B
-    io.issueResp.bits := 0.U.asTypeOf(new VecGroupIssueResp(params))
+    private val headIsUram = isUramOp(cmdQ.io.deq.bits.cmd.op)
+    uramPipeline.io.cmd.valid := state === sIdle && cmdQ.io.deq.valid && headIsUram
+    uramPipeline.io.cmd.bits := cmdQ.io.deq.bits
+    private val canStartLegacy = state === sIdle && !uramPipeline.io.busy
+    cmdQ.io.deq.ready := Mux(headIsUram,
+        state === sIdle && uramPipeline.io.cmd.ready,
+        canStartLegacy)
 
-    io.uramReq.valid := false.B
-    io.uramReq.bits := 0.U.asTypeOf(new VecLSUUramReq(params))
-    io.uramResp.ready := false.B
+    io.uramReq.valid := uramPipeline.io.uramReq.valid
+    io.uramReq.bits := uramPipeline.io.uramReq.bits
+    uramPipeline.io.uramReq.ready := io.uramReq.ready
+    uramPipeline.io.uramResp.valid := io.uramResp.valid
+    uramPipeline.io.uramResp.bits := io.uramResp.bits
+    io.uramResp.ready := uramPipeline.io.uramResp.ready
+
+    for (subCore <- 0 until params.maxVecSubCore) {
+        io.rfWriteReq(subCore).valid := uramPipeline.io.rfWriteReq(subCore).valid
+        io.rfWriteReq(subCore).bits := uramPipeline.io.rfWriteReq(subCore).bits
+        uramPipeline.io.rfWriteReq(subCore).ready := io.rfWriteReq(subCore).ready
+    }
+    io.scalarWriteReq.valid := uramPipeline.io.scalarWriteReq.valid
+    io.scalarWriteReq.bits := uramPipeline.io.scalarWriteReq.bits
+    uramPipeline.io.scalarWriteReq.ready := io.scalarWriteReq.ready
+
+    io.issueResp.valid := uramPipeline.io.issueResp.valid
+    io.issueResp.bits := uramPipeline.io.issueResp.bits
 
     io.sparseReq.valid := false.B
     io.sparseReq.bits := 0.U.asTypeOf(new VecLSUSparseReq(params))
     io.sparseResp.ready := false.B
-    
-    cmdQ.io.deq.ready := state === sIdle
+
+    when(cmdQ.io.deq.fire && !headIsUram) {
+        active := cmdQ.io.deq.bits
+        sendBeat := 0.U
+        rfWriteDone := VecInit(Seq.fill(params.maxVecSubCore)(false.B))
+        when(isSparseOp(cmdQ.io.deq.bits.cmd.op)) {
+            state := sSendSparse
+        }.elsewhen(cmdQ.io.deq.bits.cmd.op === VecLSUOp.scalarBroadcast ||
+            cmdQ.io.deq.bits.cmd.op === VecLSUOp.scalarMove) {
+            state := sWriteRf
+        }.otherwise {
+            state := sIssueResp
+        }
+    }
+
     switch(state) {
-        is(sIdle) {
-            when(cmdQ.io.deq.fire) {
-                active := cmdQ.io.deq.bits
-                sendBeat := 0.U
-                respDone := VecInit(Seq.fill(params.lsuBeatCount)(false.B))
-                rfWriteDone := VecInit(Seq.fill(params.maxVecSubCore)(false.B))
-
-                when(cmdQ.io.deq.bits.cmd.op === VecLSUOp.uramLoad ||
-                    cmdQ.io.deq.bits.cmd.op === VecLSUOp.uramStore ||
-                    cmdQ.io.deq.bits.cmd.op === VecLSUOp.uramScalarLoad ||
-                    cmdQ.io.deq.bits.cmd.op === VecLSUOp.uramScalarStore ||
-                    cmdQ.io.deq.bits.cmd.op === VecLSUOp.uramBroadcast) {
-                    state := sSendUram
-                }.elsewhen(
-                    cmdQ.io.deq.bits.cmd.op === VecLSUOp.sparseLinearLoad ||
-                    cmdQ.io.deq.bits.cmd.op === VecLSUOp.sparseLinearStore ||
-                    cmdQ.io.deq.bits.cmd.op === VecLSUOp.sparseScalarLoad ||
-                    cmdQ.io.deq.bits.cmd.op === VecLSUOp.sparseScalarStore ||
-                    cmdQ.io.deq.bits.cmd.op === VecLSUOp.sparseBroadcast ||
-                    cmdQ.io.deq.bits.cmd.op === VecLSUOp.sparseLoad ||
-                    cmdQ.io.deq.bits.cmd.op === VecLSUOp.sparseStore ||
-                    cmdQ.io.deq.bits.cmd.op === VecLSUOp.sparseIntAdd ||
-                    cmdQ.io.deq.bits.cmd.op === VecLSUOp.sparseIntAnd ||
-                    cmdQ.io.deq.bits.cmd.op === VecLSUOp.sparseIntOr  ||
-                    cmdQ.io.deq.bits.cmd.op === VecLSUOp.sparseIntXor
-                ) {
-                    state := sSendSparse
-                }.elsewhen(cmdQ.io.deq.bits.cmd.op === VecLSUOp.scalarBroadcast ||
-                    cmdQ.io.deq.bits.cmd.op === VecLSUOp.scalarMove) {
-                    state := sWriteRf
-                }.otherwise {
-                    state := sIssueResp
-                }
-            }
-        }   
-
-        is(sSendUram) {
-            io.uramReq.valid := activeIsUramLoad || activeIsUramStore ||
-                activeIsUramScalarLoad || activeIsUramScalarStore || activeIsUramBroadcast
-            io.uramReq.bits.id := beatId(active.cmd, sendBeat)
-            io.uramReq.bits.isWrite := activeIsUramStore || activeIsUramScalarStore
-            io.uramReq.bits.address := beatAddr(
-                active.cmd.base, sendBeat, active.cmd.uramChannelStride)
-            io.uramReq.bits.channelStride := active.cmd.uramChannelStride
-            io.uramReq.bits.mask := Mux(activeIsUramScalar,
-                3.U(params.lsuBeatLaneWidth.W),
-                Mux(activeIsUramBroadcast,
-                    1.U(params.lsuBeatLaneWidth.W), beatMask(active.cmd.mask, sendBeat)))
-            io.uramReq.bits.data := beatData(vrs1Vec, sendBeat)
-            when(activeIsUramScalarStore) {
-                io.uramReq.bits.data := 0.U.asTypeOf(io.uramReq.bits.data)
-                io.uramReq.bits.data(0) := active.cmd.scalar(31, 0)
-                io.uramReq.bits.data(1) := active.cmd.scalar(63, 32)
-            }
-            io.uramReq.bits.uramRange := active.cmd.uramRange
-
-            when(io.uramReq.fire) {
-                when(activeUramSingleBeat || sendBeat === (params.lsuBeatCount - 1).U) {
-                    state := sWaitUramResp
-                }.otherwise {
-                    sendBeat := sendBeat + 1.U
-                }
-            }
-        }   
-
-        is(sWaitUramResp) {
-            io.uramResp.ready := true.B
-            when(io.uramResp.fire) {
-                val beat = respBeat(io.uramResp.bits.id)
-                when(activeIsUramBroadcast) {
-                    assert(beat === 0.U, "URAM broadcast response must use beat zero")
-                    scalarData := io.uramResp.bits.data(0).pad(64)
-                    state := sWriteRf
-                }.elsewhen(activeIsUramScalarLoad) {
-                    assert(beat === 0.U, "URAM scalar-load response must use beat zero")
-                    scalarData := Cat(io.uramResp.bits.data(1), io.uramResp.bits.data(0))
-                    state := sWriteRf
-                }.elsewhen(activeIsUramScalarStore) {
-                    assert(beat === 0.U, "URAM scalar-store response must use beat zero")
-                    state := sIssueResp
-                }.otherwise {
-                    val beatOH = UIntToOH(beat, params.lsuBeatCount)
-                    val nextRespDone = respDone.asUInt | beatOH
-
-                    respDone(beat) := true.B
-
-                    when(activeIsUramLoad) {
-                        respData(beat) := io.uramResp.bits.data
-                    }
-
-                    when(nextRespDone.andR) {
-                        when(activeIsUramLoad) {
-                            state := sWriteRf
-                        }.otherwise {
-                            state := sIssueResp
-                        }
-                    }
-                }
-            }
-    
-        }   
         is(sSendSparse) {
             io.sparseReq.valid := activeIsSparse
-            io.sparseReq.bits.id := beatId(active.cmd, sendBeat)
-
-            io.sparseReq.bits.req.baseAddr := active.cmd.base(params.sparsememAddrBits - 1, 0)
+            io.sparseReq.bits.id := sparseBeatId(active.cmd, sendBeat)
+            io.sparseReq.bits.req.baseAddr :=
+                active.cmd.base(params.sparsememAddrBits - 1, 0)
             io.sparseReq.bits.req.op := sparseMemOp(active.cmd.op)
             io.sparseReq.bits.req.mask := Mux(activeIsSparseScalar,
                 3.U(params.sparseLaneWidth.W),
                 Mux(activeIsSparseBroadcast,
-                    1.U(params.sparseLaneWidth.W), sparseBeatMask(active.cmd.mask, sendBeat)))
+                    1.U(params.sparseLaneWidth.W),
+                    sparseBeatMask(active.cmd.mask, sendBeat)))
             io.sparseReq.bits.req.inData := sparseBeatData(vrs1Vec, sendBeat)
             when(activeIsSparseScalarStore) {
                 io.sparseReq.bits.req.inData := 0.U.asTypeOf(io.sparseReq.bits.req.inData)
@@ -373,16 +494,16 @@ class VecLSU(params: VecParams) extends Module {
             }
 
             val offsetBeat = sparseBeatData(vrs2Vec, sendBeat)
-            for (i <- 0 until params.sparseLaneWidth) {
-                val linearLane = sendBeat * params.sparseLaneWidth.U + i.U
+            for (lane <- 0 until params.sparseLaneWidth) {
+                val linearLane = sendBeat * params.sparseLaneWidth.U + lane.U
                 val linearOffset = linearLane * params.sparseWordBytes.U
-                io.sparseReq.bits.req.offset(i) := Mux(
+                io.sparseReq.bits.req.offset(lane) := Mux(
                     activeIsSparseBroadcast,
                     0.U,
-                    Mux(activeIsSparseScalar || activeIsSparseLinearLoad || activeIsSparseLinearStore,
+                    Mux(activeIsSparseScalar || activeIsSparseLinearLoad ||
+                        activeIsSparseLinearStore,
                         linearOffset.pad(params.sparsememAddrBits),
-                        offsetBeat(i)(params.sparsememAddrBits - 1, 0))
-                )
+                        offsetBeat(lane)(params.sparsememAddrBits - 1, 0)))
             }
 
             when(io.sparseReq.fire) {
@@ -392,16 +513,15 @@ class VecLSU(params: VecParams) extends Module {
 
         is(sWaitSparseResp) {
             io.sparseResp.ready := true.B
-
             when(io.sparseResp.fire) {
-                assert(io.sparseResp.bits.id === beatId(active.cmd, sendBeat),
-                  "SparseMem response ID does not match the outstanding beat")
-
+                assert(io.sparseResp.bits.id === sparseBeatId(active.cmd, sendBeat),
+                    "SparseMem response ID does not match the outstanding beat")
                 when(activeIsSparseBroadcast) {
                     scalarData := io.sparseResp.bits.outData(0).pad(64)
                     state := sWriteRf
                 }.elsewhen(activeIsSparseScalarLoad) {
-                    scalarData := Cat(io.sparseResp.bits.outData(1), io.sparseResp.bits.outData(0))
+                    scalarData := Cat(
+                        io.sparseResp.bits.outData(1), io.sparseResp.bits.outData(0))
                     state := sWriteRf
                 }.elsewhen(activeIsSparseScalarStore) {
                     state := sIssueResp
@@ -421,58 +541,60 @@ class VecLSU(params: VecParams) extends Module {
         }
 
         is(sWriteRf) {
+            assert(!uramPipeline.io.busy,
+                "legacy LSU writeback overlapped a URAM outstanding context")
             when(activeWritesScalar) {
+                uramPipeline.io.scalarWriteReq.ready := false.B
                 io.scalarWriteReq.valid := true.B
                 io.scalarWriteReq.bits.threadId := active.cmd.threadId
                 io.scalarWriteReq.bits.addr := active.cmd.scalarWriteAddr
-                io.scalarWriteReq.bits.data := Mux(activeIsScalarMove,
-                    active.cmd.scalar, scalarData)
+                io.scalarWriteReq.bits.data := Mux(
+                    activeIsScalarMove, active.cmd.scalar, scalarData)
                 when(io.scalarWriteReq.fire) {
                     state := sIssueResp
                 }
             }.otherwise {
-                for (s <- 0 until params.maxVecSubCore) {
-                    io.rfWriteReq(s).valid := !rfWriteDone(s)
-                    io.rfWriteReq(s).bits.addr := active.cmd.rfWriteAddr
-
-                    for (l <- 0 until params.subRegLaneWidth) {
-                        val lane = s * params.subRegLaneWidth + l
-                        val maskedLoadData = Mux(active.cmd.mask(lane), loadVec(lane), vrs1Vec(lane))
-                        val memoryLoadData = Mux(activeSparseWritesRf,
-                            sparseWritebackVec(lane), maskedLoadData)
+                io.rfWriteInfo.valid := true.B
+                io.rfWriteInfo.bits.threadId := active.cmd.threadId
+                io.rfWriteInfo.bits.variableId := active.cmd.variableId
+                io.rfWriteInfo.bits.addr := active.cmd.rfWriteAddr
+                for (subCore <- 0 until params.maxVecSubCore) {
+                    uramPipeline.io.rfWriteReq(subCore).ready := false.B
+                    io.rfWriteReq(subCore).valid := !rfWriteDone(subCore)
+                    io.rfWriteReq(subCore).bits.addr := active.cmd.rfWriteAddr
+                    for (laneInSubCore <- 0 until params.subRegLaneWidth) {
+                        val lane = subCore * params.subRegLaneWidth + laneInSubCore
                         val scalar = Mux(activeIsScalarBroadcast,
                             active.cmd.scalar(31, 0), scalarData(31, 0))
-                        io.rfWriteReq(s).bits.data(l) := Mux(activeIsBroadcast,
+                        val memoryData = Mux(
+                            activeSparseWritesRf, sparseWritebackVec(lane), vrs1Vec(lane))
+                        io.rfWriteReq(subCore).bits.data(laneInSubCore) := Mux(
+                            activeIsBroadcast,
                             Mux(active.cmd.mask(lane), scalar, vrs1Vec(lane)),
-                            memoryLoadData)
+                            memoryData)
                     }
-
-                    when(io.rfWriteReq(s).fire) {
-                        rfWriteDone(s) := true.B
+                    when(io.rfWriteReq(subCore).fire) {
+                        rfWriteDone(subCore) := true.B
                     }
                 }
 
-                val rfFireMask = VecInit.tabulate(params.maxVecSubCore) { s =>
-                    io.rfWriteReq(s).fire
+                val rfFireMask = VecInit.tabulate(params.maxVecSubCore) { subCore =>
+                    io.rfWriteReq(subCore).fire
                 }.asUInt
-
-                val nextRfDone = rfWriteDone.asUInt | rfFireMask
-
-                when(nextRfDone.andR) {
+                when((rfWriteDone.asUInt | rfFireMask).andR) {
                     state := sIssueResp
                 }
             }
-        }   
+        }
 
         is(sIssueResp) {
-            // 下一步写
+            assert(!uramPipeline.io.issueResp.valid,
+                "legacy and URAM LSU completions collided")
             io.issueResp.valid := true.B
             io.issueResp.bits.threadId := active.cmd.threadId
             io.issueResp.bits.variableId := active.cmd.variableId
             io.issueResp.bits.isStore := activeIsStore
-
             state := sIdle
-
         }
-      }
+    }
 }

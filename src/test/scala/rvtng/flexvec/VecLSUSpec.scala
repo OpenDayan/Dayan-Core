@@ -164,7 +164,7 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.uramReq.ready.poke(true.B)
       for (beat <- 0 until params.lsuBeatCount) {
         waitFor(dut, dut.io.uramReq.valid.peek().litToBoolean, s"uram store beat $beat")
-        dut.io.uramReq.bits.id.expect(reqId(beat).U)
+        dut.io.uramReq.bits.id.expect(0.U)
         dut.io.uramReq.bits.isWrite.expect(true.B)
         dut.io.uramReq.bits.address.expect((baseAddr + beat * params.lsuPortBytes).U)
         dut.io.uramReq.bits.channelStride.expect(params.uramChannelBytes.U)
@@ -178,9 +178,9 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       }
       dut.io.uramReq.ready.poke(false.B)
 
-      for (beat <- (0 until params.lsuBeatCount).reverse) {
+      for (beat <- 0 until params.lsuBeatCount) {
         dut.io.uramResp.valid.poke(true.B)
-        dut.io.uramResp.bits.id.poke(reqId(beat).U)
+        dut.io.uramResp.bits.id.poke(0.U)
         dut.clock.step()
       }
       dut.io.uramResp.valid.poke(false.B)
@@ -189,7 +189,7 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
-  it should "reassemble out-of-order LSU-width URAM load responses for RF writeback" in {
+  it should "reassemble ordered LSU-width URAM load responses for RF writeback" in {
     simulate(new VecLSU(params)) { dut =>
       clearInputs(dut)
       issueCmd(dut, VecLSUOp.uramLoad)
@@ -197,7 +197,7 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.uramReq.ready.poke(true.B)
       for (beat <- 0 until params.lsuBeatCount) {
         waitFor(dut, dut.io.uramReq.valid.peek().litToBoolean, s"uram load beat $beat")
-        dut.io.uramReq.bits.id.expect(reqId(beat).U)
+        dut.io.uramReq.bits.id.expect(0.U)
         dut.io.uramReq.bits.isWrite.expect(false.B)
         dut.io.uramReq.bits.address.expect((baseAddr + beat * params.lsuPortBytes).U)
         dut.io.uramReq.bits.channelStride.expect(params.uramChannelBytes.U)
@@ -206,9 +206,9 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.uramReq.ready.poke(false.B)
 
       val loadData = laneData(3000)
-      for (beat <- (0 until params.lsuBeatCount).reverse) {
+      for (beat <- 0 until params.lsuBeatCount) {
         dut.io.uramResp.valid.poke(true.B)
-        dut.io.uramResp.bits.id.poke(reqId(beat).U)
+        dut.io.uramResp.bits.id.poke(0.U)
         for (laneInBeat <- 0 until params.lsuBeatLaneWidth) {
           val lane = beat * params.lsuBeatLaneWidth + laneInBeat
           dut.io.uramResp.bits.data(laneInBeat).poke(loadData(lane).U)
@@ -231,6 +231,80 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.clock.step()
 
       expectIssueResp(dut, isStore = false)
+    }
+  }
+
+  it should "receive the first URAM response while sending the second beat" in {
+    simulate(new VecLSU(params)) { dut =>
+      clearInputs(dut)
+      issueCmd(dut, VecLSUOp.uramLoad)
+
+      dut.io.uramReq.ready.poke(true.B)
+      waitFor(dut, dut.io.uramReq.valid.peek().litToBoolean, "first URAM load beat")
+      dut.io.uramReq.bits.id.expect(0.U)
+      dut.clock.step()
+
+      val loadData = laneData(3500)
+      dut.io.uramResp.valid.poke(true.B)
+      dut.io.uramResp.bits.id.poke(0.U)
+      for (lane <- 0 until params.lsuBeatLaneWidth) {
+        dut.io.uramResp.bits.data(lane).poke(loadData(lane).U)
+      }
+      dut.io.uramResp.ready.expect(true.B)
+      dut.io.uramReq.valid.expect(true.B)
+      dut.io.uramReq.bits.id.expect(0.U)
+      dut.clock.step()
+
+      dut.io.uramResp.bits.id.poke(0.U)
+      for (lane <- 0 until params.lsuBeatLaneWidth) {
+        dut.io.uramResp.bits.data(lane).poke(loadData(params.lsuBeatLaneWidth + lane).U)
+      }
+      dut.clock.step()
+      dut.io.uramResp.valid.poke(false.B)
+      dut.io.uramReq.ready.poke(false.B)
+
+      expectRfWrite(dut, loadData, "overlapped URAM load RF write")
+      expectIssueResp(dut, isStore = false)
+    }
+  }
+
+  it should "pipeline queued URAM commands without waiting for responses" in {
+    simulate(new VecLSU(params)) { dut =>
+      clearInputs(dut)
+      val nextBase = baseAddr + 0x1000
+      issueCmd(dut, VecLSUOp.uramStore, base = baseAddr)
+      issueCmd(dut, VecLSUOp.uramStore, base = nextBase)
+
+      dut.io.uramReq.ready.poke(true.B)
+      for (request <- 0 until 2; beat <- 0 until params.lsuBeatCount) {
+        waitFor(dut, dut.io.uramReq.valid.peek().litToBoolean,
+          s"queued store $request beat $beat")
+        val commandBase = if (request == 0) baseAddr else nextBase
+        dut.io.uramReq.bits.address.expect((commandBase + beat * params.lsuPortBytes).U)
+        dut.io.uramReq.bits.id.expect(0.U)
+        dut.clock.step()
+      }
+
+      dut.io.cmdCredit.expect(4.U)
+      dut.io.uramReq.valid.expect(false.B)
+      var completions = 0
+      for (_ <- 0 until 2 * params.lsuBeatCount) {
+        dut.io.uramResp.valid.poke(true.B)
+        dut.io.uramResp.bits.id.poke(0.U)
+        if (dut.io.issueResp.valid.peek().litToBoolean) {
+          dut.io.issueResp.bits.isStore.expect(true.B)
+          completions += 1
+        }
+        dut.clock.step()
+      }
+      dut.io.uramResp.valid.poke(false.B)
+      while (completions < 2) {
+        waitFor(dut, dut.io.issueResp.valid.peek().litToBoolean,
+          s"queued store completion $completions")
+        dut.io.issueResp.bits.isStore.expect(true.B)
+        completions += 1
+        dut.clock.step()
+      }
     }
   }
 
@@ -299,7 +373,7 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       dut.io.uramReq.ready.poke(true.B)
       waitFor(dut, dut.io.uramReq.valid.peek().litToBoolean, "URAM broadcast request")
-      dut.io.uramReq.bits.id.expect(reqId(0).U)
+      dut.io.uramReq.bits.id.expect(0.U)
       dut.io.uramReq.bits.isWrite.expect(false.B)
       dut.io.uramReq.bits.address.expect(baseAddr.U)
       dut.io.uramReq.bits.mask.expect(1.U)
@@ -308,7 +382,7 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.uramReq.valid.expect(false.B)
 
       dut.io.uramResp.valid.poke(true.B)
-      dut.io.uramResp.bits.id.poke(reqId(0).U)
+      dut.io.uramResp.bits.id.poke(0.U)
       dut.io.uramResp.bits.data(0).poke(scalar.U)
       for (lane <- 1 until params.lsuBeatLaneWidth) {
         dut.io.uramResp.bits.data(lane).poke((scalar + lane).U)

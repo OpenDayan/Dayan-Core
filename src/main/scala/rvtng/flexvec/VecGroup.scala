@@ -6,6 +6,45 @@ import chisel3.util._
 import xs.utils.mbist.{Mbist, MbistBus, MbistPipeline}
 import xs.utils.sram.{SramCtrlBundle, SramHelper}
 
+class VecGroupSchedulePerf extends Bundle {
+    val issue = Bool()
+    val idle = Bool()
+    val fetchWait = Bool()
+    val sourceDependency = Bool()
+    val destinationQueue = Bool()
+    val variableId = Bool()
+    val rfWait = Bool()
+    val aluConflict = Bool()
+    val lsuCredit = Bool()
+    val lsuData = Bool()
+    val shuffleData = Bool()
+    val scalar = Bool()
+    val writeback = Bool()
+    val other = Bool()
+
+    def namedEvents: Seq[(String, Bool)] = Seq(
+        "Issue" -> issue,
+        "Idle" -> idle,
+        "FetchWait" -> fetchWait,
+        "SourceDependency" -> sourceDependency,
+        "DestinationQueue" -> destinationQueue,
+        "VariableId" -> variableId,
+        "RfWait" -> rfWait,
+        "AluConflict" -> aluConflict,
+        "LsuCredit" -> lsuCredit,
+        "LsuData" -> lsuData,
+        "ShuffleData" -> shuffleData,
+        "Scalar" -> scalar,
+        "Writeback" -> writeback,
+        "Other" -> other
+    )
+}
+
+private class VecGroupExtReadMeta(params: VecParams) extends Bundle {
+    val req = new VecGroupIssueReq(params)
+    val scalar = UInt(64.W)
+    val scalarMask = UInt(params.laneWidth.W)
+}
 
 class VecGroup(params: VecParams, groupId: Int) extends Module {
     require(params.maxVecSubCore == 4, "VecGroup currently supports four VecSubCore modules")
@@ -25,6 +64,8 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
         val uramResp = Flipped(Decoupled(new VecLSUUramResp(params)))
         val sparseReq = Decoupled(new VecLSUSparseReq(params))
         val sparseResp = Flipped(Decoupled(new VecLSUSparseResp(params)))
+
+        val schedulePerf = Output(new VecGroupSchedulePerf)
     })
 
     private val ctrl = Module(new VecGroupCtrl(params))
@@ -98,6 +139,16 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
         pipe = true,
         flow = false
     ))
+    private val extReadMetaQ = Module(new Queue(
+        new VecGroupExtReadMeta(params),
+        8,
+        pipe = true,
+        flow = false
+    ))
+    private val lsuRfReserved = RegInit(0.U(lsu.io.cmdCredit.getWidth.W))
+    private val shuffleReserveWidth =
+        log2Ceil(params.vecShuffleLatency + 3)
+    private val shuffleReserved = RegInit(0.U(shuffleReserveWidth.W))
 
     // ctrl.io.groupId := io.groupId
     ctrl.io.groupId := groupId.U
@@ -220,41 +271,62 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
             scaler.io.readResp.bits.data),
         activeLsuMask
     )
-    private val lsuInput = Wire(new VecLSUInput(params))
-    lsuInput.cmd.threadId := selectedLsuReq.threadId
-    lsuInput.cmd.variableId := selectedLsuReq.variableId
-    lsuInput.cmd.op := lsuOp(selectedLsuReq)
-    lsuInput.cmd.rfWriteAddr := selectedLsuReq.writeAddr
-    lsuInput.cmd.scalarWriteAddr := selectedLsuReq.inst.raw(25, 23)
-    lsuInput.cmd.base := Mux(
-        selectedLsuReq.subOp === VecGroupSubOp.lsuSparseDyn,
-        selectedLsuScalar,
-        selectedLsuReq.inst.data
-    )
-    lsuInput.cmd.scalar := Mux(
-        (selectedLsuReq.subOp === VecGroupSubOp.lsuRegularLoad &&
-            VecRegularLoadDecode.fromScalar(selectedLsuReq.inst)) ||
-            (selectedLsuReq.subOp === VecGroupSubOp.lsuRegularStore &&
-                VecRegularStoreDecode.fromScalar(selectedLsuReq.inst)),
-        selectedLsuScalar,
-        selectedLsuReq.inst.data
-    )
-    lsuInput.cmd.uramChannelStride := selectedLsuReq.uramChannelStride
-    lsuInput.cmd.mask := lsuMask(selectedLsuReq, selectedLsuMask)
-    lsuInput.cmd.uramRange := selectedLsuReq.uramRange
-    lsuInput.rfData := 0.U.asTypeOf(lsuInput.rfData)
+    private def makeLsuInput(
+        req: VecGroupIssueReq,
+        scalar: UInt,
+        scalarMask: UInt
+    ): VecLSUInput = {
+        val input = Wire(new VecLSUInput(params))
+        input.cmd.threadId := req.threadId
+        input.cmd.variableId := req.variableId
+        input.cmd.op := lsuOp(req)
+        input.cmd.rfWriteAddr := req.writeAddr
+        input.cmd.scalarWriteAddr := req.inst.raw(25, 23)
+        input.cmd.base := Mux(req.subOp === VecGroupSubOp.lsuSparseDyn,
+            scalar, req.inst.data)
+        input.cmd.scalar := Mux(
+            (req.subOp === VecGroupSubOp.lsuRegularLoad &&
+                VecRegularLoadDecode.fromScalar(req.inst)) ||
+                (req.subOp === VecGroupSubOp.lsuRegularStore &&
+                    VecRegularStoreDecode.fromScalar(req.inst)),
+            scalar,
+            req.inst.data)
+        input.cmd.uramChannelStride := req.uramChannelStride
+        input.cmd.mask := lsuMask(req, scalarMask)
+        input.cmd.uramRange := req.uramRange
+        input.rfData := 0.U.asTypeOf(input.rfData)
+        input
+    }
+
+    private val lsuInput = makeLsuInput(
+        selectedLsuReq, selectedLsuScalar, selectedLsuMask)
+    private val extLsuInput = makeLsuInput(
+        extReadMetaQ.io.deq.bits.req,
+        extReadMetaQ.io.deq.bits.scalar,
+        extReadMetaQ.io.deq.bits.scalarMask)
 
     private val lsuCanAccept = lsu.io.cmdCredit =/= 0.U
-    // Once a variable-latency load reaches RF writeback, stop admitting new
-    // fixed RF traffic. Already accepted requests still drain, after which the
-    // blocking LSU write is guaranteed to acquire its bank instead of starving.
-    private val lsuRfWritePending = VecInit(lsu.io.rfWriteReq.map(_.valid)).asUInt.orR
+    private val lsuHasUnreservedCredit = lsu.io.cmdCredit > lsuRfReserved
+    private val lsuRfWriteValidAny = VecInit(lsu.io.rfWriteReq.map(_.valid)).asUInt.orR
+    ctrl.io.lsuWriteReq := lsu.io.rfWriteInfo
     private val ctrlLsuNeedsRf = ctrlIssueToLSU && lsuNeedsRfData(ctrl.io.issueReq.bits)
     private val ctrlLsuNeedsScalarValue = ctrlIssueToLSU && lsuNeedsScalarValue(ctrl.io.issueReq.bits)
     private val ctrlLsuNeedsScalarMask = ctrlIssueToLSU && lsuNeedsScalarMask(ctrl.io.issueReq.bits)
     private val ctrlLsuNeedsMetadata = ctrlLsuNeedsScalarValue || ctrlLsuNeedsScalarMask
     private val ctrlLsuDirect = ctrlIssueToLSU && !ctrlLsuNeedsRf && !ctrlLsuNeedsMetadata
     private val extReadAllValid = VecInit(subCores.map(_.io.extReadResp.valid)).asUInt.andR
+    private val extReadResponse = extReadAllValid && extReadMetaQ.io.deq.valid
+    private val extReadResponseIsLsu =
+        extReadResponse && extReadMetaQ.io.deq.bits.req.unit === VecGroupIssueUnit.lsu
+    private val extReadResponseIsShuffle =
+        extReadResponse && extReadMetaQ.io.deq.bits.req.unit === VecGroupIssueUnit.shuffle
+
+    for (subCore <- 0 until params.maxVecSubCore) {
+        extLsuInput.rfData(subCore).vrs1Data :=
+            subCores(subCore).io.extReadResp.bits.vrs1Data
+        extLsuInput.rfData(subCore).vrs2Data :=
+            subCores(subCore).io.extReadResp.bits.vrs2Data
+    }
 
     when(state === sWaitLsuRf) {
         for (i <- 0 until params.maxVecSubCore) {
@@ -264,24 +336,31 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
     }
 
     private val subCoreReadyAll = VecInit(subCores.map(_.io.issueReq.ready)).asUInt.andR
+    private val shuffleOccupied = shuffleWriteAddrQ.io.count +& shuffleReserved
+    private val shuffleSlotAvailable =
+        shuffleOccupied < (params.vecShuffleLatency + 2).U
     private val ctrlIssueNeedsScalarMask =
         ctrlIssueToSubCore && ctrl.io.issueReq.bits.subOp(5, 3) === VecGroupSubOp.muxBase(5, 3)
     private val issueMuxScalar =
         state === sWaitMuxScalar && scaler.io.readResp.valid && subCoreReadyAll
     private val issueSubCore =
-        state === sIdle && !lsuRfWritePending && ctrl.io.issueReq.valid &&
+        state === sIdle && ctrl.io.issueReq.valid &&
             ctrlIssueToSubCore && !ctrlIssueNeedsScalarMask && subCoreReadyAll
     private val issueLsuRfRead =
-        state === sIdle && !lsuRfWritePending && ctrl.io.issueReq.valid && ctrlLsuNeedsRf &&
-            !ctrlLsuNeedsMetadata && lsuCanAccept && subCoreReadyAll
+        state === sIdle && ctrl.io.issueReq.valid && ctrlLsuNeedsRf &&
+            !ctrlLsuNeedsMetadata && lsuHasUnreservedCredit && subCoreReadyAll &&
+            extReadMetaQ.io.enq.ready
     private val issueLsuRfAfterMeta =
         lsuMetaResp && lsuNeedsRfData(activeLsuReq) && subCoreReadyAll
     private val issueLsuDirectAfterMeta =
         lsuMetaResp && !lsuNeedsRfData(activeLsuReq) && lsuCanAccept
     private val issueShuffleRfRead =
-        state === sIdle && !lsuRfWritePending && ctrl.io.issueReq.valid && ctrlIssueToShuffle &&
-            !ctrlIssueIsLocalBroadcast && subCoreReadyAll && shuffleWriteAddrQ.io.enq.ready
+        state === sIdle && ctrl.io.issueReq.valid && ctrlIssueToShuffle &&
+            !ctrlIssueIsLocalBroadcast && subCoreReadyAll && shuffleSlotAvailable &&
+            Mux(ctrl.io.issueReq.bits.subOp(0),
+                !extReadMetaQ.io.deq.valid, extReadMetaQ.io.enq.ready)
     private val issueShuffleDyn = ctrl.io.issueReq.bits.subOp(0)
+    private val issuePipelinedShuffleRfRead = issueShuffleRfRead && !issueShuffleDyn
     for (i <- 0 until params.maxVecSubCore) {
         val coreIssueBits = Wire(new VecGroupIssueReq(params))
         coreIssueBits := Mux(
@@ -298,11 +377,41 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
         subCores(i).io.issueReq.valid :=
             issueSubCore || issueMuxScalar || issueLsuRfRead || issueLsuRfAfterMeta || issueShuffleRfRead
         subCores(i).io.issueReq.bits := coreIssueBits
-        subCores(i).io.lsuWrite <> lsu.io.rfWriteReq(i)
+        subCores(i).io.lsuWrite.valid :=
+            lsu.io.rfWriteReq(i).valid && ctrl.io.lsuWriteGrant
+        subCores(i).io.lsuWrite.bits := lsu.io.rfWriteReq(i).bits
+        lsu.io.rfWriteReq(i).ready :=
+            subCores(i).io.lsuWrite.ready && ctrl.io.lsuWriteGrant
+    }
+    private val lsuRfWriteValidAll = VecInit(lsu.io.rfWriteReq.map(_.valid)).asUInt.andR
+    private val lsuRfWriteReadyAll = VecInit(subCores.map(_.io.lsuWrite.ready)).asUInt.andR
+    private val lsuRfWriteFire =
+        ctrl.io.lsuWriteGrant && lsuRfWriteValidAll && lsuRfWriteReadyAll
+    ctrl.io.lsuWriteFire := lsuRfWriteFire
+    when(lsuRfWriteValidAny) {
+        assert(lsu.io.rfWriteInfo.valid,
+            "VecGroup LSU RF write is missing scheduling metadata")
+        assert(lsuRfWriteValidAll,
+            "VecGroup LSU RF write must become valid on all SubCores together")
+    }
+
+    extReadMetaQ.io.enq.valid := issueLsuRfRead || issuePipelinedShuffleRfRead
+    extReadMetaQ.io.enq.bits.req := ctrl.io.issueReq.bits
+    extReadMetaQ.io.enq.bits.scalar := selectedLsuScalar
+    extReadMetaQ.io.enq.bits.scalarMask := selectedLsuMask
+    extReadMetaQ.io.deq.ready := extReadAllValid
+
+    when(extReadAllValid) {
+        assert(extReadMetaQ.io.deq.valid || state === sWaitLsuRf || state === sWaitShuffleRf,
+            "VecGroup external RF response has no ordered route metadata")
+    }
+    when(extReadResponse) {
+        assert(state =/= sWaitLsuRf && state =/= sWaitShuffleRf,
+            "VecGroup pipelined and legacy external RF reads overlapped")
     }
 
     private val issueToExternal =
-        state === sIdle && !lsuRfWritePending && ctrl.io.issueReq.valid &&
+        state === sIdle && ctrl.io.issueReq.valid &&
             !ctrlIssueToSubCore && !ctrlIssueToLSU && !ctrlIssueToShuffle
     io.issueReq.bits := 0.U.asTypeOf(new VecGroupIssueReq(params))
     io.issueReq.valid := issueToExternal
@@ -311,23 +420,93 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
     }
 
     lsu.io.cmd.valid :=
-        (state === sIdle && !lsuRfWritePending && ctrl.io.issueReq.valid && ctrlLsuDirect && lsuCanAccept) ||
+        (state === sIdle && ctrl.io.issueReq.valid && ctrlLsuDirect &&
+            lsuHasUnreservedCredit && !extReadResponseIsLsu) ||
         (state === sWaitLsuRf && extReadAllValid) ||
-        issueLsuDirectAfterMeta
-    lsu.io.cmd.bits := lsuInput
+        issueLsuDirectAfterMeta || extReadResponseIsLsu
+    lsu.io.cmd.bits := Mux(extReadResponseIsLsu, extLsuInput, lsuInput)
 
-    ctrl.io.issueReq.ready := Mux(state === sIdle && !lsuRfWritePending,
+    when(issueLsuRfRead =/= extReadResponseIsLsu) {
+        lsuRfReserved := Mux(issueLsuRfRead,
+            lsuRfReserved + 1.U, lsuRfReserved - 1.U)
+    }
+    when(extReadResponseIsLsu) {
+        assert(lsuRfReserved =/= 0.U && lsuCanAccept,
+            "VecGroup pipelined LSU response lost its reserved command credit")
+    }
+
+    ctrl.io.issueReq.ready := Mux(state === sIdle,
         Mux(ctrlIssueToSubCore,
             subCoreReadyAll,
             Mux(ctrlIssueToLSU,
-                Mux(ctrlLsuNeedsRf, lsuCanAccept && subCoreReadyAll, lsuCanAccept),
+                Mux(ctrlLsuNeedsRf,
+                    Mux(ctrlLsuNeedsMetadata,
+                        lsuCanAccept && subCoreReadyAll && !extReadMetaQ.io.deq.valid,
+                        lsuHasUnreservedCredit && subCoreReadyAll && extReadMetaQ.io.enq.ready),
+                    lsuHasUnreservedCredit &&
+                        (!ctrlLsuNeedsMetadata || !extReadMetaQ.io.deq.valid) &&
+                        !extReadResponseIsLsu),
                 Mux(ctrlIssueToShuffle,
-                    ctrlIssueIsLocalBroadcast || (subCoreReadyAll && shuffleWriteAddrQ.io.enq.ready),
+                    shuffleSlotAvailable &&
+                        (ctrlIssueIsLocalBroadcast ||
+                            (subCoreReadyAll &&
+                                Mux(issueShuffleDyn,
+                                    !extReadMetaQ.io.deq.valid,
+                                    extReadMetaQ.io.enq.ready))),
                     io.issueReq.ready)
             )
         ),
         false.B
     )
+
+    io.schedulePerf := 0.U.asTypeOf(io.schedulePerf)
+    when(ctrl.io.issueReq.fire) {
+        io.schedulePerf.issue := true.B
+    }.elsewhen(!ctrl.io.scheduleStatus.active) {
+        io.schedulePerf.idle := true.B
+    }.elsewhen(state === sWaitLsuRf) {
+        io.schedulePerf.lsuData := true.B
+    }.elsewhen(state === sWaitShuffleRf) {
+        io.schedulePerf.shuffleData := true.B
+    }.elsewhen(state === sWaitMuxScalar || state === sWaitLsuMeta) {
+        io.schedulePerf.scalar := true.B
+    }.elsewhen(ctrl.io.issueReq.valid) {
+        when(ctrlIssueToLSU && !lsuHasUnreservedCredit) {
+            io.schedulePerf.lsuCredit := true.B
+        }.elsewhen(ctrlIssueToShuffle && !ctrlIssueIsLocalBroadcast &&
+            !shuffleSlotAvailable) {
+            io.schedulePerf.shuffleData := true.B
+        }.elsewhen(!subCoreReadyAll) {
+            io.schedulePerf.rfWait := true.B
+        }.otherwise {
+            io.schedulePerf.other := true.B
+        }
+    }.elsewhen(ctrl.io.scheduleStatus.issueCandidate &&
+        ctrl.io.scheduleStatus.lsuWriteConflict) {
+        io.schedulePerf.writeback := true.B
+    }.elsewhen(ctrl.io.scheduleStatus.issueCandidate &&
+        ctrl.io.scheduleStatus.rfConflict) {
+        io.schedulePerf.rfWait := true.B
+    }.elsewhen(ctrl.io.scheduleStatus.issueCandidate &&
+        ctrl.io.scheduleStatus.aluConflict) {
+        io.schedulePerf.aluConflict := true.B
+    }.elsewhen(ctrl.io.scheduleStatus.sourceDependency) {
+        io.schedulePerf.sourceDependency := true.B
+    }.elsewhen(ctrl.io.scheduleStatus.destinationQueue) {
+        io.schedulePerf.destinationQueue := true.B
+    }.elsewhen(ctrl.io.scheduleStatus.variableId) {
+        io.schedulePerf.variableId := true.B
+    }.elsewhen(ctrl.io.scheduleStatus.fetchWait) {
+        io.schedulePerf.fetchWait := true.B
+    }.elsewhen(ctrl.io.scheduleStatus.scalar) {
+        io.schedulePerf.scalar := true.B
+    }.elsewhen(ctrl.io.scheduleStatus.drain) {
+        io.schedulePerf.writeback := true.B
+    }.otherwise {
+        io.schedulePerf.other := true.B
+    }
+    assert(PopCount(io.schedulePerf.asUInt) === 1.U,
+        "VecGroup schedule performance reasons must be one-hot")
 
     when(state === sIdle && ctrl.io.issueReq.fire && ctrlIssueNeedsScalarMask) {
         activeMuxReq := ctrl.io.issueReq.bits
@@ -335,11 +514,8 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
     }.elsewhen(state === sIdle && ctrl.io.issueReq.fire && ctrlLsuNeedsMetadata) {
         activeLsuReq := ctrl.io.issueReq.bits
         state := sWaitLsuMeta
-    }.elsewhen(state === sIdle && ctrl.io.issueReq.fire && ctrlLsuNeedsRf) {
-        activeLsuReq := ctrl.io.issueReq.bits
-        state := sWaitLsuRf
     }.elsewhen(state === sIdle && ctrl.io.issueReq.fire && ctrlIssueToShuffle &&
-        !ctrlIssueIsLocalBroadcast) {
+        !ctrlIssueIsLocalBroadcast && issueShuffleDyn) {
         activeShuffleReq := ctrl.io.issueReq.bits
         activeShuffleAmount := ctrl.io.issueReq.bits.inst.data(shuffleAmountWidth - 1, 0)
         activeShuffleAmountValid := !issueShuffleDyn
@@ -409,13 +585,20 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
     private val localBroadcastOutWriteAddr = localBroadcastWriteAddr.last
     private val localBroadcastOutScalar = localBroadcastScalar.last
     private val regularShuffleInValid =
-        state === sWaitShuffleRf && extReadAllValid && activeShuffleAmountValid
+        (state === sWaitShuffleRf && extReadAllValid && activeShuffleAmountValid) ||
+            extReadResponseIsShuffle
+    private val selectedShuffleReq = Mux(
+        extReadResponseIsShuffle, extReadMetaQ.io.deq.bits.req, activeShuffleReq)
+    private val selectedShuffleAmount = Mux(
+        extReadResponseIsShuffle,
+        extReadMetaQ.io.deq.bits.req.inst.data(shuffleAmountWidth - 1, 0),
+        activeShuffleAmount)
     assert(!(localBroadcastOutValid && regularShuffleInValid),
         "VecGroup local broadcast collided with a regular Shuffle input")
 
     shuffle.io.inValid := localBroadcastOutValid || regularShuffleInValid
-    shuffle.io.opcode := Mux(localBroadcastOutValid, 4.U, activeShuffleReq.subOp(2, 0))
-    shuffle.io.amount := Mux(localBroadcastOutValid, 0.U, activeShuffleAmount)
+    shuffle.io.opcode := Mux(localBroadcastOutValid, 4.U, selectedShuffleReq.subOp(2, 0))
+    shuffle.io.amount := Mux(localBroadcastOutValid, 0.U, selectedShuffleAmount)
     for (s <- 0 until params.maxVecSubCore) {
         for (l <- 0 until params.subRegLaneWidth) {
             val lane = s * params.subRegLaneWidth + l
@@ -430,8 +613,19 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
 
     shuffleWriteAddrQ.io.enq.valid := shuffle.io.inValid
     shuffleWriteAddrQ.io.enq.bits := Mux(localBroadcastOutValid,
-        localBroadcastOutWriteAddr, activeShuffleReq.writeAddr)
+        localBroadcastOutWriteAddr, selectedShuffleReq.writeAddr)
     shuffleWriteAddrQ.io.deq.ready := shuffle.io.outValid
+
+    private val shuffleReservationIssue = ctrl.io.issueReq.fire && ctrlIssueToShuffle
+    private val shuffleReservationConsume = shuffleWriteAddrQ.io.enq.fire
+    when(shuffleReservationIssue =/= shuffleReservationConsume) {
+        shuffleReserved := Mux(shuffleReservationIssue,
+            shuffleReserved + 1.U, shuffleReserved - 1.U)
+    }
+    when(shuffleReservationConsume) {
+        assert(shuffleReserved =/= 0.U,
+            "VecGroup Shuffle metadata arrived without a reserved queue slot")
+    }
 
     when(shuffle.io.inValid) {
         assert(shuffleWriteAddrQ.io.enq.ready, "VecGroup shuffle metadata queue is full")
@@ -455,12 +649,12 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
 
     private val lsuIssueRespQ = Module(new Queue(new VecGroupIssueResp(params), 2, pipe = true, flow = true))
     private val extIssueRespQ = Module(new Queue(new VecGroupIssueResp(params), 2, pipe = true, flow = true))
-    lsuIssueRespQ.io.enq.valid := lsu.io.issueResp.valid
+    lsuIssueRespQ.io.enq.valid := lsu.io.issueResp.valid && lsu.io.issueResp.bits.isStore
     lsuIssueRespQ.io.enq.bits := lsu.io.issueResp.bits
     extIssueRespQ.io.enq.valid := io.issueResp.valid
     extIssueRespQ.io.enq.bits := io.issueResp.bits
 
-    when(lsu.io.issueResp.valid) {
+    when(lsu.io.issueResp.valid && lsu.io.issueResp.bits.isStore) {
         assert(lsuIssueRespQ.io.enq.ready, "VecGroup LSU issue response queue is full")
     }
     when(io.issueResp.valid) {

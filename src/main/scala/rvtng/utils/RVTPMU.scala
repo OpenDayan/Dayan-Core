@@ -11,6 +11,36 @@ class RVTPerfEvent extends Bundle {
   val memoryReadEvent  = Bool()
   val memoryWriteEvent = Bool()
 
+  val vecGroup0Issue = Bool()
+  val vecGroup0Idle = Bool()
+  val vecGroup0FetchWait = Bool()
+  val vecGroup0SourceDependency = Bool()
+  val vecGroup0DestinationQueue = Bool()
+  val vecGroup0VariableId = Bool()
+  val vecGroup0RfWait = Bool()
+  val vecGroup0AluConflict = Bool()
+  val vecGroup0LsuCredit = Bool()
+  val vecGroup0LsuData = Bool()
+  val vecGroup0ShuffleData = Bool()
+  val vecGroup0Scalar = Bool()
+  val vecGroup0Writeback = Bool()
+  val vecGroup0Other = Bool()
+
+  val vecGroup1Issue = Bool()
+  val vecGroup1Idle = Bool()
+  val vecGroup1FetchWait = Bool()
+  val vecGroup1SourceDependency = Bool()
+  val vecGroup1DestinationQueue = Bool()
+  val vecGroup1VariableId = Bool()
+  val vecGroup1RfWait = Bool()
+  val vecGroup1AluConflict = Bool()
+  val vecGroup1LsuCredit = Bool()
+  val vecGroup1LsuData = Bool()
+  val vecGroup1ShuffleData = Bool()
+  val vecGroup1Scalar = Bool()
+  val vecGroup1Writeback = Bool()
+  val vecGroup1Other = Bool()
+
   val uramBankRd0  = Bool()
   val uramBankRd1  = Bool()
   val uramBankRd2  = Bool()
@@ -79,6 +109,37 @@ class RVTPerfEvent extends Bundle {
 }
 
 object RVTPerfEvent {
+  val VecGroupCount = 2
+  val VecGroupScheduleSuffixes = Seq(
+    "Issue",
+    "Idle",
+    "FetchWait",
+    "SourceDependency",
+    "DestinationQueue",
+    "VariableId",
+    "RfWait",
+    "AluConflict",
+    "LsuCredit",
+    "LsuData",
+    "ShuffleData",
+    "Scalar",
+    "Writeback",
+    "Other"
+  )
+
+  def vecGroupScheduleName(groupId: Int, suffix: String): String = {
+    require(groupId >= 0 && groupId < VecGroupCount,
+      s"VecGroup PMU group ID must be in [0, $VecGroupCount), got $groupId")
+    require(VecGroupScheduleSuffixes.contains(suffix),
+      s"Unknown VecGroup PMU event suffix '$suffix'")
+    s"vecGroup$groupId$suffix"
+  }
+
+  def vecGroupScheduleNames: Seq[String] =
+    (0 until VecGroupCount).flatMap { groupId =>
+      VecGroupScheduleSuffixes.map(vecGroupScheduleName(groupId, _))
+    }
+
   private lazy val prototype = new RVTPerfEvent
 
   def fieldNames: Seq[String] = prototype.elements.keys.toSeq

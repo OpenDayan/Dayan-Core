@@ -47,6 +47,23 @@ class VecGroupIssueResp(params: VecParams) extends Bundle {
     val isStore = Bool()
 }
 
+class VecGroupWriteSchedule(params: VecParams) extends Bundle {
+    val threadId = UInt(math.max(1, log2Ceil(params.maxThreadCount)).W)
+    val variableId = UInt(math.max(1, log2Ceil(params.vecWriteQueueTrackDepth)).W)
+    val remaining = UInt(8.W)
+}
+
+class VecThreadScheduleStatus extends Bundle {
+    val active = Bool()
+    val issueCandidate = Bool()
+    val fetchWait = Bool()
+    val sourceDependency = Bool()
+    val destinationQueue = Bool()
+    val variableId = Bool()
+    val scalar = Bool()
+    val drain = Bool()
+}
+
 object VecGroupScalarOp {
     val rol = 0.U(4.W)
     val sll = 1.U(4.W)
@@ -130,10 +147,13 @@ class VecGroupThreadController(params: VecParams) extends Module {
 
         val issueReq = Decoupled(new VecGroupIssueReq(params))
         val issueResp = Flipped(Valid(new VecGroupIssueResp(params)))
+        val writeSchedule = Flipped(Valid(new VecGroupWriteSchedule(params)))
         val scalarIssueReq = Decoupled(new VecGroupScalarIssueReq(params))
         val scalarIssueResp = Flipped(Valid(new VecGroupScalarIssueResp(params)))
         // Actual vector-compare writeback into the shared scalar register file.
         val vectorScalarResp = Flipped(Valid(UInt(threadIdWidth.W)))
+
+        val scheduleStatus = Output(new VecThreadScheduleStatus)
 
         val busy = Output(Bool())
     })
@@ -185,6 +205,8 @@ class VecGroupThreadController(params: VecParams) extends Module {
     private val pcInRange = pc < rangeEnd && pc < task.instCount
     private val dynamicComplete = pc >= task.instCount
     private val issueRespForThread = io.issueResp.valid && io.issueResp.bits.threadId === io.threadId
+    private val writeScheduleForThread =
+        io.writeSchedule.valid && io.writeSchedule.bits.threadId === io.threadId
     private val scalarRespForThread = io.scalarIssueResp.valid && io.scalarIssueResp.bits.threadId === io.threadId
     private val vectorScalarRespForThread =
         io.vectorScalarResp.valid && io.vectorScalarResp.bits === io.threadId
@@ -431,6 +453,17 @@ class VecGroupThreadController(params: VecParams) extends Module {
     io.scalarIssueReq.bits.d1 := d1
 
     io.busy := state =/= sIdle
+    io.scheduleStatus.active := state =/= sIdle
+    io.scheduleStatus.issueCandidate := state === sIssue
+    io.scheduleStatus.fetchWait :=
+        (state === sFetch && fetchNeeded) || state === sFetchResp
+    io.scheduleStatus.sourceDependency := state === sDeps && !sourceReady
+    io.scheduleStatus.destinationQueue := state === sDeps && !writeQueueReady
+    io.scheduleStatus.variableId := state === sDeps && !variableReady
+    io.scheduleStatus.scalar :=
+        state === sScalerIssue || state === sScalerResp || state === sVectorScalarWait
+    io.scheduleStatus.drain :=
+        (state === sFetch && !fetchNeeded) || state === sResp
 
     when(io.taskIn.fire) {
         task := io.taskIn.bits
@@ -609,11 +642,27 @@ class VecGroupThreadController(params: VecParams) extends Module {
                 issueRespForThread && !io.issueResp.bits.isStore &&
                 trackValid(b)(i) && trackVariable(b)(i) &&
                 trackVariableId(b)(i) === io.issueResp.bits.variableId
+            val variableSchedules =
+                writeScheduleForThread && trackValid(b)(i) && trackVariable(b)(i) &&
+                trackVariableId(b)(i) === io.writeSchedule.bits.variableId
             agedValid(b)(i) := trackValid(b)(i) && !variableCompletes
-            agedVariable(b)(i) := trackVariable(b)(i)
+            agedVariable(b)(i) := trackVariable(b)(i) && !variableSchedules
             agedVariableId(b)(i) := trackVariableId(b)(i)
-            agedRemaining(b)(i) := Mux(fixedTicks, trackRemaining(b)(i) - 1.U, trackRemaining(b)(i))
+            agedRemaining(b)(i) := Mux(variableSchedules,
+                io.writeSchedule.bits.remaining,
+                Mux(fixedTicks, trackRemaining(b)(i) - 1.U, trackRemaining(b)(i)))
         }
+    }
+
+    when(writeScheduleForThread) {
+        val scheduleMatches = VecInit((0 until 2).flatMap { b =>
+            (0 until trackDepth).map { i =>
+                trackValid(b)(i) && trackVariable(b)(i) &&
+                    trackVariableId(b)(i) === io.writeSchedule.bits.variableId
+            }
+        })
+        assert(PopCount(scheduleMatches) === 1.U,
+            "VecGroupThreadController write schedule must match one variable dependency")
     }
 
     private val nextTrackValid = WireDefault(agedValid)

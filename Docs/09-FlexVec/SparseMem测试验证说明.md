@@ -196,14 +196,9 @@ SparseMem 同样使用两个 32-lane beat，但当前按 request-response 顺序
 
 ## 128B LSU 算子性能
 
-`VecGroupOperatorThroughputSpec` 固定使用默认 128B LSU，每个 LSU beat 并行访问 4 个 32B URAM Channel。测试将 `DIM2=64, DIM3=4` 展开为 256 个 task，并把对应坐标送入 `VecVForkTaskReq`；单个 `VecGroup` 最多只有 8 个并行 thread，因此该规模有 32 倍的 task 级并行余量。
+`VecGroupOperatorThroughputSpec` 固定使用默认 128B LSU，每个 LSU beat 并行访问 4 个 32B URAM Channel。SiLU 输入为 256 个 64-lane FP32 向量，共 16,384 个元素。Attention 回归只保留新的 eight-row workload：一个 thread 处理 8 行，D 支持 128/256，最低吞吐要求为 2.7 row-elements/cycle。
 
-SiLU 输入为 256 个 64-lane FP32 向量，共 16,384 个元素。Attention workload 是 73 条指令的 online-softmax 更新核心，处理 256 个 64-lane row，每行 48 个有效 score，共 12,288 个有效 score。在指令返回一拍、URAM 响应一拍的固定模型下，实测如下：
-
-| Workload | Tasks | FP32 elements / valid scores | Cycles | Cycles/task |
-| --- | ---: | ---: | ---: | ---: |
-| SiLU | 256 | 16,384 elements | 7,040 | 27.500 |
-| Online-softmax | 256 | 12,288 valid scores | 51,550 | 201.367 |
+Attention 的数据布局、stride u2v 地址映射、三级规约、Clock-Hands 规划、精确 URAM 请求数和新旧性能对比见 [Attention算子实现说明](Attention算子实现说明.md)。
 
 Add、sub、mul 分别独立运行 256 task × 120 条向量指令 × 64 lane，即每个算子 1,966,080 次标量 FP32 运算：
 
@@ -223,7 +218,7 @@ Add、sub、mul 分别独立运行 256 task × 120 条向量指令 × 64 lane，
 
 混合实测尚未接近 32+32，差距不来自 LSU 或算术 RAW 依赖，可作为后续分析共享 issue、VecRF Bank reservation 和 thread fetch 调度的回归基线。
 
-上表测量的是单个 `VecGroup`。默认顶层有两个 `VecGroup`，对应理论合计峰值为 64 FP ops/cycle，但不对单组实测结果乘二。`FlashAttentionPipelineShapeSpec` 另外经过完整 `FlexVecTop`/`VecVFork` 路径验证 `B=1, Hq=1, Hkv=1, Nq=192, Nk=128, D=64`：每个 vFork 的真实 `DIM2=64`，共 3 个 Q tile consumer、2 个 KV tile 和 5 个执行 phase。
+上表测量的是单个 `VecGroup`。默认顶层有两个 `VecGroup`，对应理论合计峰值为 64 FP ops/cycle，但不对单组实测结果乘二。
 
 这些数字用于 RTL 相对性能回归，不代表带完整 URAM 争用和后端延迟的系统级周期。
 
@@ -233,7 +228,7 @@ Add、sub、mul 分别独立运行 256 task × 120 条向量指令 × 64 lane，
 ./mill --no-server test.testOnly rvtng.flexvec.SparseMemSpec
 ./mill --no-server test.testOnly rvtng.flexvec.VecLSUSpec
 ./mill --no-server test.testOnly rvtng.flexvec.FlexVecTopSpec
-./mill --no-server test.testOnly rvtng.flexvec.FlashAttentionPipelineShapeSpec
+./mill --no-server test.testOnly rvtng.flexvec.FlashAttentionVecFlowSpec
 ./mill --no-server test.testOnly rvtng.flexvec.VecGroupOperatorThroughputSpec
 ```
 

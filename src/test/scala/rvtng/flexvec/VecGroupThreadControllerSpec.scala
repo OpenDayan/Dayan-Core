@@ -36,6 +36,8 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
     dut.io.issueReq.ready.poke(true.B)
     dut.io.issueResp.valid.poke(false.B)
     dut.io.issueResp.bits.poke(0.U.asTypeOf(new VecGroupIssueResp(testParams)))
+    dut.io.writeSchedule.valid.poke(false.B)
+    dut.io.writeSchedule.bits.poke(0.U.asTypeOf(new VecGroupWriteSchedule(testParams)))
     dut.io.scalarIssueReq.ready.poke(true.B)
     dut.io.scalarIssueResp.valid.poke(false.B)
     dut.io.scalarIssueResp.bits.poke(0.U.asTypeOf(new VecGroupScalarIssueResp(testParams)))
