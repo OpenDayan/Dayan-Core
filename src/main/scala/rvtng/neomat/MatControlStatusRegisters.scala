@@ -25,7 +25,7 @@ class MatCSRStorage(params: MatParams) extends Bundle {
   val ISwizzleMBS = UInt(24.W)                   // offset 15
   val KSwizzleMBS = UInt(24.W)                   // offset 16
   val OSwizzleMBS = UInt(24.W)                   // offset 17
-  val DataType = UInt(8.W)                       // offset 18
+  val DataType = UInt(NeoMatDataType.width.W)    // offset 18
   val AScaleBlockStride = UInt(params.addrWidth.W) // offset 19
   val Reserved20 = UInt(params.addrWidth.W)        // offset 20
   val Reserved21 = UInt(params.addrWidth.W)        // offset 21

@@ -14,7 +14,8 @@ class MatTileRegisters(
   params: MatParams,
   log2CountXTile: Int,
   dataWidth: Int,
-  enableLaneMask: Boolean = true
+  enableLaneMask: Boolean = true,
+  operandB: Boolean = false
 ) extends Module {
   require(dataWidth % params.cK == 0,
     "MatTileRegisters dataWidth must be an integer number of K groups.")
@@ -46,10 +47,15 @@ class MatTileRegisters(
   val finish = Wire(Bool())
   io.cmdIn.ready := finish | !valid
   val cmd = RegEnable(io.cmdIn.bits, io.cmdIn.fire)
+  private def selectedOperand(dataType: UInt): UInt =
+    if (operandB) NeoMatDataType.bType(dataType) else NeoMatDataType.aType(dataType)
+  val cmdDoubleRead = cmd.wideK ||
+    NeoMatDataType.needsDoubleStorageRead(selectedOperand(cmd.dataType))
 
   // 当前正在进行的 transaction id
   val curPos = Reg(UInt(log2TransactionCount.W))
-  val activeLastPos = Mux(cmd.wideK, (maxTransactionCount - 1).U, (transactionCount - 1).U)
+  val activeLastPos = Mux(cmdDoubleRead,
+    (maxTransactionCount - 1).U, (transactionCount - 1).U)
   finish := (curPos === activeLastPos) & io.busReq.fire
 
   // Valid 维护
@@ -69,8 +75,9 @@ class MatTileRegisters(
   // 注意，一条输入命令可能对应若干 busReq
   io.busReq.valid := valid
   io.busReq.bits.regId := cmd.regId
-  val reqBasePos = Mux(cmd.wideK, curPos >> 1, curPos)
-  val reqGroupOffset = Mux(cmd.wideK && curPos(0), params.channelWidth.U(params.addrWidth.W), 0.U(params.addrWidth.W))
+  val reqBasePos = Mux(cmdDoubleRead, curPos >> 1, curPos)
+  val reqGroupOffset = Mux(cmdDoubleRead && curPos(0),
+    params.channelWidth.U(params.addrWidth.W), 0.U(params.addrWidth.W))
   val allPorts = Fill(params.busChannel, 1.U(1.W))
   if (enableLaneMask) {
     // cmd.addr is the modulo-affine address of physical lane zero. Preserve
@@ -133,6 +140,9 @@ class MatTileRegisters(
   val respPosition = resp.position
   val respDataType = resp.dataType
   val respWideK = resp.wideK
+  val respDoubleStorageRead =
+    NeoMatDataType.needsDoubleStorageRead(selectedOperand(respDataType))
+  val respDoubleRead = respWideK || respDoubleStorageRead
   val respZeroPad = resp.zeroPad
   val respData = resp.data
 
@@ -152,10 +162,9 @@ class MatTileRegisters(
   for(c <- 0 until params.busChannel) {
     val pad = respZeroPad
     val position = respPosition
-    val wideK = respWideK
     val dataType = respDataType
     val zeroPadActive = !(pad.hiValid && pad.wiValidMask.andR)
-    val rowGroup = Mux(wideK, position >> 1, position)
+    val rowGroup = Mux(respDoubleRead, position >> 1, position)
     val laneIdx = rowGroup * params.busChannel.U + c.U
     val laneValidTable = VecInit((0 until transactionCount * params.busChannel).map { idx =>
       if (idx < params.cM) pad.wiValidMask(idx) else true.B
@@ -171,7 +180,8 @@ class MatTileRegisters(
     )
 
     if (params.channelWidth == 32) {
-      val packedBytes = MatOperandPacker.packStorageBytes(paddedRespData(c), dataType)
+      val packedBytes = MatOperandPacker.packStorageBytes(
+        paddedRespData(c), dataType, operandB)
       for (k <- 0 until params.channelWidth) {
         processedRespData(c)(0)(k) := packedBytes(k)
         processedRespData(c)(1)(k) := packedBytes(params.channelWidth + k)
@@ -203,9 +213,11 @@ class MatTileRegisters(
       val wideStoragePos = respPosition
       val nonWideStoragePos = Wire(UInt(log2TransactionCount.W))
       nonWideStoragePos := (respPosition << 1) | (pos & 1).U
-      val storagePos = Mux(respWideK, wideStoragePos, nonWideStoragePos)
+      val storagePos = Mux(respDoubleRead, wideStoragePos, nonWideStoragePos)
+      val packedHalf = if (pos % 2 == 0) processedRespData(c)(0)
+        else processedRespData(c)(1)
       val writeData = Mux(respWideK, paddedRespData(c),
-        if (pos % 2 == 0) processedRespData(c)(0) else processedRespData(c)(1))
+        Mux(respDoubleStorageRead, processedRespData(c)(0), packedHalf))
 
       val bankWriteValid =
         respValid && (if (enableLaneMask) true.B else respPortMask(c)) &&

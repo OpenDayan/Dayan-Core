@@ -141,17 +141,12 @@ class MatTop(params: MatParams) extends Module {
   private val decodeBaseIllegal  = !(decodeTaskSplit | decodeSetPtr | decodeCsrReq |
     decodeContextWrite | decodeCompReq)
   private val curDataType = csr.sel.ctrl.DataType
+  private val curAType = NeoMatDataType.aType(curDataType)
   private val curIsBF16 = NeoMatDataType.isBF16(curDataType)
-  private val curIs16BitFloat = NeoMatDataType.is16BitFloat(curDataType)
-  private val curUsesScale = NeoMatDataType.isMXFP8E4M3(curDataType) ||
-    NeoMatDataType.isMXFP4(curDataType)
-  private val unsupportedScaledConv = decodeConvTaskSplit && curUsesScale
-  private val unsupportedReservedType = decodeTaskSplit &&
-    NeoMatDataType.isMXFP8E5M2(curDataType)
-  private val legalTask = decodeTaskSplit &&
-    !unsupportedScaledConv && !unsupportedReservedType
-  private val decodeIllegal = decodeBaseIllegal || unsupportedScaledConv ||
-    unsupportedReservedType
+  private val curIs16BitFloat = NeoMatDataType.is16BitClass(curAType)
+  private val invalidDataType = decodeTaskSplit && !NeoMatDataType.isSupported(curDataType)
+  private val legalTask = decodeTaskSplit && !invalidDataType
+  private val decodeIllegal = decodeBaseIllegal
 
   val scaleABasePtrs = RegInit(VecInit(Seq.fill(params.tcsrBanks)(0.U(params.addrWidth.W))))
   val scaleBBasePtrs = RegInit(VecInit(Seq.fill(params.tcsrBanks)(0.U(params.addrWidth.W))))
@@ -174,7 +169,18 @@ class MatTop(params: MatParams) extends Module {
   sb.instIssue := ctgen.cmdIn.fire
   sb.instCommit := pp.finish
   sb.sbComp <> io.sbComp
-  io.finish := pp.finish
+
+  // Invalid datatype tasks complete as side-effect-free no-ops.  A small event
+  // counter serializes the rare cycle in which a real completion and a no-op
+  // completion arrive together, so neither finish event is lost.
+  private val invalidTaskFire = io.instReq.fire && invalidDataType
+  private val finishPending = RegInit(0.U(3.W))
+  private val finishArrivals = pp.finish.asUInt +& invalidTaskFire.asUInt
+  private val finishAvailable = finishPending +& finishArrivals
+  io.finish := finishAvailable =/= 0.U
+  finishPending := Mux(io.finish, finishAvailable - 1.U, finishAvailable)
+  chisel3.assert(finishAvailable <= 7.U,
+    "MAT finish event counter overflowed.")
 
   // CSR
   csr.instReq.bits  := io.instReq.bits
@@ -184,6 +190,11 @@ class MatTop(params: MatParams) extends Module {
     "neomat_decode_error",
     io.instReq.fire && decodeIllegal,
     io.instReq.bits.instWord(31, 0)
+  )
+  RVTIntPlacer(
+    "neomat_datatype_error",
+    io.instReq.fire && invalidDataType,
+    curDataType
   )
 
   // Resp Arb
@@ -304,6 +315,7 @@ class MatTop(params: MatParams) extends Module {
   connectRegisteredUramRequest("uramCWriteReqQ", uramCWrite.uramIf, io.uramIfs(5))
 
   io.instReq.ready := (legalTask && taskCmdReady) |
+    invalidDataType |
     decodeSetPtr |
     ((decodeCsrReq | decodeContextWrite) & csr.instReq.ready) |
     (decodeCompReq   & sb.instReq.ready) | decodeIllegal

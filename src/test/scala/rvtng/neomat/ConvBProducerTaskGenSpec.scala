@@ -154,6 +154,16 @@ class ConvBProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
     }
   }
 
+  it should "advance TF16 storage by two bytes while keeping 8-bit K geometry" in {
+    simulate(new ConvBProducerTaskGen(params)) { dut =>
+      init(dut)
+      val pairedE4M3TF16 = 0x8000 | (0x0a << 6) | 0x04
+      issueGemm(dut, pairedE4M3TF16,
+        m = 16, n = 8, k = 64, scaleBase = 0, scaleBlockStride = 0)
+      assert(collectAddresses(dut, 2) == Seq(0x6000, 0x6040))
+    }
+  }
+
   it should "share MXFP8 owners across groups and close a one-group final block" in {
     simulate(new ConvBProducerTaskGen(params)) { dut =>
       init(dut)

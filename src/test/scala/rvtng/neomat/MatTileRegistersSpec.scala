@@ -422,4 +422,75 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
+  it should "double-read TF16 containers and pack both halves as FP14" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
+    simulate(new MatTileRegisters(row32Params, log2CountXTile = 1, dataWidth = 32)) { dut =>
+      dut.io.re.poke(false.B)
+      dut.io.regId.poke(0.U)
+      dut.io.cmdIn.valid.poke(false.B)
+      dut.io.busReq.ready.poke(true.B)
+      clearResp(dut)
+
+      val pairedTF16 = (0x8000 | (0x0a << 6) | 0x0a).U
+      dut.io.cmdIn.bits.regId.poke(0.U)
+      dut.io.cmdIn.bits.dataType.poke(pairedTF16)
+      dut.io.cmdIn.bits.wideK.poke(false.B)
+      dut.io.cmdIn.bits.addr.poke(16.U)
+      dut.io.cmdIn.bits.stride.poke(1.U)
+      dut.io.cmdIn.bits.swizzle.poke(0.U)
+      dut.io.cmdIn.bits.zeroPad.hiValid.poke(true.B)
+      dut.io.cmdIn.bits.zeroPad.wiValidMask.poke(1.U)
+
+      dut.io.cmdIn.valid.poke(true.B)
+      while (!dut.io.cmdIn.ready.peek().litToBoolean) dut.clock.step()
+      dut.clock.step()
+      dut.io.cmdIn.valid.poke(false.B)
+
+      dut.io.busReq.valid.expect(true.B)
+      dut.io.busReq.bits.position.expect(0.U)
+      dut.io.busReq.bits.addr.expect(16.U)
+      dut.io.busReq.bits.last.expect(false.B)
+      dut.clock.step()
+      dut.io.busReq.bits.position.expect(1.U)
+      dut.io.busReq.bits.addr.expect(48.U)
+      dut.io.busReq.bits.last.expect(true.B)
+      dut.clock.step()
+
+      dut.io.busResp.valid.poke(true.B)
+      dut.io.busResp.bits.portMask.poke(1.U)
+      dut.io.busResp.bits.regId.poke(0.U)
+      dut.io.busResp.bits.position.poke(0.U)
+      pokeRespMeta(dut.io.busResp.bits, pairedTF16,
+        wideK = false, padMask = 1, last = false)
+      for (i <- 0 until 16) {
+        dut.io.busResp.bits.data(0)(i * 2).poke(0x00.U)
+        dut.io.busResp.bits.data(0)(i * 2 + 1).poke(0x3c.U)
+      }
+      dut.clock.step()
+
+      dut.io.busResp.bits.position.poke(1.U)
+      pokeRespMeta(dut.io.busResp.bits, pairedTF16,
+        wideK = false, padMask = 1, last = true)
+      for (i <- 0 until 16) {
+        dut.io.busResp.bits.data(0)(i * 2).poke(0x00.U)
+        dut.io.busResp.bits.data(0)(i * 2 + 1).poke(0x40.U)
+      }
+      dut.clock.step()
+      dut.io.busResp.valid.poke(false.B)
+
+      dut.clock.step()
+      dut.io.ack.expect(true.B)
+      dut.io.re.poke(true.B)
+      dut.io.regId.poke(0.U)
+      dut.clock.step()
+
+      Seq(0x80, 0x80, 0x00, 0x00).zipWithIndex.foreach { case (byte, idx) =>
+        dut.io.wideData(idx).expect(byte.U)
+      }
+      Seq(0x80, 0x80, 0x41, 0x00).zipWithIndex.foreach { case (byte, idx) =>
+        dut.io.wideData(32 + idx).expect(byte.U)
+      }
+    }
+  }
+
 }

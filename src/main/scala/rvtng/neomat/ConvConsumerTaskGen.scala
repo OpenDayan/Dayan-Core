@@ -16,7 +16,7 @@ class ConvConsumerTaskGen(params: MatParams) extends Module {
   val finish = Wire(Bool())
   io.cmdIn.ready := !valid || finish
   val cmd = RegEnable(io.cmdIn.bits, io.cmdIn.fire)
-  val wideK = NeoMatDataType.is4BitK(cmd.dataType)
+  val wideK = NeoMatDataType.is4BitClass(NeoMatDataType.aType(cmd.dataType))
 
   // Inner -> outer: subCo, subW, subCi, coTile, wTile, ciTile, h, s, r.
   val subCoDim = 0

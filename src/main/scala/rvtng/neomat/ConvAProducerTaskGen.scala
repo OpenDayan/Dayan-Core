@@ -29,9 +29,10 @@ class ConvAProducerTaskGen(params: MatParams) extends Module {
   val finish = Wire(Bool())
   io.cmdIn.ready := (!valid && !setupActive) || finish
   val cmd = RegEnable(io.cmdIn.bits, io.cmdIn.fire)
-  val wideK = NeoMatDataType.is4BitK(cmd.dataType)
-  val usesScale = NeoMatDataType.isMXFP8E4M3(cmd.dataType) ||
-    NeoMatDataType.isMXFP4(cmd.dataType)
+  val operandType = NeoMatDataType.aType(cmd.dataType)
+  val wideK = NeoMatDataType.is4BitClass(operandType)
+  val doublePayloadBytes = wideK || NeoMatDataType.needsDoubleStorageRead(operandType)
+  val usesScale = NeoMatDataType.usesMX(operandType)
 
   // Four task-static products share one bit-serial setup phase.  This keeps
   // generic multipliers out of the functional datapath while preserving one
@@ -130,10 +131,10 @@ class ConvAProducerTaskGen(params: MatParams) extends Module {
   io.ackOut.valid := trRdyCount =/= 0.U
   io.ackOut.bits.regId := trAckHead
 
-  val ciStepAddr = Mux(wideK,
+  val ciStepAddr = Mux(doublePayloadBytes,
     (baseCiStep * 2).U(params.addrWidth.W),
     baseCiStep.U(params.addrWidth.W))
-  val ciTileAddr = Mux(wideK,
+  val ciTileAddr = Mux(doublePayloadBytes,
     (baseCiBlock * 2).U(params.addrWidth.W),
     baseCiBlock.U(params.addrWidth.W))
   val mxfp8CiTileBlockAdvanceBytes = if (params.sK >= 4)

@@ -23,12 +23,10 @@ class ConvBProducerTaskGen(params: MatParams) extends Module {
   val finish = Wire(Bool())
   io.cmdIn.ready := !valid || finish
   val cmd = RegEnable(io.cmdIn.bits, io.cmdIn.fire)
-  val wideK = NeoMatDataType.is4BitK(cmd.dataType)
-  val usesScale = NeoMatDataType.isMXFP8E4M3(cmd.dataType) ||
-    NeoMatDataType.isMXFP4(cmd.dataType)
-  val ciByteAddressed = NeoMatDataType.is16BitFloat(cmd.dataType) ||
-    NeoMatDataType.isFP8(cmd.dataType) ||
-    NeoMatDataType.isMXFP8E4M3(cmd.dataType) || wideK
+  val operandType = NeoMatDataType.bType(cmd.dataType)
+  val wideK = NeoMatDataType.is4BitClass(operandType)
+  val doublePayloadBytes = wideK || NeoMatDataType.needsDoubleStorageRead(operandType)
+  val usesScale = NeoMatDataType.usesMX(operandType)
 
   val trFreeCount = RegInit((1 << params.log2CountBTile).U)
   val trRdyCount = RegInit(0.U((params.log2CountBTile + 1).W))
@@ -49,16 +47,12 @@ class ConvBProducerTaskGen(params: MatParams) extends Module {
   io.ackOut.valid := trRdyCount =/= 0.U
   io.ackOut.bits.regId := trAckHead
 
-  val ciTileAddrStep = Mux(wideK,
+  val ciTileAddrStep = Mux(doublePayloadBytes,
     (baseCiTileStep * 2).U(params.addrWidth.W),
-    Mux(ciByteAddressed,
-      baseCiTileStep.U(params.addrWidth.W),
-      (baseCiTileStep * 4).U(params.addrWidth.W)))
-  val subCiAddrStep = Mux(wideK,
+    baseCiTileStep.U(params.addrWidth.W))
+  val subCiAddrStep = Mux(doublePayloadBytes,
     (baseSubCiStep * 2).U(params.addrWidth.W),
-    Mux(ciByteAddressed,
-      baseSubCiStep.U(params.addrWidth.W),
-      (baseSubCiStep * 4).U(params.addrWidth.W)))
+    baseSubCiStep.U(params.addrWidth.W))
   val mxfp8CiTileBlockAdvanceBytes = if (params.sK >= 4)
     lowAddr(cmd.scaleBlockStride << log2Ceil(params.sK / 4))
   else lowAddr(cmd.scaleBlockStride)

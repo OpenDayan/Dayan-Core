@@ -49,8 +49,13 @@ class MatExecScaleConnectHarness(params: MatParams) extends Module {
   val dpaValid = IO(Output(Bool()))
   val dpaModeTF32 = IO(Output(Bool()))
   val dpaModeFP14 = IO(Output(Bool()))
-  val dpaModeFP4 = IO(Output(Bool()))
-  val dpaModeINT4 = IO(Output(Bool()))
+  val dpaMode4Bit = IO(Output(Bool()))
+  val dpaModeAIsFP4 = IO(Output(Bool()))
+  val dpaModeBIsFP4 = IO(Output(Bool()))
+  val dpaModeAIsS4 = IO(Output(Bool()))
+  val dpaModeBIsS4 = IO(Output(Bool()))
+  val aLoadUsesScale = IO(Output(Bool()))
+  val bLoadUsesScale = IO(Output(Bool()))
   val dpaU4ScaleA = IO(Output(Vec(MatScaleRegisters.GroupsPerWord, SInt(9.W))))
   val dpaU4ScaleB = IO(Output(Vec(MatScaleRegisters.GroupsPerWord, SInt(9.W))))
   val dpaU8ScaleA0 = IO(Output(SInt(9.W)))
@@ -63,8 +68,13 @@ class MatExecScaleConnectHarness(params: MatParams) extends Module {
   dpaValid := BoringUtils.tapAndRead(inner.dpa.io.in_valid)
   dpaModeTF32 := BoringUtils.tapAndRead(inner.dpa.io.in_mode_tf32)
   dpaModeFP14 := BoringUtils.tapAndRead(inner.dpa.io.in_mode_fp14)
-  dpaModeFP4 := BoringUtils.tapAndRead(inner.dpa.io.in_mode_fp4)
-  dpaModeINT4 := BoringUtils.tapAndRead(inner.dpa.io.in_mode_int4)
+  dpaMode4Bit := BoringUtils.tapAndRead(inner.dpa.io.in_mode_4bit)
+  dpaModeAIsFP4 := BoringUtils.tapAndRead(inner.dpa.io.in_mode_a_is_fp4)
+  dpaModeBIsFP4 := BoringUtils.tapAndRead(inner.dpa.io.in_mode_b_is_fp4)
+  dpaModeAIsS4 := BoringUtils.tapAndRead(inner.dpa.io.in_mode_a_is_s4)
+  dpaModeBIsS4 := BoringUtils.tapAndRead(inner.dpa.io.in_mode_b_is_s4)
+  aLoadUsesScale := BoringUtils.tapAndRead(inner.aLoadUsesScale)
+  bLoadUsesScale := BoringUtils.tapAndRead(inner.bLoadUsesScale)
   for (group <- 0 until MatScaleRegisters.GroupsPerWord) {
     // Pair 0/2/4/6 are the first pair consuming each K32 scale group.
     dpaU4ScaleA(group) := BoringUtils.tapAndRead(inner.dpa.io.in_scale_a(0)(group * 2))
@@ -104,6 +114,14 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     ownerId: BigInt,
     position: BigInt
   )
+
+  private def pairedType(aBase: Int, bBase: Int,
+                         aMX: Boolean = false, bMX: Boolean = false): UInt = {
+    val value = BigInt(0x8000) |
+      (BigInt((if (bMX) 0x20 else 0) | bBase) << 6) |
+      BigInt((if (aMX) 0x20 else 0) | aBase)
+    value.U(NeoMatDataType.width.W)
+  }
 
   private def pokeLoad(
     load: DecoupledIO[DPALoadCmd],
@@ -316,8 +334,11 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.dpaValid.expect(true.B)
     dut.dpaModeTF32.expect(tf32.B)
     dut.dpaModeFP14.expect(fp14.B)
-    dut.dpaModeFP4.expect(fp4.B)
-    dut.dpaModeINT4.expect(int4.B)
+    dut.dpaMode4Bit.expect((fp4 || int4).B)
+    dut.dpaModeAIsFP4.expect(fp4.B)
+    dut.dpaModeBIsFP4.expect(fp4.B)
+    dut.dpaModeAIsS4.expect(int4.B)
+    dut.dpaModeBIsS4.expect(int4.B)
   }
 
   behavior of "MatExec scale connection"
@@ -468,6 +489,10 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.dpaU8ScaleA0.expect(0.S)
       dut.dpaU8ScaleB0.expect(0.S)
 
+      issueCalc(dut, pairedType(0x0a, 0x04), bf16 = false,
+        regA = 0, regB = 0)
+      expectModes(dut, tf32 = false, fp14 = true, fp4 = false, int4 = false)
+
       issueCalc(dut, NeoMatDataType.fp4, bf16 = false,
         regA = 0, regB = 0)
       expectModes(dut, tf32 = false, fp14 = false, fp4 = true, int4 = false)
@@ -479,6 +504,39 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       issueCalc(dut, NeoMatDataType.sint4, bf16 = false,
         regA = 0, regB = 0)
       expectModes(dut, tf32 = false, fp14 = false, fp4 = false, int4 = true)
+
+      issueCalc(dut, pairedType(0x12, 0x11), bf16 = false,
+        regA = 0, regB = 0)
+      expectModes(dut, tf32 = true, fp14 = false, fp4 = false, int4 = false)
+
+      issueCalc(dut, pairedType(0x18, 0x1a), bf16 = false,
+        regA = 0, regB = 0)
+      dut.dpaValid.expect(false.B)
+      dut.clock.step()
+      dut.dpaValid.expect(true.B)
+      dut.dpaMode4Bit.expect(true.B)
+      dut.dpaModeAIsFP4.expect(true.B)
+      dut.dpaModeBIsFP4.expect(false.B)
+      dut.dpaModeAIsS4.expect(false.B)
+      dut.dpaModeBIsS4.expect(false.B)
+    }
+  }
+
+  it should "select MX scale resources independently for A and B" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
+    simulate(new MatExecScaleConnectHarness(params)) { dut =>
+      initIO(dut)
+      val aOnlyMX = pairedType(0x04, 0x09, aMX = true, bMX = false)
+      pokeLoad(dut.io.ldA, 0, aOnlyMX, wideK = false)
+      pokeLoad(dut.io.ldB, 0, aOnlyMX, wideK = false)
+      dut.aLoadUsesScale.expect(true.B)
+      dut.bLoadUsesScale.expect(false.B)
+
+      val bOnlyMX = pairedType(0x08, 0x05, aMX = false, bMX = true)
+      pokeLoad(dut.io.ldA, 0, bOnlyMX, wideK = false)
+      pokeLoad(dut.io.ldB, 0, bOnlyMX, wideK = false)
+      dut.aLoadUsesScale.expect(false.B)
+      dut.bLoadUsesScale.expect(true.B)
     }
   }
 }

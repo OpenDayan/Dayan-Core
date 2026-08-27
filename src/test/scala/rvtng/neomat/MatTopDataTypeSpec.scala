@@ -1,8 +1,8 @@
 /*
  * NeoMat Chisel test metadata
  * Tier: General
- * Covers: MatTop datatype packing and pre-admission rejection of scaled Conv/reserved tasks.
- * Notes: Keep the datatype matrix small and tied to supported NeoMatDataType values.
+ * Covers: MatTop legacy/paired datatype packing and invalid-task no-op admission.
+ * Notes: Keep the datatype matrix small and tied to implemented operand formats.
  */
 package rvtng.neomat
 
@@ -32,7 +32,7 @@ class MatTopDataTypeHarness(params: MatParams) extends Module {
 
   val ctgenCmdValid = IO(Output(Bool()))
   val ctgenCmdReady = IO(Output(Bool()))
-  val ctgenDataType = IO(Output(UInt(8.W)))
+  val ctgenDataType = IO(Output(UInt(NeoMatDataType.width.W)))
   val ctgenBf16 = IO(Output(Bool()))
   val ctgenTaskCi = IO(Output(UInt(params.MNKWidth.W)))
   val csrTaskRead = IO(Output(Bool()))
@@ -126,12 +126,22 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   behavior of "MatTop datatype task packing"
 
+  private def paired(aBase: Int, bBase: Int,
+                     aMX: Boolean = false, bMX: Boolean = false): BigInt =
+    BigInt(0x8000) |
+      (BigInt((if (bMX) 0x20 else 0) | bBase) << 6) |
+      BigInt((if (aMX) 0x20 else 0) | aBase)
+
   Seq(
     ("BF16", NeoMatDataType.bf16.litValue, true, 32),
     ("FP16", NeoMatDataType.fp16.litValue, false, 32),
     ("FP8 E4M3", NeoMatDataType.fp8E4M3.litValue, false, 16),
     ("FP4", NeoMatDataType.fp4.litValue, false, 16),
-    ("SINT4", NeoMatDataType.sint4.litValue, false, 16)
+    ("SINT4", NeoMatDataType.sint4.litValue, false, 16),
+    ("paired BF16/FP16", paired(0x12, 0x11), false, 32),
+    ("paired S8/U8", paired(0x08, 0x09), false, 16),
+    ("paired TF16/E4M3", paired(0x0a, 0x04), false, 16),
+    ("paired E2M1/U4", paired(0x18, 0x1a), false, 16)
   ).foreach { case (name, dataType, expectBf16, expectedTaskCi) =>
     it should s"pack $name datatype metadata into a conv task" in {
       NeomatSramTestUtils.resetSramProtoDefinitions()
@@ -151,11 +161,12 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   }
 
   Seq(
-    ("MXFP8 E4M3 Conv", NeoMatDataType.mxfp8E4M3.litValue),
-    ("MXFP4 Conv", NeoMatDataType.mxfp4.litValue),
-    ("reserved MXFP8 E5M2 Conv", NeoMatDataType.mxfp8E5M2.litValue)
+    ("unsupported legacy FP32", NeoMatDataType.fp32.litValue),
+    ("cross-class paired BF16/S8", paired(0x12, 0x08)),
+    ("reserved paired BaseFormat", paired(0x0b, 0x0b)),
+    ("MX-enabled paired FP16", paired(0x11, 0x11, aMX = true))
   ).foreach { case (name, dataType) =>
-    it should s"consume $name as illegal without task admission" in {
+    it should s"complete $name as an invalid no-op without task admission" in {
       NeomatSramTestUtils.resetSramProtoDefinitions()
       simulate(new MatTopDataTypeHarness(params)) { dut =>
         initIO(dut)
@@ -166,6 +177,7 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.ctgenCmdValid.expect(false.B)
         dut.csrTaskRead.expect(false.B)
         dut.scoreboardIssue.expect(false.B)
+        dut.io.finish.expect(true.B)
         dut.clock.step()
         dut.io.instReq.valid.poke(false.B)
         dut.scoreboardIssue.expect(false.B)
@@ -173,12 +185,12 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
-  it should "consume reserved MXFP8 E5M2 GEMM without task admission" in {
+  it should "complete a reserved paired GEMM datatype without task admission" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
     simulate(new MatTopDataTypeHarness(params)) { dut =>
       initIO(dut)
       writeConvCsr(dut, bank = 2, subAddr = 18,
-        data = NeoMatDataType.mxfp8E5M2.litValue)
+        data = paired(0x0f, 0x0f))
 
       dut.io.instReq.valid.poke(true.B)
       dut.io.instReq.bits.instWord.poke(gemmTaskInstWord(bank = 2).U)
@@ -186,6 +198,7 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.ctgenCmdValid.expect(false.B)
       dut.csrTaskRead.expect(false.B)
       dut.scoreboardIssue.expect(false.B)
+      dut.io.finish.expect(true.B)
       dut.clock.step()
       dut.io.instReq.valid.poke(false.B)
       dut.scoreboardIssue.expect(false.B)

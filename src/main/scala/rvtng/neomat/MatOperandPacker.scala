@@ -48,7 +48,7 @@ object MatOperandPacker {
     val rawExp = raw(14, 10)
     val isZero = raw(14, 0) === 0.U
     val frac = Mux(isZero, 0.U(11.W),
-      Cat(Mux(rawExp === 0.U, 0.U(1.W), 1.U(1.W)), raw(9, 0)))
+      Cat(Mux(rawExp === 0.U, 0.U(1.W), 1.U(1.W)), raw(9, 3), 0.U(3.W)))
     val exp = Wire(SInt(10.W))
     exp := rawExp.zext.pad(10) - 15.S(10.W)
     packTF32(sign, Mux(isZero, minTF32Exp, exp), frac)
@@ -84,6 +84,18 @@ object MatOperandPacker {
     (sign, exp, frac)
   }
 
+  // TF16 uses an FP16 container but the 8-bit-class FP14 compute path.  Keep
+  // the FP16 sign/exponent and directly truncate the low three fraction bits.
+  private def tf16ToFP14Fields(raw: UInt): (Bool, SInt, UInt) = {
+    val rawExp = raw(14, 10)
+    val isZero = raw(14, 0) === 0.U
+    val exp = Wire(SInt(10.W))
+    exp := rawExp.zext.pad(10) - 15.S(10.W)
+    val frac = Mux(isZero, 0.U(8.W),
+      Cat(Mux(rawExp === 0.U, 0.U(1.W), 1.U(1.W)), raw(9, 3)))
+    (raw(15).asBool, Mux(isZero, minFP14Exp, exp), frac)
+  }
+
   private def wordToBytes(word: UInt): Vec[UInt] =
     VecInit(Seq(word(7, 0), word(15, 8), word(23, 16), word(31, 24)))
 
@@ -93,12 +105,12 @@ object MatOperandPacker {
   private def makeHalfWord(bytes: Vec[UInt], base: Int): UInt =
     Cat(bytes(base + 1), bytes(base))
 
-  private def storageWord(row32: Vec[UInt], dataType: UInt, wordIdx: Int): UInt = {
-    val fp8E5M2 = dataType === NeoMatDataType.fp8E5M2 || dataType === NeoMatDataType.mxfp8E5M2
-    val signedInt8 = dataType === NeoMatDataType.sint8
-    val useFP8 = NeoMatDataType.isFP8(dataType) || dataType === NeoMatDataType.mxfp8E4M3 ||
-      dataType === NeoMatDataType.mxfp8E5M2
-    val use4BitK = NeoMatDataType.is4BitK(dataType)
+  private def storageWord(row32: Vec[UInt], operandType: UInt, wordIdx: Int): UInt = {
+    val fp8E5M2 = NeoMatDataType.isE5M2(operandType)
+    val signedInt8 = NeoMatDataType.isSInt8(operandType)
+    val useFP8 = NeoMatDataType.isE4M3(operandType) || fp8E5M2
+    val useTF16 = NeoMatDataType.isTF16(operandType)
+    val use4BitK = NeoMatDataType.is4BitClass(operandType)
 
     val packed4BitWord = if (wordIdx < 8) makeByteWord(row32, wordIdx * 4) else 0.U(32.W)
     val bf16Word = bf16ToTF32(makeHalfWord(row32, wordIdx * 2))
@@ -109,20 +121,29 @@ object MatOperandPacker {
     val int8Hi = int8ToFP14Fields(row32(wordIdx * 2 + 1), signedInt8)
     val fp8Word = packFP14(fp8Lo._1, fp8Lo._2, fp8Lo._3, fp8Hi._1, fp8Hi._2, fp8Hi._3)
     val int8Word = packFP14(int8Lo._1, int8Lo._2, int8Lo._3, int8Hi._1, int8Hi._2, int8Hi._3)
+    val tf16Word = if (wordIdx < 8) {
+      val lo = tf16ToFP14Fields(makeHalfWord(row32, wordIdx * 4))
+      val hi = tf16ToFP14Fields(makeHalfWord(row32, wordIdx * 4 + 2))
+      packFP14(lo._1, lo._2, lo._3, hi._1, hi._2, hi._3)
+    } else 0.U(32.W)
 
     Mux(use4BitK, packed4BitWord,
-      Mux(NeoMatDataType.isBF16(dataType), bf16Word,
-      Mux(dataType === NeoMatDataType.fp16, fp16Word,
-      Mux(NeoMatDataType.isINT8(dataType), int8Word,
-      Mux(useFP8, fp8Word, 0.U(32.W))))))
+      Mux(useTF16, tf16Word,
+      Mux(NeoMatDataType.isBF16Operand(operandType), bf16Word,
+      Mux(NeoMatDataType.isFP16Operand(operandType), fp16Word,
+      Mux(NeoMatDataType.isINT8(operandType), int8Word,
+      Mux(useFP8, fp8Word, 0.U(32.W)))))))
   }
 
-  def packStorageBytes(row32: Vec[UInt], dataType: UInt): Vec[UInt] = {
+  def packStorageBytes(row32: Vec[UInt], dataType: UInt,
+                       operandB: Boolean = false): Vec[UInt] = {
     require(row32.length == 32, "MatOperandPacker.packStorageBytes expects one 32B raw row.")
+    val operandType = if (operandB) NeoMatDataType.bType(dataType)
+      else NeoMatDataType.aType(dataType)
 
     val out = Wire(Vec(64, UInt(8.W)))
     for (wordIdx <- 0 until 16) {
-      val bytes = wordToBytes(storageWord(row32, dataType, wordIdx))
+      val bytes = wordToBytes(storageWord(row32, operandType, wordIdx))
       for (byteIdx <- 0 until 4) {
         out(wordIdx * 4 + byteIdx) := bytes(byteIdx)
       }

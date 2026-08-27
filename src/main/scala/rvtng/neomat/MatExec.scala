@@ -192,7 +192,7 @@ class MatExec(params: MatParams) extends Module {
   MbistPipeline.PlaceMbistPipeline(2, "TileRegFileA", true)
   val bTile = Module(new MatTileRegisters(
     params, params.log2CountBTile, bTileSize,
-    enableLaneMask = false))
+    enableLaneMask = false, operandB = true))
   val bScaleTile = Module(new MatScaleRegisters(
     params, params.log2CountBTile, params.cN))
   MbistPipeline.PlaceMbistPipeline(2, "TileRegFileB", true)
@@ -228,16 +228,20 @@ class MatExec(params: MatParams) extends Module {
   // admission. Capture the matching command on that boundary so owners can be
   // released once the first FF stage accepts the slot; later spatial skew is
   // carried entirely by MatExec FFs.
-  val calcUsesScale = NeoMatDataType.isMXFP8E4M3(io.calc.bits.dataType) ||
-    NeoMatDataType.isMXFP4(io.calc.bits.dataType)
+  val calcAType = NeoMatDataType.aType(io.calc.bits.dataType)
+  val calcBType = NeoMatDataType.bType(io.calc.bits.dataType)
+  val calcAUsesScale = NeoMatDataType.usesMX(calcAType)
+  val calcBUsesScale = NeoMatDataType.usesMX(calcBType)
   val calcCmdD1 = RegNext(io.calc.bits)
   val tileReadValid = RegNext(io.calc.fire, false.B)
-  val calcUsesScaleD1 = NeoMatDataType.isMXFP8E4M3(calcCmdD1.dataType) ||
-    NeoMatDataType.isMXFP4(calcCmdD1.dataType)
+  val calcATypeD1 = NeoMatDataType.aType(calcCmdD1.dataType)
+  val calcBTypeD1 = NeoMatDataType.bType(calcCmdD1.dataType)
+  val calcAUsesScaleD1 = NeoMatDataType.usesMX(calcATypeD1)
+  val calcBUsesScaleD1 = NeoMatDataType.usesMX(calcBTypeD1)
   val aPayloadReleaseCaptured = tileReadValid && calcCmdD1.releaseA
   val bPayloadReleaseCaptured = tileReadValid && calcCmdD1.releaseB
-  val aScaleReleaseCaptured = aPayloadReleaseCaptured && calcUsesScaleD1
-  val bScaleReleaseCaptured = bPayloadReleaseCaptured && calcUsesScaleD1
+  val aScaleReleaseCaptured = aPayloadReleaseCaptured && calcAUsesScaleD1
+  val bScaleReleaseCaptured = bPayloadReleaseCaptured && calcBUsesScaleD1
 
   // A payload/scale admission is atomic.  Completion remains producer-order
   // through slot-indexed tables rather than command/join payload queues.
@@ -249,8 +253,8 @@ class MatExec(params: MatParams) extends Module {
   val aJoinAck = aJoinCount =/= 0.U && aPayloadDone(aJoinHead) &&
     (!aSlotUsesScale(aJoinHead) || aScaleTile.io.queryReady)
   val aJoinSpace = aJoinCount =/= params.countATile.U || aJoinAck
-  val aLoadUsesScale = NeoMatDataType.isMXFP8E4M3(io.ldA.bits.dataType) ||
-    NeoMatDataType.isMXFP4(io.ldA.bits.dataType)
+  val aLoadUsesScale = NeoMatDataType.usesMX(
+    NeoMatDataType.aType(io.ldA.bits.dataType))
   aScaleTile.io.cmdIn.valid := io.ldA.valid && aLoadUsesScale &&
     aTile.io.cmdIn.ready && aJoinSpace
   aScaleTile.io.cmdIn.bits.slotId := io.ldA.bits.regId
@@ -323,8 +327,8 @@ class MatExec(params: MatParams) extends Module {
   val bJoinAck = bJoinCount =/= 0.U && bPayloadDone(bJoinHead) &&
     (!bSlotUsesScale(bJoinHead) || bScaleTile.io.queryReady)
   val bJoinSpace = bJoinCount =/= params.countBTile.U || bJoinAck
-  val bLoadUsesScale = NeoMatDataType.isMXFP8E4M3(io.ldB.bits.dataType) ||
-    NeoMatDataType.isMXFP4(io.ldB.bits.dataType)
+  val bLoadUsesScale = NeoMatDataType.usesMX(
+    NeoMatDataType.bType(io.ldB.bits.dataType))
   bScaleTile.io.cmdIn.valid := io.ldB.valid && bLoadUsesScale &&
     bTile.io.cmdIn.ready && bJoinSpace
   bScaleTile.io.cmdIn.bits.slotId := io.ldB.bits.regId
@@ -388,9 +392,9 @@ class MatExec(params: MatParams) extends Module {
   io.busBScaleReq.bits.addr := bScaleTile.io.busReq.bits.addr
   io.busBScaleReq.bits.uramRange := bScaleTile.io.busReq.bits.uramRange
   bScaleTile.io.busResp <> io.busBScaleResp
-  aScaleTile.io.re := io.calc.fire && calcUsesScale
+  aScaleTile.io.re := io.calc.fire && calcAUsesScale
   aScaleTile.io.readSlot := io.calc.bits.regA
-  bScaleTile.io.re := io.calc.fire && calcUsesScale
+  bScaleTile.io.re := io.calc.fire && calcBUsesScale
   bScaleTile.io.readSlot := io.calc.bits.regB
 
   private def dpOutToMatInner(exp: SInt, frac: SInt): SignedFP = {
@@ -536,31 +540,38 @@ class MatExec(params: MatParams) extends Module {
   bTile.io.regId := io.calc.bits.regB
 
   val calcDataTypeAtDpa = calcCmdAtDpa.dataType
-  val calcModeTF32AtDpa = NeoMatDataType.isBF16(calcDataTypeAtDpa) ||
-    calcDataTypeAtDpa === NeoMatDataType.fp16
-  val calcModeFP14AtDpa = NeoMatDataType.isFP8(calcDataTypeAtDpa) ||
-    NeoMatDataType.isMXFP8(calcDataTypeAtDpa) ||
-    NeoMatDataType.isINT8(calcDataTypeAtDpa)
-  val calcModeFP4AtDpa = NeoMatDataType.isFP4Like(calcDataTypeAtDpa)
-  val calcModeINT4AtDpa = NeoMatDataType.isINT4(calcDataTypeAtDpa)
+  val calcATypeAtDpa = NeoMatDataType.aType(calcDataTypeAtDpa)
+  val calcBTypeAtDpa = NeoMatDataType.bType(calcDataTypeAtDpa)
+  val calcModeTF32AtDpa = NeoMatDataType.is16BitClass(calcATypeAtDpa)
+  val calcModeFP14AtDpa = NeoMatDataType.is8BitClass(calcATypeAtDpa)
+  val calcMode4BitAtDpa = NeoMatDataType.is4BitClass(calcATypeAtDpa)
   val calcModeSupportedAtDpa = calcModeTF32AtDpa || calcModeFP14AtDpa ||
-    calcModeFP4AtDpa || calcModeINT4AtDpa
+    calcMode4BitAtDpa
 
   dpa.io.in_valid := computeValid && calcModeSupportedAtDpa
   dpa.io.in_mode_tf32 := calcModeTF32AtDpa
   dpa.io.in_mode_fp14 := calcModeFP14AtDpa
-  dpa.io.in_mode_fp4 := calcModeFP4AtDpa
-  dpa.io.in_mode_int4 := calcModeINT4AtDpa
+  dpa.io.in_mode_4bit := calcMode4BitAtDpa
+  dpa.io.in_mode_a_is_fp4 := NeoMatDataType.isFP4(calcATypeAtDpa)
+  dpa.io.in_mode_b_is_fp4 := NeoMatDataType.isFP4(calcBTypeAtDpa)
+  dpa.io.in_mode_a_is_s4 := NeoMatDataType.isSInt4(calcATypeAtDpa)
+  dpa.io.in_mode_b_is_s4 := NeoMatDataType.isSInt4(calcBTypeAtDpa)
   dpa.io.in_writeback := realWriteback
   dpa.io.in_dummy_writeback := dummyWriteback
   dpa.io.in_acc_idx := calcCmdAtDpa.regC.pad(2)(1, 0)
   dpa.io.in_acc_clear := calcCmdAtDpa.clear
   RVTPerfPlacer("matExecEvent", dpa.io.in_valid)
 
-  val calcUsesMXFP8ScaleD1 = NeoMatDataType.isMXFP8E4M3(calcCmdD1.dataType)
-  val calcUsesMXFP4ScaleD1 = NeoMatDataType.isMXFP4(calcCmdD1.dataType)
-  aScaleTile.io.readIsMxfp4D1 := calcUsesMXFP4ScaleD1
-  bScaleTile.io.readIsMxfp4D1 := calcUsesMXFP4ScaleD1
+  val calcAUsesMXFP8ScaleD1 = calcAUsesScaleD1 &&
+    NeoMatDataType.is8BitClass(calcATypeD1)
+  val calcBUsesMXFP8ScaleD1 = calcBUsesScaleD1 &&
+    NeoMatDataType.is8BitClass(calcBTypeD1)
+  val calcAUsesMXFP4ScaleD1 = calcAUsesScaleD1 &&
+    NeoMatDataType.is4BitClass(calcATypeD1)
+  val calcBUsesMXFP4ScaleD1 = calcBUsesScaleD1 &&
+    NeoMatDataType.is4BitClass(calcBTypeD1)
+  aScaleTile.io.readIsMxfp4D1 := calcAUsesMXFP4ScaleD1
+  bScaleTile.io.readIsMxfp4D1 := calcBUsesMXFP4ScaleD1
   val identityScaleExp = 0.S(9.W)
   for (m <- 0 until params.cM) {
     val spatialDelay = m / dpBlockM
@@ -570,12 +581,12 @@ class MatExec(params: MatParams) extends Module {
 
     // Select with the current D1 mode before delaying.  Selecting a delayed
     // scale with the current mode would mismatch adjacent datatypes.
-    val selectedU8 = Mux(calcUsesMXFP8ScaleD1,
+    val selectedU8 = Mux(calcAUsesMXFP8ScaleD1,
       aScaleTile.io.data(m)(0), identityScaleExp)
     dpa.io.in_u8_scale_a(m) := ShiftRegister(selectedU8,
       payloadDelay + 4, identityScaleExp, true.B)
     for (p <- 0 until dpPairs) {
-      val selectedU4 = Mux(calcUsesMXFP4ScaleD1,
+      val selectedU4 = Mux(calcAUsesMXFP4ScaleD1,
         aScaleTile.io.data(m)(p / 2), identityScaleExp)
       dpa.io.in_scale_a(m)(p) := ShiftRegister(selectedU4,
         payloadDelay, identityScaleExp, true.B)
@@ -587,12 +598,12 @@ class MatExec(params: MatParams) extends Module {
     val tileWords = MatOperandPacker.wordsFromStorageBytes(bTileWideBytes(n), dpPairs)
     dpa.io.in_b(n) := ShiftRegister(tileWords, payloadDelay)
 
-    val selectedU8 = Mux(calcUsesMXFP8ScaleD1,
+    val selectedU8 = Mux(calcBUsesMXFP8ScaleD1,
       bScaleTile.io.data(n)(0), identityScaleExp)
     dpa.io.in_u8_scale_b(n) := ShiftRegister(selectedU8,
       payloadDelay + 4, identityScaleExp, true.B)
     for (p <- 0 until dpPairs) {
-      val selectedU4 = Mux(calcUsesMXFP4ScaleD1,
+      val selectedU4 = Mux(calcBUsesMXFP4ScaleD1,
         bScaleTile.io.data(n)(p / 2), identityScaleExp)
       dpa.io.in_scale_b(n)(p) := ShiftRegister(selectedU4,
         payloadDelay, identityScaleExp, true.B)
