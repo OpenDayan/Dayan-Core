@@ -7,13 +7,21 @@ import scala.collection.mutable
 
 private[flexvec] object VecGroupThroughputTestSupport {
   final case class KernelInst(name: String, raw: BigInt, data: BigInt = 0)
+  final case class UramWrite(
+    address: Long,
+    channelStride: Long,
+    mask: BigInt,
+    data: Vector[BigInt]
+  )
 
   final case class Task(
     base: Long,
     slotId: Int,
     d2: Int,
     d3: Int,
-    uramChannelStrides: Vector[Long] = Vector.empty
+    uramChannelStrides: Vector[Long] = Vector.empty,
+    sBases: Vector[Long] = Vector.empty,
+    vBases: Vector[Long] = Vector.empty
   )
 
   final case class RunResult(
@@ -25,6 +33,7 @@ private[flexvec] object VecGroupThroughputTestSupport {
     doneCycles: Vector[Int],
     uramReadRequests: Int,
     uramWriteRequests: Int,
+    sparseRequests: Int,
     scheduleCounts: Vector[(String, Int)],
     aluConflictCounts: Vector[(String, Int)]
   ) {
@@ -52,6 +61,9 @@ private[flexvec] object VecGroupThroughputTestSupport {
   final class UramModel(params: VecParams) {
     private val wordMask = (BigInt(1) << 32) - 1
     private val words = mutable.Map.empty[Long, BigInt].withDefaultValue(BigInt(0))
+    private val observedWrites = mutable.ArrayBuffer.empty[UramWrite]
+
+    def writeRequests: Vector[UramWrite] = observedWrites.toVector
 
     def writeVector(base: Long, values: Seq[BigInt]): Unit = {
       require(values.length == params.laneWidth)
@@ -62,6 +74,11 @@ private[flexvec] object VecGroupThroughputTestSupport {
 
     def readVector(base: Long): Vector[BigInt] =
       Vector.tabulate(params.laneWidth)(lane => words(base + lane * 4L))
+
+    def writeScalar64(address: Long, value: BigInt): Unit = {
+      words(address) = value & wordMask
+      words(address + 4L) = (value >> 32) & wordMask
+    }
 
     def accept(
       address: Long,
@@ -78,6 +95,7 @@ private[flexvec] object VecGroupThroughputTestSupport {
         address + channel * channelStride + channelLane * 4L
       }
       if (isWrite) {
+        observedWrites += UramWrite(address, channelStride, mask, data)
         data.zipWithIndex.foreach { case (value, lane) =>
           if (mask.testBit(lane)) {
             words(laneAddress(lane)) = value & wordMask
@@ -90,6 +108,50 @@ private[flexvec] object VecGroupThroughputTestSupport {
     }
   }
 
+  final class SparseMemModel(params: VecParams) {
+    private val wordMask = (BigInt(1) << 32) - 1
+    private val words = mutable.Map.empty[Long, BigInt].withDefaultValue(BigInt(0))
+
+    def clear(): Unit = words.clear()
+
+    def writeVector(base: Long, values: Seq[BigInt]): Unit = {
+      require(values.length == params.laneWidth)
+      values.zipWithIndex.foreach { case (value, lane) =>
+        words(base + lane * 4L) = value & wordMask
+      }
+    }
+
+    def readVector(base: Long): Vector[BigInt] =
+      Vector.tabulate(params.laneWidth)(lane => words(base + lane * 4L))
+
+    def accept(
+      baseAddr: Long,
+      op: Int,
+      mask: BigInt,
+      offsets: Vector[Long],
+      operands: Vector[BigInt]
+    ): Vector[BigInt] = {
+      require(offsets.length == params.sparseLaneWidth)
+      require(operands.length == params.sparseLaneWidth)
+      val response = Array.fill(params.sparseLaneWidth)(BigInt(0))
+      for (lane <- 0 until params.sparseLaneWidth if mask.testBit(lane)) {
+        val address = baseAddr + offsets(lane)
+        val oldData = words(address)
+        response(lane) = oldData
+        op match {
+          case 0 =>
+          case 1 => words(address) = operands(lane) & wordMask
+          case 2 => words(address) = (oldData + operands(lane)) & wordMask
+          case 3 => words(address) = oldData & operands(lane)
+          case 4 => words(address) = oldData | operands(lane)
+          case 5 => words(address) = oldData ^ operands(lane)
+          case _ => throw new IllegalArgumentException(s"unsupported SparseMem op $op")
+        }
+      }
+      response.toVector
+    }
+  }
+
   private final case class InstResponse(
     dueCycle: Int,
     ptr: Int,
@@ -97,6 +159,12 @@ private[flexvec] object VecGroupThroughputTestSupport {
   )
 
   private final case class UramResponse(
+    dueCycle: Int,
+    id: BigInt,
+    data: Vector[BigInt]
+  )
+
+  private final case class SparseResponse(
     dueCycle: Int,
     id: BigInt,
     data: Vector[BigInt]
@@ -128,7 +196,9 @@ private[flexvec] object VecGroupThroughputTestSupport {
     program: Vector[KernelInst],
     tasks: Vector[Task],
     memory: UramModel,
+    sparseMemory: Option[SparseMemModel] = None,
     uramResponseLatency: Int = 1,
+    sparseResponseLatency: Int = 1,
     instResponseLatency: Int = 1,
     maxCycles: Int = 200000
   ): RunResult = {
@@ -136,16 +206,20 @@ private[flexvec] object VecGroupThroughputTestSupport {
     require(program.length <= params.maxInstCount)
     require(tasks.nonEmpty)
     require(uramResponseLatency >= 1)
+    require(sparseResponseLatency >= 1)
     require(instResponseLatency >= 1)
     require(tasks.forall(task => task.slotId >= 0 && task.slotId < params.maxInflightBlock))
     require(tasks.forall(task => task.uramChannelStrides.isEmpty ||
       task.uramChannelStrides.length == FlexVecTCSR.bankCount))
+    require(tasks.forall(task => task.sBases.isEmpty || task.sBases.length == 4))
+    require(tasks.forall(task => task.vBases.isEmpty || task.vBases.length == 4))
 
     clearInputs(dut, params)
 
     val pendingInstResponses =
       Array.fill(params.instQueueBank)(mutable.Queue.empty[InstResponse])
     val pendingUramResponses = mutable.Queue.empty[UramResponse]
+    val pendingSparseResponses = mutable.Queue.empty[SparseResponse]
     val acceptCycles = mutable.ArrayBuffer.empty[Int]
     val doneCycles = mutable.ArrayBuffer.empty[Int]
     val scheduleTimeline = mutable.ArrayBuffer.empty[String]
@@ -158,6 +232,7 @@ private[flexvec] object VecGroupThroughputTestSupport {
     var completedTasks = 0
     var uramReadRequests = 0
     var uramWriteRequests = 0
+    var sparseRequests = 0
     var cycle = 0
 
     while (completedTasks < tasks.length) {
@@ -180,8 +255,10 @@ private[flexvec] object VecGroupThroughputTestSupport {
           stride.poke(channelStride.U)
         }
         for (iter <- 0 until 4) {
-          dut.io.taskIn.bits.sBase(iter).poke(task.base.U)
-          dut.io.taskIn.bits.vBase(iter).poke(task.base.U)
+          dut.io.taskIn.bits.sBase(iter).poke(
+            task.sBases.lift(iter).getOrElse(task.base).U)
+          dut.io.taskIn.bits.vBase(iter).poke(
+            task.vBases.lift(iter).getOrElse(task.base).U)
         }
       }
 
@@ -238,8 +315,19 @@ private[flexvec] object VecGroupThroughputTestSupport {
 
       dut.io.issueReq.ready.poke(true.B)
       dut.io.issueResp.valid.poke(false.B)
-      dut.io.sparseReq.ready.poke(false.B)
+      dut.io.sparseReq.ready.poke(sparseMemory.nonEmpty.B)
       dut.io.sparseResp.valid.poke(false.B)
+      dut.io.sparseResp.bits.poke(0.U.asTypeOf(new VecLSUSparseResp(params)))
+      val driveSparseResponse =
+        pendingSparseResponses.headOption.exists(_.dueCycle <= cycle)
+      if (driveSparseResponse) {
+        val response = pendingSparseResponses.front
+        dut.io.sparseResp.valid.poke(true.B)
+        dut.io.sparseResp.bits.id.poke(response.id.U)
+        response.data.zipWithIndex.foreach { case (word, lane) =>
+          dut.io.sparseResp.bits.outData(lane).poke(word.U)
+        }
+      }
 
       val taskFire =
         nextTask < tasks.length && dut.io.taskIn.ready.peek().litToBoolean
@@ -249,6 +337,11 @@ private[flexvec] object VecGroupThroughputTestSupport {
         dut.io.uramReq.valid.peek().litToBoolean && dut.io.uramReq.ready.peek().litToBoolean
       val uramRespFire =
         driveUramResponse && dut.io.uramResp.ready.peek().litToBoolean
+      val sparseReqFire =
+        sparseMemory.nonEmpty && dut.io.sparseReq.valid.peek().litToBoolean &&
+          dut.io.sparseReq.ready.peek().litToBoolean
+      val sparseRespFire =
+        driveSparseResponse && dut.io.sparseResp.ready.peek().litToBoolean
 
       val scheduleReasons = dut.io.schedulePerf.namedEvents.collect {
         case (name, event) if event.peek().litToBoolean => name
@@ -267,8 +360,10 @@ private[flexvec] object VecGroupThroughputTestSupport {
 
       assert(!dut.io.issueReq.valid.peek().litToBoolean,
         "operator benchmark emitted an unexpected external issue request")
-      assert(!dut.io.sparseReq.valid.peek().litToBoolean,
-        "operator benchmark emitted an unexpected SparseMem request")
+      if (sparseMemory.isEmpty) {
+        assert(!dut.io.sparseReq.valid.peek().litToBoolean,
+          "operator benchmark emitted an unexpected SparseMem request")
+      }
 
       val acceptedUramResponse = if (uramReqFire) {
         val address = dut.io.uramReq.bits.address.peek().litValue.toLong
@@ -285,6 +380,26 @@ private[flexvec] object VecGroupThroughputTestSupport {
         ))
       } else None
 
+      val acceptedSparseResponse = if (sparseReqFire) {
+        val request = dut.io.sparseReq.bits.req
+        val model = sparseMemory.get
+        Some(SparseResponse(
+          dueCycle = cycle + sparseResponseLatency,
+          id = dut.io.sparseReq.bits.id.peek().litValue,
+          data = model.accept(
+            baseAddr = request.baseAddr.peek().litValue.toLong,
+            op = request.op.peek().litValue.toInt,
+            mask = request.mask.peek().litValue,
+            offsets = Vector.tabulate(params.sparseLaneWidth) { lane =>
+              request.offset(lane).peek().litValue.toLong
+            },
+            operands = Vector.tabulate(params.sparseLaneWidth) { lane =>
+              request.inData(lane).peek().litValue
+            }
+          )
+        ))
+      } else None
+
       if (taskFire) {
         acceptCycles += cycle
         nextTask += 1
@@ -298,6 +413,7 @@ private[flexvec] object VecGroupThroughputTestSupport {
         if (dut.io.uramReq.bits.isWrite.peek().litToBoolean) uramWriteRequests += 1
         else uramReadRequests += 1
       }
+      if (sparseReqFire) sparseRequests += 1
 
       dut.clock.step()
 
@@ -313,7 +429,11 @@ private[flexvec] object VecGroupThroughputTestSupport {
       if (uramRespFire) {
         pendingUramResponses.dequeue()
       }
+      if (sparseRespFire) {
+        pendingSparseResponses.dequeue()
+      }
       acceptedUramResponse.foreach(pendingUramResponses.enqueue(_))
+      acceptedSparseResponse.foreach(pendingSparseResponses.enqueue(_))
       cycle += 1
     }
 
@@ -344,6 +464,7 @@ private[flexvec] object VecGroupThroughputTestSupport {
       doneCycles = doneCycles.toVector,
       uramReadRequests = uramReadRequests,
       uramWriteRequests = uramWriteRequests,
+      sparseRequests = sparseRequests,
       scheduleCounts = scheduleCounts,
       aluConflictCounts = aluConflictCounts
     )

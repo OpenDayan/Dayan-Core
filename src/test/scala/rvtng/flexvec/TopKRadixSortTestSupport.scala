@@ -1,0 +1,276 @@
+package rvtng.flexvec
+
+import scala.collection.mutable
+
+import VecGroupThroughputTestSupport.KernelInst
+
+private[flexvec] object TopKRadixSortTestSupport {
+  val InputCount = 64 * 1024
+  val TopK = 1024
+  val RadixBits = 6
+  val DigitShifts: Vector[Int] = Vector(26, 20, 14, 8, 2, 0)
+
+  final case class Layout(laneWidth: Int) {
+    require(laneWidth == 64)
+
+    val input: Long = 0x000L
+    val output: Long = 0x100L
+    val taskStride: Long = 0x200L
+    val blockCount: Int = InputCount / laneWidth
+    val constantsBase: Long = blockCount * taskStride + 0x1000L
+    val radixMask: Long = 0x000L
+    val ones: Long = 0x100L
+    val prefixOrThreshold: Long = 0x200L
+    val prefixTaskBase: Long = constantsBase + 0x1000L
+    val prefixMasks: Long = 0x000L
+    val prefixOutput: Long = 0x100L
+  }
+
+  final case class RadixPass(shift: Int, width: Int, selectedPrefix: Int) {
+    require(width > 0 && width <= RadixBits)
+    require(shift >= 0 && shift + width <= 32)
+
+    val digitMask: Int = (1 << width) - 1
+    val higherShift: Int = shift + width
+  }
+
+  final case class Program(program: Vector[KernelInst], maxClockHandAge: Int)
+
+  private final case class ClockReg(queue: Int, hand: Int)
+
+  private final class ClockHandsBuilder {
+    private val head = Array(0, 0)
+    private val instructions = mutable.ArrayBuffer.empty[KernelInst]
+    private var observedMaxSourceAge = 0
+
+    private def source(reg: ClockReg): Int = {
+      val age = head(reg.queue) - reg.hand
+      require(age >= 0 && age < 16,
+        s"Clock-Hands source age $age exceeds queue ${reg.queue} at instruction ${instructions.length}")
+      observedMaxSourceAge = math.max(observedMaxSourceAge, age)
+      reg.queue * 16 + age
+    }
+
+    private def write(queue: Int, inst: => KernelInst): ClockReg = {
+      require(queue == 0 || queue == 1)
+      instructions += inst
+      head(queue) += 1
+      ClockReg(queue, head(queue))
+    }
+
+    def scalarConst(name: String, dst: Int, lut: Int): Unit =
+      instructions += KernelInst(name, scalarBitwiseRaw(dst, lut))
+
+    def scalarLoad(name: String, dst: Int, selector: Int, address: Long): Unit =
+      instructions += KernelInst(name, raw(0x10,
+        (BigInt(dst & 7) << 23) |
+          (BigInt(selector & 3) << 15) |
+          (BigInt(6) << 12)), address)
+
+    def load(name: String, queue: Int, selector: Int, address: Long): ClockReg =
+      write(queue, KernelInst(name, raw(0x10,
+        (BigInt(queue) << 25) | (BigInt(selector & 3) << 15)), address))
+
+    def sparseLinearLoad(
+      name: String,
+      queue: Int,
+      selector: Int,
+      address: Long
+    ): ClockReg =
+      write(queue, KernelInst(name, raw(0x10,
+        (BigInt(queue) << 25) |
+          (BigInt(selector & 3) << 15) |
+          (BigInt(1) << 12)), address))
+
+    def shift(name: String, queue: Int, value: ClockReg, op: Int, amount: Int): ClockReg =
+      write(queue, KernelInst(name, raw(0x20,
+        (BigInt(queue) << 25) |
+          (BigInt(1) << 20) |
+          (BigInt(op & 7) << 17) |
+          (BigInt(amount & 0x1f) << 12) |
+          (BigInt(source(value)) << 7))))
+
+    def intBinary(
+      name: String,
+      queue: Int,
+      func8: Int,
+      left: ClockReg,
+      right: ClockReg
+    ): ClockReg = write(queue, KernelInst(name, raw(0x21,
+      (BigInt(queue) << 25) |
+        (BigInt(source(right)) << 20) |
+        (BigInt(source(left)) << 15) |
+        (BigInt(func8 & 0xff) << 7))))
+
+    def compare(
+      name: String,
+      kind: Int,
+      predicate: Int,
+      dstScalar: Int,
+      left: ClockReg,
+      right: ClockReg
+    ): Unit = instructions += KernelInst(name, raw(0x23,
+      (BigInt(source(right)) << 20) |
+        (BigInt(source(left)) << 15) |
+        (BigInt(dstScalar & 7) << 12) |
+        (BigInt(kind & 3) << 10) |
+        (BigInt(predicate & 7) << 7)))
+
+    def shuffleRotateRight(
+      name: String,
+      queue: Int,
+      value: ClockReg,
+      amount: Int
+    ): ClockReg = write(queue, KernelInst(name, raw(0x1f,
+      (BigInt(queue) << 25) |
+        (BigInt(source(value)) << 15) |
+        (BigInt(2) << 12)), amount))
+
+    def mux(
+      name: String,
+      queue: Int,
+      keep: ClockReg,
+      replace: ClockReg,
+      maskScalar: Int
+    ): ClockReg = write(queue, KernelInst(name, raw(0x23,
+      (BigInt(queue) << 25) |
+        (BigInt(source(replace)) << 20) |
+        (BigInt(source(keep)) << 15) |
+        (BigInt(maskScalar & 7) << 12))))
+
+    def sparseAdd(
+      name: String,
+      queue: Int,
+      operands: ClockReg,
+      offsets: ClockReg,
+      maskScalar: Int,
+      baseAddress: Long
+    ): ClockReg = write(queue, KernelInst(name, raw(0x14,
+      (BigInt(queue) << 25) |
+        (BigInt(source(offsets)) << 20) |
+        (BigInt(source(operands)) << 15) |
+        (BigInt(maskScalar & 7) << 12)), baseAddress))
+
+    def store(name: String, selector: Int, value: ClockReg, address: Long): Unit =
+      instructions += KernelInst(name, raw(0x11,
+        (BigInt(selector & 3) << 20) |
+          (BigInt(source(value)) << 15)), address)
+
+    def maskedStore(
+      name: String,
+      value: ClockReg,
+      maskScalar: Int,
+      address: Long
+    ): Unit = instructions += KernelInst(name, raw(0x11,
+      (BigInt(1) << 22) |
+        (BigInt(source(value)) << 15) |
+        (BigInt(maskScalar & 7) << 12)), address)
+
+    def result(): Program = Program(instructions.toVector, observedMaxSourceAge)
+  }
+
+  def countProgram(pass: RadixPass, layout: Layout): Program = {
+    val builder = new ClockHandsBuilder
+    val key = builder.load(
+      "key.load", queue = 0, selector = 0, address = layout.input)
+
+    if (pass.higherShift < 32) {
+      val keyPrefix = builder.shift(
+        "candidate.prefix", queue = 0, key, op = 3, amount = pass.higherShift)
+      val selectedPrefix = builder.load(
+        "candidate.selected-prefix", queue = 1, selector = 1,
+        address = layout.prefixOrThreshold)
+      builder.compare(
+        "candidate.match", kind = 1, predicate = 2, dstScalar = 0,
+        keyPrefix, selectedPrefix)
+    } else {
+      builder.scalarConst("candidate.all", dst = 0, lut = 1)
+    }
+
+    val shiftedDigit = if (pass.shift == 0) key else {
+      builder.shift("bucket.shift", queue = 0, key, op = 3, amount = pass.shift)
+    }
+    val radixMask = builder.load(
+      "bucket.mask", queue = 1, selector = 1, address = layout.radixMask)
+    val bucket = builder.intBinary(
+      "bucket.extract", queue = 0, func8 = 0x18, shiftedDigit, radixMask)
+    val byteOffset = builder.shift(
+      "bucket.byte-offset", queue = 0, bucket, op = 1, amount = 2)
+    val ones = builder.load(
+      "bucket.ones", queue = 1, selector = 1, address = layout.ones)
+    builder.sparseAdd(
+      "bucket.atomic-add-one", queue = 0, ones, byteOffset,
+      maskScalar = 0, baseAddress = 0L)
+    builder.result()
+  }
+
+  def prefixSumProgram(layout: Layout): Program = {
+    val builder = new ClockHandsBuilder
+    val offsets = Vector(1, 2, 4, 8, 16, 32)
+    offsets.zipWithIndex.foreach { case (_, scalar) =>
+      builder.scalarLoad(
+        s"prefix.mask.$scalar",
+        dst = scalar,
+        selector = 1,
+        address = layout.prefixMasks + scalar * 8L)
+    }
+
+    var prefix = builder.sparseLinearLoad(
+      "prefix.counts", queue = 0, selector = 0, address = 0L)
+    offsets.zipWithIndex.foreach { case (offset, scalar) =>
+      val previous = builder.shuffleRotateRight(
+        s"prefix.shuffle.$offset", queue = 1, prefix, amount = 64 - offset)
+      val sum = builder.intBinary(
+        s"prefix.add.$offset", queue = 0, func8 = 0x04, prefix, previous)
+      prefix = builder.mux(
+        s"prefix.boundary.$offset", queue = 0, prefix, sum, maskScalar = scalar)
+    }
+    builder.store(
+      "prefix.store", selector = 1, value = prefix, address = layout.prefixOutput)
+    builder.result()
+  }
+
+  def sparseCopyProgram(layout: Layout): Program = {
+    val builder = new ClockHandsBuilder
+    val counts = builder.sparseLinearLoad(
+      "copy.counts", queue = 0, selector = 0, address = 0L)
+    builder.store(
+      "copy.store", selector = 1, value = counts, address = layout.prefixOutput)
+    builder.result()
+  }
+
+  def selectProgram(layout: Layout): Program = {
+    val builder = new ClockHandsBuilder
+    val input = builder.load(
+      "select.input", queue = 0, selector = 0, address = layout.input)
+    val threshold = builder.load(
+      "select.threshold", queue = 1, selector = 1,
+      address = layout.prefixOrThreshold)
+    builder.compare(
+      "select.greater-or-equal", kind = 2, predicate = 3,
+      dstScalar = 6, input, threshold)
+    builder.maskedStore(
+      "select.store", input, maskScalar = 6, layout.output)
+    builder.result()
+  }
+
+  def fp32InputBits: Vector[BigInt] = Vector.tabulate(InputCount) { index =>
+    val permutation = (index * 40503 + 17) & 0xffff
+    BigInt(0x00800000L + permutation.toLong * 0x7f00L)
+  }
+
+  def digit(key: BigInt, pass: RadixPass): Int =
+    ((key >> pass.shift) & pass.digitMask).toInt
+
+  private def raw(op6: Int, body: BigInt = 0): BigInt =
+    (BigInt(op6 & 0x3f) << 26) | body
+
+  private def scalarBitwiseRaw(dst: Int, lut: Int): BigInt = {
+    val func8 = (1 << 2) | ((lut >> 2) & 3)
+    val func2 = lut & 3
+    raw(0x3e,
+      (BigInt(dst & 7) << 23) |
+        (BigInt(func8) << 15) |
+        (BigInt(func2) << 10))
+  }
+}

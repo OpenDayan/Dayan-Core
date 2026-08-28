@@ -539,8 +539,15 @@ class SparseMemSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       awaitBankResponse(dut, maskOf(0), expectedData = None)
 
       // C0: accept atomic into the Bank input register. It cannot reach SRAM
-      // and return a response in the same cycle.
-      pokeBankReq(dut, SparseMemOp.intAdd, row, operand = 1, laneMask = maskOf(0))
+      // and return a response in the same cycle. The deferred one-mask has
+      // three bits set, so the registered reduction produces an add of three.
+      pokeBankReq(
+        dut,
+        SparseMemOp.intAdd,
+        row,
+        operand = BigInt("b", 16),
+        laneMask = maskOf(0, 1, 2)
+      )
       dut.io.req.ready.expect(true.B)
       dut.io.resp.valid.expect(false.B)
       dut.clock.step()
@@ -567,7 +574,7 @@ class SparseMemSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.req.ready.expect(true.B)
       dut.io.resp.valid.expect(true.B)
       dut.io.resp.bits.hasData.expect(true.B)
-      dut.io.resp.bits.laneMask.expect(maskOf(0).U)
+      dut.io.resp.bits.laneMask.expect(maskOf(0, 1, 2).U)
       dut.io.resp.bits.data.expect(10.U)
       dut.clock.step()
 
@@ -579,7 +586,7 @@ class SparseMemSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.resp.valid.expect(true.B)
       dut.io.resp.bits.hasData.expect(true.B)
       dut.io.resp.bits.laneMask.expect(maskOf(1).U)
-      dut.io.resp.bits.data.expect(11.U)
+      dut.io.resp.bits.data.expect(13.U)
       dut.clock.step()
 
       // Fill the two-entry response queue while its consumer is stalled. A

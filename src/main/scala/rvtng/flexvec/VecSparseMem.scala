@@ -116,6 +116,16 @@ class SparseMemBank(params: VecParams) extends Module {
   private val requestIsLoad = reqReg.op === SparseMemOp.sm2v
   private val requestIsStore = reqReg.op === SparseMemOp.v2sm
   private val requestIsAtomic = SparseMemOp.isAtomic(reqReg.op)
+  // Parent scheduling emits a multi-lane atomic only when several binary
+  // integer adds to the same word have been merged. In that case operand is
+  // the per-lane one-mask; all ordinary atomics remain single-lane requests.
+  private val requestMergesAdd =
+    reqReg.op === SparseMemOp.intAdd && PopCount(reqReg.laneMask) > 1.U
+  private val requestOperand = Mux(
+    requestMergesAdd,
+    PopCount(reqReg.operand).pad(wordBits),
+    reqReg.operand
+  )
 
   sram.io.r.req.valid := requestCanIssue && (requestIsLoad || requestIsAtomic)
   sram.io.r.req.bits.setIdx := reqReg.row
@@ -146,6 +156,7 @@ class SparseMemBank(params: VecParams) extends Module {
   completionValid := requestIssue
   when(requestIssue) {
     completionReg := reqReg
+    completionReg.operand := requestOperand
   }
 
   responseQ.io.enq.valid := completionValid
@@ -261,9 +272,10 @@ class SparseMem(params: VecParams) extends Module {
     val sameRowBinaryAdd = VecInit.tabulate(laneCount) { lane =>
       sameRow(lane) && binaryOperand(lane)
     }.asUInt
-    val mergeBinaryAdd = isBinaryAdd && selectedBinaryOperand
+    val mergeBinaryAdd = isBinaryAdd && selectedBinaryOperand &&
+      (sameRowBinaryAdd & ~selectedOH).orR
     val groupMask = Mux(isLoad, sameRow, Mux(mergeBinaryAdd, sameRowBinaryAdd, selectedOH))
-    val mergedAddOperand = PopCount(groupMask & oneOperand)
+    val addOneMask = (groupMask & oneOperand).pad(32)
 
     bankGroupMask(b) := groupMask
     banks(b).io.req.valid := state === active && candidates.orR
@@ -271,7 +283,7 @@ class SparseMem(params: VecParams) extends Module {
     banks(b).io.req.bits.op := reqReg.op
     banks(b).io.req.bits.operand := Mux(
       mergeBinaryAdd,
-      mergedAddOperand,
+      addOneMask,
       selectedData
     )
     banks(b).io.req.bits.laneMask := groupMask
