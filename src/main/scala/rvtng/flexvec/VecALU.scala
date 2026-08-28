@@ -1,6 +1,7 @@
 package rvtng.flexvec
 import rvtng.fpmath.vec.{CvtBF16_MXFP8, CvtLatency, PipelinedF32AddSubUnit, PipelinedF32MulUnit, PipelinedFloatConvertLane, VecCompare32, VecIntegerLane, VecIntegerLaneOp}
 import rvtng.sfu.SpecialFunctionUnit
+import rvtng.utils.DayanFastERU
 import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.experimental.hierarchy.{Definition, Instance, instantiable, public}
@@ -29,6 +30,7 @@ object FlexVecALUGroup {
     val IntegerId          = 3
     val SFUId              = 4
     val ConvertId          = 5
+    val ERUId              = 6
 
     val MuxMinMaxCompare = MuxMinMaxCompareId.U(3.W)
     val FPAddSub         = FPAddSubId.U(3.W)
@@ -36,6 +38,7 @@ object FlexVecALUGroup {
     val Integer          = IntegerId.U(3.W)
     val SFU              = SFUId.U(3.W)
     val Convert          = ConvertId.U(3.W)
+    val ERU              = ERUId.U(3.W)
 
   }
   object MuxMinMaxCompareOp {
@@ -77,6 +80,10 @@ object FlexVecALUGroup {
     val Rcp   = 5.U(4.W)
     val Tanh  = 6.U(4.W)
     val Sqrt  = 7.U(4.W)
+  }
+  object ERUGroupOp {
+    val Exp2 = 0.U(4.W)
+    val Rcp  = 1.U(4.W)
   }
   object ConvertGroupOp {
     val S32ToFP32   = 0.U(4.W)
@@ -622,6 +629,90 @@ class SFUGroup(params: VecParams) extends Module {
 
 }
 @instantiable
+class ERUGroup(params: VecParams) extends Module {
+    @public val io = IO(new Bundle {
+      val req = Flipped(Valid(new VecALUReq(params)))
+      val resp = Valid(new SubRegfileWriteReq(params))
+    })
+
+    private val ratio = params.eruRatio
+    private val unitCount = params.subRegLaneWidth / ratio
+    require(unitCount <= 8,
+      "DayanFastERU exposes eight physical lanes; increase eruRatio for wider SubCores")
+    private val slotWidth = math.max(1, log2Ceil(ratio))
+    private val laneIdxWidth = log2Ceil(params.subRegLaneWidth)
+    private def laneIdx(unit: Int, slot: UInt): UInt = {
+      val idx = Wire(UInt(laneIdxWidth.W))
+      idx := (unit * ratio).U + slot
+      idx
+    }
+
+    val regReq = RegInit(0.U.asTypeOf(Valid(new VecALUReq(params))))
+    val regResp = RegInit(0.U.asTypeOf(Valid(new SubRegfileWriteReq(params))))
+    val slot = RegInit(0.U(slotWidth.W))
+    val lastLaunchSlot = slot === (ratio - 1).U
+    val canAccept = !regReq.valid || lastLaunchSlot
+
+    when(io.req.valid) {
+      assert(canAccept, "ERU group received request while busy")
+      regReq.bits := io.req.bits
+      regReq.valid := true.B
+      slot := 0.U
+    }.elsewhen(regReq.valid) {
+      when(lastLaunchSlot) {
+        regReq.valid := false.B
+      }.otherwise {
+        slot := slot + 1.U
+      }
+    }
+
+    val opValid = regReq.bits.cmd.groupOp <= ERUGroupOp.Rcp
+    when(regReq.valid) {
+      assert(opValid, "Unsupported ERU operation")
+    }
+    val launchValid = regReq.valid && opValid
+    val launchVrs1 = Wire(Vec(8, UInt(32.W)))
+    launchVrs1 := 0.U.asTypeOf(launchVrs1)
+    for (unit <- 0 until unitCount) {
+      launchVrs1(unit) := Mux1H(
+        (0 until ratio).map { s =>
+          (slot === s.U) -> regReq.bits.vrs1Data(unit * ratio + s)
+        }
+      )
+    }
+
+    val eru = Module(new DayanFastERU)
+    eru.io.functionId := Mux(
+      regReq.bits.cmd.groupOp === ERUGroupOp.Exp2,
+      DayanFastERU.Exp2Function.U,
+      DayanFastERU.RcpFunction.U
+    )
+    eru.io.fpIn := launchVrs1
+    eru.io.valid := launchValid
+
+    val returnAddr = ShiftRegister(regReq.bits.cmd.dstAddr, DayanFastERU.Latency)
+    val returnSlot = ShiftRegister(slot, DayanFastERU.Latency)
+    val expectedReturnValid =
+      ShiftRegister(launchValid, DayanFastERU.Latency, false.B, true.B)
+    val returnValid = eru.io.outValid
+    when(returnValid || expectedReturnValid) {
+      assert(returnValid === expectedReturnValid, "ERU result valid latency mismatch")
+    }
+    when(returnValid) {
+      for (unit <- 0 until unitCount) {
+        regResp.bits.data(laneIdx(unit, returnSlot)) := eru.io.out(unit)
+      }
+    }
+
+    regResp.valid := false.B
+    when(returnValid && returnSlot === (ratio - 1).U) {
+      regResp.valid := true.B
+      regResp.bits.addr := returnAddr
+    }
+
+    io.resp := regResp
+}
+@instantiable
 class ConvertGroup(params: VecParams) extends Module {
     require(params.subRegLaneWidth == 16, "MXFP8 conversion requires 16 lanes per SubCore")
     require(params.subRegLaneWidth % 2 == 0, "Convert narrowing requires an even lane count")
@@ -867,4 +958,11 @@ class VecALU(params: VecParams) extends Module {
     convert.req.bits := io.req.bits
     convert.req.valid := groupValid(FlexVecALUGroup.ConvertId)
     io.writeData(FlexVecALUGroup.ConvertId) := convert.resp
+
+    // group6: eight-lane fast exp2/reciprocal pipeline, shared at eruRatio.
+    private val eruDef = Definition(new ERUGroup(params))
+    val eru = Instance(eruDef).io
+    eru.req.bits := io.req.bits
+    eru.req.valid := groupValid(FlexVecALUGroup.ERUId)
+    io.writeData(FlexVecALUGroup.ERUId) := eru.resp
 }

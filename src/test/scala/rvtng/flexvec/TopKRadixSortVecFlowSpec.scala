@@ -23,47 +23,21 @@ class TopKRadixSortVecFlowSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
   private val layout = Layout(params.laneWidth)
 
   private def tasks: Vector[Task] =
-    Vector.tabulate(layout.blockCount) { block =>
+    Vector.tabulate(layout.taskCount) { task =>
       Task(
-        base = block * layout.taskStride,
-        slotId = block % params.maxInflightBlock,
-        d2 = block,
+        base = task * layout.taskStride,
+        slotId = 0,
+        d2 = task,
         d3 = 0,
-        vBases = Vector(
-          block * layout.taskStride,
-          layout.constantsBase,
-          0L,
-          0L)
+        vBases = Vector(task * layout.taskStride, 0L, 0L, 0L)
       )
     }
 
   private def initializeInput(memory: UramModel, input: Vector[BigInt]): Unit = {
-    for (block <- 0 until layout.blockCount) {
-      val base = block * layout.taskStride
+    for (vector <- 0 until layout.vectorCount) {
+      val base = vector * layout.vectorStride
       memory.writeVector(base + layout.input,
-        input.slice(block * params.laneWidth, (block + 1) * params.laneWidth))
-    }
-    memory.writeVector(layout.constantsBase + layout.ones,
-      Vector.fill(params.laneWidth)(BigInt(1)))
-  }
-
-  private def initializePassConstants(
-    memory: UramModel,
-    pass: RadixPass
-  ): Unit = {
-    memory.writeVector(layout.constantsBase + layout.radixMask,
-      Vector.fill(params.laneWidth)(BigInt(pass.digitMask)))
-    memory.writeVector(layout.constantsBase + layout.prefixOrThreshold,
-      Vector.fill(params.laneWidth)(BigInt(pass.selectedPrefix)))
-  }
-
-  private def initializePrefixScan(memory: UramModel): Unit = {
-    val offsets = Vector(1, 2, 4, 8, 16, 32)
-    offsets.zipWithIndex.foreach { case (offset, scalar) =>
-      val mask = ((BigInt(1) << params.laneWidth) - 1) &
-        ~((BigInt(1) << offset) - 1)
-      memory.writeScalar64(
-        layout.prefixTaskBase + layout.prefixMasks + scalar * 8L, mask)
+        input.slice(vector * params.laneWidth, (vector + 1) * params.laneWidth))
     }
   }
 
@@ -77,7 +51,6 @@ class TopKRadixSortVecFlowSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
       val sparseMemory = new SparseMemModel(params)
       val counts = Vector.tabulate(params.laneWidth)(lane => BigInt(lane + 1))
       sparseMemory.writeVector(0L, counts)
-      initializePrefixScan(memory)
 
       val task = Vector(Task(
         base = 0L,
@@ -120,6 +93,49 @@ class TopKRadixSortVecFlowSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
     }
   }
 
+  it should "mask-select FP32 values at or above a threshold" in {
+    simulate(new VecGroup(params, groupId = 0)) { dut =>
+      dut.reset.poke(true.B)
+      dut.clock.step(2)
+      dut.reset.poke(false.B)
+
+      val memory = new UramModel(params)
+      val selectionTasks = tasks.take(params.maxThreadCount)
+      val input = Vector.tabulate(params.laneWidth) { lane =>
+        BigInt(java.lang.Float.floatToRawIntBits(lane.toFloat + 1.0f) & 0xffffffffL)
+      }
+      val threshold = BigInt(java.lang.Float.floatToRawIntBits(33.0f) & 0xffffffffL)
+      selectionTasks.foreach { task =>
+        for (vector <- 0 until layout.vectorsPerTask) {
+          val base = task.base + vector * layout.vectorStride
+          memory.writeVector(base + layout.input, input)
+          memory.writeVector(
+            base + layout.output,
+            Vector.fill(params.laneWidth)(BigInt(0)))
+        }
+      }
+      val result = runWorkload(
+        dut,
+        params,
+        selectProgram(layout, threshold).program,
+        selectionTasks,
+        memory,
+        maxCycles = 10000
+      )
+      assert(result.uramWriteRequests ==
+        selectionTasks.length * layout.vectorsPerTask * params.lsuBeatCount)
+      val expected = input.zipWithIndex.map { case (value, lane) =>
+        if (lane >= 32) value else BigInt(0)
+      }
+      selectionTasks.foreach { task =>
+        for (vector <- 0 until layout.vectorsPerTask) {
+          assert(memory.readVector(
+            task.base + vector * layout.vectorStride + layout.output) == expected)
+        }
+      }
+    }
+  }
+
   it should "select the top 1024 of 64K FP32 values with atomic buckets and shuffle prefix sums" in {
     simulate(new VecGroup(params, groupId = 0)) { dut =>
       dut.reset.poke(true.B)
@@ -130,89 +146,117 @@ class TopKRadixSortVecFlowSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
       val memory = new UramModel(params)
       val sparseMemory = new SparseMemModel(params)
       initializeInput(memory, input)
-      initializePrefixScan(memory)
 
       var selectedPrefix = 0
       var remaining = TopK
       var candidates = input.indices.toVector
       var selectedAbove = Vector.empty[Int]
+      var totalCycles = 0L
+      var totalInstructions = 0L
+      var scannedInputs = 0L
+
+      def reportPerformance(
+        name: String,
+        result: VecGroupThroughputTestSupport.RunResult,
+        items: Long,
+        itemName: String,
+        inputScan: Boolean = false
+      ): Unit = {
+        totalCycles += result.totalCycles
+        totalInstructions += result.executedInstructions
+        if (inputScan) scannedInputs += items
+        println(f"[TopK perf] $name cycles=${result.totalCycles}%d " +
+          f"IPC=${result.ipc}%.6f $itemName/cycle=${items.toDouble / result.totalCycles}%.6f")
+      }
 
       DigitShifts.zipWithIndex.foreach { case (shift, passIndex) =>
-        val width = if (passIndex == DigitShifts.length - 1) 2 else RadixBits
-        val pass = RadixPass(shift, width, selectedPrefix)
-        initializePassConstants(memory, pass)
-        sparseMemory.clear()
+        if (candidates.size > remaining) {
+          val width = if (passIndex == DigitShifts.length - 1) 2 else RadixBits
+          val pass = RadixPass(shift, width, selectedPrefix)
+          sparseMemory.clear()
 
-        val count = countProgram(pass, layout)
-        assert(count.maxClockHandAge < 16)
-        val countResult = runWorkload(
-          dut,
-          params,
-          count.program,
-          tasks,
-          memory,
-          sparseMemory = Some(sparseMemory),
-          maxCycles = 200000
-        )
-        assert(countResult.sparseRequests == layout.blockCount * params.sparseBeatCount,
-          s"radix pass $passIndex issued ${countResult.sparseRequests} SparseMem requests")
+          val count = countProgram(pass, layout)
+          assert(count.maxClockHandAge < 16)
+          val countResult = runWorkload(
+            dut,
+            params,
+            count.program,
+            tasks,
+            memory,
+            sparseMemory = Some(sparseMemory),
+            maxCycles = 200000
+          )
+          assert(countResult.sparseRequests == layout.vectorCount * params.sparseBeatCount,
+            s"radix pass $passIndex issued ${countResult.sparseRequests} SparseMem requests")
+          reportPerformance(
+            s"histogram.$passIndex",
+            countResult,
+            InputCount,
+            "inputs",
+            inputScan = true)
 
-        val active = input.indices.filter { index =>
-          pass.higherShift == 32 ||
-            (input(index) >> pass.higherShift).toInt == pass.selectedPrefix
-        }.toVector
-        assert(active == candidates,
-          s"radix pass $passIndex candidate prefix diverged")
-        val expectedCounts = Vector.tabulate(params.laneWidth) { bucket =>
-          BigInt(active.count(index => digit(input(index), pass) == bucket))
-        }
-        val counts = sparseMemory.readVector(0L)
-        assert(counts == expectedCounts,
-          s"radix pass $passIndex atomic histogram mismatch")
-
-        val prefixProgram = prefixSumProgram(layout)
-        assert(prefixProgram.maxClockHandAge < 16)
-        val prefixResult = runWorkload(
-          dut,
-          params,
-          prefixProgram.program,
-          Vector(Task(
-            base = 0L,
-            slotId = 0,
-            d2 = passIndex,
-            d3 = 0,
-            vBases = Vector(0L, layout.prefixTaskBase, 0L, 0L)
-          )),
-          memory,
-          sparseMemory = Some(sparseMemory),
-          maxCycles = 10000
-        )
-        assert(prefixResult.sparseRequests == params.sparseBeatCount)
-
-        val expectedPrefix = expectedCounts.scanLeft(BigInt(0))(_ + _).tail
-        val prefix = memory.readVector(layout.prefixTaskBase + layout.prefixOutput)
-        assert(prefix == expectedPrefix,
-          s"radix pass $passIndex shuffle/add prefix sum mismatch")
-
-        var above = 0
-        var chosenBucket = -1
-        for (bucket <- pass.digitMask to 0 by -1 if chosenBucket < 0) {
-          val countInBucket = counts(bucket).toInt
-          if (above + countInBucket >= remaining) {
-            chosenBucket = bucket
-          } else {
-            above += countInBucket
+          val active = input.indices.filter { index =>
+            pass.higherShift == 32 ||
+              (input(index) >> pass.higherShift).toInt == pass.selectedPrefix
+          }.toVector
+          assert(active == candidates,
+            s"radix pass $passIndex candidate prefix diverged")
+          val expectedCounts = Vector.tabulate(params.laneWidth) { bucket =>
+            BigInt(active.count(index => digit(input(index), pass) == bucket))
           }
-        }
-        assert(chosenBucket >= 0,
-          s"radix pass $passIndex could not locate rank $remaining")
+          val counts = sparseMemory.readVector(0L)
+          assert(counts == expectedCounts,
+            s"radix pass $passIndex atomic histogram mismatch")
 
-        selectedAbove ++= candidates.filter(index => digit(input(index), pass) > chosenBucket)
-        candidates = candidates.filter(index => digit(input(index), pass) == chosenBucket)
-        remaining -= above
-        selectedPrefix = (selectedPrefix << width) | chosenBucket
-        println(s"[TopK radix] pass=$passIndex shift=$shift width=$width " +
-          s"bucket=$chosenBucket candidates=${candidates.size} remaining=$remaining")
+          val prefixProgram = prefixSumProgram(layout)
+          assert(prefixProgram.maxClockHandAge < 16)
+          val prefixResult = runWorkload(
+            dut,
+            params,
+            prefixProgram.program,
+            Vector(Task(
+              base = 0L,
+              slotId = 0,
+              d2 = passIndex,
+              d3 = 0,
+              vBases = Vector(0L, layout.prefixTaskBase, 0L, 0L)
+            )),
+            memory,
+            sparseMemory = Some(sparseMemory),
+            maxCycles = 10000
+          )
+          assert(prefixResult.sparseRequests == params.sparseBeatCount)
+          reportPerformance(
+            s"prefix.$passIndex",
+            prefixResult,
+            params.laneWidth,
+            "buckets")
+
+          val expectedPrefix = expectedCounts.scanLeft(BigInt(0))(_ + _).tail
+          val prefix = memory.readVector(layout.prefixTaskBase + layout.prefixOutput)
+          assert(prefix == expectedPrefix,
+            s"radix pass $passIndex shuffle/add prefix sum mismatch")
+
+          var above = 0
+          var chosenBucket = -1
+          for (bucket <- pass.digitMask to 0 by -1 if chosenBucket < 0) {
+            val countInBucket = counts(bucket).toInt
+            if (above + countInBucket >= remaining) {
+              chosenBucket = bucket
+            } else {
+              above += countInBucket
+            }
+          }
+          assert(chosenBucket >= 0,
+            s"radix pass $passIndex could not locate rank $remaining")
+
+          selectedAbove ++= candidates.filter(index => digit(input(index), pass) > chosenBucket)
+          candidates = candidates.filter(index => digit(input(index), pass) == chosenBucket)
+          remaining -= above
+          selectedPrefix = (selectedPrefix << width) | chosenBucket
+          println(s"[TopK radix] pass=$passIndex shift=$shift width=$width " +
+            s"bucket=$chosenBucket candidates=${candidates.size} remaining=$remaining")
+        }
       }
 
       val selected = selectedAbove ++ candidates.sortBy(input).takeRight(remaining)
@@ -222,15 +266,13 @@ class TopKRadixSortVecFlowSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
         "radix passes did not identify the exact FP32 Top-1024 set")
 
       val threshold = selected.map(input).min
-      memory.writeVector(layout.constantsBase + layout.prefixOrThreshold,
-        Vector.fill(params.laneWidth)(threshold))
-      for (block <- 0 until layout.blockCount) {
-        val base = block * layout.taskStride
+      for (vector <- 0 until layout.vectorCount) {
+        val base = vector * layout.vectorStride
         memory.writeVector(base + layout.output,
           Vector.fill(params.laneWidth)(BigInt(0)))
       }
 
-      val select = selectProgram(layout)
+      val select = selectProgram(layout, threshold)
       assert(select.maxClockHandAge < 16)
       val selectResult = runWorkload(
         dut,
@@ -240,12 +282,19 @@ class TopKRadixSortVecFlowSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
         memory,
         maxCycles = 100000
       )
-      assert(selectResult.uramWriteRequests == layout.blockCount * params.lsuBeatCount)
+      assert(selectResult.uramWriteRequests == layout.vectorCount * params.lsuBeatCount)
+      reportPerformance(
+        "select",
+        selectResult,
+        InputCount,
+        "inputs",
+        inputScan = true)
 
       val actualSelected = input.indices.filter { index =>
-        val block = index / params.laneWidth
+        val vector = index / params.laneWidth
         val lane = index % params.laneWidth
-        val output = memory.readVector(block * layout.taskStride + layout.output)(lane)
+        val output = memory.readVector(
+          vector * layout.vectorStride + layout.output)(lane)
         if (expectedTop.contains(index)) {
           assert(output == input(index), s"selected index $index was not preserved")
         } else {
@@ -255,6 +304,10 @@ class TopKRadixSortVecFlowSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
       }.toSet
       assert(actualSelected.size == TopK)
       assert(actualSelected == expectedTop)
+      println(f"[TopK perf] total cycles=$totalCycles%d " +
+        f"IPC=${totalInstructions.toDouble / totalCycles}%.6f " +
+        f"useful-inputs/cycle=${InputCount.toDouble / totalCycles}%.6f " +
+        f"scanned-inputs/cycle=${scannedInputs.toDouble / totalCycles}%.6f")
     }
   }
 }

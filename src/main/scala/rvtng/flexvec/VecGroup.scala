@@ -47,6 +47,7 @@ class VecGroupAluConflictPerf extends Bundle {
     val integer = Bool()
     val sfu = Bool()
     val convert = Bool()
+    val eru = Bool()
 
     def namedEvents: Seq[(String, Bool)] = Seq(
         "AluConflictMuxMinMax" -> muxMinMax,
@@ -54,7 +55,8 @@ class VecGroupAluConflictPerf extends Bundle {
         "AluConflictMultiply" -> multiply,
         "AluConflictInteger" -> integer,
         "AluConflictSfu" -> sfu,
-        "AluConflictConvert" -> convert
+        "AluConflictConvert" -> convert,
+        "AluConflictEru" -> eru
     )
 }
 
@@ -214,9 +216,7 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
             }
         }.elsewhen(req.subOp === VecGroupSubOp.lsuSparseIndexed) {
             op := VecLSUOp.sparseLoad
-            when(!req.writesVec) {
-                op := VecLSUOp.sparseStore
-            }.elsewhen(req.inst.op6 === "b010100".U) {
+            when(req.inst.op6 === "b010100".U) {
                 op := VecLSUOp.sparseIntAdd
             }.elsewhen(req.inst.op6 === "b010101".U) {
                 op := VecLSUOp.sparseIntAnd
@@ -224,12 +224,12 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
                 op := VecLSUOp.sparseIntOr
             }.elsewhen(req.inst.op6 === "b010111".U) {
                 op := VecLSUOp.sparseIntXor
+            }.elsewhen(!req.writesVec) {
+                op := VecLSUOp.sparseStore
             }
         }.elsewhen(req.subOp === VecGroupSubOp.lsuSparseDyn) {
             op := VecLSUOp.sparseLoad
-            when(!req.writesVec) {
-                op := VecLSUOp.sparseStore
-            }.elsewhen(req.inst.op6 === "b011000".U && req.inst.raw(11, 10) === 2.U) {
+            when(req.inst.op6 === "b011000".U && req.inst.raw(11, 10) === 2.U) {
                 op := VecLSUOp.sparseIntAdd
             }.elsewhen(req.inst.op6 === "b011000".U && req.inst.raw(11, 10) === 3.U) {
                 op := VecLSUOp.sparseIntAnd
@@ -237,6 +237,8 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
                 op := VecLSUOp.sparseIntOr
             }.elsewhen(req.inst.op6 === "b011001".U && req.inst.raw(11, 10) === 1.U) {
                 op := VecLSUOp.sparseIntXor
+            }.elsewhen(!req.writesVec) {
+                op := VecLSUOp.sparseStore
             }
         }
         op
@@ -541,6 +543,8 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
             ctrl.io.scheduleStatus.aluConflictMask(VecGroupAluGroup.sfu)
         io.aluConflictPerf.convert :=
             ctrl.io.scheduleStatus.aluConflictMask(VecGroupAluGroup.convert)
+        io.aluConflictPerf.eru :=
+            ctrl.io.scheduleStatus.aluConflictMask(VecGroupAluGroup.eru)
         assert(io.aluConflictPerf.asUInt.orR,
             "VecGroup ALU conflict cycle has no blocked ALU group")
     }

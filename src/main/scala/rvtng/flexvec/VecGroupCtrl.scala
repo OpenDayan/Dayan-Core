@@ -60,7 +60,8 @@ class VecGroupCtrl(params: VecParams) extends Module {
         params.multiplyRatio,
         params.integerRatio,
         params.sfuRatio,
-        params.convertRatio
+        params.convertRatio,
+        params.eruRatio
     )
     private val maxAluGroupRatio = aluGroupRatios.max
     private val aluGroupReserveWidth = math.max(1, log2Ceil(maxAluGroupRatio))

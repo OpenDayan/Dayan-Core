@@ -403,10 +403,11 @@ class VecLSU(params: VecParams) extends Module {
             activeIsSparseBroadcast || activeIsSparseLoad ||
             activeIsSparseStore || activeIsSparseAtomic
     private val activeSparseWritesRf =
-        activeIsSparseLinearLoad || activeIsSparseLoad || activeIsSparseAtomic
+        activeIsSparseLinearLoad || activeIsSparseLoad
     private val activeWritesScalar = activeIsSparseScalarLoad || activeIsScalarMove
     private val activeIsStore =
         activeIsSparseLinearStore || activeIsSparseScalarStore || activeIsSparseStore
+    private val activeCompletesAsStore = activeIsStore || activeIsSparseAtomic
     private val activeIsSparseScalar =
         activeIsSparseScalarLoad || activeIsSparseScalarStore
     private val activeIsBroadcast = activeIsSparseBroadcast || activeIsScalarBroadcast
@@ -593,7 +594,7 @@ class VecLSU(params: VecParams) extends Module {
             io.issueResp.valid := true.B
             io.issueResp.bits.threadId := active.cmd.threadId
             io.issueResp.bits.variableId := active.cmd.variableId
-            io.issueResp.bits.isStore := activeIsStore
+            io.issueResp.bits.isStore := activeCompletesAsStore
             state := sIdle
         }
     }

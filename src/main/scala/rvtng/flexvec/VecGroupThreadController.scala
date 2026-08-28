@@ -396,13 +396,16 @@ class VecGroupThreadController(params: VecParams) extends Module {
     preparedIssueReq.fixedLatency := decodedReg.fixedLatency
     private val issueNeedsMuxScalar =
         decodedReg.subOp(5, 3) === VecGroupSubOp.muxBase(5, 3)
-    private val regularLoadNeedsScalarMetadata =
-        VecRegularLoadDecode.fromScalar(instReg) || VecRegularLoadDecode.isMasked(instReg)
+    private val regularLsuNeedsScalarMetadata =
+        (decodedReg.subOp === VecGroupSubOp.lsuRegularLoad &&
+            (VecRegularLoadDecode.fromScalar(instReg) ||
+                VecRegularLoadDecode.isMasked(instReg))) ||
+        (decodedReg.subOp === VecGroupSubOp.lsuRegularStore &&
+            VecRegularStoreDecode.isMasked(instReg))
     preparedIssueReq.issueDelay := MuxCase(0.U, Seq(
         (issueNeedsMuxScalar || decodedReg.subOp === VecGroupSubOp.lsuSparseIndexed ||
             decodedReg.subOp === VecGroupSubOp.lsuSparseDyn) -> 1.U,
-        (decodedReg.subOp === VecGroupSubOp.lsuRegularLoad &&
-            regularLoadNeedsScalarMetadata) -> 1.U
+        regularLsuNeedsScalarMetadata -> 1.U
     ))
     // io.issueReq.bits.variableLatency := decodedReg.variableLatency
     // io.issueReq.bits.variableId := nextVariableId

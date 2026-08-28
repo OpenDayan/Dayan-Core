@@ -26,6 +26,8 @@ object FlexVecTiming {
   val compareReservationLatency = 1
   def sfuResultLatency(ratio: Int): Int =
     ratio + rvtng.sfu.SFUConfig.totalLatency(singleCycle = false) + 1
+  def eruResultLatency(ratio: Int): Int =
+    ratio + rvtng.utils.DayanFastERU.Latency + 1
   def laneConvertResultLatency(ratio: Int): Int =
     ratio + PipelinedFloatConvertLane.latency + 1
   def convertResultLatency(ratio: Int): Int = math.max(
@@ -41,7 +43,8 @@ object FlexVecTiming {
     FlexVecALUGroup.MultiplyId -> multiplyResultLatency(params.multiplyRatio),
     FlexVecALUGroup.IntegerId -> integerResultLatency(params.integerRatio),
     FlexVecALUGroup.SFUId -> sfuResultLatency(params.sfuRatio),
-    FlexVecALUGroup.ConvertId -> convertResultLatency(params.convertRatio)
+    FlexVecALUGroup.ConvertId -> convertResultLatency(params.convertRatio),
+    FlexVecALUGroup.ERUId -> eruResultLatency(params.eruRatio)
   )
 
   def schedulerFixedLatencies(params: VecParams): Seq[Int] = Seq(
@@ -52,7 +55,8 @@ object FlexVecTiming {
     muxMinMaxResultLatency(params.muxMinMaxRatio),
     compareReservationLatency,
     sfuResultLatency(params.sfuRatio),
-    convertResultLatency(params.convertRatio)
+    convertResultLatency(params.convertRatio),
+    eruResultLatency(params.eruRatio)
   )
 
   def requireSchedulerCompatible(params: VecParams): Unit = {
@@ -64,13 +68,14 @@ object FlexVecTiming {
 }
 
 case class VecParams(
-                    aluGroupCount: Int = 6,
+                    aluGroupCount: Int = 7,
                     muxMinMaxRatio: Int = 1,
                     fpAddSubRatio: Int = 2,
                     multiplyRatio: Int = 2,
                     integerRatio: Int = 2,
                     sfuRatio: Int = 8,
                     convertRatio: Int = 1,
+                    eruRatio: Int = 2,
 
                     maxInstCount: Int = 512,//VecInstQueue 最多能缓存多少条向量指令。
                     maxInflightBlock: Int = 4, // vFork 最多同时跟踪的在途 block 数量。
@@ -122,6 +127,7 @@ case class VecParams(
   def vecMultiplyLatency = FlexVecTiming.multiplyResultLatency(multiplyRatio)
   def vecMuxLatency = FlexVecTiming.muxMinMaxResultLatency(muxMinMaxRatio)
   def vecCmpLatency = FlexVecTiming.compareReservationLatency
+  def vecEruLatency = FlexVecTiming.eruResultLatency(eruRatio)
   def subRegEntriesPerThreadPerBank = vecRegCount / subRegBankCount
   def subRegBankDepth = maxThreadCount * subRegEntriesPerThreadPerBank
 
@@ -132,6 +138,7 @@ case class VecParams(
   require(integerRatio > 0)
   require(sfuRatio > 0)
   require(convertRatio > 0)
+  require(eruRatio > 0)
   require(maxVecGroup > 0)
   require(maxVecSubCore > 0)
   require(isPow2(laneWidth), "FlexVec shuffle requires a power-of-two lane width")
@@ -147,6 +154,7 @@ case class VecParams(
   require(subRegLaneWidth % integerRatio == 0)
   require(subRegLaneWidth % sfuRatio == 0)
   require(subRegLaneWidth % convertRatio == 0)
+  require(subRegLaneWidth % eruRatio == 0)
   require(uramParms.uramWord == 32,
     "FlexVec URAM channels must use 32-byte words")
   require(lsuPortBytes >= uramChannelBytes && lsuPortBytes % uramChannelBytes == 0,

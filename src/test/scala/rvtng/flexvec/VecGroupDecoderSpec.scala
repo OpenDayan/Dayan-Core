@@ -125,6 +125,25 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.decoded.writeQueue.expect(1.U)
       dut.io.decoded.fixedLatency.expect(FlexVecTiming.sfuResultLatency(params.sfuRatio).U)
 
+      // precision=1 selects the fast ERU encoding: op 0=exp2, op 1=recip.
+      dut.io.inst.raw.poke(raw(0x20,
+        (BigInt(2) << 20) | (BigInt(1) << 17) | (BigInt(3) << 7)).U)
+      dut.io.decoded.aluGroup.expect(VecGroupAluGroup.eru)
+      dut.io.decoded.subOp.expect(VecGroupSubOp.eruBase)
+      dut.io.decoded.aluOp.expect(ERUGroupOp.Exp2)
+      dut.io.decoded.src1.expect(3.U)
+      dut.io.decoded.fixedLatency.expect(FlexVecTiming.eruResultLatency(params.eruRatio).U)
+
+      dut.io.inst.raw.poke(raw(0x20,
+        (BigInt(1) << 25) | (BigInt(2) << 20) | (BigInt(1) << 17) |
+          (BigInt(1) << 12) | (BigInt(4) << 7)).U)
+      dut.io.decoded.aluGroup.expect(VecGroupAluGroup.eru)
+      dut.io.decoded.subOp.expect((56 + 1).U)
+      dut.io.decoded.aluOp.expect(ERUGroupOp.Rcp)
+      dut.io.decoded.src1.expect(4.U)
+      dut.io.decoded.writeQueue.expect(1.U)
+      dut.io.decoded.fixedLatency.expect(FlexVecTiming.eruResultLatency(params.eruRatio).U)
+
       // SFU opcode 6 is TANH and remains within the six-bit sub-op namespace.
       dut.io.inst.raw.poke(raw(0x20, (BigInt(2) << 20) | (BigInt(6) << 12)).U)
       dut.io.decoded.aluGroup.expect(VecGroupAluGroup.sfu)
@@ -315,6 +334,33 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.io.decoded.src2Valid.expect(false.B)
         dut.io.decoded.writesVec.expect(true.B)
       }
+
+      for (op <- 0 to 1) {
+        val fastSfuRaw =
+          (BigInt("100000", 2) << 26) |
+          (BigInt("00010", 2) << 20) |
+          (BigInt(1) << 17) |
+          (BigInt(op) << 12) |
+          (BigInt(1) << 7) |
+          0x0b
+        dut.io.inst.raw.poke(fastSfuRaw.U)
+        dut.io.decoded.aluGroup.expect(VecGroupAluGroup.eru)
+        dut.io.decoded.aluOp.expect(op.U)
+        dut.io.decoded.src1Valid.expect(true.B)
+        dut.io.decoded.writesVec.expect(true.B)
+      }
+
+      val reservedFastSfuRaw =
+        (BigInt("100000", 2) << 26) |
+        (BigInt("00010", 2) << 20) |
+        (BigInt(1) << 17) |
+        (BigInt(2) << 12) |
+        0x0b
+      dut.io.inst.raw.poke(reservedFastSfuRaw.U)
+      dut.io.decoded.aluGroup.expect(VecGroupAluGroup.none)
+      dut.io.decoded.src1Valid.expect(false.B)
+      dut.io.decoded.writesVec.expect(false.B)
+      dut.io.decoded.fixedLatency.expect(0.U)
 
       Seq(
         BigInt("8020808b", 16), // reserved SFU op 8

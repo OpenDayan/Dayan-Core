@@ -13,17 +13,17 @@ private[flexvec] object TopKRadixSortTestSupport {
   final case class Layout(laneWidth: Int) {
     require(laneWidth == 64)
 
+    val vectorsPerTask: Int = 16
+    val vectorCount: Int = InputCount / laneWidth
+    val taskCount: Int = vectorCount / vectorsPerTask
     val input: Long = 0x000L
     val output: Long = 0x100L
-    val taskStride: Long = 0x200L
-    val blockCount: Int = InputCount / laneWidth
-    val constantsBase: Long = blockCount * taskStride + 0x1000L
-    val radixMask: Long = 0x000L
-    val ones: Long = 0x100L
-    val prefixOrThreshold: Long = 0x200L
-    val prefixTaskBase: Long = constantsBase + 0x1000L
-    val prefixMasks: Long = 0x000L
+    val vectorStride: Long = 0x200L
+    val taskStride: Long = vectorsPerTask * vectorStride
+    val prefixTaskBase: Long = vectorCount * vectorStride + 0x1000L
     val prefixOutput: Long = 0x100L
+
+    require(InputCount % (laneWidth * vectorsPerTask) == 0)
   }
 
   final case class RadixPass(shift: Int, width: Int, selectedPrefix: Int) {
@@ -61,15 +61,20 @@ private[flexvec] object TopKRadixSortTestSupport {
     def scalarConst(name: String, dst: Int, lut: Int): Unit =
       instructions += KernelInst(name, scalarBitwiseRaw(dst, lut))
 
-    def scalarLoad(name: String, dst: Int, selector: Int, address: Long): Unit =
+    def g2sBroadcast64(name: String, dst: Int, value: BigInt): Unit =
       instructions += KernelInst(name, raw(0x10,
-        (BigInt(dst & 7) << 23) |
-          (BigInt(selector & 3) << 15) |
-          (BigInt(6) << 12)), address)
+        (BigInt(dst & 7) << 23) | (BigInt(1) << 17)), value)
 
     def load(name: String, queue: Int, selector: Int, address: Long): ClockReg =
       write(queue, KernelInst(name, raw(0x10,
         (BigInt(queue) << 25) | (BigInt(selector & 3) << 15)), address))
+
+    def g2vBroadcast32(
+      name: String,
+      queue: Int,
+      value: BigInt
+    ): ClockReg = write(queue, KernelInst(name, raw(0x10,
+      (BigInt(queue) << 25) | (BigInt(5) << 12)), value))
 
     def sparseLinearLoad(
       name: String,
@@ -138,16 +143,14 @@ private[flexvec] object TopKRadixSortTestSupport {
         (BigInt(source(keep)) << 15) |
         (BigInt(maskScalar & 7) << 12))))
 
-    def sparseAdd(
+    def sparseAtomicAdd(
       name: String,
-      queue: Int,
       operands: ClockReg,
       offsets: ClockReg,
       maskScalar: Int,
       baseAddress: Long
-    ): ClockReg = write(queue, KernelInst(name, raw(0x14,
-      (BigInt(queue) << 25) |
-        (BigInt(source(offsets)) << 20) |
+    ): Unit = instructions += KernelInst(name, raw(0x14,
+      (BigInt(source(offsets)) << 20) |
         (BigInt(source(operands)) << 15) |
         (BigInt(maskScalar & 7) << 12)), baseAddress))
 
@@ -171,48 +174,63 @@ private[flexvec] object TopKRadixSortTestSupport {
 
   def countProgram(pass: RadixPass, layout: Layout): Program = {
     val builder = new ClockHandsBuilder
-    val key = builder.load(
-      "key.load", queue = 0, selector = 0, address = layout.input)
-
-    if (pass.higherShift < 32) {
-      val keyPrefix = builder.shift(
-        "candidate.prefix", queue = 0, key, op = 3, amount = pass.higherShift)
-      val selectedPrefix = builder.load(
-        "candidate.selected-prefix", queue = 1, selector = 1,
-        address = layout.prefixOrThreshold)
-      builder.compare(
-        "candidate.match", kind = 1, predicate = 2, dstScalar = 0,
-        keyPrefix, selectedPrefix)
+    val selectedPrefix = if (pass.higherShift < 32) {
+      Some(builder.g2vBroadcast32(
+        "config.selected-prefix", queue = 1, pass.selectedPrefix))
     } else {
       builder.scalarConst("candidate.all", dst = 0, lut = 1)
+      None
     }
+    val ones = builder.g2vBroadcast32(
+      "config.ones", queue = 1, value = 1)
 
-    val shiftedDigit = if (pass.shift == 0) key else {
-      builder.shift("bucket.shift", queue = 0, key, op = 3, amount = pass.shift)
+    for (vector <- 0 until layout.vectorsPerTask) {
+      val prefix = s"vector.$vector"
+      val address = layout.input + vector * layout.vectorStride
+      val key = builder.load(
+        s"$prefix.key", queue = 0, selector = 0, address = address)
+      val shiftedKey = if (pass.shift == 0) key else {
+        builder.shift(
+          s"$prefix.radix-shift", queue = 0, key, op = 3, amount = pass.shift)
+      }
+
+      selectedPrefix.foreach { configuredPrefix =>
+        val keyPrefix = builder.shift(
+          s"$prefix.candidate-prefix", queue = 0,
+          shiftedKey, op = 3, amount = pass.width)
+        builder.compare(
+          s"$prefix.candidate-match", kind = 1, predicate = 2, dstScalar = 0,
+          keyPrefix, configuredPrefix)
+      }
+
+      val byteOffset = if (pass.higherShift == 32) {
+        builder.shift(
+          s"$prefix.byte-offset", queue = 0, shiftedKey, op = 1, amount = 2)
+      } else {
+        val isolated = builder.shift(
+          s"$prefix.isolate", queue = 0,
+          shiftedKey, op = 1, amount = 32 - pass.width)
+        builder.shift(
+          s"$prefix.byte-offset", queue = 0, isolated,
+          op = 3, amount = 32 - pass.width - 2)
+      }
+      builder.sparseAtomicAdd(
+        s"$prefix.atomic-add-one", ones, byteOffset,
+        maskScalar = 0, baseAddress = 0L)
     }
-    val radixMask = builder.load(
-      "bucket.mask", queue = 1, selector = 1, address = layout.radixMask)
-    val bucket = builder.intBinary(
-      "bucket.extract", queue = 0, func8 = 0x18, shiftedDigit, radixMask)
-    val byteOffset = builder.shift(
-      "bucket.byte-offset", queue = 0, bucket, op = 1, amount = 2)
-    val ones = builder.load(
-      "bucket.ones", queue = 1, selector = 1, address = layout.ones)
-    builder.sparseAdd(
-      "bucket.atomic-add-one", queue = 0, ones, byteOffset,
-      maskScalar = 0, baseAddress = 0L)
     builder.result()
   }
 
   def prefixSumProgram(layout: Layout): Program = {
     val builder = new ClockHandsBuilder
     val offsets = Vector(1, 2, 4, 8, 16, 32)
-    offsets.zipWithIndex.foreach { case (_, scalar) =>
-      builder.scalarLoad(
+    offsets.zipWithIndex.foreach { case (offset, scalar) =>
+      val mask = ((BigInt(1) << layout.laneWidth) - 1) &
+        ~((BigInt(1) << offset) - 1)
+      builder.g2sBroadcast64(
         s"prefix.mask.$scalar",
         dst = scalar,
-        selector = 1,
-        address = layout.prefixMasks + scalar * 8L)
+        value = mask)
     }
 
     var prefix = builder.sparseLinearLoad(
@@ -239,18 +257,23 @@ private[flexvec] object TopKRadixSortTestSupport {
     builder.result()
   }
 
-  def selectProgram(layout: Layout): Program = {
+  def selectProgram(layout: Layout, threshold: BigInt): Program = {
     val builder = new ClockHandsBuilder
-    val input = builder.load(
-      "select.input", queue = 0, selector = 0, address = layout.input)
-    val threshold = builder.load(
-      "select.threshold", queue = 1, selector = 1,
-      address = layout.prefixOrThreshold)
-    builder.compare(
-      "select.greater-or-equal", kind = 2, predicate = 3,
-      dstScalar = 6, input, threshold)
-    builder.maskedStore(
-      "select.store", input, maskScalar = 6, layout.output)
+    val thresholdVector = builder.g2vBroadcast32(
+      "config.threshold", queue = 1, threshold)
+    for (vector <- 0 until layout.vectorsPerTask) {
+      val prefix = s"vector.$vector"
+      val address = vector * layout.vectorStride
+      val input = builder.load(
+        s"$prefix.input", queue = 0, selector = 0,
+        address = address + layout.input)
+      builder.compare(
+        s"$prefix.greater-or-equal", kind = 2, predicate = 3,
+        dstScalar = 6, input, thresholdVector)
+      builder.maskedStore(
+        s"$prefix.store", input, maskScalar = 6,
+        address = address + layout.output)
+    }
     builder.result()
   }
 

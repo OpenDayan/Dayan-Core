@@ -29,6 +29,7 @@ private[flexvec] object VecGroupThroughputTestSupport {
     firstAcceptCycle: Int,
     lastDoneCycle: Int,
     totalCycles: Int,
+    executedInstructions: Long,
     acceptCycles: Vector[Int],
     doneCycles: Vector[Int],
     uramReadRequests: Int,
@@ -39,10 +40,11 @@ private[flexvec] object VecGroupThroughputTestSupport {
   ) {
     val tasksPerCycle: Double = taskCount.toDouble / totalCycles
     val cyclesPerTask: Double = totalCycles.toDouble / taskCount
+    val ipc: Double = executedInstructions.toDouble / totalCycles
 
     def summary(name: String): String =
       f"$name tasks=$taskCount totalCycles=$totalCycles " +
-        f"tasks/cycle=$tasksPerCycle%.6f cycles/task=$cyclesPerTask%.3f"
+        f"IPC=$ipc%.6f tasks/cycle=$tasksPerCycle%.6f cycles/task=$cyclesPerTask%.3f"
 
     def scheduleCount(name: String): Int =
       scheduleCounts.collectFirst { case (`name`, count) => count }.getOrElse(0)
@@ -74,11 +76,6 @@ private[flexvec] object VecGroupThroughputTestSupport {
 
     def readVector(base: Long): Vector[BigInt] =
       Vector.tabulate(params.laneWidth)(lane => words(base + lane * 4L))
-
-    def writeScalar64(address: Long, value: BigInt): Unit = {
-      words(address) = value & wordMask
-      words(address + 4L) = (value >> 32) & wordMask
-    }
 
     def accept(
       address: Long,
@@ -139,7 +136,7 @@ private[flexvec] object VecGroupThroughputTestSupport {
         val oldData = words(address)
         response(lane) = oldData
         op match {
-          case 0 =>
+          case 0 => ()
           case 1 => words(address) = operands(lane) & wordMask
           case 2 => words(address) = (oldData + operands(lane)) & wordMask
           case 3 => words(address) = oldData & operands(lane)
@@ -230,6 +227,7 @@ private[flexvec] object VecGroupThroughputTestSupport {
     val bankMask = params.instQueueBank - 1
     var nextTask = 0
     var completedTasks = 0
+    var executedInstructions = 0L
     var uramReadRequests = 0
     var uramWriteRequests = 0
     var sparseRequests = 0
@@ -239,9 +237,10 @@ private[flexvec] object VecGroupThroughputTestSupport {
       assert(cycle < maxCycles,
         s"timed out after $cycle cycles with $completedTasks/${tasks.length} tasks complete")
 
-      dut.io.taskIn.valid.poke((nextTask < tasks.length).B)
+      val canOfferTask = nextTask < tasks.length
+      dut.io.taskIn.valid.poke(canOfferTask.B)
       dut.io.taskIn.bits.poke(0.U.asTypeOf(new VecVForkTaskReq(params)))
-      if (nextTask < tasks.length) {
+      if (canOfferTask) {
         val task = tasks(nextTask)
         dut.io.taskIn.bits.slotId.poke(task.slotId.U)
         dut.io.taskIn.bits.startSlot.poke(0.U)
@@ -330,7 +329,7 @@ private[flexvec] object VecGroupThroughputTestSupport {
       }
 
       val taskFire =
-        nextTask < tasks.length && dut.io.taskIn.ready.peek().litToBoolean
+        canOfferTask && dut.io.taskIn.ready.peek().litToBoolean
       val taskRespFire =
         dut.io.taskResp.valid.peek().litToBoolean && dut.io.taskResp.ready.peek().litToBoolean
       val uramReqFire =
@@ -405,7 +404,10 @@ private[flexvec] object VecGroupThroughputTestSupport {
         nextTask += 1
       }
       if (taskRespFire) {
-        dut.io.taskResp.bits.executedInsts.expect(program.length.U)
+        val taskInstructions = dut.io.taskResp.bits.executedInsts.peek().litValue
+        assert(taskInstructions == program.length,
+          s"task executed $taskInstructions/${program.length} instructions")
+        executedInstructions += taskInstructions.toLong
         doneCycles += cycle
         completedTasks += 1
       }
@@ -460,6 +462,7 @@ private[flexvec] object VecGroupThroughputTestSupport {
       firstAcceptCycle = firstAcceptCycle,
       lastDoneCycle = lastDoneCycle,
       totalCycles = lastDoneCycle - firstAcceptCycle,
+      executedInstructions = executedInstructions,
       acceptCycles = acceptCycles.toVector,
       doneCycles = doneCycles.toVector,
       uramReadRequests = uramReadRequests,

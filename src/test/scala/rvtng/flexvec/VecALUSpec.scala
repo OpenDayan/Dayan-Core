@@ -11,7 +11,7 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "VecALU"
 
   private val params = VecParams(
-    aluGroupCount = 6,
+    aluGroupCount = 7,
     maxThreadCount = 8,
     subRegLaneWidth = 16,
     vecRegCount = 32
@@ -29,7 +29,8 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     FlexVecALUGroup.MultiplyId         -> params.multiplyRatio,
     FlexVecALUGroup.IntegerId          -> params.integerRatio,
     FlexVecALUGroup.SFUId              -> params.sfuRatio,
-    FlexVecALUGroup.ConvertId          -> params.convertRatio
+    FlexVecALUGroup.ConvertId          -> params.convertRatio,
+    FlexVecALUGroup.ERUId              -> params.eruRatio
   )
 
   private case class Request(
@@ -364,6 +365,17 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
           case 4 => Packed(packHalves(request.a.map(a => fp32ToFp16(a, request.rm))))
           case 5 => Packed(packHalves(request.a.map(a => fp32ToBf16(a, request.rm))))
         }
+
+      case FlexVecALUGroup.ERUId =>
+        val expected = request.a.map { bits =>
+          val x = bitsFloat(bits).toDouble
+          request.op match {
+            case 0 => math.pow(2.0, x)
+            case 1 => 1.0 / x
+          }
+        }
+        if (request.op == 0) Approx(expected, absTolerance = 0.08, relTolerance = 0.07)
+        else Approx(expected, absTolerance = 0.01, relTolerance = 0.01)
     }
     Right(ExpectedWrite(request.group, request.dstAddr & addrMask, result,
       s"group=${request.group} op=${request.op}"))
@@ -581,6 +593,8 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         7 -> floatVector(0.0f, 0.25f, 0.5f, 1.0f, 2.0f, 4.0f, 16.0f)
       )
       for (op <- 0 to 7) directed(Request(4, op, sfuInputs(op)))
+      directed(Request(6, 0, sfuInputs(1)))
+      directed(Request(6, 1, sfuInputs(5)))
 
       for (rm <- 0 to 4) {
         directed(Request(5, 0,
@@ -615,6 +629,7 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
           case 3 => random.nextInt(10)
           case 4 => random.nextInt(8)
           case 5 => random.nextInt(6)
+          case 6 => random.nextInt(2)
         }
         val a = group match {
           case 1 => Vector.fill(laneCount)(floatBits((random.nextFloat() - 0.5f) * 16.0f))
@@ -628,6 +643,10 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
           case 5 if op == 2 =>
             Vector.fill(laneCount)(BigInt(Vector(0x0001, 0x3555, 0x3c00, 0xc100, 0x7bff)(random.nextInt(5))))
           case 5 if op == 3 => Vector.fill(laneCount)(BigInt(random.nextInt(0x10000)))
+          case 6 if op == 0 =>
+            Vector.fill(laneCount)(floatBits((random.nextFloat() - 0.5f) * 2.0f))
+          case 6 =>
+            Vector.fill(laneCount)(floatBits(0.25f + random.nextFloat() * 8.0f))
           case _ => Vector.fill(laneCount)(BigInt(random.nextInt()) & u32Mask)
         }
         val b = group match {
@@ -735,7 +754,8 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         2 -> (0 to 2),
         3 -> (0 to 9),
         4 -> (0 to 7),
-        5 -> (0 to 5)
+        5 -> (0 to 5),
+        6 -> (0 to 1)
       )
       requiredOps.foreach { case (group, ops) =>
         ops.foreach(op => assert(coverage((group, op)) > 0, s"missing coverage for group $group op $op"))

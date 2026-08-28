@@ -92,6 +92,12 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
   private def vectorStoreFromScalarRaw: BigInt =
     (BigInt("010001", 2) << 26) | (BigInt("010", 2) << 12)
 
+  private def vectorMaskedStoreRaw(vrs1: Int, mask: Int): BigInt =
+    (BigInt("010001", 2) << 26) |
+      (BigInt(1) << 22) |
+      (BigInt(vrs1 & 0x1f) << 15) |
+      (BigInt(mask & 0x7) << 12)
+
   private def vectorIntRaw(func8: Int = 0x04, vrs1: Int = 0, vrs2: Int = 0): BigInt =
     (BigInt("100001", 2) << 26) |
       (BigInt(vrs2 & 0x1f) << 20) |
@@ -111,11 +117,17 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
       (BigInt(amount & 0x1f) << 12) |
       (BigInt(vrs1 & 0x1f) << 7)
 
-  private def vectorSfuRaw(op: Int, vrs1: Int, vb: Boolean = false): BigInt =
+  private def vectorSfuRaw(
+    op: Int,
+    vrs1: Int,
+    vb: Boolean = false,
+    fast: Boolean = false
+  ): BigInt =
     (BigInt("100000", 2) << 26) |
       (if (vb) BigInt(1) << 25 else BigInt(0)) |
       (BigInt("00010", 2) << 20) |
-      (BigInt(op & 0x3f) << 12) |
+      (if (fast) BigInt(1) << 17 else BigInt(0)) |
+      (BigInt(op & 0x1f) << 12) |
       (BigInt(vrs1 & 0x1f) << 7)
 
   private def vectorConvertRaw(op: Int, rm: Int, vrs1: Int, vb: Boolean = false): BigInt =
@@ -507,10 +519,10 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
     }
   }
 
-  it should "forward the complete shift immediate and SFU operation fields" in {
+  it should "forward the complete shift immediate and precise/fast SFU fields" in {
     simulate(new VecGroupThreadController(params)) { dut =>
       clearInputs(dut)
-      enqueueDynamicTask(dut, instCount = 2)
+      enqueueDynamicTask(dut, instCount = 3)
 
       supplyDynamicInst(dut, pc = 0, instRaw = vectorShiftRaw(op = 2, amount = 31, vrs1 = 16))
       waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
@@ -525,6 +537,15 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
       dut.io.issueReq.bits.aluOp.expect(SFUGroupOp.Rcp)
       dut.io.issueReq.bits.fixedLatency.expect(
         FlexVecTiming.sfuResultLatency(params.sfuRatio).U)
+      dut.clock.step()
+
+      supplyDynamicInst(dut, pc = 2,
+        instRaw = vectorSfuRaw(op = 1, vrs1 = 7, fast = true))
+      waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+      dut.io.issueReq.bits.aluGroup.expect(VecGroupAluGroup.eru)
+      dut.io.issueReq.bits.aluOp.expect(ERUGroupOp.Rcp)
+      dut.io.issueReq.bits.fixedLatency.expect(
+        FlexVecTiming.eruResultLatency(params.eruRatio).U)
     }
   }
 
@@ -550,7 +571,7 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
   it should "publish operand-preparation delays for vector requests" in {
     simulate(new VecGroupThreadController(params)) { dut =>
       clearInputs(dut)
-      enqueueDynamicTask(dut, instCount = 4)
+      enqueueDynamicTask(dut, instCount = 5)
 
       supplyDynamicInst(dut, pc = 0, instRaw = vectorSparseRaw(op6 = 0x12))
       waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
@@ -574,9 +595,16 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
       dut.io.issueReq.bits.fixedLatency.expect(params.vecShuffleLatency.U)
       dut.clock.step()
 
+      supplyDynamicInst(dut, pc = 3, instRaw = vectorMaskedStoreRaw(vrs1 = 3, mask = 6))
+      waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+      dut.io.issueReq.bits.subOp.expect(VecGroupSubOp.lsuRegularStore)
+      dut.io.issueReq.bits.src1Valid.expect(true.B)
+      dut.io.issueReq.bits.issueDelay.expect(1.U)
+      dut.clock.step()
+
       val maskedScalarBroadcast = vectorLoadRaw |
         (BigInt(10) << 20) | (BigInt(4) << 15) | (BigInt(2) << 12) | (BigInt(1) << 7)
-      supplyDynamicInst(dut, pc = 3, instRaw = maskedScalarBroadcast)
+      supplyDynamicInst(dut, pc = 4, instRaw = maskedScalarBroadcast)
       waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
       dut.io.issueReq.bits.subOp.expect(VecGroupSubOp.lsuRegularLoad)
       dut.io.issueReq.bits.issueDelay.expect(1.U)

@@ -56,7 +56,8 @@ class VecInst extends Bundle {
     def mux_cmp_kind: UInt = raw(11, 10)
     def unary_unit:     UInt = raw(24, 20)
     def unary_subclass: UInt = raw(19, 18)
-    def unary_op:       UInt = raw(17, 12)
+    def unary_precision: Bool = raw(17).asBool
+    def unary_op:       UInt = raw(16, 12)
     def shift_op:       UInt = raw(19, 17)
     def shift_amount:   UInt = raw(16, 12)
     def convert_op:     UInt = raw(17, 15)

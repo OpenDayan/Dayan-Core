@@ -10,6 +10,7 @@ object VecGroupAluGroup {
     val integer = FlexVecALUGroup.Integer
     val sfu = FlexVecALUGroup.SFU
     val convert = FlexVecALUGroup.Convert
+    val eru = FlexVecALUGroup.ERU
     val none = 7.U(3.W)
 
     val int = integer
@@ -35,9 +36,10 @@ object VecGroupSubOp {
     val muxBase = 40.U(6.W)
     val cmpBase = 48.U(6.W)
     val sfuBase = 56.U(6.W)
-    // The six-bit sub-op namespace is full. SFU and Convert share the last
-    // range and remain unambiguous through aluGroup.
+    // The six-bit sub-op namespace is full. SFU, Convert, and ERU share the
+    // last range and remain unambiguous through aluGroup.
     val convertBase = sfuBase
+    val eruBase = sfuBase
 
     val mux2 = MuxMinMaxCompareOp.Mux2
     val intCmp = MuxMinMaxCompareOp.IntCmp
@@ -116,6 +118,17 @@ object VecRegularStoreDecode {
             (inst.subfunc3 === 2.U || inst.subfunc3 === 3.U)
 }
 
+object VecSparseDecode {
+    def isIndexedAtomic(inst: VecInst): Bool =
+        inst.op6 >= "b010100".U && inst.op6 <= "b010111".U
+
+    def isDynamicAtomic(inst: VecInst): Bool =
+        (inst.op6 === "b011000".U &&
+            (inst.raw(11, 10) === 2.U || inst.raw(11, 10) === 3.U)) ||
+        (inst.op6 === "b011001".U &&
+            (inst.raw(11, 10) === 0.U || inst.raw(11, 10) === 1.U))
+}
+
 class VecGroupDecodedInst extends Bundle {
     val isScalar = Bool()
     val isScalarBranch = Bool()
@@ -151,9 +164,14 @@ class VecGroupDecoder(params: VecParams) extends Module {
     private val isVectorShift =
         isVectorUnary && inst.unary_unit === VecUnaryUnit.Shift &&
         inst.shift_op >= 1.U && inst.shift_op <= 3.U
-    private val isVectorSfu =
+    private val isVectorSfuClass =
         isVectorUnary && inst.unary_unit === VecUnaryUnit.Special &&
-        inst.unary_subclass === VecUnarySubclass.SFU && inst.unary_op <= SFUGroupOp.Sqrt
+        inst.unary_subclass === VecUnarySubclass.SFU
+    private val isVectorPreciseSfu =
+        isVectorSfuClass && !inst.unary_precision && inst.unary_op <= SFUGroupOp.Sqrt
+    private val isVectorFastSfu =
+        isVectorSfuClass && inst.unary_precision && inst.unary_op <= ERUGroupOp.Rcp
+    private val isVectorSfu = isVectorPreciseSfu || isVectorFastSfu
     private val isVectorConvert =
         isVectorUnary && inst.unary_unit === VecUnaryUnit.Special &&
         inst.unary_subclass === VecUnarySubclass.Convert && inst.convert_op <= ConvertGroupOp.BF16ToMXFP8 &&
@@ -180,9 +198,11 @@ class VecGroupDecoder(params: VecParams) extends Module {
     private val regularLoadMasked = VecRegularLoadDecode.isMasked(inst)
     private val regularLoadUsesShuffle = VecRegularLoadDecode.isLocalUnmaskedBroadcast(inst)
     private val regularStoreFromScalar = VecRegularStoreDecode.fromScalar(inst)
-    private val sparseIndexedWritesVec = isSparseIndexed && (op6 === "b010010".U || op6 >= "b010100".U)
+    private val sparseIndexedWritesVec = isSparseIndexed && op6 === "b010010".U
     private val sparseDynStore =
         isSparseDyn && !inst.raw(26) && inst.raw(11, 10) === 1.U && !inst.vb
+    private val sparseDynWritesVec =
+        isSparseDyn && !sparseDynStore && !VecSparseDecode.isDynamicAtomic(inst)
     private val muxCmpWritesVec = isMuxCmp && muxCmpKind === 0.U
     private val cmpWritesScalar = isMuxCmp && (muxCmpKind === 1.U || muxCmpKind === 2.U)
 
@@ -247,7 +267,12 @@ class VecGroupDecoder(params: VecParams) extends Module {
             3.U -> IntegerGroupOp.VSrl
         ))
         latency := FlexVecTiming.integerResultLatency(params.integerRatio).U
-    }.elsewhen(isVectorSfu) {
+    }.elsewhen(isVectorFastSfu) {
+        group := VecGroupAluGroup.eru
+        subOp := VecGroupSubOp.eruBase | inst.unary_op(2, 0)
+        aluOp := inst.unary_op(3, 0)
+        latency := FlexVecTiming.eruResultLatency(params.eruRatio).U
+    }.elsewhen(isVectorPreciseSfu) {
         group := VecGroupAluGroup.sfu
         subOp := VecGroupSubOp.sfuBase | inst.unary_op(2, 0)
         aluOp := inst.unary_op(3, 0)
@@ -320,12 +345,12 @@ class VecGroupDecoder(params: VecParams) extends Module {
     io.decoded.writesVec :=
         (isRegularLoad && !regularLoadToScalar) ||
         sparseIndexedWritesVec ||
-        (isSparseDyn && !sparseDynStore) ||
+        sparseDynWritesVec ||
         isShuffle || isVectorShift || isVectorSfu || isVectorConvert || isVectorInt || isVectorFp || muxCmpWritesVec
     io.decoded.writesScalar := cmpWritesScalar || regularLoadToScalar
     io.decoded.writeQueue := inst.vb.asUInt
     io.decoded.variableLatency :=
         (isRegularLoad && !regularLoadToScalar && !regularLoadUsesShuffle) ||
-            sparseIndexedWritesVec || (isSparseDyn && !sparseDynStore)
+            sparseIndexedWritesVec || sparseDynWritesVec
     io.decoded.fixedLatency := Mux(io.decoded.variableLatency || (!io.decoded.writesVec && !io.decoded.writesScalar), 0.U, latency)
 }

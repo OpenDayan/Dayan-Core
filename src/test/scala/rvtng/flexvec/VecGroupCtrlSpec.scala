@@ -28,6 +28,9 @@ class VecGroupCtrlSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     (BigInt(0x22) << 26) | (BigInt(op & 3) << 10)
   private def sfuRaw(op: Int): BigInt =
     (BigInt(0x20) << 26) | (BigInt(0x02) << 20) | (BigInt(op & 0x3f) << 12)
+  private def eruRaw(op: Int): BigInt =
+    (BigInt(0x20) << 26) | (BigInt(0x02) << 20) |
+      (BigInt(1) << 17) | (BigInt(op & 0x1f) << 12)
 
   private def clearInputs(dut: VecGroupCtrl): Unit = {
     dut.io.groupId.poke(0.U)
@@ -93,7 +96,8 @@ class VecGroupCtrlSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       FlexVecALUGroup.MultiplyId -> params.vecMultiplyLatency,
       FlexVecALUGroup.IntegerId -> params.vecIntLatency,
       FlexVecALUGroup.SFUId -> FlexVecTiming.sfuResultLatency(params.sfuRatio),
-      FlexVecALUGroup.ConvertId -> FlexVecTiming.convertResultLatency(params.convertRatio)
+      FlexVecALUGroup.ConvertId -> FlexVecTiming.convertResultLatency(params.convertRatio),
+      FlexVecALUGroup.ERUId -> FlexVecTiming.eruResultLatency(params.eruRatio)
     ))
     assert(FlexVecTiming.schedulerFixedLatencies(params).max ==
       FlexVecTiming.sfuResultLatency(params.sfuRatio))
@@ -108,6 +112,7 @@ class VecGroupCtrlSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     assert(compatible.vecFpLatency == FlexVecTiming.fpAddSubResultLatency(1))
     assert(compatible.vecMultiplyLatency == FlexVecTiming.multiplyResultLatency(1))
     assert(compatible.vecIntLatency == FlexVecTiming.integerResultLatency(1))
+    assert(params.vecEruLatency == params.eruRatio + rvtng.utils.DayanFastERU.Latency + 1)
     FlexVecTiming.requireSchedulerCompatible(compatible)
   }
 
@@ -164,6 +169,30 @@ class VecGroupCtrlSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.scheduleStatus.aluConflict.expect(true.B)
       dut.io.scheduleStatus.aluConflictMask.expect(
         ((1 << FlexVecALUGroup.FPAddSubId) | (1 << FlexVecALUGroup.SFUId)).U)
+    }
+  }
+
+  it should "reserve the ERU group for its configured issue ratio" in {
+    simulate(new VecGroupCtrl(params)) { dut =>
+      clearInputs(dut)
+      dut.io.issueReq.ready.poke(false.B)
+      enqueueTask(dut, slotId = 0)
+      enqueueTask(dut, slotId = 1)
+      feedInst(dut, thread = 0, instRaw = eruRaw(op = 0))
+      feedInst(dut, thread = 1, instRaw = eruRaw(op = 1))
+
+      waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+      dut.io.issueReq.bits.aluGroup.expect(VecGroupAluGroup.eru)
+      dut.io.issueReq.ready.poke(true.B)
+      dut.clock.step()
+
+      dut.io.issueReq.valid.expect(false.B)
+      dut.io.scheduleStatus.aluConflict.expect(true.B)
+      dut.io.scheduleStatus.aluConflictMask.expect((1 << FlexVecALUGroup.ERUId).U)
+
+      dut.clock.step()
+      dut.io.issueReq.valid.expect(true.B)
+      dut.io.issueReq.bits.aluGroup.expect(VecGroupAluGroup.eru)
     }
   }
 

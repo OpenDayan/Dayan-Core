@@ -31,6 +31,7 @@ class RVTPerfEvent extends Bundle {
   val vecGroup0AluConflictInteger = Bool()
   val vecGroup0AluConflictSfu = Bool()
   val vecGroup0AluConflictConvert = Bool()
+  val vecGroup0AluConflictEru = Bool()
 
   val vecGroup1Issue = Bool()
   val vecGroup1Idle = Bool()
@@ -52,6 +53,7 @@ class RVTPerfEvent extends Bundle {
   val vecGroup1AluConflictInteger = Bool()
   val vecGroup1AluConflictSfu = Bool()
   val vecGroup1AluConflictConvert = Bool()
+  val vecGroup1AluConflictEru = Bool()
 
   val uramBankRd0  = Bool()
   val uramBankRd1  = Bool()
@@ -144,7 +146,8 @@ object RVTPerfEvent {
     "AluConflictMultiply",
     "AluConflictInteger",
     "AluConflictSfu",
-    "AluConflictConvert"
+    "AluConflictConvert",
+    "AluConflictEru"
   )
 
   def vecGroupScheduleName(groupId: Int, suffix: String): String = {

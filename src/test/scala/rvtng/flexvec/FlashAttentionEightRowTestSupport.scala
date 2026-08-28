@@ -35,10 +35,10 @@ private[flexvec] object FlashAttentionEightRowTestSupport {
     subtract: Int,
     multiply: Int,
     shuffle: Int,
-    sfu: Int
+    eru: Int
   ) {
     val lsu: Int = loads + stores
-    val total: Int = lsu + max + add + subtract + multiply + shuffle + sfu
+    val total: Int = lsu + max + add + subtract + multiply + shuffle + eru
   }
 
   final case class Workload(d: Int) {
@@ -67,8 +67,8 @@ private[flexvec] object FlashAttentionEightRowTestSupport {
         val score = builder.load(s"prob.score.$slice", queue = 0, selector = 0, address)
         val centered = builder.fpBinary(
           s"prob.center.$slice", fpSub, queue = 0, score, newM)
-        val probability = builder.sfu(
-          s"prob.exp2.$slice", queue = 0, op = 1, centered)
+        val probability = builder.eru(
+          s"prob.exp2.$slice", queue = 0, op = 0, centered)
         builder.store(s"prob.store.$slice", selector = 0, probability, address)
         tileSum = Some(tileSum.fold(probability) { sum =>
           builder.fpBinary(s"sum.scan.$slice", fpAdd, queue = 0, sum, probability)
@@ -83,7 +83,7 @@ private[flexvec] object FlashAttentionEightRowTestSupport {
 
       val alphaDelta = builder.fpBinary(
         "state.alpha.delta", fpSub, queue = 0, oldM, newM)
-      val alpha = builder.sfu("state.alpha", queue = 0, op = 1, alphaDelta)
+      val alpha = builder.eru("state.alpha", queue = 0, op = 0, alphaDelta)
       val oldL = builder.load("state.l", queue = 1, selector = 1, layout.l)
       val scaledOldL = builder.fpBinary(
         "state.alpha.old.l", fpMul, queue = 0, alpha, oldL)
@@ -104,7 +104,7 @@ private[flexvec] object FlashAttentionEightRowTestSupport {
       subtract = layout.slices + 1,
       multiply = 1,
       shuffle = 6,
-      sfu = layout.slices + 1
+      eru = layout.slices + 1
     )
     val expectedReadRequestsPerTask: Int = 4 * layout.slices + 4
     val expectedWriteRequestsPerTask: Int = 2 * layout.slices + 4
@@ -224,11 +224,12 @@ private[flexvec] object FlashAttentionEightRowTestSupport {
       write(queue, KernelInst(name, raw(0x1f,
         (BigInt(queue) << 25) | (BigInt(source(value)) << 15)), amount))
 
-    def sfu(name: String, queue: Int, op: Int, value: ClockReg): ClockReg =
+    def eru(name: String, queue: Int, op: Int, value: ClockReg): ClockReg =
       write(queue, KernelInst(name, raw(0x20,
         (BigInt(queue) << 25) |
           (BigInt(0x02) << 20) |
-          (BigInt(op & 0x3f) << 12) |
+          (BigInt(1) << 17) |
+          (BigInt(op & 0x1f) << 12) |
           (BigInt(source(value)) << 7))))
 
     def result(): Vector[KernelInst] = instructions.toVector
