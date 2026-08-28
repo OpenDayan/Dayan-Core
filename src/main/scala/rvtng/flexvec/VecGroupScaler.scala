@@ -32,9 +32,6 @@ private class VecGroupScalerStage1(params: VecParams) extends Bundle {
     val writeValid = Bool()
     val writeAddr = UInt(3.W)
     val nonIterWriteData = UInt(64.W)
-    val iterBase = UInt(64.W)
-    val iterDelta = UInt(64.W)
-    val isIterator = Bool()
 }
 
 /*
@@ -107,15 +104,12 @@ class VecGroupScaler(params: VecParams) extends Module {
     private val logicData = VecInit((0 until 64).map { bit =>
         pipe0.req.logicLut(Cat(pipe0.src1(bit), pipe0.src2(bit)))
     }).asUInt
-    private val dim0Product = (pipe0.req.d0 * pipe0.req.iterDim0Stride).pad(64)
-    private val dim1Product = (pipe0.req.d1 * pipe0.req.iterDim1Stride).pad(64)
-    private val iterDelta = (dim0Product +& dim1Product)(63, 0)
     private val nonIterWriteData = MuxLookup(pipe0.req.op, scalarResult32.pad(64))(Seq(
         VecGroupScalarOp.getDim -> pipe0.req.coord.pad(64),
+        VecGroupScalarOp.getS -> pipe0.req.iterValue,
+        VecGroupScalarOp.getV -> pipe0.req.iterValue,
         VecGroupScalarOp.bitwise -> logicData
     ))
-    private val isIterator = pipe0.req.op === VecGroupScalarOp.getS ||
-        pipe0.req.op === VecGroupScalarOp.getV
 
     private val isBranch = pipe0.req.op >= VecGroupScalarOp.beq && pipe0.req.op <= VecGroupScalarOp.bge
     private val branchCond = MuxLookup(pipe0.req.op, false.B)(Seq(
@@ -139,16 +133,13 @@ class VecGroupScaler(params: VecParams) extends Module {
     nextResp.branchExit := isBranch && branchCond && !branchTargetInRange
     nextResp.branchTarget := branchTarget
 
-    private val iterWriteData = (pipe1.iterBase +& pipe1.iterDelta)(63, 0)
-    private val pipe1WriteData = Mux(pipe1.isIterator, iterWriteData, pipe1.nonIterWriteData)
-
     when(pipe2Ready) {
         pipe2Valid := pipe1Valid
         when(pipe1Valid) {
             pipe2Resp := pipe1.resp
             pipe2WriteValid := pipe1.writeValid
             pipe2WriteAddr := pipe1.writeAddr
-            pipe2WriteData := pipe1WriteData
+            pipe2WriteData := pipe1.nonIterWriteData
         }
     }
     when(pipe1Ready) {
@@ -158,9 +149,6 @@ class VecGroupScaler(params: VecParams) extends Module {
             pipe1.writeValid := pipe0.req.op =/= VecGroupScalarOp.invalid && !isBranch
             pipe1.writeAddr := pipe0.req.dstAddr
             pipe1.nonIterWriteData := nonIterWriteData
-            pipe1.iterBase := pipe0.req.iterBase
-            pipe1.iterDelta := iterDelta
-            pipe1.isIterator := isIterator
         }
     }
     when(pipe0Ready) {

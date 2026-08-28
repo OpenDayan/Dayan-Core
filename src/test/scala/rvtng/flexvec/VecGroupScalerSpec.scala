@@ -81,11 +81,7 @@ class VecGroupScalerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       pc: Int = 0,
       instCount: Int = 8,
       coord: Int = 0,
-      iterBase: BigInt = 0,
-      dim0Stride: Int = 0,
-      dim1Stride: Int = 0,
-      d0: Int = 0,
-      d1: Int = 0,
+      iterValue: BigInt = 0,
       thread: Int = 0): Unit = {
     dut.io.req.valid.poke(true.B)
     dut.io.req.bits.poke(0.U.asTypeOf(new VecGroupScalarIssueReq(params)))
@@ -99,11 +95,7 @@ class VecGroupScalerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.req.bits.logicLut.poke(lut.U)
     dut.io.req.bits.branchOffset.poke((offset & 0xff).U)
     dut.io.req.bits.coord.poke(coord.U)
-    dut.io.req.bits.iterBase.poke(iterBase.U)
-    dut.io.req.bits.iterDim0Stride.poke(dim0Stride.U)
-    dut.io.req.bits.iterDim1Stride.poke(dim1Stride.U)
-    dut.io.req.bits.d0.poke(d0.U)
-    dut.io.req.bits.d1.poke(d1.U)
+    dut.io.req.bits.iterValue.poke(iterValue.U)
     dut.io.req.ready.expect(true.B)
     dut.clock.step()
     dut.io.req.valid.poke(false.B)
@@ -137,7 +129,7 @@ class VecGroupScalerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     if (taken) dut.io.resp.bits.branchTarget.expect(target.U)
   }
 
-  it should "three-stage scalar arithmetic, iterator, and full-width predicate operations" in {
+  it should "three-stage scalar arithmetic, hardware iterator, and full-width predicate operations" in {
     simulate(new VecGroupScaler(params)) { dut =>
       clearInputs(dut)
 
@@ -163,10 +155,10 @@ class VecGroupScalerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       expectCompletion(dut)
       assert(readScalar(dut, 6) == 0x12345)
 
-      issue(dut, VecGroupScalarOp.getV, dst = 7,
-        iterBase = BigInt("100010", 16), dim0Stride = 7, dim1Stride = 11, d0 = 3, d1 = 5)
+      val iteratorValue = BigInt("100010", 16) + 3 * 7 + 5 * 11
+      issue(dut, VecGroupScalarOp.getV, dst = 7, iterValue = iteratorValue)
       expectCompletion(dut)
-      assert(readScalar(dut, 7) == BigInt("100010", 16) + 3 * 7 + 5 * 11)
+      assert(readScalar(dut, 7) == iteratorValue)
 
       dut.io.clear.valid.poke(true.B)
       dut.io.clear.bits.poke(0.U)
@@ -188,9 +180,9 @@ class VecGroupScalerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.resp.ready.poke(false.B)
       issue(dut, VecGroupScalarOp.add,
         dst = 3, src1 = 1, src2 = 2, thread = 0)
+      val iteratorValue = 100 + 3 * 7 + 5 * 11
       issue(dut, VecGroupScalarOp.getV,
-        dst = 4, iterBase = 100, dim0Stride = 7, dim1Stride = 11,
-        d0 = 3, d1 = 5, thread = 1)
+        dst = 4, iterValue = iteratorValue, thread = 1)
       issue(dut, VecGroupScalarOp.bge,
         src1 = 1, src2 = 2, offset = 10, pc = 1, instCount = 8, thread = 2)
 
@@ -214,7 +206,7 @@ class VecGroupScalerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.resp.valid.expect(false.B)
 
       assert(readScalar(dut, addr = 3, thread = 0) == 12)
-      assert(readScalar(dut, addr = 4, thread = 1) == 100 + 3 * 7 + 5 * 11)
+      assert(readScalar(dut, addr = 4, thread = 1) == iteratorValue)
     }
   }
 

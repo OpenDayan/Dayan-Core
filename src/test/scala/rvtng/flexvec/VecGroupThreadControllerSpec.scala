@@ -59,23 +59,6 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
     dut.io.taskIn.valid.poke(false.B)
   }
 
-  private def enqueueStaticTask(
-    dut: VecGroupThreadController,
-    dim0: Int,
-    dim1: Int
-  ): Unit = {
-    dut.io.taskIn.valid.poke(true.B)
-    dut.io.taskIn.bits.poke(0.U.asTypeOf(new VecVForkTaskReq(params)))
-    dut.io.taskIn.bits.instCount.poke(5.U)
-    dut.io.taskIn.bits.cmd.raw.poke(
-      vforkPayload(pro0 = 1, pro1 = 2, loop = 3, epi1 = 4, epi0 = 5).U)
-    dut.io.taskIn.bits.csr.dim0.poke(dim0.U)
-    dut.io.taskIn.bits.csr.dim1.poke(dim1.U)
-    dut.io.taskIn.ready.expect(true.B)
-    dut.clock.step()
-    dut.io.taskIn.valid.poke(false.B)
-  }
-
   private def enqueueDynamicScalarTask(dut: VecGroupThreadController): Unit = {
     enqueueDynamicTask(dut, instCount = 1)
   }
@@ -156,6 +139,12 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
       (BigInt(sd & 0x7) << 12) |
       (BigInt(1) << 10)
 
+  private def scalarIteratorRaw(vector: Boolean, selector: Int, dst: Int = 0): BigInt =
+    (BigInt("111110", 2) << 26) |
+      (BigInt(dst & 0x7) << 23) |
+      (BigInt(if (vector) 3 else 2) << 15) |
+      (BigInt(selector & 0x3) << 10)
+
   private def waitFor(cond: => Boolean, dut: VecGroupThreadController, maxCycles: Int = 16): Unit = {
     var cycles = 0
     while (!cond && cycles < maxCycles) {
@@ -228,32 +217,96 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
     }
   }
 
-  it should "carry for-loop exit coordinates into epi1 and epi0" in {
+  it should "advance all hardware iterators through loop and epilogue coordinates" in {
+    val iteratorCases = Seq(
+      (false, 2, 0x1000, 7, 11),
+      (true, 3, 0x2000, 13, 17)
+    )
+    val expected = Seq(
+      (0, 0, 0),
+      (1, 0, 0),
+      (2, 0, 0),
+      (2, 0, 1),
+      (3, 0, 2),
+      (1, 1, 0),
+      (2, 1, 0),
+      (2, 1, 1),
+      (3, 1, 2),
+      (4, 2, 2)
+    )
+
+    iteratorCases.foreach { case (vector, selector, base, dim0Stride, dim1Stride) =>
+      simulate(new VecGroupThreadController(params)) { dut =>
+        clearInputs(dut)
+        dut.io.taskIn.valid.poke(true.B)
+        dut.io.taskIn.bits.poke(0.U.asTypeOf(new VecVForkTaskReq(params)))
+        dut.io.taskIn.bits.instCount.poke(5.U)
+        dut.io.taskIn.bits.cmd.raw.poke(
+          vforkPayload(pro0 = 1, pro1 = 2, loop = 3, epi1 = 4, epi0 = 5).U)
+        dut.io.taskIn.bits.csr.dim0.poke(1.U)
+        dut.io.taskIn.bits.csr.dim1.poke(1.U)
+        if (vector) {
+          dut.io.taskIn.bits.vBase(selector).poke(base.U)
+          dut.io.taskIn.bits.csr.v(selector).dim0Stride.poke(dim0Stride.U)
+          dut.io.taskIn.bits.csr.v(selector).dim1Stride.poke(dim1Stride.U)
+        } else {
+          dut.io.taskIn.bits.sBase(selector).poke(base.U)
+          dut.io.taskIn.bits.csr.s(selector).dim0Stride.poke(dim0Stride.U)
+          dut.io.taskIn.bits.csr.s(selector).dim1Stride.poke(dim1Stride.U)
+        }
+        dut.io.taskIn.ready.expect(true.B)
+        dut.clock.step()
+        dut.io.taskIn.valid.poke(false.B)
+
+        expected.foreach { case (pc, d0, d1) =>
+          supplyDynamicInst(dut, pc = pc,
+            instRaw = scalarIteratorRaw(vector, selector))
+          waitFor(dut.io.scalarIssueReq.valid.peek().litToBoolean, dut)
+          dut.io.scalarIssueReq.bits.pc.expect(pc.U)
+          dut.io.scalarIssueReq.bits.op.expect(
+            if (vector) VecGroupScalarOp.getV else VecGroupScalarOp.getS)
+          dut.io.scalarIssueReq.bits.iterValue.expect(
+            (base + d0 * dim0Stride + d1 * dim1Stride).U)
+          dut.clock.step()
+
+          dut.io.scalarIssueResp.valid.poke(true.B)
+          dut.io.scalarIssueResp.bits.threadId.poke(0.U)
+          dut.clock.step()
+          dut.io.scalarIssueResp.valid.poke(false.B)
+        }
+
+        waitFor(dut.io.taskResp.valid.peek().litToBoolean, dut, maxCycles = 32)
+        dut.io.taskResp.bits.executedInsts.expect(expected.size.U)
+      }
+    }
+  }
+
+  it should "select every scalar and vector hardware iterator" in {
     simulate(new VecGroupThreadController(params)) { dut =>
       clearInputs(dut)
-      assert(dut.io.scalarIssueReq.bits.d0.getWidth == 25)
-      assert(dut.io.scalarIssueReq.bits.d1.getWidth == 25)
-      enqueueStaticTask(dut, dim0 = 1, dim1 = 1)
+      val scalarBases = Seq(0x100, 0x200, 0x300, 0x400)
+      val vectorBases = Seq(0x1000, 0x2000, 0x3000, 0x4000)
 
-      val expected = Seq(
-        (0, 0, 0),
-        (1, 0, 0),
-        (2, 0, 0),
-        (2, 0, 1),
-        (3, 0, 2),
-        (1, 1, 0),
-        (2, 1, 0),
-        (2, 1, 1),
-        (3, 1, 2),
-        (4, 2, 2)
-      )
+      dut.io.taskIn.valid.poke(true.B)
+      dut.io.taskIn.bits.poke(0.U.asTypeOf(new VecVForkTaskReq(params)))
+      dut.io.taskIn.bits.instCount.poke(8.U)
+      dut.io.taskIn.bits.cmd.raw.poke((BigInt(1) << 40).U)
+      for (i <- 0 until 4) {
+        dut.io.taskIn.bits.sBase(i).poke(scalarBases(i).U)
+        dut.io.taskIn.bits.vBase(i).poke(vectorBases(i).U)
+      }
+      dut.io.taskIn.ready.expect(true.B)
+      dut.clock.step()
+      dut.io.taskIn.valid.poke(false.B)
 
-      expected.foreach { case (pc, d0, d1) =>
-        supplyDynamicInst(dut, pc = pc, instRaw = BigInt("111110", 2) << 26)
+      (0 until 8).foreach { pc =>
+        val vector = pc >= 4
+        val selector = pc & 3
+        val expected = if (vector) vectorBases(selector) else scalarBases(selector)
+        supplyDynamicInst(dut, pc,
+          scalarIteratorRaw(vector, selector))
         waitFor(dut.io.scalarIssueReq.valid.peek().litToBoolean, dut)
-        dut.io.scalarIssueReq.bits.pc.expect(pc.U)
-        dut.io.scalarIssueReq.bits.d0.expect(d0.U)
-        dut.io.scalarIssueReq.bits.d1.expect(d1.U)
+        dut.io.scalarIssueReq.bits.iterValue.expect(expected.U)
         dut.clock.step()
 
         dut.io.scalarIssueResp.valid.poke(true.B)
@@ -263,7 +316,7 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
       }
 
       waitFor(dut.io.taskResp.valid.peek().litToBoolean, dut, maxCycles = 32)
-      dut.io.taskResp.bits.executedInsts.expect(expected.size.U)
+      dut.io.taskResp.bits.executedInsts.expect(8.U)
     }
   }
 
