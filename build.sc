@@ -200,10 +200,30 @@ object `package` extends SbtModule with ScalafmtModule {
   }
 
   object test extends SbtTests with TestModule.ScalaTest {
+    private val flexVecIntegrationSuites = Seq(
+      "rvtng.flexvec.FlexVecInstructionThroughputSpec",
+      "rvtng.flexvec.FlexVecAttentionSpec",
+      "rvtng.flexvec.FlexVecActivationSpec",
+      "rvtng.flexvec.FlexVecRadixSortSpec"
+    )
+
     override def mvnDeps = super.mvnDeps() ++ Seq(
       v.scalatest,
     )
     override def forkArgs = super.forkArgs()
     def testFramework = "org.scalatest.tools.Framework"
+
+    override def testForkGrouping = Task {
+      val classes = discoveredTestClasses()
+      if (sys.env.get("RVTNG_FLEXVEC_PARALLEL").contains("1")) {
+        val integration = flexVecIntegrationSuites
+          .filter(classes.contains)
+          .map(Seq(_))
+        val remaining = classes.filterNot(flexVecIntegrationSuites.contains)
+        (if (remaining.nonEmpty) Seq(remaining) else Seq.empty) ++ integration
+      } else {
+        Seq(classes)
+      }
+    }
   }
 }

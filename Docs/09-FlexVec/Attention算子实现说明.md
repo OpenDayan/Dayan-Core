@@ -149,31 +149,32 @@ CLI 的每个性能窗口分别显示 `Vec G0 IPC` 和 `Vec G1 IPC`，并紧凑�
 | eight-row，URAM outstanding、RF 取数仍串行 | 128 | 131 | 8,597 | 0.488 | 3.812 |
 | eight-row，URAM + RF 全流水、全局写回阻塞 | 128 | 131 | 6,853 | 0.612 | 4.782 |
 | eight-row，同 bank 写回屏蔽 | 128 | 131 | 6,439 | 0.651 | 5.089 |
-| eight-row，RF 写回预约表 | 128 | 131 | 6,127 | 0.684 | 5.348 |
+| eight-row，当前回归 | 128 | 131 | 5,114 | 0.820 | 6.408 |
 | eight-row，串行 LSU/RF | 256 | 244 | 22,219 | 0.351 | 2.950 |
 | eight-row，URAM + RF 全流水、全局写回阻塞 | 256 | 243 | 12,787 | 0.608 | 5.125 |
 | eight-row，同 bank 写回屏蔽 | 256 | 243 | 12,032 | 0.646 | 5.447 |
-| eight-row，RF 写回预约表 | 256 | 243 | 11,512 | 0.675 | 5.693 |
+| eight-row，当前回归 | 256 | 243 | 9,411 | 0.826 | 6.964 |
 
-相对最初的 eight-row 实现，最终 D=128/256 的周期数分别减少 48.0% 和 48.2%，score 吞吐分别提高 92.5% 和 93.0%。与同 bank 写回屏蔽相比，预约表又将周期数降低 4.8% 和 4.3%。旧 one-row Attention 测试已经删除，只保留 eight-row D=128/256 回归；门槛为 `IPC/Group >= 0.65` 且 `Scores/(Cycle*Group) >= 2.7`。
+相对最初的 eight-row 实现，当前 D=128/256 的周期数分别减少 56.6% 和
+57.6%，score 吞吐分别提高 130.6% 和 136.1%。旧 one-row Attention 测试已经
+删除，只保留 eight-row D=128/256 回归；门槛为 `IPC/Group >= 0.65` 且
+`Scores/(Cycle*Group) >= 2.7`。
 
 最终调度事件分布如下。表中比例以单 Group 总周期为分母，“其他”合并了未单列的事件：
 
 | D | Issue | Writeback | RfWait | AluConflict | SourceDependency | 其他 |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 128 | 4,192 / 68.4% | 191 / 3.1% | 932 / 15.2% | 663 / 10.8% | 64 / 1.0% | 85 / 1.4% |
-| 256 | 7,776 / 67.5% | 161 / 1.4% | 1,893 / 16.4% | 1,523 / 13.2% | 93 / 0.8% | 66 / 0.6% |
+| 128 | 4,192 / 82.0% | 58 / 1.1% | 558 / 10.9% | 68 / 1.3% | 114 / 2.2% | 124 / 2.4% |
+| 256 | 7,776 / 82.6% | 74 / 0.8% | 1,072 / 11.4% | 137 / 1.5% | 166 / 1.8% | 186 / 2.0% |
 
-ALU 冲突明细如下，“重叠”表示同拍既有 Thread 等待 FP Add/Sub，又有 Thread 等待 SFU：
+测试输出会继续给出各 ALU group 的冲突明细。当前主要暂停项是 `RfWait`，
+`AluConflict` 已降到约 1.5%，`Writeback` 也不再是主要停顿。
 
-| D | 总 AluConflict | FP Add/Sub | SFU | 重叠 |
-| ---: | ---: | ---: | ---: | ---: |
-| 128 | 663 | 26 | 655 | 18 |
-| 256 | 1,523 | 33 | 1,506 | 16 |
-
-其他四类 ALU 在这两个 workload 中均为 0。`LsuData` 已从 D=128 优化前的 1,905 cycles（22.2%）降为 0。D=128/256 的 `Writeback` 只占 3.1%/1.4%，不再是主要停顿。当前较大的两项是 `RfWait` 和 `AluConflict`；后者几乎全部来自 SFU 的 `sfuRatio=8`，而不是 FP add/multiply 或 max/min。
-
-默认顶层有两个 VecGroup，因此合计实测速率估算为 D=128 的 10.696 scores/cycle 和 D=256 的 11.386 scores/cycle。单 Group 回归同时直接汇报 `Scores/(Cycle*Group)`。NeoMat 的核心峰值是每拍生成 `16 * 8` 个 D=16 partial score；计入 FlashAttention 的 QK 和 PV 两次矩阵乘法后，对应的完整 score 速率是：
+默认顶层有两个 VecGroup，因此合计实测速率估算为 D=128 的 12.816
+scores/cycle 和 D=256 的 13.928 scores/cycle。单 Group 回归同时直接汇报
+`Scores/(Cycle*Group)`。NeoMat 的核心峰值是每拍生成 `16 * 8` 个 D=16
+partial score；计入 FlashAttention 的 QK 和 PV 两次矩阵乘法后，对应的完整
+score 速率是：
 
 ```text
 matrix score rate = 16 * 8 / (2 * D / 16)
@@ -181,23 +182,19 @@ matrix score rate = 16 * 8 / (2 * D / 16)
 
 | D | 双 VecGroup Attention | QK+PV BF16 矩阵段 | 覆盖率 |
 | ---: | ---: | ---: | ---: |
-| 128 | 10.696 scores/cycle | 8 scores/cycle | 133.7% |
-| 256 | 11.386 scores/cycle | 4 scores/cycle | 284.6% |
+| 128 | 12.816 scores/cycle | 8 scores/cycle | 160.2% |
+| 256 | 13.928 scores/cycle | 4 scores/cycle | 348.2% |
 
 D=128 和 D=256 均能跟上对应 QK+PV BF16 矩阵段。这里的双 Group 数字按两个独立 VecGroup 的单 Group 实测速率相加；两个 Group 有各自的 LSU 与 URAM 接口。
 
 ## 验证入口
 
-测试按职责分成两层，不重复执行相同的结果检查：
-
-- `FlashAttentionVecFlowSpec` 对 D=128/256 各运行一个 eight-row task，验证 P、M、L 数值、Clock-Hands 范围和精确 URAM 请求数；无 spill 约束只在这里检查。
-- `VecGroupOperatorThroughputSpec` 对 D=128/256 各运行 32 个 eight-row task，只检查 PMU issue 计数、IPC 和元素吞吐，不再逐 task 回读 P/M/L，也不重复检查 URAM 请求数。
-- `FlashAttentionEightRowTestSupport` 只提供两层测试共享的指令流、地址布局、初始化数据和参考模型，本身不包含测试用例。
+`FlexVecAttentionSpec` 在一个文件中保存 Online-Softmax workload、地址布局、
+初始化、参考模型、精确 URAM 请求数和吞吐门槛。公共的 `KernelInst`、
+`ClockHandsBuilder`、内存模型与运行器来自 `FlexVecTestBuilder`。
 
 验证命令如下：
 
 ```bash
-./mill --no-server test.testOnly rvtng.flexvec.FlashAttentionVecFlowSpec
-./mill --no-server test.testOnly rvtng.flexvec.VecGroupOperatorThroughputSpec -- \
-  -z 'sustain eight-row D=128/256 attention throughput'
+./mill --no-server test.testOnly rvtng.flexvec.FlexVecAttentionSpec
 ```

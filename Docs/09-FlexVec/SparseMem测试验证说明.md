@@ -7,7 +7,8 @@
 - `src/test/scala/rvtng/flexvec/VecGroupDecoderSpec.scala`
 - `src/test/scala/rvtng/flexvec/VecGroupThreadControllerSpec.scala`
 - `src/test/scala/rvtng/flexvec/FlexVecTopSpec.scala`
-- `src/test/scala/rvtng/flexvec/TopKRadixSortVecFlowSpec.scala`
+- `src/test/scala/rvtng/flexvec/FlexVecInstructionThroughputSpec.scala`
+- `src/test/scala/rvtng/flexvec/FlexVecRadixSortSpec.scala`
 
 ## 配置与接口宽度
 
@@ -215,25 +216,35 @@ SparseMem 同样使用两个 32-lane beat，但当前按 request-response 顺序
 
 ## 128B LSU 算子性能
 
-`VecGroupOperatorThroughputSpec` 固定使用默认 128B LSU，每个 LSU beat 并行访问 4 个 32B URAM Channel。SiLU 输入为 256 个 64-lane FP32 向量，共 16,384 个元素。Attention 回归只保留新的 eight-row workload：一个 thread 处理 8 行，D 支持 128/256，最低吞吐要求为 2.7 Scores/(Cycle*Group)。
+`FlexVecInstructionThroughputSpec`、`FlexVecActivationSpec` 和
+`FlexVecAttentionSpec` 固定使用默认 128B LSU，每个 LSU beat 并行访问 4 个
+32B URAM Channel。SiLU 常数通过指令 broadcast 进入 VecRF，不占用 URAM 读取。
+Attention 使用 eight-row workload，D 支持 128/256，最低吞吐要求为
+2.7 Scores/(Cycle*Group)。
 
 Attention 的数据布局、stride u2v 地址映射、三级规约、Clock-Hands 规划、精确 URAM 请求数和新旧性能对比见 [Attention算子实现说明](Attention算子实现说明.md)。
 
-Add、sub、mul 分别独立运行 256 task × 120 条向量指令 × 64 lane，即每个算子 1,966,080 次标量 FP32 运算：
+Add、sub、mul 分别独立运行 32 task × 120 条向量指令 × 64 lane，即每个算子
+245,760 次标量 FP32 运算。循环体通过 FlexVec 结构化 loop 重复，静态 kernel
+只保留 6 到 9 条指令：
 
 | 算子 | Cycles | 实测 FP ops/cycle | 单 VecGroup 结构峰值 | 利用率 |
 | --- | ---: | ---: | ---: | ---: |
-| add | 64,468 | 30.497 | 32.0 | 95.30% |
-| sub | 64,468 | 30.497 | 32.0 | 95.30% |
-| mul | 64,870 | 30.308 | 32.0 | 94.71% |
+| add | 7,906 | 31.085 | 32.0 | 97.14% |
+| sub | 7,906 | 31.085 | 32.0 | 97.14% |
+| mul | 7,898 | 31.117 | 32.0 | 97.24% |
 
 这三个 workload 的算术段不再访问 URAM：源操作数从 VecRF 读取，结果写回 VecRF，只有 task 边界的 load/store 计入总周期。Add/sub 使用 queue 1 中分布在四个 Bank 的只读常量，结果写 queue 0，不存在算术 RAW 依赖；mul 使用驻留在 queue 0 的 `1.0 × 1.0` 链，由 8 个 thread 隐藏固定结果延迟。`fpAddSubRatio=2` 和 `multiplyRatio=2`，因此单 `VecGroup` 中每类资源的结构上限均为 64 lane / 2 = 32 FP ops/cycle。
 
-混合基准在每个 task 中交错执行 60 条 FP add 和 60 条 Int add，每类共 983,040 次标量运算。测试先在 VecRF queue 1 的四个 Bank 各驻留一份只读常量，算术结果写 queue 0，并轮换源 Bank 消除 RAW 依赖。FP add 和 Int add 使用独立 ALU group，但共享单发射端口，所以结构理想值是 32 FP + 32 Int = 64 ops/cycle：
+混合基准在每个 task 中交错执行 60 条 FP add 和 60 条 Int add，每类共
+122,880 次标量运算。静态 kernel 为 11 条指令。测试先在 VecRF queue 1 的
+四个 Bank 各驻留一份只读常量，算术结果写 queue 0，并在结构化循环体内轮换
+源 Bank 消除 RAW 依赖。FP add 和 Int add 使用独立 ALU group，但共享单发射端口，
+所以结构理想值是 32 FP + 32 Int = 64 ops/cycle：
 
 | Workload | Cycles | FP add ops/cycle | Int add ops/cycle | Combined | 结构理想值 | 利用率 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| FP add + Int add | 48,341 | 20.336 | 20.336 | 40.671 | 64.0 | 63.55% |
+| FP add + Int add | 4,917 | 24.991 | 24.991 | 49.982 | 64.0 | 78.10% |
 
 混合实测尚未接近 32+32，差距不来自 LSU 或算术 RAW 依赖，可作为后续分析共享 issue、VecRF Bank reservation 和 thread fetch 调度的回归基线。
 
@@ -249,9 +260,10 @@ Add、sub、mul 分别独立运行 256 task × 120 条向量指令 × 64 lane，
 ./mill --no-server test.testOnly rvtng.flexvec.VecGroupDecoderSpec
 ./mill --no-server test.testOnly rvtng.flexvec.VecGroupThreadControllerSpec
 ./mill --no-server test.testOnly rvtng.flexvec.FlexVecTopSpec
-./mill --no-server test.testOnly rvtng.flexvec.FlashAttentionVecFlowSpec
-./mill --no-server test.testOnly rvtng.flexvec.VecGroupOperatorThroughputSpec
-./mill --no-server test.testOnly rvtng.flexvec.TopKRadixSortVecFlowSpec
+./mill --no-server test.testOnly rvtng.flexvec.FlexVecInstructionThroughputSpec
+./mill --no-server test.testOnly rvtng.flexvec.FlexVecAttentionSpec
+./mill --no-server test.testOnly rvtng.flexvec.FlexVecActivationSpec
+./mill --no-server test.testOnly rvtng.flexvec.FlexVecRadixSortSpec
 ```
 
 ## 当前未覆盖项

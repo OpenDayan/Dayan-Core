@@ -5,8 +5,431 @@ import chisel3.simulator.PeekPokeAPI._
 
 import scala.collection.mutable
 
-private[flexvec] object VecGroupThroughputTestSupport {
+private[flexvec] object FlexVecTestBuilder {
   final case class KernelInst(name: String, raw: BigInt, data: BigInt = 0)
+
+  sealed trait KernelFlow {
+    def commandRaw(programLength: Int): BigInt
+    def dim0: Int
+    def dim1: Int
+    def expectedInstructions(programLength: Int): Long
+  }
+
+  case object DynamicFlow extends KernelFlow {
+    override def commandRaw(programLength: Int): BigInt = BigInt(1) << 40
+    override val dim0: Int = 0
+    override val dim1: Int = 0
+    override def expectedInstructions(programLength: Int): Long = programLength
+  }
+
+  final case class StructuredLoopFlow(
+    prologueEnd: Int,
+    loopEnd: Int,
+    iterations: Int
+  ) extends KernelFlow {
+    require(prologueEnd >= 0)
+    require(loopEnd > prologueEnd)
+    require(iterations > 0)
+
+    override def commandRaw(programLength: Int): BigInt = {
+      require(programLength <= 0xff,
+        s"structured FlexVec flow supports at most 255 instructions, got $programLength")
+      require(loopEnd <= programLength)
+      (BigInt(programLength & 0xff) << 32) |
+        (BigInt(loopEnd & 0xff) << 24) |
+        (BigInt(loopEnd & 0xff) << 16) |
+        (BigInt(prologueEnd & 0xff) << 8) |
+        BigInt(prologueEnd & 0xff)
+    }
+
+    override val dim0: Int = 0
+    override val dim1: Int = iterations - 1
+
+    override def expectedInstructions(programLength: Int): Long =
+      prologueEnd.toLong +
+        iterations.toLong * (loopEnd - prologueEnd) +
+        (programLength - loopEnd)
+  }
+
+  final case class KernelProgram(
+    program: Vector[KernelInst],
+    maxClockHandAge: Int,
+    flow: KernelFlow = DynamicFlow,
+    expectedInstructionCount: Option[Long] = None
+  ) {
+    require(program.nonEmpty, "a FlexVec kernel must contain at least one instruction")
+    require(maxClockHandAge < 16,
+      s"Clock-Hands source age $maxClockHandAge exceeds the 4-bit source field")
+
+    def length: Int = program.length
+    def expectedInstructions: Long =
+      expectedInstructionCount.getOrElse(flow.expectedInstructions(program.length))
+  }
+
+  final case class ClockReg private[FlexVecTestBuilder] (queue: Int, hand: Int)
+
+  /** Builds dependency-correct FlexVec kernels using Clock-Hands source ages.
+    *
+    * Every method that writes a vector register returns a logical ClockReg.
+    * Consumers name that value rather than manually calculating vrs1/vrs2 ages.
+    */
+  final class ClockHandsBuilder {
+    private val head = Array(0, 0)
+    private val instructions = mutable.ArrayBuffer.empty[KernelInst]
+    private var observedMaxSourceAge = 0
+    private var loopFlow = Option.empty[StructuredLoopFlow]
+    private var dynamicExpectedExtra = 0L
+
+    private def raw(op6: Int, body: BigInt = 0): BigInt =
+      (BigInt(op6 & 0x3f) << 26) | body
+
+    private def source(reg: ClockReg): Int = {
+      val age = head(reg.queue) - reg.hand
+      require(age >= 0 && age < 16,
+        s"Clock-Hands source age $age exceeds queue ${reg.queue} at instruction ${instructions.length}")
+      observedMaxSourceAge = math.max(observedMaxSourceAge, age)
+      reg.queue * 16 + age
+    }
+
+    private def write(queue: Int, inst: => KernelInst): ClockReg = {
+      require(queue == 0 || queue == 1, s"invalid Clock-Hands queue $queue")
+      instructions += inst
+      head(queue) += 1
+      ClockReg(queue, head(queue))
+    }
+
+    def emit(inst: KernelInst): Unit = instructions += inst
+
+    /** Emits one hardware-structured loop body.
+      *
+      * The program stores the body once. VecGroupThreadController repeats the
+      * [prologueEnd, loopEnd) range through its static d1 loop, so throughput
+      * tests do not pay a scalar branch for every vector instruction.
+      */
+    def loop(iterations: Int)(body: => Unit): Unit = {
+      require(loopFlow.isEmpty, "one KernelProgram supports one structured loop")
+      require(dynamicExpectedExtra == 0, "structured and dynamic loops cannot share one test kernel")
+      require(iterations > 0)
+      val prologueEnd = instructions.length
+      body
+      val loopEnd = instructions.length
+      require(loopEnd > prologueEnd, "structured loop body must not be empty")
+      loopFlow = Some(StructuredLoopFlow(prologueEnd, loopEnd, iterations))
+    }
+
+    def scalarAdd(name: String, dst: Int, left: Int, right: Int): Unit = {
+      require(Seq(dst, left, right).forall(reg => reg >= 0 && reg < 8))
+      emit(KernelInst(name, raw(0x3e,
+        (BigInt(dst) << 23) |
+          (BigInt(1) << 15) |
+          (BigInt(right) << 12) |
+          (BigInt(left) << 7))))
+    }
+
+    def scalarBranch(
+      name: String,
+      predicate: Int,
+      left: Int,
+      right: Int,
+      offset: Int
+    ): Unit = {
+      require(predicate >= 0 && predicate < 4)
+      require(Seq(left, right).forall(reg => reg >= 0 && reg < 8))
+      require(offset >= -128 && offset <= 127)
+      emit(KernelInst(name, raw(0x3f,
+        (BigInt(offset & 0xff) << 15) |
+          (BigInt(right) << 12) |
+          (BigInt(predicate) << 10) |
+          (BigInt(left) << 7))))
+    }
+
+    /** Builds a compact fixed-trip-count scalar branch loop.
+      *
+      * Prefer [[loop]] when one static loop range is sufficient. This form is
+      * for kernels that need more than one loop region or a scalar branch.
+      */
+    def dynamicLoop(
+      iterations: Int,
+      counterScalar: Int = 0,
+      limitScalar: Int = 1,
+      oneScalar: Int = 2
+    )(body: => Unit): Unit = {
+      require(iterations > 0)
+      require(loopFlow.isEmpty, "structured and dynamic loops cannot share one test kernel")
+      require(dynamicExpectedExtra == 0, "one KernelProgram supports one dynamic loop")
+      g2sBroadcast64("loop.counter", counterScalar, 0)
+      g2sBroadcast64("loop.limit", limitScalar, iterations)
+      g2sBroadcast64("loop.one", oneScalar, 1)
+      val loopStart = instructions.length
+      body
+      scalarAdd("loop.increment", counterScalar, counterScalar, oneScalar)
+      val branchPc = instructions.length
+      scalarBranch(
+        "loop.back",
+        predicate = 2,
+        left = counterScalar,
+        right = limitScalar,
+        offset = loopStart - branchPc)
+      val loopInstructionCount = instructions.length - loopStart
+      dynamicExpectedExtra = (iterations - 1L) * loopInstructionCount
+    }
+
+    def scalarBitwise(name: String, dst: Int, lut: Int): Unit = {
+      require(dst >= 0 && dst < 8)
+      require(lut >= 0 && lut < 16)
+      val func8 = (1 << 2) | ((lut >> 2) & 3)
+      val func2 = lut & 3
+      emit(KernelInst(name, raw(0x3e,
+        (BigInt(dst) << 23) |
+          (BigInt(func8) << 15) |
+          (BigInt(func2) << 10))))
+    }
+
+    def g2sBroadcast64(name: String, dst: Int, value: BigInt): Unit = {
+      require(dst >= 0 && dst < 8)
+      emit(KernelInst(name, raw(0x10,
+        (BigInt(dst) << 23) | (BigInt(1) << 17)), value))
+    }
+
+    def load(
+      name: String,
+      queue: Int,
+      selector: Int,
+      address: Long
+    ): ClockReg = write(queue, KernelInst(name, raw(0x10,
+      (BigInt(queue) << 25) | (BigInt(selector & 3) << 15)), address))
+
+    def sparseLinearLoad(
+      name: String,
+      queue: Int,
+      selector: Int,
+      address: Long
+    ): ClockReg = write(queue, KernelInst(name, raw(0x10,
+      (BigInt(queue) << 25) |
+        (BigInt(selector & 3) << 15) |
+        (BigInt(1) << 12)), address))
+
+    /** Broadcasts a 32-bit instruction payload without accessing URAM. */
+    def g2vBroadcast32(name: String, queue: Int, value: BigInt): ClockReg =
+      write(queue, KernelInst(name, raw(0x10,
+        (BigInt(queue) << 25) | (BigInt(5) << 12)), value))
+
+    def store(name: String, selector: Int, value: ClockReg, address: Long): Unit =
+      emit(KernelInst(name, raw(0x11,
+        (BigInt(selector & 3) << 20) |
+          (BigInt(source(value)) << 15)), address))
+
+    def maskedStore(
+      name: String,
+      value: ClockReg,
+      maskScalar: Int,
+      address: Long
+    ): Unit = emit(KernelInst(name, raw(0x11,
+      (BigInt(1) << 22) |
+        (BigInt(source(value)) << 15) |
+        (BigInt(maskScalar & 7) << 12)), address))
+
+    def shift(
+      name: String,
+      queue: Int,
+      value: ClockReg,
+      op: Int,
+      amount: Int
+    ): ClockReg = {
+      require(op >= 1 && op <= 3)
+      write(queue, KernelInst(name, raw(0x20,
+        (BigInt(queue) << 25) |
+          (BigInt(1) << 20) |
+          (BigInt(op) << 17) |
+          (BigInt(amount & 0x1f) << 12) |
+          (BigInt(source(value)) << 7))))
+    }
+
+    def intBinary(
+      name: String,
+      queue: Int,
+      func8: Int,
+      left: ClockReg,
+      right: ClockReg
+    ): ClockReg = write(queue, KernelInst(name, raw(0x21,
+      (BigInt(queue) << 25) |
+        (BigInt(source(right)) << 20) |
+        (BigInt(source(left)) << 15) |
+        (BigInt(func8 & 0xff) << 7))))
+
+    def fpBinary(
+      name: String,
+      func5: Int,
+      queue: Int,
+      left: ClockReg,
+      right: ClockReg
+    ): ClockReg = write(queue, KernelInst(name, raw(0x22,
+      (BigInt(queue) << 25) |
+        (BigInt(source(right)) << 20) |
+        (BigInt(source(left)) << 15) |
+        (BigInt(func5 & 0x1f) << 10))))
+
+    def compare(
+      name: String,
+      kind: Int,
+      predicate: Int,
+      dstScalar: Int,
+      left: ClockReg,
+      right: ClockReg
+    ): Unit = emit(KernelInst(name, raw(0x23,
+      (BigInt(source(right)) << 20) |
+        (BigInt(source(left)) << 15) |
+        (BigInt(dstScalar & 7) << 12) |
+        (BigInt(kind & 3) << 10) |
+        (BigInt(predicate & 7) << 7))))
+
+    def mux(
+      name: String,
+      queue: Int,
+      keep: ClockReg,
+      replace: ClockReg,
+      maskScalar: Int
+    ): ClockReg = write(queue, KernelInst(name, raw(0x23,
+      (BigInt(queue) << 25) |
+        (BigInt(source(replace)) << 20) |
+        (BigInt(source(keep)) << 15) |
+        (BigInt(maskScalar & 7) << 12))))
+
+    def shuffle(
+      name: String,
+      queue: Int,
+      value: ClockReg,
+      op: Int,
+      data: BigInt
+    ): ClockReg = write(queue, KernelInst(name, raw(0x1f,
+      (BigInt(queue) << 25) |
+        (BigInt(source(value)) << 15) |
+        (BigInt(op & 7) << 12)), data))
+
+    def shuffleXor(
+      name: String,
+      queue: Int,
+      value: ClockReg,
+      amount: Int
+    ): ClockReg = shuffle(name, queue, value, op = 0, data = amount)
+
+    def shuffleRotateRight(
+      name: String,
+      queue: Int,
+      value: ClockReg,
+      amount: Int
+    ): ClockReg = shuffle(name, queue, value, op = 2, data = amount)
+
+    def sfu(
+      name: String,
+      queue: Int,
+      op: Int,
+      value: ClockReg
+    ): ClockReg = {
+      require(op >= 0 && op <= 7)
+      write(queue, KernelInst(name, raw(0x20,
+        (BigInt(queue) << 25) |
+          (BigInt(2) << 20) |
+          (BigInt(op) << 12) |
+          (BigInt(source(value)) << 7))))
+    }
+
+    def eru(
+      name: String,
+      queue: Int,
+      op: Int,
+      value: ClockReg
+    ): ClockReg = {
+      require(op == 0 || op == 1)
+      write(queue, KernelInst(name, raw(0x20,
+        (BigInt(queue) << 25) |
+          (BigInt(2) << 20) |
+          (BigInt(1) << 17) |
+          (BigInt(op) << 12) |
+          (BigInt(source(value)) << 7))))
+    }
+
+    def convert(
+      name: String,
+      queue: Int,
+      op: Int,
+      roundingMode: Int,
+      value: ClockReg
+    ): ClockReg = {
+      require(op >= 0 && op <= 6)
+      require(roundingMode >= 0 && roundingMode <= 4)
+      write(queue, KernelInst(name, raw(0x20,
+        (BigInt(queue) << 25) |
+          (BigInt(2) << 20) |
+          (BigInt(1) << 18) |
+          (BigInt(op) << 15) |
+          (BigInt(roundingMode) << 12) |
+          (BigInt(source(value)) << 7))))
+    }
+
+    def sparseAtomic(
+      name: String,
+      op6: Int,
+      operands: ClockReg,
+      offsets: ClockReg,
+      maskScalar: Int,
+      baseAddress: Long,
+      unmasked: Boolean = false
+    ): Unit = {
+      require(op6 >= 0x14 && op6 <= 0x17)
+      emit(KernelInst(name, raw(op6,
+        (if (unmasked) BigInt(1) << 25 else BigInt(0)) |
+          (BigInt(source(offsets)) << 20) |
+          (BigInt(source(operands)) << 15) |
+          (BigInt(maskScalar & 7) << 12)), baseAddress))
+    }
+
+    def sparseAtomicAdd(
+      name: String,
+      operands: ClockReg,
+      offsets: ClockReg,
+      maskScalar: Int,
+      baseAddress: Long,
+      unmasked: Boolean = false
+    ): Unit = sparseAtomic(
+      name, op6 = 0x14, operands, offsets, maskScalar, baseAddress, unmasked)
+
+    def result(): KernelProgram =
+      KernelProgram(
+        instructions.toVector,
+        observedMaxSourceAge,
+        loopFlow.getOrElse(DynamicFlow),
+        if (dynamicExpectedExtra == 0) None
+        else Some(instructions.length + dynamicExpectedExtra))
+  }
+
+  def raw(op6: Int, body: BigInt = 0): BigInt =
+    (BigInt(op6 & 0x3f) << 26) | body
+
+  private val u32Mask = (BigInt(1) << 32) - 1
+
+  def floatBits(value: Float): BigInt =
+    BigInt(java.lang.Float.floatToRawIntBits(value).toLong & 0xffffffffL)
+
+  def bitsFloat(bits: BigInt): Float =
+    java.lang.Float.intBitsToFloat((bits & u32Mask).toInt)
+
+  def checkNear(
+    actual: Seq[BigInt],
+    expected: Seq[Double],
+    absTolerance: Double,
+    relTolerance: Double,
+    clue: String
+  ): Unit = {
+    require(actual.length == expected.length)
+    actual.zip(expected).zipWithIndex.foreach { case ((bits, exp), lane) =>
+      val got = bitsFloat(bits).toDouble
+      val tolerance = math.max(absTolerance, math.abs(exp) * relTolerance)
+      assert(java.lang.Double.isFinite(got), s"$clue lane $lane is not finite: $got")
+      assert(math.abs(got - exp) <= tolerance,
+        f"$clue lane $lane: got=$got%.7f expected=$exp%.7f tolerance=$tolerance%.7f")
+    }
+  }
   final case class UramWrite(
     address: Long,
     channelStride: Long,
@@ -21,7 +444,9 @@ private[flexvec] object VecGroupThroughputTestSupport {
     d3: Int,
     uramChannelStrides: Vector[Long] = Vector.empty,
     sBases: Vector[Long] = Vector.empty,
-    vBases: Vector[Long] = Vector.empty
+    vBases: Vector[Long] = Vector.empty,
+    sDim1Strides: Vector[Long] = Vector.empty,
+    vDim1Strides: Vector[Long] = Vector.empty
   )
 
   final case class RunResult(
@@ -198,7 +623,7 @@ private[flexvec] object VecGroupThroughputTestSupport {
   def runWorkload(
     dut: VecGroup,
     params: VecParams,
-    program: Vector[KernelInst],
+    kernel: KernelProgram,
     tasks: Vector[Task],
     memory: UramModel,
     sparseMemory: Option[SparseMemModel] = None,
@@ -207,6 +632,7 @@ private[flexvec] object VecGroupThroughputTestSupport {
     instResponseLatency: Int = 1,
     maxCycles: Int = 200000
   ): RunResult = {
+    val program = kernel.program
     require(program.nonEmpty)
     require(program.length <= params.maxInstCount)
     require(tasks.nonEmpty)
@@ -218,6 +644,8 @@ private[flexvec] object VecGroupThroughputTestSupport {
       task.uramChannelStrides.length == FlexVecTCSR.bankCount))
     require(tasks.forall(task => task.sBases.isEmpty || task.sBases.length == 4))
     require(tasks.forall(task => task.vBases.isEmpty || task.vBases.length == 4))
+    require(tasks.forall(task => task.sDim1Strides.isEmpty || task.sDim1Strides.length == 4))
+    require(tasks.forall(task => task.vDim1Strides.isEmpty || task.vDim1Strides.length == 4))
 
     clearInputs(dut, params)
 
@@ -253,7 +681,9 @@ private[flexvec] object VecGroupThroughputTestSupport {
         dut.io.taskIn.bits.slotId.poke(task.slotId.U)
         dut.io.taskIn.bits.startSlot.poke(0.U)
         dut.io.taskIn.bits.instCount.poke(program.length.U)
-        dut.io.taskIn.bits.cmd.raw.poke((BigInt(1) << 40).U)
+        dut.io.taskIn.bits.cmd.raw.poke(kernel.flow.commandRaw(program.length).U)
+        dut.io.taskIn.bits.csr.dim0.poke(kernel.flow.dim0.U)
+        dut.io.taskIn.bits.csr.dim1.poke(kernel.flow.dim1.U)
         dut.io.taskIn.bits.coord.d2.poke(task.d2.U)
         dut.io.taskIn.bits.coord.d3.poke(task.d3.U)
         dut.io.taskIn.bits.csr.uramChannelStride.zipWithIndex.foreach { case (stride, selector) =>
@@ -266,6 +696,10 @@ private[flexvec] object VecGroupThroughputTestSupport {
             task.sBases.lift(iter).getOrElse(task.base).U)
           dut.io.taskIn.bits.vBase(iter).poke(
             task.vBases.lift(iter).getOrElse(task.base).U)
+          dut.io.taskIn.bits.csr.s(iter).dim1Stride.poke(
+            task.sDim1Strides.lift(iter).getOrElse(0L).U)
+          dut.io.taskIn.bits.csr.v(iter).dim1Stride.poke(
+            task.vDim1Strides.lift(iter).getOrElse(0L).U)
         }
       }
 
@@ -413,8 +847,9 @@ private[flexvec] object VecGroupThroughputTestSupport {
       }
       if (taskRespFire) {
         val taskInstructions = dut.io.taskResp.bits.executedInsts.peek().litValue
-        assert(taskInstructions == program.length,
-          s"task executed $taskInstructions/${program.length} instructions")
+        assert(taskInstructions == kernel.expectedInstructions,
+          s"task executed $taskInstructions/${kernel.expectedInstructions} instructions " +
+            s"from a ${program.length}-instruction kernel")
         executedInstructions += taskInstructions.toLong
         doneCycles += cycle
         completedTasks += 1

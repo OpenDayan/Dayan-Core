@@ -116,6 +116,25 @@ testwave:
 	fi; \
 	./mill test.testOnly $$specs -- -DemitVcd=1
 
+FLEXVEC_INTEGRATION_SPECS := \
+	rvtng.flexvec.FlexVecInstructionThroughputSpec \
+	rvtng.flexvec.FlexVecAttentionSpec \
+	rvtng.flexvec.FlexVecActivationSpec \
+	rvtng.flexvec.FlexVecRadixSortSpec
+FLEXVEC_SIM_JOBS ?= 4
+
+.PHONY: test-flexvec test-flexvec-parallel test-flexvec-quick
+test-flexvec:
+	./mill --no-server test.testOnly $(FLEXVEC_INTEGRATION_SPECS)
+
+test-flexvec-parallel:
+	RVTNG_FLEXVEC_PARALLEL=1 RVTNG_CHISELSIM_JOBS=$(FLEXVEC_SIM_JOBS) \
+		./mill --no-server -j 4 test.testOnly $(FLEXVEC_INTEGRATION_SPECS)
+
+test-flexvec-quick:
+	RVTNG_FLEXVEC_QUICK=1 ./mill --no-server test.testOnly \
+		rvtng.flexvec.FlexVecInstructionThroughputSpec
+
 surver:
 	@args="$(filter-out $@,$(MAKECMDGOALS))"; \
 	python3 scripts/chiselsim_wave.py $$args
