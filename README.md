@@ -71,10 +71,10 @@ RVTNG 启动后可以在 CLI 中输入 `d` 导出先前仿真部分的波形，�
 一个最小测试骨架如下：
 
 ```scala
-import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
+import rvtng.ParallelChiselSim
 
-class PartialURAMSpec extends AnyFlatSpec with ChiselSim {
+class PartialURAMSpec extends AnyFlatSpec with ParallelChiselSim {
   behavior of "PartialURAMHarness"
 
   it should "..." in {
@@ -84,6 +84,10 @@ class PartialURAMSpec extends AnyFlatSpec with ChiselSim {
   }
 }
 ```
+
+`ParallelChiselSim` 会串行化 XS-SRAM/MBIST 等进程全局状态涉及的
+elaboration，但不会串行化随后的 Verilator 编译和仿真。每次 `simulate`
+也会使用独立的 `runs/run-<pid>-<id>/` 工作目录。
 
 更完整的 `ChiselSim` API、`simulate` / `simulateRaw`、目录结构、以及 `-DemitVcd=1` 等命令行参数说明，请参考 Chisel 官方文档：
 
@@ -101,11 +105,15 @@ class PartialURAMSpec extends AnyFlatSpec with ChiselSim {
 - `make testwave <ScalaTest pattern>`
   运行指定测试，并透传 `-DemitVcd=1` 导出 VCD 波形。
   例如：`make testwave rvtng.neouram.PartialURAMSpec`
+- `make testwave-fst <ScalaTest pattern>`
+  运行指定测试，并透传 `-DemitFst=1` 导出体积更小的 FST 波形。
+  例如：`make testwave-fst rvtng.neouram.PartialURAMSpec`
 
 上述两个测试目标分别等价于：
 
 - `./mill test.testOnly <pattern>`
 - `./mill test.testOnly <pattern> -- -DemitVcd=1`
+- `./mill test.testOnly <pattern> -- -DemitFst=1`
 
 ### FlexVec 吞吐测试
 
@@ -144,14 +152,18 @@ Scores/(Cycle*Group) = task 数 * 8 rows * D / 总周期数
 
 推荐使用 `surfer` / `surver` 查看波形。
 
-对于 `ScalaTest + ChiselSim` 测试，当启用 `-DemitVcd=1` 后，波形默认位于：
+对于 `ScalaTest + ChiselSim` 测试，推荐使用 `-DemitFst=1`，波形默认位于：
 
-`build/chiselsim/<Spec>/<Scope>/<Case>/workdir-verilator/trace.vcd`
+`build/chiselsim/<Spec>/<Scope>/<Case>/runs/<Run>/workdir-verilator/trace.fst`
+
+使用 `-DemitVcd=1` 时则生成：
+
+`build/chiselsim/<Spec>/<Scope>/<Case>/runs/<Run>/workdir-verilator/trace.vcd`
 
 本仓库提供了辅助脚本 `scripts/chiselsim_wave.py`，并通过 Makefile 暴露为 `make surver`：
 
 - `make surver`
-  扫描并列出当前 `build/chiselsim` 下可用的 `trace.vcd`。
+  扫描并列出当前 `build/chiselsim` 下可用的 `trace.fst` 和 `trace.vcd`。
 - `make surver <关键字>`
   按 `Spec` / `Scope` / `Case` 关键字匹配并打开波形。
   例如：`make surver PartialURAMSpec`
@@ -160,7 +172,7 @@ Scores/(Cycle*Group) = task 数 * 8 rows * D / 总周期数
 
 脚本最终会执行：
 
-`surver <trace.vcd> --port 4000 --token 00000000`
+`surver <trace.fst|trace.vcd> --port 4000 --token 00000000`
 
 在用户端（配置好端口转发后），可以使用：
 

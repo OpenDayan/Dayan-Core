@@ -4,7 +4,7 @@ VERILATOR_FLAGS = --top-module $(TOP) \
 	--output-split-cfuncs 500 \
 	-I$(abspath generated)
 
-ARG_FORWARD_GOALS := testonly testwave surver
+ARG_FORWARD_GOALS := testonly testwave testwave-fst surver
 ifneq ($(filter $(firstword $(MAKECMDGOALS)),$(ARG_FORWARD_GOALS)),)
 $(foreach goal,$(wordlist 2,$(words $(MAKECMDGOALS)),$(MAKECMDGOALS)),$(eval .PHONY: $(goal))$(eval $(goal):;@:))
 endif
@@ -26,7 +26,7 @@ NPU_QEMU_JOBS ?= 16
 NPU_FIRMWARE_DIR ?= dependencies/npu-firmware/bl0
 NPU_FIRMWARE_ELF ?= $(NPU_FIRMWARE_DIR)/bootrom.elf
 
-.PHONY: all CodeStatistics Idea verilog sram-wrappers deps bsp test testonly testwave surver qemu firmware sim-verilog sim-config sim-build sim sim-clean clean force-npu-qemu-build
+.PHONY: all CodeStatistics Idea verilog sram-wrappers deps bsp test testonly testwave testwave-fst surver qemu firmware sim-verilog sim-config sim-build sim sim-clean clean force-npu-qemu-build
 
 bsp:
 	./mill mill.bsp.BSP/install
@@ -115,6 +115,14 @@ testwave:
 		exit 1; \
 	fi; \
 	./mill test.testOnly $$specs -- -DemitVcd=1
+
+testwave-fst:
+	@specs="$(filter-out $@,$(MAKECMDGOALS))"; \
+	if [ -z "$$specs" ]; then \
+		echo "Usage: make testwave-fst <mill-test-pattern> [more patterns...]"; \
+		exit 1; \
+	fi; \
+	./mill test.testOnly $$specs -- -DemitFst=1
 
 FLEXVEC_INTEGRATION_SPECS := \
 	rvtng.flexvec.FlexVecInstructionThroughputSpec \

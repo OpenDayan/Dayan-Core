@@ -14,6 +14,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_ROOT = PROJECT_ROOT / "build" / "chiselsim"
 DEFAULT_PORT = 4000
 DEFAULT_TOKEN = "00000000"
+TRACE_NAMES = {"trace.fst", "trace.vcd"}
 
 
 @dataclass(frozen=True)
@@ -32,18 +33,35 @@ def format_path(path: Path) -> str:
 
 def find_traces(root: Path) -> list[TraceEntry]:
     # Expected layout:
-    # build/chiselsim/<Spec>/<Harness>/<Case>/workdir-verilator/trace.vcd
+    # build/chiselsim/<Spec>/<Harness>/<Case>/runs/<Run>/workdir-verilator/trace.{fst,vcd}
     entries = []
-    for index, path in enumerate(sorted(root.glob("*/*/*/workdir-verilator/trace.vcd")), start=1):
+    paths = sorted(
+        (
+            path
+            for path in root.rglob("trace.*")
+            if path.name in TRACE_NAMES and path.parent.name.startswith("workdir-")
+        ),
+        key=lambda path: (str(path.parent), 0 if path.suffix == ".fst" else 1),
+    )
+    for index, path in enumerate(paths, start=1):
         relative = path.relative_to(root)
-        label = "/".join(relative.parts[:3])
+        context = list(relative.parts[:-2])
+        run = None
+        if "runs" in context:
+            runs_index = context.index("runs")
+            if runs_index + 1 < len(context):
+                run = context[runs_index + 1]
+            context = context[:runs_index]
+        suffix = path.suffix.removeprefix(".").upper()
+        details = f"{suffix}, {run}" if run else suffix
+        label = f"{'/'.join(context)} [{details}]"
         entries.append(TraceEntry(index=index, label=label, path=path))
     return entries
 
 
 def print_entries(entries: list[TraceEntry]) -> None:
     if not entries:
-        print(f"未找到波形文件：{format_path(DEFAULT_ROOT)}/*/*/*/workdir-verilator/trace.vcd")
+        print(f"未找到 FST/VCD 波形文件：{format_path(DEFAULT_ROOT)}")
         return
 
     width = len(str(len(entries)))
@@ -91,12 +109,12 @@ def resolve_target(target: str, entries: list[TraceEntry]) -> Path | None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="扫描 build/chiselsim 下的 trace.vcd，并使用 surver 打开目标波形。"
+        description="扫描 build/chiselsim 下的 trace.fst/trace.vcd，并使用 surver 打开目标波形。"
     )
     parser.add_argument(
         "target",
         nargs="?",
-        help="可选：波形编号、关键字，或直接传入 .vcd 路径；省略时只列出所有波形。",
+        help="可选：波形编号、关键字，或直接传入 .fst/.vcd 路径；省略时只列出所有波形。",
     )
     parser.add_argument(
         "--root",

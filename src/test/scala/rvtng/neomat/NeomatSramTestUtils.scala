@@ -2,7 +2,7 @@
  * NeoMat Chisel test metadata
  * Tier: Support harness
  * Covers: process-global XS-Utils SRAM/MBIST registry reset between ChiselSim elaborations.
- * Notes: Keep registry reflection centralized here and pair it with rvtng.IsolatedChiselSim.
+ * Notes: Keep registry reflection centralized here and pair it with rvtng.ParallelChiselSim.
  */
 package rvtng.neomat
 
