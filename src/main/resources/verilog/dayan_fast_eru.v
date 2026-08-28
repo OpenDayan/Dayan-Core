@@ -1,5 +1,6 @@
 module dayan_fast_eru(
   input wire clk,
+  input wire reset,
   input wire [1:0] function_id,
   input wire valid,
   input wire [31:0] fp_in_0,
@@ -24,7 +25,11 @@ module dayan_fast_eru(
   reg [31:0] fp_in_7_input;
 
   always_ff @ (posedge clk) begin
-    input_valid <= valid;
+    if (reset) begin
+      input_valid <= 1'b0;
+    end else begin
+      input_valid <= valid;
+    end
     if (valid) begin
       function_id_input <= function_id;
       fp_in_0_input <= fp_in_0;
@@ -800,7 +805,11 @@ module dayan_fast_eru(
   reg [4:0] p0_bit_slice_26588;
   reg p0_valid;
   always_ff @ (posedge clk) begin
-    p0_valid <= input_valid;
+    if (reset) begin
+      p0_valid <= 1'b0;
+    end else begin
+      p0_valid <= input_valid;
+    end
     if (input_valid) begin
       p0_eq_3834 <= p0_eq_37516_comb;
       p0_eq_3836 <= p0_eq_37522_comb;
@@ -1854,7 +1863,11 @@ module dayan_fast_eru(
   reg [9:0] p1_xs__15;
   reg p1_valid;
   always_ff @ (posedge clk) begin
-    p1_valid <= p0_valid;
+    if (reset) begin
+      p1_valid <= 1'b0;
+    end else begin
+      p1_valid <= p0_valid;
+    end
     if (p0_valid) begin
       p1_eq_3834 <= p0_eq_3834;
       p1_eq_3836 <= p0_eq_3836;
@@ -2230,7 +2243,11 @@ module dayan_fast_eru(
   reg [1:0] p2_bit_slice_26948;
   reg p2_valid;
   always_ff @ (posedge clk) begin
-    p2_valid <= p1_valid;
+    if (reset) begin
+      p2_valid <= 1'b0;
+    end else begin
+      p2_valid <= p1_valid;
+    end
     if (p1_valid) begin
       p2_eq_3834 <= p1_eq_3834;
       p2_eq_3836 <= p1_eq_3836;
@@ -2859,7 +2876,11 @@ module dayan_fast_eru(
   reg p3_valid;
   reg [255:0] out__output_flop;
   always_ff @ (posedge clk) begin
-    p3_valid <= p2_valid;
+    if (reset) begin
+      p3_valid <= 1'b0;
+    end else begin
+      p3_valid <= p2_valid;
+    end
     if (p2_valid) begin
       out__output_flop[255:0] <= p3_concat_37685_comb[255:0];
     end

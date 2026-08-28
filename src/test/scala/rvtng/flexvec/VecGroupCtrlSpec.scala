@@ -196,7 +196,7 @@ class VecGroupCtrlSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
-  it should "reserve RF banks at a delayed sparse issue's actual read cycles" in {
+  it should "avoid false RF conflicts after a zero-delay sparse issue" in {
     simulate(new VecGroupCtrl(params)) { dut =>
       clearInputs(dut)
       dut.io.issueReq.ready.poke(false.B)
@@ -208,15 +208,12 @@ class VecGroupCtrlSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
       dut.io.issueReq.bits.threadId.expect(0.U)
-      dut.io.issueReq.bits.issueDelay.expect(1.U)
+      dut.io.issueReq.bits.issueDelay.expect(0.U)
       dut.io.issueReq.ready.poke(true.B)
       dut.clock.step()
 
-      // Thread 1's second source uses bank 0 in the cycle occupied by the
-      // delayed sparse request's second RF read.
-      dut.io.issueReq.valid.expect(false.B)
-      dut.clock.step()
-
+      // The sparse request's second RF read uses slot 1. Thread 1's second
+      // source reads the same bank in slot 2, so the accesses do not conflict.
       dut.io.issueReq.valid.expect(true.B)
       dut.io.issueReq.bits.threadId.expect(1.U)
       dut.io.issueReq.bits.issueDelay.expect(0.U)

@@ -215,6 +215,23 @@ class DayanFastERUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     )
   }
 
+  it should "clear in-flight valid state on reset" in {
+    simulate(new DayanFastERU) { dut =>
+      dut.io.functionId.poke(DayanFastERU.Exp2Function.U)
+      dut.io.fpIn.foreach(_.poke(floatBits(1.0f).U))
+      dut.io.valid.poke(true.B)
+      dut.clock.step(3)
+
+      dut.reset.poke(true.B)
+      dut.io.valid.poke(false.B)
+      for (_ <- 0 to DayanFastERU.Latency) {
+        dut.clock.step()
+        dut.io.outValid.expect(false.B)
+      }
+      dut.reset.poke(false.B)
+    }
+  }
+
   it should "measure FP32 exp2 and reciprocal relative accuracy at full throughput" in {
     simulate(new DayanFastERU) { dut =>
       dut.reset.poke(false.B)

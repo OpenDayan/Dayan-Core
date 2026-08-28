@@ -15,6 +15,7 @@ class DayanFastERUBase extends BlackBox
 
   val io = IO(new Bundle {
     val clk = Input(Clock())
+    val reset = Input(Bool())
     val function_id = Input(UInt(2.W))
     val valid = Input(Bool())
     val fp_in_0 = Input(UInt(32.W))
@@ -48,6 +49,7 @@ class DayanFastERU extends Module {
 
   private val base = Module(new DayanFastERUBase)
   base.io.clk := clock
+  base.io.reset := reset.asBool
   base.io.function_id := io.functionId
   base.io.valid := io.valid
   base.io.fp_in_0 := io.fpIn(0)
