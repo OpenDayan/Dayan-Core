@@ -105,7 +105,10 @@ make test-flexvec
 make test-flexvec-parallel
 ```
 
-并行模式由 `RVTNG_FLEXVEC_PARALLEL=1` 开启。独立 test fork 可以隔离 Chisel elaboration 使用的全局 SRAM/MBIST 注册表；不要在同一个 suite 内混入 ScalaTest 的线程级并发。
+四个 suite 的公共 VecGroup 使用同一个内容寻址 Verilator 构建；各 suite
+内部互不依赖的复位场景通过 `compileCached` / `runParallel` 启动独立仿真
+进程。XS-SRAM/MBIST 注册表相关的 elaboration 仍由 `ParallelChiselSim`
+串行保护。可用 `RVTNG_CHISELSIM_JOBS` 控制构建和仿真的最大并发数。
 每个 fork 默认给 Verilator 4 个编译 job，可通过
 `make test-flexvec-parallel FLEXVEC_SIM_JOBS=2` 调低资源占用。
 

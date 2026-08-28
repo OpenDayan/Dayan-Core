@@ -107,6 +107,10 @@ class MatTopConvSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     channelWidth = 32,
     tcsrBanks = 8
   )
+  private lazy val compiled = compileCached(
+    cacheKey = "neomat-mat-top-conv",
+    module = new MatTopConvProbe(params)
+  )
 
   private def csrInstWord(bank: Int, subAddr: Int, isRead: Boolean = false, rd: Int = 0): BigInt = {
     (BigInt(0x2) << 23) | (BigInt(bank) << 18) | (BigInt(subAddr) << 13) |
@@ -185,7 +189,7 @@ class MatTopConvSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   it should "cover conv decode, command packing, and shared backend traffic" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatTopConvProbe(params)) { dut =>
+    compiled.run("conv-integration") { dut =>
       initIO(dut)
       dut.io.instReq.valid.poke(true.B)
       dut.io.instReq.bits.instWord.poke(csrInstWord(bank = 0, subAddr = 13).U)

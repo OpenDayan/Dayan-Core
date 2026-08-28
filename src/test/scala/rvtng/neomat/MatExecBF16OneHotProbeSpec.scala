@@ -23,6 +23,10 @@ class MatExecBF16OneHotProbeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
     cN = 8,
     cK = 32
   )
+  private lazy val compiled = compileCached(
+    cacheKey = "neomat-mat-exec-bf16-one-hot",
+    module = new MatExecBF16OneHotProbe(params)
+  )
 
   it should "preserve BF16 values and true zeroes through one-hot identity multiplies" in {
     val cases = Seq(
@@ -32,7 +36,7 @@ class MatExecBF16OneHotProbeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
     )
 
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatExecBF16OneHotProbe(params)) { dut =>
+    compiled.run("bf16-one-hot") { dut =>
       cases.foreach { raw =>
         dut.io.start.poke(false.B)
         dut.io.regC.poke(0.U)

@@ -110,6 +110,10 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     busChannel = 8,
     channelWidth = 32
   )
+  private lazy val compiled = compileCached(
+    cacheKey = "neomat-mat-exec-scale-connect",
+    module = new MatExecScaleConnectHarness(params)
+  )
 
   private case class ScaleRequest(
     ownerId: BigInt,
@@ -429,17 +433,14 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   it should "cover scale admission, datatype routing, slot selection, and owner lifecycle" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatExecScaleConnectHarness(params)) { dut =>
-      initIO(dut)
-      def scenario(name: String)(body: => Unit): Unit = {
-        dut.reset.poke(true.B)
-        dut.clock.step(2)
-        dut.reset.poke(false.B)
+    val scenarios = ArrayBuffer.empty[(String, MatExecScaleConnectHarness => Unit)]
+    def scenario(name: String)(body: MatExecScaleConnectHarness => Unit): Unit =
+      scenarios += name -> { dut =>
         initIO(dut)
-        withClue(s"$name: ")(body)
+        withClue(s"$name: ")(body(dut))
       }
 
-      scenario("MXFP8 scale storage selected by payload regId") {
+      scenario("MXFP8 scale storage selected by payload regId") { dut =>
       loadScaleSlot(
         dut.io.ldA, dut.io.busAScaleReq, dut.io.busAScaleResp, dut.clock,
         dataType = NeoMatDataType.mxfp8E4M3,
@@ -486,7 +487,7 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.dpaU8ScaleB0.expect((-1).S)
       }
 
-      scenario("all MXFP4 groups mapped to DP pairs 0 2 4 and 6") {
+      scenario("all MXFP4 groups mapped to DP pairs 0 2 4 and 6") { dut =>
       val decoyGroupsA = Seq(
         Seq(0x90, 0x94, 0x98, 0x9c),
         Seq(0x91, 0x95, 0x99, 0x9d),
@@ -560,7 +561,7 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.dpaU8ScaleB0.expect(0.S)
       }
 
-      scenario("DPArray modes for unscaled and mixed datatypes") {
+      scenario("DPArray modes for unscaled and mixed datatypes") { dut =>
 
       issueCalc(dut, NeoMatDataType.bf16, bf16 = true,
         regA = 0, regB = 0)
@@ -606,7 +607,7 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.dpaModeBIsS4.expect(false.B)
       }
 
-      scenario("independent A and B MX scale controls") {
+      scenario("independent A and B MX scale controls") { dut =>
       val aOnlyMX = pairedType(0x04, 0x09, aMX = true, bMX = false)
       pokeLoad(dut.io.ldA, 0, aOnlyMX, wideK = false)
       pokeLoad(dut.io.ldB, 0, aOnlyMX, wideK = false)
@@ -620,7 +621,7 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.bLoadUsesScale.expect(true.B)
       }
 
-      scenario("unscaled A load acks on payload completion") {
+      scenario("unscaled A load acks on payload completion") { dut =>
         issueLoad(dut.io.ldA, dut.clock, 0, NeoMatDataType.bf16,
           wideK = false)
         drivePayloadCompletion(dut.io.busAResp, 0, NeoMatDataType.bf16,
@@ -631,7 +632,7 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.io.busAScaleReq.valid.expect(false.B)
       }
 
-      scenario("A payload waits for its tagged scale completion") {
+      scenario("A payload waits for its tagged scale completion") { dut =>
         issueLoad(dut.io.ldA, dut.clock, 1, NeoMatDataType.mxfp8E4M3,
           wideK = false)
         val scaleReq = collectScaleRequests(
@@ -646,7 +647,7 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         waitForAck(dut.io.ldAAck, dut.clock)
       }
 
-      scenario("B scale waits for its payload completion") {
+      scenario("B scale waits for its payload completion") { dut =>
         issueLoad(dut.io.ldB, dut.clock, 1, NeoMatDataType.mxfp8E4M3,
           wideK = false)
         val scaleReq = collectScaleRequests(
@@ -662,7 +663,7 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         waitForAck(dut.io.ldBAck, dut.clock)
       }
 
-      scenario("completed scaled loads retire in allocation order") {
+      scenario("completed scaled loads retire in allocation order") { dut =>
         issueLoad(dut.io.ldA, dut.clock, 0, NeoMatDataType.mxfp8E4M3,
           wideK = false)
         val firstReq = collectScaleRequests(
@@ -688,7 +689,7 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.io.ldAAck.expect(true.B)
       }
 
-      scenario("scaled load backpressures behind the live issue descriptor") {
+      scenario("scaled load backpressures behind the live issue descriptor") { dut =>
         issueLoad(dut.io.ldA, dut.clock, 0, NeoMatDataType.mxfp8E4M3,
           wideK = false)
         pokeLoad(dut.io.ldA, 1, NeoMatDataType.mxfp8E4M3, wideK = false)
@@ -709,7 +710,7 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         "MXFP8" -> (NeoMatDataType.mxfp8E4M3, false),
         "MXFP4" -> (NeoMatDataType.mxfp4, true)
       ).foreach { case (name, (dataType, wideK)) =>
-        scenario(s"$name repeated logical A owner remapping") {
+        scenario(s"$name repeated logical A owner remapping") { dut =>
           issueLoadWithLogicalOwner(
             dut.io.ldA, dut.clock, regId = 0, logicalOwnerId = 0,
             dataType = dataType, wideK = wideK)
@@ -725,7 +726,7 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         }
       }
 
-      scenario("repeated logical B owner remapping") {
+      scenario("repeated logical B owner remapping") { dut =>
         issueLoadWithLogicalOwner(
           dut.io.ldB, dut.clock, regId = 0, logicalOwnerId = 0,
           dataType = NeoMatDataType.mxfp8E4M3, wideK = false)
@@ -740,7 +741,7 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         assert(secondReq.ownerId == 1)
       }
 
-      scenario("reset releases live scale owners for deterministic reuse") {
+      scenario("reset releases live scale owners for deterministic reuse") { dut =>
         issueLoadWithLogicalOwner(
           dut.io.ldA, dut.clock, regId = 0, logicalOwnerId = 0,
           dataType = NeoMatDataType.mxfp8E4M3, wideK = false)
@@ -760,7 +761,7 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
           dut.io.busAScaleReq, dut.clock, expectedCount = 1).head
         assert(reusedReq.ownerId == 0)
       }
-    }
+    compiled.runParallel(scenarios.toSeq: _*)
   }
 }
 
@@ -776,6 +777,10 @@ class MatExecScaleSpatialSkewSpec extends AnyFlatSpec with rvtng.IsolatedChiselS
     cK = 32,
     busChannel = 8,
     channelWidth = 32
+  )
+  private lazy val compiled = compileCached(
+    cacheKey = "neomat-mat-exec-scale-spatial-skew",
+    module = new MatExecScaleConnectHarness(params)
   )
   private val allLaneMask = (BigInt(1) << params.cM) - 1
 
@@ -920,7 +925,7 @@ class MatExecScaleSpatialSkewSpec extends AnyFlatSpec with rvtng.IsolatedChiselS
 
   it should "keep back-to-back MXFP4 and MXFP8 slot scales aligned with every DPTile row and column" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatExecScaleConnectHarness(params)) { dut =>
+    compiled.run("scale-spatial-skew") { dut =>
       initIO(dut)
 
       def aExp(slot: Int)(lane: Int, group: Int): Int = 1 + slot * 20 + lane + group

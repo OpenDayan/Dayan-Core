@@ -6,6 +6,18 @@ import chisel3.simulator.PeekPokeAPI._
 import scala.collection.mutable
 
 private[flexvec] object FlexVecTestBuilder {
+  val sharedVecGroupCacheKey = "flexvec-integration-vec-group"
+  val sharedVecGroupParams = VecParams(
+    maxInstCount = 512,
+    maxInflightBlock = 4,
+    maxThreadCount = 8,
+    maxVecGroup = 1,
+    maxVecSubCore = 4,
+    laneWidth = 64,
+    subRegLaneWidth = 16,
+    lsuPortBytes = 128
+  )
+
   final case class KernelInst(name: String, raw: BigInt, data: BigInt = 0)
 
   sealed trait KernelFlow {

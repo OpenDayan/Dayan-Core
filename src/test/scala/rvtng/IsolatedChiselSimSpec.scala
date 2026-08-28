@@ -78,4 +78,29 @@ class IsolatedChiselSimSpec extends AnyFlatSpec with IsolatedChiselSim {
       executionContext.shutdown()
     }
   }
+
+  it should "compile once and run independent cached simulations in parallel" in {
+    val compiled = compileCached(
+      cacheKey = "parallel-chiselsim-sram-queue",
+      module = new SramQueueV3(
+        UInt(8.W),
+        entries = 4,
+        hasMbist = true,
+        suffix = "_compiled"
+      )
+    )
+
+    compiled.runParallel(
+      "producer" -> { dut =>
+        dut.io.enq.valid.poke(false.B)
+        dut.io.deq.ready.poke(false.B)
+        dut.clock.step(2)
+      },
+      "consumer" -> { dut =>
+        dut.io.enq.valid.poke(false.B)
+        dut.io.deq.ready.poke(true.B)
+        dut.clock.step(2)
+      }
+    )
+  }
 }

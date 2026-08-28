@@ -9,15 +9,10 @@ import FlexVecTestBuilder._
 class FlexVecRadixSortSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "FlexVec FP32 Top-K radix sort"
 
-  private val params = VecParams(
-    maxInstCount = 128,
-    maxInflightBlock = 4,
-    maxThreadCount = 8,
-    maxVecGroup = 1,
-    maxVecSubCore = 4,
-    laneWidth = 64,
-    subRegLaneWidth = 16,
-    lsuPortBytes = 128
+  private val params = sharedVecGroupParams
+  private lazy val compiledVecGroup = compileCached(
+    sharedVecGroupCacheKey,
+    new VecGroup(params, groupId = 0)
   )
 
   private val inputCount = 64 * 1024
@@ -156,11 +151,7 @@ class FlexVecRadixSortSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
-  it should "prefix-scan SparseMem buckets" in {
-    simulate(new VecGroup(params, groupId = 0)) { dut =>
-      dut.reset.poke(true.B)
-      dut.clock.step(2)
-      dut.reset.poke(false.B)
+  private def runPrefixScan(dut: VecGroup): Unit = {
       val memory = new UramModel(params)
       val sparseMemory = new SparseMemModel(params)
       val counts = Vector.tabulate(params.laneWidth)(lane => BigInt(lane + 1))
@@ -183,14 +174,9 @@ class FlexVecRadixSortSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       assert(result.sparseRequests == params.sparseBeatCount)
       assert(memory.readVector(layout.prefixTaskBase + layout.prefixOutput) ==
         counts.scanLeft(BigInt(0))(_ + _).tail)
-    }
   }
 
-  it should "select the exact FP32 Top-1024 with compact structured kernels" in {
-    simulate(new VecGroup(params, groupId = 0)) { dut =>
-      dut.reset.poke(true.B)
-      dut.clock.step(2)
-      dut.reset.poke(false.B)
+  private def runTopK(dut: VecGroup): Unit = {
       val input = fp32InputBits
       val memory = new UramModel(params)
       val sparseMemory = new SparseMemModel(params)
@@ -320,6 +306,12 @@ class FlexVecRadixSortSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         f"IPC=${totalInstructions.toDouble / totalCycles}%.6f " +
         f"useful-inputs/cycle=${inputCount.toDouble / totalCycles}%.6f " +
         f"scanned-inputs/cycle=${scannedInputs.toDouble / totalCycles}%.6f")
-    }
+  }
+
+  it should "run prefix scan and exact FP32 Top-1024 in parallel" in {
+    compiledVecGroup.runParallel(
+      "prefix-scan" -> { dut => runPrefixScan(dut) },
+      "topk" -> { dut => runTopK(dut) }
+    )
   }
 }

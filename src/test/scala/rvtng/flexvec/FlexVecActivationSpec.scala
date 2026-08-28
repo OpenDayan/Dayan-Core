@@ -9,15 +9,10 @@ import FlexVecTestBuilder._
 class FlexVecActivationSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "FlexVec activation functions"
 
-  private val params = VecParams(
-    maxInstCount = 64,
-    maxInflightBlock = 4,
-    maxThreadCount = 8,
-    maxVecGroup = 1,
-    maxVecSubCore = 4,
-    laneWidth = 64,
-    subRegLaneWidth = 16,
-    lsuPortBytes = 128
+  private val params = sharedVecGroupParams
+  private lazy val compiledVecGroup = compileCached(
+    sharedVecGroupCacheKey,
+    new VecGroup(params, groupId = 0)
   )
 
   private val dim2Size = 64
@@ -84,10 +79,7 @@ class FlexVecActivationSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   }).toVector
 
   it should "run SiLU without loading constants from URAM" in {
-    simulate(new VecGroup(params, groupId = 0)) { dut =>
-      dut.reset.poke(true.B)
-      dut.clock.step(2)
-      dut.reset.poke(false.B)
+    compiledVecGroup.run("silu") { dut =>
       val memory = new UramModel(params)
       for (task <- 0 until taskCount) Silu.initialize(memory, task)
 

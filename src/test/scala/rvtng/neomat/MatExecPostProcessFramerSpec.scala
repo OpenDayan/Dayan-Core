@@ -82,12 +82,16 @@ class MatExecPostProcessFramerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
     channelWidth = 32
   )
   private val physicalBlocksPerCohort = (params.cM / 4) * params.countCTile
+  private lazy val compiled = compileCached(
+    cacheKey = "neomat-mat-exec-post-process-framer",
+    module = new MatExecPostProcessFramerHarness(params)
+  )
 
   behavior of "MatExec four-phase post-process framer"
 
   it should "frame K1-K5 and every nonzero slot mask without dummy resource side effects" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatExecPostProcessFramerHarness(params)) { dut =>
+    compiled.run("post-process-framer") { dut =>
       dut.io.calc.valid.poke(false.B)
       dut.io.routeResultToPp.poke(false.B)
       dut.io.ppCmd.valid.poke(false.B)

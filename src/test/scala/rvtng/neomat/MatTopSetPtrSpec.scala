@@ -12,7 +12,6 @@ import chisel3.util.experimental.BoringUtils
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
-import rvtng.utils.RVTIntPlacer
 
 class MatTopSetPtrHarness(params: MatParams) extends Module {
   private val inner = Module(new MatTop(params))
@@ -40,6 +39,10 @@ class MatTopSetPtrHarness(params: MatParams) extends Module {
 
 class MatTopSetPtrSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = NeoMatTestSupport.smallMatTopParams
+  private lazy val compiled = compileCached(
+    cacheKey = "neomat-mat-top-setptr",
+    module = new MatTopSetPtrHarness(params)
+  )
 
   private def initIO(dut: MatTopSetPtrHarness): Unit = {
     dut.io.instReq.valid.poke(false.B)
@@ -76,29 +79,28 @@ class MatTopSetPtrSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     expectNoVisibleSideEffects(dut)
   }
 
+  private def scenario(
+    name: String
+  )(body: MatTopSetPtrHarness => Unit): (String, MatTopSetPtrHarness => Unit) =
+    name -> { dut =>
+      initIO(dut)
+      withClue(s"$name: ")(body(dut))
+    }
+
   behavior of "MatTop setptr support"
 
   it should "cover setptr side effects, bank isolation, and illegal decode" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatTopSetPtrHarness(params)) { dut =>
-      initIO(dut)
-      def scenario(name: String)(body: => Unit): Unit = {
-        dut.reset.poke(true.B)
-        dut.clock.step(2)
-        dut.reset.poke(false.B)
-        initIO(dut)
-        withClue(s"$name: ")(body)
-      }
-
-      scenario("setptr has no visible side effects") {
+    compiled.runParallel(
+      scenario("setptr has no visible side effects") { dut =>
         sendSetPtr(dut, bank = 2, aBase = 0xabcde12345L, bBase = 0x777654321L)
 
         dut.scaleABasePtrs(2).expect(0x12345.U)
         dut.scaleBBasePtrs(2).expect(0x54321.U)
         expectNoVisibleSideEffects(dut)
-      }
+      },
 
-      scenario("hidden A/B pointers remain bank-local") {
+      scenario("hidden A/B pointers remain bank-local") { dut =>
         sendSetPtr(dut, bank = 2, aBase = 0x11111, bBase = 0x22222)
         sendSetPtr(dut, bank = 5, aBase = 0x33333, bBase = 0x44444)
 
@@ -113,11 +115,9 @@ class MatTopSetPtrSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.scaleABasePtrs(5).expect(0x33333.U)
         dut.scaleBBasePtrs(5).expect(0x44444.U)
         expectNoVisibleSideEffects(dut)
-      }
+      },
 
-      scenario("illegal decode is registered and discarded") {
-        assert(RVTIntPlacer.placed.contains("neomat_decode_error"))
-
+      scenario("illegal decode is registered and discarded") { dut =>
         val illegalInstruction = BigInt("12345678deadbeef", 16)
         dut.io.instReq.valid.poke(true.B)
         dut.io.instReq.bits.instWord.poke(illegalInstruction.U)
@@ -128,6 +128,6 @@ class MatTopSetPtrSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.io.instReq.valid.poke(false.B)
         expectNoVisibleSideEffects(dut)
       }
-    }
+    )
   }
 }

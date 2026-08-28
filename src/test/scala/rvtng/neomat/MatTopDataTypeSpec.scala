@@ -13,6 +13,8 @@ import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
 
+import scala.collection.mutable.ArrayBuffer
+
 class MatTopDataTypeHarness(params: MatParams) extends Module {
   private val inner = Module(new MatTop(params))
 
@@ -60,6 +62,10 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     busChannel = 8,
     channelWidth = 32,
     tcsrBanks = 8
+  )
+  private lazy val compiled = compileCached(
+    cacheKey = "neomat-mat-top-datatype",
+    module = new MatTopDataTypeHarness(params)
   )
 
   private def csrInstWord(bank: Int, subAddr: Int, isRead: Boolean = false, rd: Int = 0): BigInt = {
@@ -153,18 +159,15 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   it should "pack every supported datatype and retire invalid encodings as no-ops" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatTopDataTypeHarness(params)) { dut =>
-      initIO(dut)
-      def scenario(name: String)(body: => Unit): Unit = {
-        dut.reset.poke(true.B)
-        dut.clock.step(2)
-        dut.reset.poke(false.B)
+    val scenarios = ArrayBuffer.empty[(String, MatTopDataTypeHarness => Unit)]
+    def scenario(name: String)(body: MatTopDataTypeHarness => Unit): Unit =
+      scenarios += name -> { dut =>
         initIO(dut)
-        withClue(s"$name: ")(body)
+        withClue(s"$name: ")(body(dut))
       }
 
       validConvCases.foreach { case (name, dataType, expectBf16, expectedTaskCi) =>
-        scenario(s"valid conv datatype $name") {
+        scenario(s"valid conv datatype $name") { dut =>
         writeConvCsr(dut, bank = 2, subAddr = 0, data = 16)
         writeConvCsr(dut, bank = 2, subAddr = 18, data = dataType)
 
@@ -178,7 +181,7 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       }
 
       invalidConvCases.foreach { case (name, dataType) =>
-        scenario(s"invalid conv datatype $name") {
+        scenario(s"invalid conv datatype $name") { dut =>
         writeConvCsr(dut, bank = 2, subAddr = 0, data = 16)
         writeConvCsr(dut, bank = 2, subAddr = 18, data = dataType)
 
@@ -193,7 +196,7 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         }
       }
 
-      scenario("reserved paired GEMM datatype") {
+      scenario("reserved paired GEMM datatype") { dut =>
         writeConvCsr(dut, bank = 2, subAddr = 18,
           data = paired(0x0f, 0x0f))
 
@@ -208,6 +211,6 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.io.instReq.valid.poke(false.B)
         dut.scoreboardIssue.expect(false.B)
       }
-    }
+    compiled.runParallel(scenarios.toSeq: _*)
   }
 }

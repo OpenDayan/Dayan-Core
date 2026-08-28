@@ -47,6 +47,10 @@ class MatTopScaleContextHarness(params: MatParams) extends Module {
 
 class MatTopScaleContextSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = NeoMatTestSupport.smallMatTopParams
+  private lazy val compiled = compileCached(
+    cacheKey = "neomat-mat-top-scale-context",
+    module = new MatTopScaleContextHarness(params)
+  )
 
   private def initIO(dut: MatTopScaleContextHarness): Unit = {
     dut.io.instReq.valid.poke(false.B)
@@ -111,30 +115,29 @@ class MatTopScaleContextSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.ctgenCmdValid.expect(true.B)
   }
 
+  private def scenario(
+    name: String
+  )(body: MatTopScaleContextHarness => Unit): (String, MatTopScaleContextHarness => Unit) =
+    name -> { dut =>
+      initIO(dut)
+      withClue(s"$name: ")(body(dut))
+    }
+
   behavior of "MatTop GEMM scale context snapshot"
 
   it should "snapshot bank-local scale bases and block-plane strides" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatTopScaleContextHarness(params)) { dut =>
-      initIO(dut)
-      def scenario(name: String)(body: => Unit): Unit = {
-        dut.reset.poke(true.B)
-        dut.clock.step(2)
-        dut.reset.poke(false.B)
-        initIO(dut)
-        withClue(s"$name: ")(body)
-      }
-
-      scenario("same-bank MXFP8 scale bases") {
+    compiled.runParallel(
+      scenario("same-bank MXFP8 scale bases") { dut =>
         writeCsr(dut, bank = 2, subAddr = 18, data = NeoMatDataType.mxfp8E4M3.litValue)
         sendSetPtr(dut, bank = 2, aBase = 0xabcde12345L, bBase = 0x777654321L)
 
         pokeGemmForSnapshot(dut, bank = 2)
         dut.ctgenAScaleBaseAddr.expect(0x12345.U)
         dut.ctgenBScaleBaseAddr.expect(0x54321.U)
-      }
+      },
 
-      scenario("scale bases remain independent per bank") {
+      scenario("scale bases remain independent per bank") { dut =>
         writeCsr(dut, bank = 1, subAddr = 18, data = NeoMatDataType.mxfp8E4M3.litValue)
         writeCsr(dut, bank = 5, subAddr = 18, data = NeoMatDataType.mxfp8E4M3.litValue)
         sendSetPtr(dut, bank = 1, aBase = 0x11111, bBase = 0x22222)
@@ -148,9 +151,9 @@ class MatTopScaleContextSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         pokeGemmForSnapshot(dut, bank = 1)
         dut.ctgenAScaleBaseAddr.expect(0x11111.U)
         dut.ctgenBScaleBaseAddr.expect(0x22222.U)
-      }
+      },
 
-      scenario("offsets 19 and 23 select block-plane strides") {
+      scenario("offsets 19 and 23 select block-plane strides") { dut =>
         writeCsr(dut, bank = 4, subAddr = 18, data = NeoMatDataType.mxfp4.litValue)
         writeCsr(dut, bank = 4, subAddr = 19, data = 0x80)
         writeCsr(dut, bank = 4, subAddr = 20, data = 0xdead)
@@ -165,6 +168,6 @@ class MatTopScaleContextSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.ctgenAScaleBlockStride.expect(0x80.U)
         dut.ctgenBScaleBlockStride.expect(0x40.U)
       }
-    }
+    )
   }
 }

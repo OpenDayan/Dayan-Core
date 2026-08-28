@@ -9,15 +9,10 @@ import FlexVecTestBuilder._
 class FlexVecAttentionSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "FlexVec Online-Softmax Attention"
 
-  private val params = VecParams(
-    maxInstCount = 512,
-    maxInflightBlock = 4,
-    maxThreadCount = 8,
-    maxVecGroup = 1,
-    maxVecSubCore = 4,
-    laneWidth = 64,
-    subRegLaneWidth = 16,
-    lsuPortBytes = 128
+  private val params = sharedVecGroupParams
+  private lazy val compiledVecGroup = compileCached(
+    sharedVecGroupCacheKey,
+    new VecGroup(params, groupId = 0)
   )
 
   private val rowsPerThread = 8
@@ -197,14 +192,8 @@ class FlexVecAttentionSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         uramChannelStrides = workload.layout.uramChannelStrides)
     }
 
-  it should "run spill-free D=128 and D=256 Online-Softmax with throughput checks" in {
-    simulate(new VecGroup(params, groupId = 0)) { dut =>
-      Seq(128, 256).foreach { d =>
-        dut.reset.poke(true.B)
-        dut.clock.step(2)
-        dut.reset.poke(false.B)
-
-        withClue(s"D=$d: ") {
+  private def runAttention(dut: VecGroup, d: Int): Unit =
+    withClue(s"D=$d: ") {
           val workload = Workload(d)
           val blockTasks = tasks(workload)
           val memory = new UramModel(params)
@@ -239,8 +228,12 @@ class FlexVecAttentionSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
               f"$minimumScoresPerCyclePerGroup%.3f Scores/(Cycle*Group)")
           assert(groupIpc >= minimumGroupIpc,
             f"D=$d attention IPC regressed: $groupIpc%.3f < $minimumGroupIpc%.3f")
-        }
-      }
     }
+
+  it should "run spill-free D=128 and D=256 Online-Softmax with throughput checks" in {
+    compiledVecGroup.runParallel(
+      "attention-d128" -> { dut => runAttention(dut, 128) },
+      "attention-d256" -> { dut => runAttention(dut, 256) }
+    )
   }
 }

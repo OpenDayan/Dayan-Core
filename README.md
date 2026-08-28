@@ -85,9 +85,32 @@ class PartialURAMSpec extends AnyFlatSpec with ParallelChiselSim {
 }
 ```
 
-`ParallelChiselSim` 会串行化 XS-SRAM/MBIST 等进程全局状态涉及的
-elaboration，但不会串行化随后的 Verilator 编译和仿真。每次 `simulate`
-也会使用独立的 `runs/run-<pid>-<id>/` 工作目录。
+`ParallelChiselSim` 只串行化 XS-SRAM/MBIST 等进程全局状态涉及的
+elaboration；随后的 Verilator 编译和仿真不会持有这把锁。所有
+`simulate` / `simulateRaw` 都会按生成源和实际后端参数建立内容寻址缓存：
+相同 Verilog、相同 simulator/FST/VCD/并行度配置会直接复用
+`build/chiselsim-cache/` 下的 `simulation`。源文件或编译配置变化时会自动
+生成新的缓存项。每次运行仍使用独立的
+`runs/<name>-run-<pid>-<id>/workdir-<backend>/`，因此执行脚本、日志和波形
+不会互相覆盖。
+
+一个 DUT 需要运行多组互不依赖的 stimulus 时，可以用 `compileCached`
+显式获得一次构建的模型，再用 `runParallel` 启动多个仿真进程：
+
+```scala
+val compiled = compileCached("my-shared-dut", new MyDut(params))
+compiled.runParallel(
+  "case-a" -> { dut => /* stimulus A */ },
+  "case-b" -> { dut => /* stimulus B */ }
+)
+```
+
+仓库约定：`VecGroup`、`MatExec`、`MatTop` 等大模块优先显式使用这套 API，
+把原先靠 reset 分隔的独立场景拆成多个进程；小模块保留普通 `simulate`，
+由自动内容缓存兜底。
+
+`RVTNG_CHISELSIM_JOBS`（或 JVM property `rvtng.chiselsim.jobs`）同时限制
+Verilator 构建并行度和 `runParallel` 的进程并发数，默认值为 8。
 
 更完整的 `ChiselSim` API、`simulate` / `simulateRaw`、目录结构、以及 `-DemitVcd=1` 等命令行参数说明，请参考 Chisel 官方文档：
 
@@ -109,7 +132,7 @@ elaboration，但不会串行化随后的 Verilator 编译和仿真。每次 `si
   运行指定测试，并透传 `-DemitFst=1` 导出体积更小的 FST 波形。
   例如：`make testwave-fst rvtng.neouram.PartialURAMSpec`
 
-上述两个测试目标分别等价于：
+上述测试目标分别等价于：
 
 - `./mill test.testOnly <pattern>`
 - `./mill test.testOnly <pattern> -- -DemitVcd=1`

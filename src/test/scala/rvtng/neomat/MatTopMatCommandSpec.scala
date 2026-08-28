@@ -87,6 +87,10 @@ class MatTopMatCommandHarness(params: MatParams) extends Module {
 
 class MatTopMatCommandSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = NeoMatTestSupport.smallMatTopParams
+  private lazy val compiled = compileCached(
+    cacheKey = "neomat-mat-top-mat-command",
+    module = new MatTopMatCommandHarness(params)
+  )
 
   private def initIO(dut: MatTopMatCommandHarness): Unit = {
     dut.io.instReq.valid.poke(false.B)
@@ -138,21 +142,20 @@ class MatTopMatCommandSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.ctgenCmdValid.expect(true.B)
   }
 
+  private def scenario(
+    name: String
+  )(body: MatTopMatCommandHarness => Unit): (String, MatTopMatCommandHarness => Unit) =
+    name -> { dut =>
+      initIO(dut)
+      withClue(s"$name: ")(body(dut))
+    }
+
   behavior of "MatTop MAT command packing"
 
   it should "pack GEMM aliases and preserve the MMA mode bit" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatTopMatCommandHarness(params)) { dut =>
-      initIO(dut)
-      def scenario(name: String)(body: => Unit): Unit = {
-        dut.reset.poke(true.B)
-        dut.clock.step(2)
-        dut.reset.poke(false.B)
-        initIO(dut)
-        withClue(s"$name: ")(body)
-      }
-
-      scenario("BF16 GEMM CSR aliases") {
+    compiled.runParallel(
+      scenario("BF16 GEMM CSR aliases") { dut =>
         writeCsr(dut, bank = 0, subAddr = 0, data = 15)  // K -> 32 BF16 bytes
         writeCsr(dut, bank = 0, subAddr = 3, data = 7)   // M -> 8 columns
         writeCsr(dut, bank = 0, subAddr = 7, data = 3)   // N -> 4 columns
@@ -187,9 +190,9 @@ class MatTopMatCommandSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.ctgenDilationW.expect(1.U)
         dut.ctgenPadU.expect(0.U)
         dut.ctgenPadL.expect(0.U)
-      }
+      },
 
-      scenario("host-encoded MAT accumulation") {
+      scenario("host-encoded MAT accumulation") { dut =>
         writeCsr(dut, bank = 1, subAddr = 0, data = 31)
         writeCsr(dut, bank = 1, subAddr = 3, data = 1)
         writeCsr(dut, bank = 1, subAddr = 7, data = 1)
@@ -200,6 +203,6 @@ class MatTopMatCommandSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.ctgenMMA.expect(true.B)
         dut.ctgenTaskCi.expect(64.U)
       }
-    }
+    )
   }
 }

@@ -18,6 +18,10 @@ class FlexVecTopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     subRegLaneWidth = 16,
     lsuPortBytes = 128
   )
+  private lazy val compiled = compileCached(
+    cacheKey = "flexvec-full-top",
+    module = new FlexVecTop(params)
+  )
   private val channelBytes = 32
   private val channelLanes = channelBytes / 4
 
@@ -167,7 +171,7 @@ class FlexVecTopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   }
 
   it should "cover cross-group dispatch and programmable URAM stride through the full top" in {
-    simulate(new FlexVecTop(params)) { dut =>
+    compiled.run("cross-group-uram-stride") { dut =>
       clearInputs(dut)
       def scenario(name: String)(body: => Unit): Unit = {
         dut.reset.poke(true.B)

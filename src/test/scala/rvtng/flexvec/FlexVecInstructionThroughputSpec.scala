@@ -9,15 +9,10 @@ import FlexVecTestBuilder._
 class FlexVecInstructionThroughputSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "FlexVec instructions and basic throughput"
 
-  private val params = VecParams(
-    maxInstCount = 128,
-    maxInflightBlock = 4,
-    maxThreadCount = 8,
-    maxVecGroup = 1,
-    maxVecSubCore = 4,
-    laneWidth = 64,
-    subRegLaneWidth = 16,
-    lsuPortBytes = 128
+  private val params = sharedVecGroupParams
+  private lazy val compiledVecGroup = compileCached(
+    sharedVecGroupCacheKey,
+    new VecGroup(params, groupId = 0)
   )
 
   private val quick = sys.env.get("RVTNG_FLEXVEC_QUICK").contains("1")
@@ -291,39 +286,30 @@ class FlexVecInstructionThroughputSpec extends AnyFlatSpec with rvtng.IsolatedCh
     PeakOperator("sub", 1, 1.0f, 0.0f, 30.0),
     PeakOperator("mul", 2, 1.0f, 1.0f, 30.0))
 
-  it should "sustain FP, mixed-ALU, and SparseMem traffic with compact kernels" in {
-    simulate(new VecGroup(params, groupId = 0)) { dut =>
-      def scenario(name: String)(body: => Unit): Unit = {
-        dut.reset.poke(true.B)
-        dut.clock.step(2)
-        dut.reset.poke(false.B)
-        withClue(s"$name: ")(body)
-      }
+  private def runPeakOperator(dut: VecGroup, operator: PeakOperator): Unit =
+    withClue(s"FP ${operator.name}: ") {
+      val kernel = ArithmeticWorkload.kernel(operator)
+      val memory = new UramModel(params)
+      for (task <- 0 until taskCount)
+        ArithmeticWorkload.initialize(memory, task, operator)
+      val result = runWorkload(
+        dut, params, kernel, tasks(ArithmeticWorkload.taskStride), memory)
+      for (task <- 0 until taskCount)
+        ArithmeticWorkload.check(memory, task, operator)
 
-      peakOperators.foreach { operator =>
-        scenario(s"FP ${operator.name}") {
-          val kernel = ArithmeticWorkload.kernel(operator)
-          val memory = new UramModel(params)
-          for (task <- 0 until taskCount)
-            ArithmeticWorkload.initialize(memory, task, operator)
-          val result = runWorkload(
-            dut, params, kernel, tasks(ArithmeticWorkload.taskStride), memory)
-          for (task <- 0 until taskCount)
-            ArithmeticWorkload.check(memory, task, operator)
+      val scalarOps = taskCount.toLong * arithmeticIterations * params.laneWidth
+      val opsPerCycle = scalarOps.toDouble / result.totalCycles
+      val peak = params.laneWidth.toDouble /
+        (if (operator.func5 == 2) params.multiplyRatio else params.fpAddSubRatio)
+      println(f"[FlexVec FP] ${operator.name} kernelInsts=${kernel.length} " +
+        f"cycles=${result.totalCycles} ops/cycle=$opsPerCycle%.3f peak=$peak%.1f")
+      assert(kernel.length <= 9, s"${operator.name} kernel was unexpectedly unrolled")
+      if (!quick) assert(opsPerCycle >= operator.minimumOpsPerCycle)
+      assert(opsPerCycle <= peak)
+    }
 
-          val scalarOps = taskCount.toLong * arithmeticIterations * params.laneWidth
-          val opsPerCycle = scalarOps.toDouble / result.totalCycles
-          val peak = params.laneWidth.toDouble /
-            (if (operator.func5 == 2) params.multiplyRatio else params.fpAddSubRatio)
-          println(f"[FlexVec FP] ${operator.name} kernelInsts=${kernel.length} " +
-            f"cycles=${result.totalCycles} ops/cycle=$opsPerCycle%.3f peak=$peak%.1f")
-          assert(kernel.length <= 9, s"${operator.name} kernel was unexpectedly unrolled")
-          if (!quick) assert(opsPerCycle >= operator.minimumOpsPerCycle)
-          assert(opsPerCycle <= peak)
-        }
-      }
-
-      scenario("mixed FP and integer add") {
+  private def runMixedAlu(dut: VecGroup): Unit =
+    withClue("mixed FP and integer add: ") {
         val memory = new UramModel(params)
         for (task <- 0 until taskCount) MixedAddWorkload.initialize(memory, task)
         val result = runWorkload(
@@ -335,9 +321,10 @@ class FlexVecInstructionThroughputSpec extends AnyFlatSpec with rvtng.IsolatedCh
           f"cycles=${result.totalCycles} ops/cycle/kind=$opsPerCycle%.3f")
         assert(MixedAddWorkload.kernel.length <= 12)
         if (!quick) assert(opsPerCycle >= 20.0)
-      }
+    }
 
-      scenario("structured SparseMem to URAM copy") {
+  private def runSparseCopy(dut: VecGroup): Unit =
+    withClue("structured SparseMem to URAM copy: ") {
         val memory = new UramModel(params)
         val sparseMemory = new SparseMemModel(params)
         val sparseTaskCount = 2
@@ -385,7 +372,16 @@ class FlexVecInstructionThroughputSpec extends AnyFlatSpec with rvtng.IsolatedCh
               s"SparseMem structured copy task ${task.d2} vector $vector mismatch")
           }
         }
-      }
     }
+
+  it should "sustain FP, mixed-ALU, and SparseMem traffic with compact kernels" in {
+    val scenarios: Seq[(String, VecGroup => Unit)] =
+      peakOperators.map { operator =>
+        s"fp-${operator.name}" -> ((dut: VecGroup) => runPeakOperator(dut, operator))
+      } ++ Seq(
+        "mixed-alu" -> ((dut: VecGroup) => runMixedAlu(dut)),
+        "sparse-copy" -> ((dut: VecGroup) => runSparseCopy(dut))
+      )
+    compiledVecGroup.runParallel(scenarios: _*)
   }
 }
