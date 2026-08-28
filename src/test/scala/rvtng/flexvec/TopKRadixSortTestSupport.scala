@@ -148,11 +148,13 @@ private[flexvec] object TopKRadixSortTestSupport {
       operands: ClockReg,
       offsets: ClockReg,
       maskScalar: Int,
-      baseAddress: Long
+      baseAddress: Long,
+      unmasked: Boolean = false
     ): Unit = instructions += KernelInst(name, raw(0x14,
+      (if (unmasked) BigInt(1) << 25 else BigInt(0)) |
       (BigInt(source(offsets)) << 20) |
         (BigInt(source(operands)) << 15) |
-        (BigInt(maskScalar & 7) << 12)), baseAddress))
+        (BigInt(maskScalar & 7) << 12)), baseAddress)
 
     def store(name: String, selector: Int, value: ClockReg, address: Long): Unit =
       instructions += KernelInst(name, raw(0x11,
@@ -178,7 +180,6 @@ private[flexvec] object TopKRadixSortTestSupport {
       Some(builder.g2vBroadcast32(
         "config.selected-prefix", queue = 1, pass.selectedPrefix))
     } else {
-      builder.scalarConst("candidate.all", dst = 0, lut = 1)
       None
     }
     val ones = builder.g2vBroadcast32(
@@ -189,39 +190,41 @@ private[flexvec] object TopKRadixSortTestSupport {
       val address = layout.input + vector * layout.vectorStride
       val key = builder.load(
         s"$prefix.key", queue = 0, selector = 0, address = address)
-      val shiftedKey = if (pass.shift == 0) key else {
+      val byteOffset = if (pass.shift > 2) {
         builder.shift(
-          s"$prefix.radix-shift", queue = 0, key, op = 3, amount = pass.shift)
-      }
-
-      selectedPrefix.foreach { configuredPrefix =>
-        val keyPrefix = builder.shift(
-          s"$prefix.candidate-prefix", queue = 0,
-          shiftedKey, op = 3, amount = pass.width)
-        builder.compare(
-          s"$prefix.candidate-match", kind = 1, predicate = 2, dstScalar = 0,
-          keyPrefix, configuredPrefix)
-      }
-
-      val byteOffset = if (pass.higherShift == 32) {
-        builder.shift(
-          s"$prefix.byte-offset", queue = 0, shiftedKey, op = 1, amount = 2)
-      } else {
+          s"$prefix.byte-offset", queue = 0, key,
+          op = 3, amount = pass.shift - 2)
+      } else if (pass.shift == 2) key else {
         val isolated = builder.shift(
           s"$prefix.isolate", queue = 0,
-          shiftedKey, op = 1, amount = 32 - pass.width)
+          key, op = 1, amount = 32 - pass.width)
         builder.shift(
           s"$prefix.byte-offset", queue = 0, isolated,
           op = 3, amount = 32 - pass.width - 2)
       }
+
+      selectedPrefix.foreach { configuredPrefix =>
+        val candidatePrefix = if (pass.shift >= 2) {
+          builder.shift(
+            s"$prefix.candidate-prefix", queue = 0,
+            byteOffset, op = 3, amount = pass.width + 2)
+        } else {
+          builder.shift(
+            s"$prefix.candidate-prefix", queue = 0,
+            key, op = 3, amount = pass.width)
+        }
+        builder.compare(
+          s"$prefix.candidate-match", kind = 1, predicate = 2, dstScalar = 0,
+          candidatePrefix, configuredPrefix)
+      }
       builder.sparseAtomicAdd(
         s"$prefix.atomic-add-one", ones, byteOffset,
-        maskScalar = 0, baseAddress = 0L)
+        maskScalar = 0, baseAddress = 0L, unmasked = selectedPrefix.isEmpty)
     }
     builder.result()
   }
 
-  def prefixSumProgram(layout: Layout): Program = {
+  def prefixSumProgram(layout: Layout, histogramBase: Long = 0L): Program = {
     val builder = new ClockHandsBuilder
     val offsets = Vector(1, 2, 4, 8, 16, 32)
     offsets.zipWithIndex.foreach { case (offset, scalar) =>
@@ -234,7 +237,7 @@ private[flexvec] object TopKRadixSortTestSupport {
     }
 
     var prefix = builder.sparseLinearLoad(
-      "prefix.counts", queue = 0, selector = 0, address = 0L)
+      "prefix.counts", queue = 0, selector = 0, address = histogramBase)
     offsets.zipWithIndex.foreach { case (offset, scalar) =>
       val previous = builder.shuffleRotateRight(
         s"prefix.shuffle.$offset", queue = 1, prefix, amount = 64 - offset)

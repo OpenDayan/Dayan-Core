@@ -166,14 +166,20 @@ class TopKRadixSortVecFlowSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
         totalInstructions += result.executedInstructions
         if (inputScan) scannedInputs += items
         println(f"[TopK perf] $name cycles=${result.totalCycles}%d " +
-          f"IPC=${result.ipc}%.6f $itemName/cycle=${items.toDouble / result.totalCycles}%.6f")
+          f"IPC=${result.ipc}%.6f $itemName/cycle=${items.toDouble / result.totalCycles}%.6f " +
+          s"schedule=[${result.scheduleSummary}]")
       }
 
       DigitShifts.zipWithIndex.foreach { case (shift, passIndex) =>
         if (candidates.size > remaining) {
           val width = if (passIndex == DigitShifts.length - 1) 2 else RadixBits
           val pass = RadixPass(shift, width, selectedPrefix)
+          val histogramBase = selectedPrefix.toLong << (width + 2)
           sparseMemory.clear()
+          val active = input.indices.filter { index =>
+            pass.higherShift == 32 ||
+              (input(index) >> pass.higherShift).toInt == pass.selectedPrefix
+          }.toVector
 
           val count = countProgram(pass, layout)
           assert(count.maxClockHandAge < 16)
@@ -186,7 +192,10 @@ class TopKRadixSortVecFlowSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
             sparseMemory = Some(sparseMemory),
             maxCycles = 200000
           )
-          assert(countResult.sparseRequests == layout.vectorCount * params.sparseBeatCount,
+          val activeBeatCount = active.iterator
+            .map(_ / params.sparseLaneWidth)
+            .toSet.size
+          assert(countResult.sparseRequests == activeBeatCount,
             s"radix pass $passIndex issued ${countResult.sparseRequests} SparseMem requests")
           reportPerformance(
             s"histogram.$passIndex",
@@ -195,20 +204,16 @@ class TopKRadixSortVecFlowSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
             "inputs",
             inputScan = true)
 
-          val active = input.indices.filter { index =>
-            pass.higherShift == 32 ||
-              (input(index) >> pass.higherShift).toInt == pass.selectedPrefix
-          }.toVector
           assert(active == candidates,
             s"radix pass $passIndex candidate prefix diverged")
           val expectedCounts = Vector.tabulate(params.laneWidth) { bucket =>
             BigInt(active.count(index => digit(input(index), pass) == bucket))
           }
-          val counts = sparseMemory.readVector(0L)
+          val counts = sparseMemory.readVector(histogramBase)
           assert(counts == expectedCounts,
             s"radix pass $passIndex atomic histogram mismatch")
 
-          val prefixProgram = prefixSumProgram(layout)
+          val prefixProgram = prefixSumProgram(layout, histogramBase)
           assert(prefixProgram.maxClockHandAge < 16)
           val prefixResult = runWorkload(
             dut,

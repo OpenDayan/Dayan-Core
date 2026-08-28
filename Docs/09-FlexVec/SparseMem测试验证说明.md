@@ -4,7 +4,10 @@
 
 - `src/test/scala/rvtng/flexvec/VecSparseMemSpec.scala`
 - `src/test/scala/rvtng/flexvec/VecLSUSpec.scala`
+- `src/test/scala/rvtng/flexvec/VecGroupDecoderSpec.scala`
+- `src/test/scala/rvtng/flexvec/VecGroupThreadControllerSpec.scala`
 - `src/test/scala/rvtng/flexvec/FlexVecTopSpec.scala`
+- `src/test/scala/rvtng/flexvec/TopKRadixSortVecFlowSpec.scala`
 
 ## 配置与接口宽度
 
@@ -29,6 +32,22 @@ SRAM 的物理组织保持为 32 个独立的单端口 Bank，每个 Bank 有 64
 
 地址按 word 编址。低 5 bit 选择 Bank，再高 6 bit 选择 Bank 内 row；更高地址位按 SRAM 容量自然别名。
 
+## Sparse atomic 指令语义
+
+Sparse atomic 指令只更新 SparseMem，不产生向量寄存器结果。indexed 和 dynamic 两类 atomic add/and/or/xor 都采用同一语义：
+
+- `vrs1` 提供每个 lane 的 operand；
+- `vrs2` 提供每个 lane 的 byte offset；
+- scalar mask 选择 active lane；
+- indexed 形式从指令附带的 64-bit data 取得 base address；
+- dynamic 形式从 scalar register 取得 base address；
+- 指令不分配 Clock-Hands 目的寄存器，也不占用 variable write ID 或 VecRF 写回端口；
+- 两个 32-lane beat 全部完成后，LSU 产生 store 类 completion，ThreadController 用 pending-store 计数保证 task 不会提前结束。
+
+编码中的 `vb` 对 atomic 不再表示目的 Hands，因为 atomic 没有向量目的操作数。软件应将该位写为 0。原来把 SparseMem old data 重组后写回 VecRF 的行为已经删除；需要读取更新后的值时，应显式发出 sparse load。
+
+SparseMem 内部接口仍返回每个 beat 的完成响应。Bank response 中保留 old data，供 Bank 级时序验证和内部 RAW 顺序检查使用，但 LSU 对 atomic 丢弃该数据，只消费 response ID 和完成握手。
+
 ## 每个 Bank 的调度方式
 
 每个 Bank 都由独立的 `SparseMemBank` 模块管理。顶层先按 Bank 划分 active lane，再由每个 Bank 从尚未发出的 lane 中选择编号最低的一项。不同 Bank 可以并行前进，同一 Bank 内的冲突则按低 lane 优先顺序处理。
@@ -49,13 +68,13 @@ Load 会合并同一 Bank、同一 row，也就是同一物理地址的所有待
 实际写回增量 = PopCount(组内 operand == 1)
 ```
 
-operand 为 0 的 lane 也属于该组，会收到这次 atomic 的 old data，但对写回增量贡献 0。这样只需要对单 bit 做 PopCount，不再构造 32-bit 加法规约树。
+operand 为 0 的 lane 也属于该组，但对写回增量贡献 0。Bank 内部 response 会携带这次 atomic 的 old data，架构层不会把它写回 VecRF。这样只需要对单 bit 做 PopCount，不再构造 32-bit 加法规约树。
 
 同一地址上的非二值 add 不加入该组。例如初值为 10，四个 lane 的 operand 依次为 `0, 1, 2, 1`：
 
 ```text
-0/1 组先执行，PopCount = 2，三个二值 lane 都返回 10，SRAM 更新为 12
-operand 2 随后单独执行，返回 12，SRAM 最终更新为 14
+0/1 组先执行，PopCount = 2，Bank 内部 old data 为 10，SRAM 更新为 12
+operand 2 随后单独执行，Bank 内部 old data 为 12，SRAM 最终更新为 14
 ```
 
 ### Store、非二值 add、and/or/xor
@@ -120,7 +139,7 @@ lane 2、5、9 向同一地址分别写入 222、555、999。测试期望三次�
 - operand 2 的 lane 返回二值组写回后的 12；
 - SRAM 最终值为 14。
 
-这同时覆盖了 add 0 lane“返回 old data、PopCount 贡献为 0”的语义。
+这同时覆盖了 add 0 lane“Bank 内部 old data 正确、PopCount 贡献为 0”的语义。该 old data 不属于 atomic 指令的架构结果。
 
 测试还连续发送两个 32-lane 同地址 `add 1` 请求：初值为 20 时，第一拍所有 lane 返回 20 并写回 52，第二拍所有 lane 返回 52 并写回 84。这覆盖了 LSU 常见的两个半向量 beat 间 RAW 及 32-bit PopCount 路径。
 
@@ -190,7 +209,7 @@ SparseMem 同样使用两个 32-lane beat，但当前按 request-response 顺序
 发送 sparse beat 1 -> 等待 beat 1 response
 ```
 
-两个 beat 的 ID 低位分别为 0 和 1。测试检查每个 beat 的 mask、`inData` 和 `offset` 切片；sparse store 在两笔响应完成后结束且不写 RF。Sparse load 和 sparse atomic add 都要先收齐两个 32-lane response，再重组为 64-lane 向量写回 RF。
+两个 beat 的 ID 低位分别为 0 和 1。测试检查每个 beat 的 mask、`inData` 和 `offset` 切片；sparse store 和 sparse atomic 都在两笔响应完成后产生 store 类 completion，且不写 RF。只有 sparse load 会收齐两个 response data，并重组为 64-lane 向量写回 RF。
 
 `FlexVecTopSpec` 还通过完整顶层路径检查了默认 128B LSU 的两 beat load/store，以及每个 beat 内四个 32B Channel 的地址递增规则。
 
@@ -227,9 +246,12 @@ Add、sub、mul 分别独立运行 256 task × 120 条向量指令 × 64 lane，
 ```bash
 ./mill --no-server test.testOnly rvtng.flexvec.SparseMemSpec
 ./mill --no-server test.testOnly rvtng.flexvec.VecLSUSpec
+./mill --no-server test.testOnly rvtng.flexvec.VecGroupDecoderSpec
+./mill --no-server test.testOnly rvtng.flexvec.VecGroupThreadControllerSpec
 ./mill --no-server test.testOnly rvtng.flexvec.FlexVecTopSpec
 ./mill --no-server test.testOnly rvtng.flexvec.FlashAttentionVecFlowSpec
 ./mill --no-server test.testOnly rvtng.flexvec.VecGroupOperatorThroughputSpec
+./mill --no-server test.testOnly rvtng.flexvec.TopKRadixSortVecFlowSpec
 ```
 
 ## 当前未覆盖项

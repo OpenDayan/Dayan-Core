@@ -253,6 +253,39 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
+  it should "decode sparse atomics as no-writeback completions" in {
+    simulate(new VecGroupDecoder(params)) { dut =>
+      dut.io.inst.poke(0.U.asTypeOf(new VecInst))
+
+      for (op6 <- 0x14 to 0x17) {
+        dut.io.inst.raw.poke(raw(op6,
+          (BigInt(9) << 20) | (BigInt(7) << 15) | (BigInt(3) << 12)).U)
+        dut.io.decoded.unit.expect(VecGroupIssueUnit.lsu)
+        dut.io.decoded.subOp.expect(VecGroupSubOp.lsuSparseIndexed)
+        dut.io.decoded.src1Valid.expect(true.B)
+        dut.io.decoded.src2Valid.expect(true.B)
+        dut.io.decoded.writesVec.expect(false.B)
+        dut.io.decoded.writesScalar.expect(false.B)
+        dut.io.decoded.variableLatency.expect(false.B)
+      }
+
+      val dynamicAtomics = Seq(
+        0x18 -> 2,
+        0x18 -> 3,
+        0x19 -> 0,
+        0x19 -> 1
+      )
+      dynamicAtomics.foreach { case (op6, function) =>
+        dut.io.inst.raw.poke(raw(op6,
+          (BigInt(9) << 20) | (BigInt(7) << 15) |
+            (BigInt(3) << 12) | (BigInt(function) << 10) | (BigInt(2) << 7)).U)
+        dut.io.decoded.subOp.expect(VecGroupSubOp.lsuSparseDyn)
+        dut.io.decoded.writesVec.expect(false.B)
+        dut.io.decoded.variableLatency.expect(false.B)
+      }
+    }
+  }
+
   it should "decode raw vector ALU words emitted by npu-kernels" in {
     simulate(new VecGroupDecoder(params)) { dut =>
       dut.io.inst.poke(0.U.asTypeOf(new VecInst))

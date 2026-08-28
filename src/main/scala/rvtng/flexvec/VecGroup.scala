@@ -66,6 +66,11 @@ private class VecGroupExtReadMeta(params: VecParams) extends Bundle {
     val scalarMask = UInt(params.laneWidth.W)
 }
 
+private class VecGroupLsuScalarMeta(params: VecParams) extends Bundle {
+    val scalar = UInt(64.W)
+    val scalarMask = UInt(params.laneWidth.W)
+}
+
 class VecGroup(params: VecParams, groupId: Int) extends Module {
     require(params.maxVecSubCore == 4, "VecGroup currently supports four VecSubCore modules")
 
@@ -166,6 +171,12 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
         pipe = true,
         flow = false
     ))
+    private val lsuScalarMetaQ = Module(new Queue(
+        new VecGroupLsuScalarMeta(params),
+        8,
+        pipe = true,
+        flow = false
+    ))
     private val lsuRfReserved = RegInit(0.U(lsu.io.cmdCredit.getWidth.W))
     private val shuffleReserveWidth =
         log2Ceil(params.vecShuffleLatency + 3)
@@ -250,7 +261,8 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
         val instMask = req.inst.data(params.laneWidth - 1, 0)
         mask := instMask
         when(isLsuSparse(req)) {
-            mask := scalarMask
+            mask := Mux(
+                VecSparseDecode.isUnmaskedAtomic(req.inst), fullMask, scalarMask)
         }.elsewhen(req.subOp === VecGroupSubOp.lsuRegularLoad) {
             mask := Mux(VecRegularLoadDecode.isMasked(req.inst), scalarMask, fullMask)
         }.elsewhen(req.subOp === VecGroupSubOp.lsuRegularStore) {
@@ -267,7 +279,7 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
             (req.subOp === VecGroupSubOp.lsuRegularStore &&
                 VecRegularStoreDecode.fromScalar(req.inst))
     private def lsuNeedsScalarMask(req: VecGroupIssueReq): Bool =
-        isLsuSparse(req) ||
+        (isLsuSparse(req) && !VecSparseDecode.isUnmaskedAtomic(req.inst)) ||
             (req.subOp === VecGroupSubOp.lsuRegularLoad &&
                 VecRegularLoadDecode.isMasked(req.inst)) ||
             (req.subOp === VecGroupSubOp.lsuRegularStore &&
@@ -292,6 +304,18 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
             scaler.io.readResp.bits.data),
         activeLsuMask
     )
+    private val extReadReq = extReadMetaQ.io.deq.bits.req
+    private val extReadLsuNeedsScalarMetadata =
+        extReadMetaQ.io.deq.valid &&
+            (lsuNeedsScalarValue(extReadReq) || lsuNeedsScalarMask(extReadReq))
+    private val extReadScalar = Mux(
+        extReadLsuNeedsScalarMetadata,
+        lsuScalarMetaQ.io.deq.bits.scalar,
+        extReadMetaQ.io.deq.bits.scalar)
+    private val extReadScalarMask = Mux(
+        extReadLsuNeedsScalarMetadata,
+        lsuScalarMetaQ.io.deq.bits.scalarMask,
+        extReadMetaQ.io.deq.bits.scalarMask)
     private def makeLsuInput(
         req: VecGroupIssueReq,
         scalar: UInt,
@@ -322,9 +346,7 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
     private val lsuInput = makeLsuInput(
         selectedLsuReq, selectedLsuScalar, selectedLsuMask)
     private val extLsuInput = makeLsuInput(
-        extReadMetaQ.io.deq.bits.req,
-        extReadMetaQ.io.deq.bits.scalar,
-        extReadMetaQ.io.deq.bits.scalarMask)
+        extReadReq, extReadScalar, extReadScalarMask)
 
     private val lsuCanAccept = lsu.io.cmdCredit =/= 0.U
     private val lsuHasUnreservedCredit = lsu.io.cmdCredit > lsuRfReserved
@@ -369,8 +391,7 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
             ctrlIssueToSubCore && !ctrlIssueNeedsScalarMask && subCoreReadyAll
     private val issueLsuRfRead =
         state === sIdle && ctrl.io.issueReq.valid && ctrlLsuNeedsRf &&
-            !ctrlLsuNeedsMetadata && lsuHasUnreservedCredit && subCoreReadyAll &&
-            extReadMetaQ.io.enq.ready
+            lsuHasUnreservedCredit && subCoreReadyAll && extReadMetaQ.io.enq.ready
     private val issueLsuRfAfterMeta =
         lsuMetaResp && lsuNeedsRfData(activeLsuReq) && subCoreReadyAll
     private val issueLsuDirectAfterMeta =
@@ -461,9 +482,8 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
             subCoreReadyAll,
             Mux(ctrlIssueToLSU,
                 Mux(ctrlLsuNeedsRf,
-                    Mux(ctrlLsuNeedsMetadata,
-                        lsuCanAccept && subCoreReadyAll && !extReadMetaQ.io.deq.valid,
-                        lsuHasUnreservedCredit && subCoreReadyAll && extReadMetaQ.io.enq.ready),
+                    lsuHasUnreservedCredit && subCoreReadyAll &&
+                        extReadMetaQ.io.enq.ready,
                     lsuHasUnreservedCredit &&
                         (!ctrlLsuNeedsMetadata || !extReadMetaQ.io.deq.valid) &&
                         !extReadResponseIsLsu),
@@ -552,7 +572,8 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
     when(state === sIdle && ctrl.io.issueReq.fire && ctrlIssueNeedsScalarMask) {
         activeMuxReq := ctrl.io.issueReq.bits
         state := sWaitMuxScalar
-    }.elsewhen(state === sIdle && ctrl.io.issueReq.fire && ctrlLsuNeedsMetadata) {
+    }.elsewhen(state === sIdle && ctrl.io.issueReq.fire &&
+        ctrlLsuNeedsMetadata && !ctrlLsuNeedsRf) {
         activeLsuReq := ctrl.io.issueReq.bits
         state := sWaitLsuMeta
     }.elsewhen(state === sIdle && ctrl.io.issueReq.fire && ctrlIssueToShuffle &&
@@ -736,12 +757,15 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
     scaler.io.clear := ctrl.io.taskAlloc
     private val readScalarForMux = state === sIdle && ctrl.io.issueReq.fire && ctrlIssueNeedsScalarMask
     private val readScalarForLsuStart =
-        state === sIdle && ctrl.io.issueReq.fire && ctrlLsuNeedsMetadata
+        state === sIdle && ctrl.io.issueReq.fire &&
+            ctrlLsuNeedsMetadata && !ctrlLsuNeedsRf
+    private val readScalarForPipelinedLsu =
+        issueLsuRfRead && ctrlLsuNeedsMetadata
     private val readScalarForLocalBroadcast =
         localBroadcastIssue && VecRegularLoadDecode.fromScalar(ctrl.io.issueReq.bits.inst)
     scaler.io.readReq.valid :=
-        readScalarForMux || readScalarForLsuStart || readScalarForLocalBroadcast ||
-            (issueShuffleRfRead && issueShuffleDyn)
+        readScalarForMux || readScalarForLsuStart || readScalarForPipelinedLsu ||
+            readScalarForLocalBroadcast || (issueShuffleRfRead && issueShuffleDyn)
     scaler.io.readReq.bits.threadId := ctrl.io.issueReq.bits.threadId
     scaler.io.readReq.bits.addr := Mux(
         readScalarForLocalBroadcast,
@@ -750,7 +774,7 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
             readScalarForMux,
             ctrl.io.issueReq.bits.inst.s2,
             Mux(
-                readScalarForLsuStart,
+                readScalarForLsuStart || readScalarForPipelinedLsu,
                 Mux(ctrlLsuNeedsScalarValue,
                     lsuScalarValueAddr(ctrl.io.issueReq.bits),
                     ctrl.io.issueReq.bits.inst.s2),
@@ -759,8 +783,32 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
         )
     )
     scaler.io.readReq.bits.secondValid :=
-        readScalarForLsuStart && ctrlLsuNeedsScalarValue && ctrlLsuNeedsScalarMask
+        (readScalarForLsuStart || readScalarForPipelinedLsu) &&
+            ctrlLsuNeedsScalarValue && ctrlLsuNeedsScalarMask
     scaler.io.readReq.bits.secondAddr := ctrl.io.issueReq.bits.inst.s2
+
+    private val pipelinedLsuMetaResp = RegNext(readScalarForPipelinedLsu, false.B)
+    private val pipelinedLsuNeedsScalarValue = RegEnable(
+        ctrlLsuNeedsScalarValue, readScalarForPipelinedLsu)
+    lsuScalarMetaQ.io.enq.valid := pipelinedLsuMetaResp
+    lsuScalarMetaQ.io.enq.bits.scalar := scaler.io.readResp.bits.data
+    lsuScalarMetaQ.io.enq.bits.scalarMask := Mux(
+        pipelinedLsuNeedsScalarValue,
+        scaler.io.readResp.bits.secondData,
+        scaler.io.readResp.bits.data)
+    when(pipelinedLsuMetaResp) {
+        assert(scaler.io.readResp.valid,
+            "VecGroup pipelined LSU metadata read lost its scalar response")
+        assert(lsuScalarMetaQ.io.enq.ready,
+            "VecGroup pipelined LSU scalar metadata queue overflowed")
+    }
+
+    lsuScalarMetaQ.io.deq.ready :=
+        extReadResponseIsLsu && extReadLsuNeedsScalarMetadata
+    when(extReadResponseIsLsu && extReadLsuNeedsScalarMetadata) {
+        assert(lsuScalarMetaQ.io.deq.valid,
+            "VecGroup RF response arrived before its scalar metadata")
+    }
     ctrl.io.scalarIssueResp.valid := scaler.io.resp.valid
     ctrl.io.scalarIssueResp.bits := scaler.io.resp.bits
     scaler.io.resp.ready := true.B

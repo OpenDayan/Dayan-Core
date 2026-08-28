@@ -107,19 +107,27 @@ private[flexvec] object VecGroupThroughputTestSupport {
 
   final class SparseMemModel(params: VecParams) {
     private val wordMask = (BigInt(1) << 32) - 1
+    private val physicalWordMask =
+      params.sparseBankCount * params.sparseEntriesPerBank - 1
     private val words = mutable.Map.empty[Long, BigInt].withDefaultValue(BigInt(0))
+
+    private def physicalAddress(baseAddr: Long, offset: Long): Long =
+      (((baseAddr + offset) >>> 2) & physicalWordMask) * params.sparseWordBytes
 
     def clear(): Unit = words.clear()
 
     def writeVector(base: Long, values: Seq[BigInt]): Unit = {
       require(values.length == params.laneWidth)
       values.zipWithIndex.foreach { case (value, lane) =>
-        words(base + lane * 4L) = value & wordMask
+        words(physicalAddress(base, lane * params.sparseWordBytes.toLong)) =
+          value & wordMask
       }
     }
 
     def readVector(base: Long): Vector[BigInt] =
-      Vector.tabulate(params.laneWidth)(lane => words(base + lane * 4L))
+      Vector.tabulate(params.laneWidth) { lane =>
+        words(physicalAddress(base, lane * params.sparseWordBytes.toLong))
+      }
 
     def accept(
       baseAddr: Long,
@@ -132,7 +140,7 @@ private[flexvec] object VecGroupThroughputTestSupport {
       require(operands.length == params.sparseLaneWidth)
       val response = Array.fill(params.sparseLaneWidth)(BigInt(0))
       for (lane <- 0 until params.sparseLaneWidth if mask.testBit(lane)) {
-        val address = baseAddr + offsets(lane)
+        val address = physicalAddress(baseAddr, offsets(lane))
         val oldData = words(address)
         response(lane) = oldData
         op match {

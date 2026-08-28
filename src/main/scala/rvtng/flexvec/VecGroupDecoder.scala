@@ -127,6 +127,12 @@ object VecSparseDecode {
             (inst.raw(11, 10) === 2.U || inst.raw(11, 10) === 3.U)) ||
         (inst.op6 === "b011001".U &&
             (inst.raw(11, 10) === 0.U || inst.raw(11, 10) === 1.U))
+
+    def isAtomic(inst: VecInst): Bool =
+        isIndexedAtomic(inst) || isDynamicAtomic(inst)
+
+    def isUnmaskedAtomic(inst: VecInst): Bool =
+        isAtomic(inst) && inst.vb
 }
 
 class VecGroupDecodedInst extends Bundle {

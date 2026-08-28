@@ -576,13 +576,13 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
       supplyDynamicInst(dut, pc = 0, instRaw = vectorSparseRaw(op6 = 0x12))
       waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
       dut.io.issueReq.bits.subOp.expect(VecGroupSubOp.lsuSparseIndexed)
-      dut.io.issueReq.bits.issueDelay.expect(1.U)
+      dut.io.issueReq.bits.issueDelay.expect(0.U)
       dut.clock.step()
 
       supplyDynamicInst(dut, pc = 1, instRaw = vectorSparseRaw(op6 = 0x18))
       waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
       dut.io.issueReq.bits.subOp.expect(VecGroupSubOp.lsuSparseDyn)
-      dut.io.issueReq.bits.issueDelay.expect(1.U)
+      dut.io.issueReq.bits.issueDelay.expect(0.U)
       dut.clock.step()
 
       val scalarBroadcast = vectorLoadRaw | (BigInt(4) << 12) | (BigInt(1) << 7)
@@ -599,7 +599,7 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
       waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
       dut.io.issueReq.bits.subOp.expect(VecGroupSubOp.lsuRegularStore)
       dut.io.issueReq.bits.src1Valid.expect(true.B)
-      dut.io.issueReq.bits.issueDelay.expect(1.U)
+      dut.io.issueReq.bits.issueDelay.expect(0.U)
       dut.clock.step()
 
       val maskedScalarBroadcast = vectorLoadRaw |
@@ -607,7 +607,7 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
       supplyDynamicInst(dut, pc = 4, instRaw = maskedScalarBroadcast)
       waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
       dut.io.issueReq.bits.subOp.expect(VecGroupSubOp.lsuRegularLoad)
-      dut.io.issueReq.bits.issueDelay.expect(1.U)
+      dut.io.issueReq.bits.issueDelay.expect(0.U)
     }
   }
 
@@ -739,6 +739,33 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
       dut.io.issueResp.valid.poke(true.B)
       dut.io.issueResp.bits.threadId.poke(0.U)
       dut.io.issueResp.bits.variableId.poke(0.U)
+      dut.clock.step()
+      dut.io.issueResp.valid.poke(false.B)
+
+      dut.clock.step()
+      dut.io.taskResp.valid.expect(true.B)
+      dut.io.taskResp.bits.executedInsts.expect(1.U)
+    }
+  }
+
+  it should "retire sparse atomics as no-writeback store completions" in {
+    simulate(new VecGroupThreadController(params)) { dut =>
+      clearInputs(dut)
+      enqueueDynamicTask(dut, instCount = 1)
+
+      supplyDynamicInst(dut, pc = 0, instRaw = vectorSparseRaw(op6 = 0x14))
+      waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+      dut.io.issueReq.bits.subOp.expect(VecGroupSubOp.lsuSparseIndexed)
+      dut.io.issueReq.bits.writesVec.expect(false.B)
+      dut.io.issueReq.bits.variableLatency.expect(false.B)
+      dut.clock.step()
+
+      dut.clock.step(3)
+      dut.io.taskResp.valid.expect(false.B)
+
+      dut.io.issueResp.valid.poke(true.B)
+      dut.io.issueResp.bits.threadId.poke(0.U)
+      dut.io.issueResp.bits.isStore.poke(true.B)
       dut.clock.step()
       dut.io.issueResp.valid.poke(false.B)
 

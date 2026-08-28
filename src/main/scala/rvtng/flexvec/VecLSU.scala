@@ -374,7 +374,7 @@ class VecLSU(params: VecParams) extends Module {
 
     private val uramPipeline = Module(new VecLSUUramPipeline(
         params, uramOutstandingDepth))
-    private val sIdle :: sSendSparse :: sWaitSparseResp :: sWriteRf :: sIssueResp :: Nil = Enum(5)
+    private val sIdle :: sSendSparse :: sWaitSparseResp :: sWriteRf :: Nil = Enum(4)
     private val state = RegInit(sIdle)
     private val active = Reg(new VecLSUInput(params))
     private val sendBeat = RegInit(0.U(params.lsuBeatIdWidth.W))
@@ -382,6 +382,8 @@ class VecLSU(params: VecParams) extends Module {
         Vec(params.sparseLaneWidth, UInt(32.W))))
     private val scalarData = Reg(UInt(64.W))
     private val rfWriteDone = RegInit(VecInit(Seq.fill(params.maxVecSubCore)(false.B)))
+    private val legacyIssueRespValid = RegInit(false.B)
+    private val legacyIssueRespBits = Reg(new VecGroupIssueResp(params))
 
     private val activeIsSparseLinearLoad = active.cmd.op === VecLSUOp.sparseLinearLoad
     private val activeIsSparseLinearStore = active.cmd.op === VecLSUOp.sparseLinearStore
@@ -431,12 +433,27 @@ class VecLSU(params: VecParams) extends Module {
     }
 
     private val headIsUram = isUramOp(cmdQ.io.deq.bits.cmd.op)
+    private val headIsSparse = isSparseOp(cmdQ.io.deq.bits.cmd.op)
+    private val headSparseCompletesAsStore =
+        cmdQ.io.deq.bits.cmd.op === VecLSUOp.sparseLinearStore ||
+            cmdQ.io.deq.bits.cmd.op === VecLSUOp.sparseScalarStore ||
+            cmdQ.io.deq.bits.cmd.op === VecLSUOp.sparseStore ||
+            cmdQ.io.deq.bits.cmd.op === VecLSUOp.sparseIntAdd ||
+            cmdQ.io.deq.bits.cmd.op === VecLSUOp.sparseIntAnd ||
+            cmdQ.io.deq.bits.cmd.op === VecLSUOp.sparseIntOr ||
+            cmdQ.io.deq.bits.cmd.op === VecLSUOp.sparseIntXor
+    private val headSparseNoOp =
+        headIsSparse && headSparseCompletesAsStore && !cmdQ.io.deq.bits.cmd.mask.orR
+    private val headSparseFirstBeatEmpty =
+        !sparseBeatMask(cmdQ.io.deq.bits.cmd.mask, 0.U).orR
+    private val headSparseStartBeat = Mux(
+        headSparseCompletesAsStore && headSparseFirstBeatEmpty, 1.U, 0.U)
     uramPipeline.io.cmd.valid := state === sIdle && cmdQ.io.deq.valid && headIsUram
     uramPipeline.io.cmd.bits := cmdQ.io.deq.bits
     private val canStartLegacy = state === sIdle && !uramPipeline.io.busy
     cmdQ.io.deq.ready := Mux(headIsUram,
         state === sIdle && uramPipeline.io.cmd.ready,
-        canStartLegacy)
+        canStartLegacy && (!headIsSparse || headSparseNoOp || io.sparseReq.ready))
 
     io.uramReq.valid := uramPipeline.io.uramReq.valid
     io.uramReq.bits := uramPipeline.io.uramReq.bits
@@ -454,59 +471,97 @@ class VecLSU(params: VecParams) extends Module {
     io.scalarWriteReq.bits := uramPipeline.io.scalarWriteReq.bits
     uramPipeline.io.scalarWriteReq.ready := io.scalarWriteReq.ready
 
-    io.issueResp.valid := uramPipeline.io.issueResp.valid
-    io.issueResp.bits := uramPipeline.io.issueResp.bits
+    io.issueResp.valid := uramPipeline.io.issueResp.valid || legacyIssueRespValid
+    io.issueResp.bits := Mux(
+        legacyIssueRespValid, legacyIssueRespBits, uramPipeline.io.issueResp.bits)
+    assert(!(uramPipeline.io.issueResp.valid && legacyIssueRespValid),
+        "legacy and URAM LSU completions collided")
+    legacyIssueRespValid := false.B
 
-    io.sparseReq.valid := false.B
-    io.sparseReq.bits := 0.U.asTypeOf(new VecLSUSparseReq(params))
+    private val startSparse =
+        canStartLegacy && cmdQ.io.deq.valid && headIsSparse && !headSparseNoOp
+    private val sparseSendInput = Mux(startSparse, cmdQ.io.deq.bits, active)
+    private val sparseSendBeat = Mux(startSparse, headSparseStartBeat, sendBeat)
+    private val sparseSendIsScalar =
+        sparseSendInput.cmd.op === VecLSUOp.sparseScalarLoad ||
+            sparseSendInput.cmd.op === VecLSUOp.sparseScalarStore
+    private val sparseSendIsBroadcast =
+        sparseSendInput.cmd.op === VecLSUOp.sparseBroadcast
+    private val sparseSendIsLinear =
+        sparseSendInput.cmd.op === VecLSUOp.sparseLinearLoad ||
+            sparseSendInput.cmd.op === VecLSUOp.sparseLinearStore
+    private val sparseSendIsScalarStore =
+        sparseSendInput.cmd.op === VecLSUOp.sparseScalarStore
+    private val sparseSendVrs1 = Wire(Vec(params.laneWidth, UInt(32.W)))
+    private val sparseSendVrs2 = Wire(Vec(params.laneWidth, UInt(32.W)))
+    for (subCore <- 0 until params.maxVecSubCore) {
+        for (laneInSubCore <- 0 until params.subRegLaneWidth) {
+            val lane = subCore * params.subRegLaneWidth + laneInSubCore
+            sparseSendVrs1(lane) :=
+                sparseSendInput.rfData(subCore).vrs1Data(laneInSubCore)
+            sparseSendVrs2(lane) :=
+                sparseSendInput.rfData(subCore).vrs2Data(laneInSubCore)
+        }
+    }
+
+    io.sparseReq.valid := startSparse || state === sSendSparse
+    io.sparseReq.bits.id := sparseBeatId(sparseSendInput.cmd, sparseSendBeat)
+    io.sparseReq.bits.req.baseAddr :=
+        sparseSendInput.cmd.base(params.sparsememAddrBits - 1, 0)
+    io.sparseReq.bits.req.op := sparseMemOp(sparseSendInput.cmd.op)
+    io.sparseReq.bits.req.mask := Mux(sparseSendIsScalar,
+        3.U(params.sparseLaneWidth.W),
+        Mux(sparseSendIsBroadcast,
+            1.U(params.sparseLaneWidth.W),
+            sparseBeatMask(sparseSendInput.cmd.mask, sparseSendBeat)))
+    io.sparseReq.bits.req.inData := sparseBeatData(sparseSendVrs1, sparseSendBeat)
+    when(sparseSendIsScalarStore) {
+        io.sparseReq.bits.req.inData := 0.U.asTypeOf(io.sparseReq.bits.req.inData)
+        io.sparseReq.bits.req.inData(0) := sparseSendInput.cmd.scalar(31, 0)
+        io.sparseReq.bits.req.inData(1) := sparseSendInput.cmd.scalar(63, 32)
+    }
+
+    private val sparseSendOffsets = sparseBeatData(sparseSendVrs2, sparseSendBeat)
+    for (lane <- 0 until params.sparseLaneWidth) {
+        val linearLane = sparseSendBeat * params.sparseLaneWidth.U + lane.U
+        val linearOffset = linearLane * params.sparseWordBytes.U
+        io.sparseReq.bits.req.offset(lane) := Mux(
+            sparseSendIsBroadcast,
+            0.U,
+            Mux(sparseSendIsScalar || sparseSendIsLinear,
+                linearOffset.pad(params.sparsememAddrBits),
+                sparseSendOffsets(lane)(params.sparsememAddrBits - 1, 0)))
+    }
     io.sparseResp.ready := false.B
+
+    private def completeLegacy(cmd: VecLSUCmd, isStore: Bool): Unit = {
+        legacyIssueRespValid := true.B
+        legacyIssueRespBits.threadId := cmd.threadId
+        legacyIssueRespBits.variableId := cmd.variableId
+        legacyIssueRespBits.isStore := isStore
+    }
 
     when(cmdQ.io.deq.fire && !headIsUram) {
         active := cmdQ.io.deq.bits
         sendBeat := 0.U
         rfWriteDone := VecInit(Seq.fill(params.maxVecSubCore)(false.B))
-        when(isSparseOp(cmdQ.io.deq.bits.cmd.op)) {
-            state := sSendSparse
+        when(headSparseNoOp) {
+            completeLegacy(cmdQ.io.deq.bits.cmd, true.B)
+            state := sIdle
+        }.elsewhen(headIsSparse) {
+            sendBeat := headSparseStartBeat
+            state := sWaitSparseResp
         }.elsewhen(cmdQ.io.deq.bits.cmd.op === VecLSUOp.scalarBroadcast ||
             cmdQ.io.deq.bits.cmd.op === VecLSUOp.scalarMove) {
             state := sWriteRf
         }.otherwise {
-            state := sIssueResp
+            completeLegacy(cmdQ.io.deq.bits.cmd, false.B)
+            state := sIdle
         }
     }
 
     switch(state) {
         is(sSendSparse) {
-            io.sparseReq.valid := activeIsSparse
-            io.sparseReq.bits.id := sparseBeatId(active.cmd, sendBeat)
-            io.sparseReq.bits.req.baseAddr :=
-                active.cmd.base(params.sparsememAddrBits - 1, 0)
-            io.sparseReq.bits.req.op := sparseMemOp(active.cmd.op)
-            io.sparseReq.bits.req.mask := Mux(activeIsSparseScalar,
-                3.U(params.sparseLaneWidth.W),
-                Mux(activeIsSparseBroadcast,
-                    1.U(params.sparseLaneWidth.W),
-                    sparseBeatMask(active.cmd.mask, sendBeat)))
-            io.sparseReq.bits.req.inData := sparseBeatData(vrs1Vec, sendBeat)
-            when(activeIsSparseScalarStore) {
-                io.sparseReq.bits.req.inData := 0.U.asTypeOf(io.sparseReq.bits.req.inData)
-                io.sparseReq.bits.req.inData(0) := active.cmd.scalar(31, 0)
-                io.sparseReq.bits.req.inData(1) := active.cmd.scalar(63, 32)
-            }
-
-            val offsetBeat = sparseBeatData(vrs2Vec, sendBeat)
-            for (lane <- 0 until params.sparseLaneWidth) {
-                val linearLane = sendBeat * params.sparseLaneWidth.U + lane.U
-                val linearOffset = linearLane * params.sparseWordBytes.U
-                io.sparseReq.bits.req.offset(lane) := Mux(
-                    activeIsSparseBroadcast,
-                    0.U,
-                    Mux(activeIsSparseScalar || activeIsSparseLinearLoad ||
-                        activeIsSparseLinearStore,
-                        linearOffset.pad(params.sparsememAddrBits),
-                        offsetBeat(lane)(params.sparsememAddrBits - 1, 0)))
-            }
-
             when(io.sparseReq.fire) {
                 state := sWaitSparseResp
             }
@@ -525,17 +580,31 @@ class VecLSU(params: VecParams) extends Module {
                         io.sparseResp.bits.outData(1), io.sparseResp.bits.outData(0))
                     state := sWriteRf
                 }.elsewhen(activeIsSparseScalarStore) {
-                    state := sIssueResp
+                    completeLegacy(active.cmd, true.B)
+                    state := sIdle
                 }.otherwise {
                     val sparseBeat = sendBeat(params.sparseBeatIdWidth - 1, 0)
                     when(activeSparseWritesRf) {
                         sparseRespData(sparseBeat) := io.sparseResp.bits.outData
                     }
                     when(sendBeat === (params.sparseBeatCount - 1).U) {
-                        state := Mux(activeSparseWritesRf, sWriteRf, sIssueResp)
+                        when(activeSparseWritesRf) {
+                            state := sWriteRf
+                        }.otherwise {
+                            completeLegacy(active.cmd, activeCompletesAsStore)
+                            state := sIdle
+                        }
                     }.otherwise {
-                        sendBeat := sendBeat + 1.U
-                        state := sSendSparse
+                        val nextBeat = sendBeat + 1.U
+                        val nextBeatEmpty =
+                            !sparseBeatMask(active.cmd.mask, nextBeat).orR
+                        when(activeCompletesAsStore && nextBeatEmpty) {
+                            completeLegacy(active.cmd, true.B)
+                            state := sIdle
+                        }.otherwise {
+                            sendBeat := nextBeat
+                            state := sSendSparse
+                        }
                     }
                 }
             }
@@ -552,7 +621,8 @@ class VecLSU(params: VecParams) extends Module {
                 io.scalarWriteReq.bits.data := Mux(
                     activeIsScalarMove, active.cmd.scalar, scalarData)
                 when(io.scalarWriteReq.fire) {
-                    state := sIssueResp
+                    completeLegacy(active.cmd, false.B)
+                    state := sIdle
                 }
             }.otherwise {
                 io.rfWriteInfo.valid := true.B
@@ -583,19 +653,10 @@ class VecLSU(params: VecParams) extends Module {
                     io.rfWriteReq(subCore).fire
                 }.asUInt
                 when((rfWriteDone.asUInt | rfFireMask).andR) {
-                    state := sIssueResp
+                    completeLegacy(active.cmd, false.B)
+                    state := sIdle
                 }
             }
-        }
-
-        is(sIssueResp) {
-            assert(!uramPipeline.io.issueResp.valid,
-                "legacy and URAM LSU completions collided")
-            io.issueResp.valid := true.B
-            io.issueResp.bits.threadId := active.cmd.threadId
-            io.issueResp.bits.variableId := active.cmd.variableId
-            io.issueResp.bits.isStore := activeCompletesAsStore
-            state := sIdle
         }
     }
 }
