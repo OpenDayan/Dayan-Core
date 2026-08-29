@@ -244,7 +244,10 @@ class NeoDMATaskGen(params: NeoDMAParams) extends Module {
   }
 
   private val readContextQueue = Module(
-    new Queue(new SquareReadContext, entries = 2, pipe = true, flow = false)
+    // Do not let completion arithmetic feed back into square allocation through
+    // Queue's pipe-ready bypass. Two entries still sustain one context per cycle;
+    // disabling pipe only adds buffering latency when the FIFO was completely full.
+    new Queue(new SquareReadContext, entries = 2, pipe = false, flow = false)
   ).io
   private val releasedTransactions = Mux(release.valid, release.bits, 0.U)
   private val availableTransactions = freeTransactions +& releasedTransactions

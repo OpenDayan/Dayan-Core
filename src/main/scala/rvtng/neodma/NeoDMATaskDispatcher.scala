@@ -156,18 +156,25 @@ class NeoDMATaskDispatcher(params: NeoDMAParams) extends Module {
   private val lastIteration = iteration === command.bits.tableSize
   private val gatherReady = !gatherTable || gatherPointers.deq.valid
   private val scatterReady = !scatterTable || scatterPointers.deq.valid
-  private val directOffset = iteration * command.bits.tableStride
+
+  // Keep the next direct addresses in registers instead of rebuilding
+  // base + iteration * stride on every task. The first task uses the command
+  // bases directly; each committed task prepares the following addresses.
+  private val directSrc = Reg(UInt(params.addressBits.W))
+  private val directDst = Reg(UInt(params.addressBits.W))
+  private val directSrcAddress = Mux(iteration === 0.U, command.bits.src, directSrc)
+  private val directDstAddress = Mux(iteration === 0.U, command.bits.dst, directDst)
 
   taskQueue.enq.valid := command.valid && gatherReady && scatterReady
   taskQueue.enq.bits.src := Mux(
     gatherTable,
     gatherPointers.deq.bits(params.addressBits - 1, 0),
-    command.bits.src + directOffset
+    directSrcAddress
   )
   taskQueue.enq.bits.dst := Mux(
     scatterTable,
     scatterPointers.deq.bits(params.addressBits - 1, 0),
-    command.bits.dst + directOffset
+    directDstAddress
   )
   taskQueue.enq.bits.srcIsDram := command.bits.srcIsDram
   taskQueue.enq.bits.dstIsDram := command.bits.dstIsDram
@@ -181,6 +188,10 @@ class NeoDMATaskDispatcher(params: NeoDMAParams) extends Module {
 
   when(taskQueue.enq.fire) {
     iteration := Mux(lastIteration, 0.U, iteration + 1.U)
+    when(!lastIteration) {
+      directSrc := directSrcAddress + command.bits.tableStride
+      directDst := directDstAddress + command.bits.tableStride
+    }
   }
   when(command.fire) {
     requestElement := 0.U
