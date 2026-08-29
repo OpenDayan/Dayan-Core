@@ -92,10 +92,6 @@ class Preprocessor(singleCycle: Boolean = false) extends Module {
     val valid_out = Output(Bool())
   })
 
-  private def stageReg[T <: Data](signal: T): T = {
-    if (singleCycle) signal else RegNext(signal)
-  }
-  
   // ==================== Stage 1: 输入处理和特殊值检测 ====================
   
   val input_bits = io.input.bits
@@ -178,22 +174,25 @@ class Preprocessor(singleCycle: Boolean = false) extends Module {
   
   // ==================== Stage 1: 寄存所有信号到Stage 2 ====================
   
-  val opcode_s2 = stageReg(io.opcode)
-  val sign_s2 = stageReg(sign_bit)
-  val raw_exp_s2 = stageReg(raw_exp)
-  val original_input_s2 = stageReg(input_bits)
-  val is_special_s2 = stageReg(is_special)
-  val is_zero_s2 = stageReg(is_zero)
-  val is_inf_s2 = stageReg(is_inf)
-  val is_nan_s2 = stageReg(is_nan)
-  val is_denorm_s2 = stageReg(is_denorm)
-  val fp2fixed_input_s2 = stageReg(fp2fixed_input_s1)
-  val exp2_fixed_s2 = stageReg(exp2_fixed_unsigned)  // 无符号值
-  val sincos_fixed_s2 = stageReg(sincos_fixed_unsigned)
-  val tanh_fixed_s2 = stageReg(tanh_fixed_unsigned)
-  val exp2_overflow_s2 = stageReg(exp2_is_large_positive)
-  val exp2_underflow_s2 = stageReg(exp2_is_large_negative)
-  val exp2_extreme_small_s2 = stageReg(exp2_is_extreme_small)
+  val opcode_s2 = if (singleCycle) io.opcode else RegEnable(io.opcode, io.valid)
+  val sign_s2 = if (singleCycle) sign_bit else RegEnable(sign_bit, io.valid)
+  val raw_exp_s2 = if (singleCycle) raw_exp else RegEnable(raw_exp, io.valid)
+  val original_input_s2 = if (singleCycle) input_bits else RegEnable(input_bits, io.valid)
+  val is_special_s2 = if (singleCycle) is_special else RegEnable(is_special, io.valid)
+  val is_zero_s2 = if (singleCycle) is_zero else RegEnable(is_zero, io.valid)
+  val is_inf_s2 = if (singleCycle) is_inf else RegEnable(is_inf, io.valid)
+  val is_nan_s2 = if (singleCycle) is_nan else RegEnable(is_nan, io.valid)
+  val is_denorm_s2 = if (singleCycle) is_denorm else RegEnable(is_denorm, io.valid)
+  val fp2fixed_input_s2 = if (singleCycle) fp2fixed_input_s1 else RegEnable(fp2fixed_input_s1, io.valid)
+  val exp2_fixed_s2 = if (singleCycle) exp2_fixed_unsigned else RegEnable(exp2_fixed_unsigned, io.valid)
+  val sincos_fixed_s2 = if (singleCycle) sincos_fixed_unsigned else RegEnable(sincos_fixed_unsigned, io.valid)
+  val tanh_fixed_s2 = if (singleCycle) tanh_fixed_unsigned else RegEnable(tanh_fixed_unsigned, io.valid)
+  val exp2_overflow_s2 =
+    if (singleCycle) exp2_is_large_positive else RegEnable(exp2_is_large_positive, io.valid)
+  val exp2_underflow_s2 =
+    if (singleCycle) exp2_is_large_negative else RegEnable(exp2_is_large_negative, io.valid)
+  val exp2_extreme_small_s2 =
+    if (singleCycle) exp2_is_extreme_small else RegEnable(exp2_is_extreme_small, io.valid)
   val valid_s2 = if (singleCycle) io.valid else RegNext(io.valid, false.B)
   
   // ==================== Stage 2: 根据操作码的Range Reduction ====================
@@ -248,7 +247,7 @@ class Preprocessor(singleCycle: Boolean = false) extends Module {
   }
   
   // 最终寄存输出
-  io.output := stageReg(output)
+  io.output := (if (singleCycle) output else RegEnable(output, valid_s2))
   io.valid_out := (if (singleCycle) valid_s2 else RegNext(valid_s2, false.B))
   
   // ==================== 辅助方法：各操作的Range Reduction ====================

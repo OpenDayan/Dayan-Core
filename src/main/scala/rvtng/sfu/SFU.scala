@@ -81,13 +81,13 @@ class SpecialFunctionUnit(singleCycle: Boolean = false) extends Module {
   if (PIPELINE_DEPTH > 0) {
     // 流水线追踪
     val valid_pipeline = RegInit(VecInit(Seq.fill(PIPELINE_DEPTH)(false.B)))
-    val task_id_pipeline = Reg(Vec(PIPELINE_DEPTH, UInt(SFUConfig.TASK_ID_WIDTH.W)))
+    val task_id_pipeline = Wire(Vec(PIPELINE_DEPTH, UInt(SFUConfig.TASK_ID_WIDTH.W)))
 
     valid_pipeline(0) := io.valid_in
-    task_id_pipeline(0) := io.task_id
+    task_id_pipeline(0) := RegEnable(io.task_id, io.valid_in)
     for (i <- 1 until PIPELINE_DEPTH) {
       valid_pipeline(i) := valid_pipeline(i - 1)
-      task_id_pipeline(i) := task_id_pipeline(i - 1)
+      task_id_pipeline(i) := RegEnable(task_id_pipeline(i - 1), valid_pipeline(i - 1))
     }
 
     io.task_id_out := task_id_pipeline(PIPELINE_DEPTH - 1)

@@ -349,19 +349,16 @@ class PostprocessStage(singleCycle: Boolean = false) extends Module {
   s1_out.is_sincos_extreme_small := io.input.is_sincos_extreme_small
   
   // Stage1结果寄存
-  val s1_out_reg = if (singleCycle) s1_out else RegNext(s1_out)
+  val s1_out_reg = if (singleCycle) s1_out else RegEnable(s1_out, io.valid)
   val valid_s1 = if (singleCycle) io.valid else RegNext(io.valid, false.B)
   
   // ========== STAGE 2: 指数调整+特殊值处理 ==========
   val stage2 = Module(new PostprocessStage2Handler())
   stage2.io.input := s1_out_reg
   
-  val output = Wire(new PostprocessOutput())
-  output.valid := valid_s1
-  output.result.bits := stage2.io.output
-  
-  val output_final = if (singleCycle) output else RegNext(output)
   val valid_final = if (singleCycle) valid_s1 else RegNext(valid_s1, false.B)
-  io.output := output_final
+  io.output.result.bits :=
+    (if (singleCycle) stage2.io.output else RegEnable(stage2.io.output, valid_s1))
+  io.output.valid := valid_final
   io.valid_out := valid_final
 }

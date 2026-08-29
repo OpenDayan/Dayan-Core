@@ -348,7 +348,7 @@ class LUTQueryStage(singleCycle: Boolean = false) extends Module {
     output.t := lut128_t
   }
   
-  val output_final = if (singleCycle) output else RegNext(output)
+  val output_final = if (singleCycle) output else RegEnable(output, io.valid)
   val valid_final = if (singleCycle) io.valid else RegNext(io.valid, false.B)
   io.output := output_final
   io.valid_out := valid_final
