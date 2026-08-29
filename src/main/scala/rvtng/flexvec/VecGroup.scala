@@ -71,6 +71,11 @@ private class VecGroupLsuScalarMeta(params: VecParams) extends Bundle {
     val scalarMask = UInt(params.laneWidth.W)
 }
 
+private class VecGroupLsuWriteback(params: VecParams) extends Bundle {
+    val info = new VecLSURfWriteInfo(params)
+    val writes = Vec(params.maxVecSubCore, new SubRegfileWriteReq(params))
+}
+
 class VecGroup(params: VecParams, groupId: Int) extends Module {
     require(params.maxVecSubCore == 4, "VecGroup currently supports four VecSubCore modules")
 
@@ -350,8 +355,20 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
 
     private val lsuCanAccept = lsu.io.cmdCredit =/= 0.U
     private val lsuHasUnreservedCredit = lsu.io.cmdCredit > lsuRfReserved
-    private val lsuRfWriteValidAny = VecInit(lsu.io.rfWriteReq.map(_.valid)).asUInt.orR
-    ctrl.io.lsuWriteReq := lsu.io.rfWriteInfo
+    private val lsuWritebackQ = Module(new Queue(
+        new VecGroupLsuWriteback(params), 1, pipe = true, flow = false))
+    private val lsuRfWriteValids = VecInit(lsu.io.rfWriteReq.map(_.valid))
+    private val lsuRfWriteValidAny = lsuRfWriteValids.asUInt.orR
+    private val lsuRfWriteValidAll = lsuRfWriteValids.asUInt.andR
+    private val lsuWritebackSourceValid = lsu.io.rfWriteInfo.valid && lsuRfWriteValidAll
+    lsuWritebackQ.io.enq.valid := lsuWritebackSourceValid
+    lsuWritebackQ.io.enq.bits.info := lsu.io.rfWriteInfo.bits
+    for (i <- 0 until params.maxVecSubCore) {
+        lsuWritebackQ.io.enq.bits.writes(i) := lsu.io.rfWriteReq(i).bits
+        lsu.io.rfWriteReq(i).ready := lsuWritebackQ.io.enq.ready && lsuWritebackSourceValid
+    }
+    ctrl.io.lsuWriteReq.valid := lsuWritebackQ.io.deq.valid
+    ctrl.io.lsuWriteReq.bits := lsuWritebackQ.io.deq.bits.info
     private val ctrlLsuNeedsRf = ctrlIssueToLSU && lsuNeedsRfData(ctrl.io.issueReq.bits)
     private val ctrlLsuNeedsScalarValue = ctrlIssueToLSU && lsuNeedsScalarValue(ctrl.io.issueReq.bits)
     private val ctrlLsuNeedsScalarMask = ctrlIssueToLSU && lsuNeedsScalarMask(ctrl.io.issueReq.bits)
@@ -420,15 +437,12 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
             issueSubCore || issueMuxScalar || issueLsuRfRead || issueLsuRfAfterMeta || issueShuffleRfRead
         subCores(i).io.issueReq.bits := coreIssueBits
         subCores(i).io.lsuWrite.valid :=
-            lsu.io.rfWriteReq(i).valid && ctrl.io.lsuWriteGrant
-        subCores(i).io.lsuWrite.bits := lsu.io.rfWriteReq(i).bits
-        lsu.io.rfWriteReq(i).ready :=
-            subCores(i).io.lsuWrite.ready && ctrl.io.lsuWriteGrant
+            lsuWritebackQ.io.deq.valid && ctrl.io.lsuWriteGrant
+        subCores(i).io.lsuWrite.bits := lsuWritebackQ.io.deq.bits.writes(i)
     }
-    private val lsuRfWriteValidAll = VecInit(lsu.io.rfWriteReq.map(_.valid)).asUInt.andR
     private val lsuRfWriteReadyAll = VecInit(subCores.map(_.io.lsuWrite.ready)).asUInt.andR
-    private val lsuRfWriteFire =
-        ctrl.io.lsuWriteGrant && lsuRfWriteValidAll && lsuRfWriteReadyAll
+    lsuWritebackQ.io.deq.ready := ctrl.io.lsuWriteGrant && lsuRfWriteReadyAll
+    private val lsuRfWriteFire = lsuWritebackQ.io.deq.fire
     ctrl.io.lsuWriteFire := lsuRfWriteFire
     when(lsuRfWriteValidAny) {
         assert(lsu.io.rfWriteInfo.valid,

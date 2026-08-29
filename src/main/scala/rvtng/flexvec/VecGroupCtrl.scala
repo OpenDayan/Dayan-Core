@@ -70,19 +70,22 @@ class VecGroupCtrl(params: VecParams) extends Module {
     private val aluGroupReserved = RegInit(VecInit(Seq.fill(params.aluGroupCount)(0.U(aluGroupReserveWidth.W))))
     private val lsuReserveValid = RegInit(false.B)
     private val lsuReserveRemaining = RegInit(0.U(rfReserveIdxWidth.W))
+    private val lsuWriteReserveOHByBank = RegInit(VecInit(Seq.fill(rfBankCount)(
+        1.U(rfReserveDepth.W))))
+    private val lsuWriteReserveOffsetByBank = RegInit(VecInit(Seq.fill(rfBankCount)(
+        0.U(rfReserveIdxWidth.W))))
+    private val lsuWriteHasFreeSlotByBank = RegInit(VecInit(Seq.fill(rfBankCount)(true.B)))
     private val lsuWriteBank = io.lsuWriteReq.bits.addr(log2Ceil(rfBankCount) - 1, 0)
-    private val lsuWriteFreeSlots = VecInit((0 until rfReserveDepth).map { cycle =>
-        !rfReserved(cycle)(lsuWriteBank)
-    })
-    private val lsuWriteReserveOH = PriorityEncoderOH(lsuWriteFreeSlots.asUInt)
-    private val lsuWriteReserveOffset = PriorityEncoder(lsuWriteFreeSlots.asUInt)
+    private val lsuWriteReserveOH = lsuWriteReserveOHByBank(lsuWriteBank)
+    private val lsuWriteReserveOffset = lsuWriteReserveOffsetByBank(lsuWriteBank)
+    private val lsuWriteHasFreeSlot = lsuWriteHasFreeSlotByBank(lsuWriteBank)
     private val lsuReserve = io.lsuWriteReq.valid && !lsuReserveValid
     private val lsuReservedSlotDue = lsuReserveValid && lsuReserveRemaining === 0.U
     private val lsuNewSlotDue = lsuReserve && lsuWriteReserveOH(0)
     io.lsuWriteGrant := io.lsuWriteReq.valid && (lsuReservedSlotDue || lsuNewSlotDue)
 
     when(lsuReserve) {
-        assert(lsuWriteFreeSlots.asUInt.orR,
+        assert(lsuWriteHasFreeSlot,
             "VecGroup scheduler has no RF slot for a pending LSU write")
     }
     when(lsuReserveValid) {
@@ -285,8 +288,18 @@ class VecGroupCtrl(params: VecParams) extends Module {
             }
         }
     }
+    private val nextRfReserved = Wire(Vec(rfReserveDepth, UInt(rfBankCount.W)))
     for (i <- 0 until rfReserveDepth) {
-        rfReserved(i) := shiftedRfReserved(i) | rfReserveAdd(i) | lsuRfReserveAdd(i)
+        nextRfReserved(i) := shiftedRfReserved(i) | rfReserveAdd(i) | lsuRfReserveAdd(i)
+        rfReserved(i) := nextRfReserved(i)
+    }
+    for (bank <- 0 until rfBankCount) {
+        val nextFreeSlots = VecInit((0 until rfReserveDepth).map { cycle =>
+            !nextRfReserved(cycle)(bank)
+        }).asUInt
+        lsuWriteReserveOHByBank(bank) := PriorityEncoderOH(nextFreeSlots)
+        lsuWriteReserveOffsetByBank(bank) := PriorityEncoder(nextFreeSlots)
+        lsuWriteHasFreeSlotByBank(bank) := nextFreeSlots.orR
     }
     for (g <- 0 until params.aluGroupCount) {
         aluGroupReserved(g) := nextAluGroupReserved(g)

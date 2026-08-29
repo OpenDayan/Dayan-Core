@@ -288,7 +288,7 @@ class FlexVecTop(params: VecParams) extends Module {
   }
 
   private val issueRespQueues = Seq.fill(params.maxVecGroup)(
-    Module(new Queue(Valid(new VecGroupIssueResp(params)), 2, pipe = true, flow = true))
+    Module(new Queue(Valid(new VecGroupIssueResp(params)), 2, pipe = true, flow = false))
   )
   for (g <- 0 until params.maxVecGroup) {
     val externalIssueNeedsResp = groups(g).io.issueReq.bits.variableLatency
