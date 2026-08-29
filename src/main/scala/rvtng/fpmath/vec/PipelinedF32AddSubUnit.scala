@@ -1,7 +1,6 @@
 package rvtng.fpmath.vec
 
 import chisel3._
-import yunsuan.fpu.RVTNGFP32Adder
 
 object PipelinedF32AddSubUnit {
   val latency = 3
@@ -9,8 +8,8 @@ object PipelinedF32AddSubUnit {
 
 /** Three-stage FP32 add/subtract unit based on YunSuan's close/far datapaths.
   *
-  * S1 uses YunSuan's close/far pipeline boundary, S2 registers the normal and
-  * special result candidates, and S3 registers the selected result.
+  * S0 prepares the fused close/far candidates, S1 normalizes and rounds them,
+  * S2 registers the normal/special selection, and S3 registers the lane result.
   */
 class PipelinedF32AddSubUnit extends Module with BinaryOpUnit {
   val latency: Int = PipelinedF32AddSubUnit.latency
