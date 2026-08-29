@@ -3,6 +3,7 @@ package rvtng.neouram
 import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
+import xs.utils.queue.FastQueue
 
 // 单个通道的 Sync Barrier
 class SyncBarV2(params: URAMChannelParms, srcId: Int, srcIdWidth: Int) extends Module {
@@ -43,7 +44,10 @@ class SyncBarV2(params: URAMChannelParms, srcId: Int, srcIdWidth: Int) extends M
     }
 
     val fragQ = Seq.tabulate(params.portCount, params.portBank) { (_, _) =>
-        Module(new Queue(new FragReq, 4, false, true)).io
+        // FastQueue keeps enq.ready dependent only on its registered occupancy
+        // and drives deq through a non-flow-through register. This prevents the
+        // XBar ready/valid logic from forming a combinational path through fragQ.
+        Module(new FastQueue(new FragReq, 4)).io
     }
 
     // 请求从 reqInQ 被发射到 XBar 执行 ->
