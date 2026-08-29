@@ -99,9 +99,27 @@ class NeoDMAReader(params: NeoDMAParams) extends Module {
     hasIssued := true.B
   }
 
+  // AXI burst ID reconstruction includes an indexed distance lookup. Buffer the
+  // reconstructed response before age arbitration so neither the metadata SRAM
+  // address nor another source's ready path includes both operations. Two
+  // non-flowing, non-piped entries cut valid and ready in both directions while
+  // retaining one AXI beat per cycle under sustained traffic.
+  private val axiResponse = Module(
+    new Queue(new NeoDMARawReadTransaction(params), 2, pipe = false, flow = false)
+  ).io
+  axiResponse.enq <> axiReader.readOut
+
+  // URAM response IDs also participate in age arbitration. Buffering them here
+  // keeps the external d.ready dependent only on real queue capacity, not on
+  // the current response ID or the other response sources.
+  private val uramResponse = Module(
+    new Queue(new NeoDMARawReadTransaction(params), 2, pipe = false, flow = false)
+  ).io
+  uramResponse.enq <> uramReader.readOut
+
   private val responseArbiter = Module(new NeoDMAReadResponseArbiter(params))
-  responseArbiter.in(0) <> axiReader.readOut
-  responseArbiter.in(1) <> uramReader.readOut
+  responseArbiter.in(0) <> axiResponse.deq
+  responseArbiter.in(1) <> uramResponse.deq
   responseArbiter.in(2) <> paddingReader.readOut
   responseArbiter.latestIssuedId := latestIssuedId
 

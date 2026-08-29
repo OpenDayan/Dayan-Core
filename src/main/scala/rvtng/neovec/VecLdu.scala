@@ -5,6 +5,7 @@ import chisel3._
 import chisel3.util._
 import rvtng.neouram.{URAMAccessChecker, URAMIf, URAMChannelParms, SwizzleAddr}
 import rvtng.utils.URAMRange
+import xs.utils.queue.FastQueue
 
 class VecLduCmd(params: VecParams) extends Bundle {
     val req = new VecLSUReq(params)
@@ -52,7 +53,9 @@ class VecLdu(params: VecParams, interruptSource: String = "neovec_uram_load") ex
     val cmdIn = Queue(io.cmdIn, 8, false, false)
 
     // 内部数据队列
-    val regQ = Module(new Queue(Vec(params.lane32Count, UInt(32.W)), 8, false, false)).io
+    // Keep the wide ALU datapath behind a registered queue head. A regular
+    // Queue exposes its storage-array read directly to the downstream ALU.
+    val regQ = Module(new FastQueue(Vec(params.lane32Count, UInt(32.W)), 8)).io
     io.aluOut <> regQ.deq
 
     // 第一部分负责 指令流 -> URAM Req & Resp Info Q

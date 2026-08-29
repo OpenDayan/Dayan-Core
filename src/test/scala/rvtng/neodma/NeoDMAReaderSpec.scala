@@ -121,6 +121,44 @@ class NeoDMAReaderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
+  it should "accept and return consecutive URAM response beats every cycle" in {
+    simulate(new NeoDMAReader(params)) { dut =>
+      initialize(dut)
+      pushRequest(dut, NeoDMAReadSource.uram, firstId = 20, beats = 8)
+
+      var issued = 0
+      while (issued < 8) {
+        if (dut.uram.a.valid.peek().litToBoolean && dut.uram.a.ready.peek().litToBoolean) issued += 1
+        dut.clock.step()
+      }
+
+      var sent = 0
+      var received = Seq.empty[Int]
+      var receiveCycles = Seq.empty[Int]
+      var cycle = 0
+      while (received.size < 8 && cycle < 20) {
+        dut.uram.d.valid.poke((sent < 8).B)
+        dut.uram.d.bits.id.poke((20 + sent).U)
+        dut.uram.d.bits.data.get.foreach(_.poke(sent.U))
+
+        if (sent < 8) {
+          dut.uram.d.ready.expect(true.B)
+          sent += 1
+        }
+        if (dut.transactionOut.valid.peek().litToBoolean) {
+          received :+= dut.transactionOut.bits.id.peek().litValue.toInt
+          receiveCycles :+= cycle
+        }
+        dut.clock.step()
+        cycle += 1
+      }
+      dut.uram.d.valid.poke(false.B)
+
+      assert(received == (20 until 28))
+      assert(receiveCycles.sliding(2).forall(pair => pair(1) == pair(0) + 1))
+    }
+  }
+
   it should "issue consecutive AXI requests every cycle" in {
     simulate(new NeoDMAReader(params)) { dut =>
       initialize(dut)

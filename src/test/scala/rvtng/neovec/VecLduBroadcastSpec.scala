@@ -161,4 +161,27 @@ class VecLduBroadcastSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       }
     }
   }
+
+  it should "preserve a full result queue while the ALU input is stalled" in {
+    simulate(new VecLdu(params)) { dut =>
+      initialize(dut)
+      val values = Seq.tabulate(8)(idx => BigInt("80000000", 16) + idx)
+
+      values.foreach { value =>
+        enqueueCommand(dut, value, isDataBroadcast = true)
+        expectRequest(dut, portValid = false)
+      }
+
+      values.foreach { _ =>
+        sendResponse(dut, Seq.fill(params.lane32Count)(0))
+      }
+
+      dut.io.aluOut.ready.poke(true.B)
+      values.foreach { expected =>
+        expectBroadcastOutput(dut, expected)
+        dut.clock.step()
+      }
+      dut.io.aluOut.valid.expect(false.B)
+    }
+  }
 }
