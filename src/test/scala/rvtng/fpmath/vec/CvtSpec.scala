@@ -26,6 +26,7 @@ class CvtSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   it should "convert one K32 BF16 block to MXFP8" in {
     simulate(new CvtBF16_MXFP8) { dut =>
+      dut.enable.poke(true.B)
       dut.io.mode.poke(0.U)
       dut.io.func.poke(0.U)
 
@@ -45,6 +46,7 @@ class CvtSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   it should "apply MXFP8 truncation and special-value rules" in {
     simulate(new CvtBF16_MXFP8) { dut =>
+      dut.enable.poke(true.B)
       dut.io.func.poke(0.U)
 
       def convert(input: Vector[BigInt], mode: Int): BigInt = {
@@ -77,6 +79,7 @@ class CvtSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   it should "accept one MXFP8 block every cycle" in {
     simulate(new CvtBF16_MXFP8) { dut =>
+      dut.enable.poke(true.B)
       dut.io.mode.poke(0.U)
       dut.io.func.poke(0.U)
 

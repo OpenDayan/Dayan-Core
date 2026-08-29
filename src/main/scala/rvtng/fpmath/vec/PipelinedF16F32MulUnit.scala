@@ -13,11 +13,6 @@ object PipelinedF16F32MulUnit {
   val SInt25 = 3.U(2.W)
 }
 
-private class F16F32MulCtrl extends Bundle {
-  val mode = UInt(2.W)
-  val roundingMode = UInt(3.W)
-}
-
 /** Unsigned 25x25 radix-4 Booth front end and carry-save compressor tree.
   *
   * This follows YunSuan FloatFMA's multiplier organization at the narrower
@@ -92,18 +87,19 @@ class PipelinedF16F32MulUnit extends Module {
   val result = IO(Output(UInt(32.W)))
   val exceptionFlags = IO(Output(UInt(5.W)))
 
-  private val ctrl = Seq.tabulate(PipelinedF16F32MulUnit.latency + 1) { _ =>
-    Wire(Valid(new F16F32MulCtrl))
-  }
-  ctrl.head.valid := inValid
-  ctrl.head.bits.mode := mode
-  ctrl.head.bits.roundingMode := roundingMode
-  for (stage <- 1 to PipelinedF16F32MulUnit.latency) {
-    val reg = RegInit(0.U.asTypeOf(Valid(new F16F32MulCtrl)))
-    reg := ctrl(stage - 1)
-    ctrl(stage) := reg
-  }
-  outValid := ctrl(PipelinedF16F32MulUnit.latency).valid
+  private val s1Valid = RegNext(inValid, false.B)
+  private val s2Valid = RegNext(s1Valid, false.B)
+  private val s3Valid = RegNext(s2Valid, false.B)
+  private val s4Valid = RegNext(s3Valid, false.B)
+  outValid := s4Valid
+
+  private val s1Mode = RegEnable(mode, inValid)
+  private val s2Mode = RegEnable(s1Mode, s1Valid)
+  private val s3Mode = RegEnable(s2Mode, s2Valid)
+  private val s4Mode = RegEnable(s3Mode, s3Valid)
+  private val s1RoundingMode = RegEnable(roundingMode, inValid)
+  private val s2RoundingMode = RegEnable(s1RoundingMode, s1Valid)
+  private val s3RoundingMode = RegEnable(s2RoundingMode, s2Valid)
 
   private val inputRaw32A = rawFloatFromFN(8, 24, a)
   private val inputRaw32B = rawFloatFromFN(8, 24, b)
@@ -148,46 +144,49 @@ class PipelinedF16F32MulUnit extends Module {
   private val inputSign = Mux(inputIsFP32, inputRaw32A.sign ^ inputRaw32B.sign, inputRaw16A.sign ^ inputRaw16B.sign)
 
   // S1: decode the selected format and capture the shared operands.
-  private val s1SharedA = RegNext(inputSharedA)
-  private val s1SharedB = RegNext(inputSharedB)
-  private val s1SExpA = RegNext(inputSExpA)
-  private val s1SExpB = RegNext(inputSExpB)
-  private val s1Invalid = RegNext(inputInvalid)
-  private val s1IsInf = RegNext(inputIsInf)
-  private val s1IsZero = RegNext(inputIsZero)
-  private val s1IsNaN = RegNext(inputIsNaN)
-  private val s1Sign = RegNext(inputSign)
-  private val s1IntNegative = RegNext(inputIsSigned25 && (a(24) ^ b(24)))
+  private val s1SharedA = RegEnable(inputSharedA, inValid)
+  private val s1SharedB = RegEnable(inputSharedB, inValid)
+  private val s1SExpA = RegEnable(inputSExpA, inValid)
+  private val s1SExpB = RegEnable(inputSExpB, inValid)
+  private val s1Invalid = RegEnable(inputInvalid, inValid)
+  private val s1IsInf = RegEnable(inputIsInf, inValid)
+  private val s1IsZero = RegEnable(inputIsZero, inValid)
+  private val s1IsNaN = RegEnable(inputIsNaN, inValid)
+  private val s1Sign = RegEnable(inputSign, inValid)
+  private val s1IntNegative = RegEnable(
+    inputIsSigned25 && (a(24) ^ b(24)),
+    inValid
+  )
 
   private val boothMultiplier = Module(new Radix4BoothMultiplier25)
   boothMultiplier.io.a := s1SharedA
   boothMultiplier.io.b := s1SharedB
 
   // S2: terminate Booth encoding, carry-save compression, and exponent add.
-  private val s2ProductSum = RegNext(boothMultiplier.io.sum)
-  private val s2ProductCarry = RegNext(boothMultiplier.io.carry)
-  private val s2SExp = RegNext(s1SExpA + s1SExpB - 256.S(10.W))
-  private val s2Invalid = RegNext(s1Invalid)
-  private val s2IsInf = RegNext(s1IsInf)
-  private val s2IsZero = RegNext(s1IsZero)
-  private val s2IsNaN = RegNext(s1IsNaN)
-  private val s2Sign = RegNext(s1Sign)
-  private val s2IntNegative = RegNext(s1IntNegative)
+  private val s2ProductSum = RegEnable(boothMultiplier.io.sum, s1Valid)
+  private val s2ProductCarry = RegEnable(boothMultiplier.io.carry, s1Valid)
+  private val s2SExp = RegEnable(s1SExpA + s1SExpB - 256.S(10.W), s1Valid)
+  private val s2Invalid = RegEnable(s1Invalid, s1Valid)
+  private val s2IsInf = RegEnable(s1IsInf, s1Valid)
+  private val s2IsZero = RegEnable(s1IsZero, s1Valid)
+  private val s2IsNaN = RegEnable(s1IsNaN, s1Valid)
+  private val s2Sign = RegEnable(s1Sign, s1Valid)
+  private val s2IntNegative = RegEnable(s1IntNegative, s1Valid)
 
   private val sharedProduct = s2ProductSum + s2ProductCarry
   private val commonSig = Cat(sharedProduct(47, 22), sharedProduct(21, 0).orR)
 
   // S3: terminate the final carry-propagate add. Both floating-point rounders
   // consume the same registered product and metadata.
-  private val s3Sig = RegNext(commonSig)
-  private val s3SExp = RegNext(s2SExp)
-  private val s3Invalid = RegNext(s2Invalid)
-  private val s3IsInf = RegNext(s2IsInf)
-  private val s3IsZero = RegNext(s2IsZero)
-  private val s3IsNaN = RegNext(s2IsNaN)
-  private val s3Sign = RegNext(s2Sign)
-  private val s3IntMagnitude = RegNext(sharedProduct(31, 0))
-  private val s3IntNegative = RegNext(s2IntNegative)
+  private val s3Sig = RegEnable(commonSig, s2Valid)
+  private val s3SExp = RegEnable(s2SExp, s2Valid)
+  private val s3Invalid = RegEnable(s2Invalid, s2Valid)
+  private val s3IsInf = RegEnable(s2IsInf, s2Valid)
+  private val s3IsZero = RegEnable(s2IsZero, s2Valid)
+  private val s3IsNaN = RegEnable(s2IsNaN, s2Valid)
+  private val s3Sign = RegEnable(s2Sign, s2Valid)
+  private val s3IntMagnitude = RegEnable(sharedProduct(31, 0), s2Valid)
+  private val s3IntNegative = RegEnable(s2IntNegative, s2Valid)
 
   private val fp32Raw = Wire(new RawFloat(8, 26))
   fp32Raw.isInf := s3IsInf
@@ -209,30 +208,36 @@ class PipelinedF16F32MulUnit extends Module {
   fp32Rounder.invalidExc := s3Invalid
   fp32Rounder.infiniteExc := false.B
   fp32Rounder.in := fp32Raw
-  fp32Rounder.roundingMode := ctrl(3).bits.roundingMode
+  fp32Rounder.roundingMode := s3RoundingMode
   fp32Rounder.detectTininess := false.B
 
   private val fp16Rounder = Module(new RoundRawFNToRecFN(5, 11, 0)).io
   fp16Rounder.invalidExc := s3Invalid
   fp16Rounder.infiniteExc := false.B
   fp16Rounder.in := fp16Raw
-  fp16Rounder.roundingMode := ctrl(3).bits.roundingMode
+  fp16Rounder.roundingMode := s3RoundingMode
   fp16Rounder.detectTininess := false.B
 
   private val signedIntResult = Mux(s3IntNegative, -s3IntMagnitude, s3IntMagnitude)
 
   // S4: terminate rounding and integer sign restoration.
-  private val s4FP32Result = RegNext(fNFromRecFN(8, 24, fp32Rounder.out))
-  private val s4FP16Result = RegNext(fNFromRecFN(5, 11, fp16Rounder.out))
-  private val s4FP32Flags = RegNext(fp32Rounder.exceptionFlags)
-  private val s4FP16Flags = RegNext(fp16Rounder.exceptionFlags)
-  private val s4IntResult = RegNext(signedIntResult)
+  private val s4FP32Result = RegEnable(
+    fNFromRecFN(8, 24, fp32Rounder.out),
+    s3Valid
+  )
+  private val s4FP16Result = RegEnable(
+    fNFromRecFN(5, 11, fp16Rounder.out),
+    s3Valid
+  )
+  private val s4FP32Flags = RegEnable(fp32Rounder.exceptionFlags, s3Valid)
+  private val s4FP16Flags = RegEnable(fp16Rounder.exceptionFlags, s3Valid)
+  private val s4IntResult = RegEnable(signedIntResult, s3Valid)
 
-  result := MuxLookup(ctrl(4).bits.mode, s4IntResult)(Seq(
+  result := MuxLookup(s4Mode, s4IntResult)(Seq(
     PipelinedF16F32MulUnit.FP32 -> s4FP32Result,
     PipelinedF16F32MulUnit.FP16 -> Cat(0.U(16.W), s4FP16Result)
   ))
-  exceptionFlags := MuxLookup(ctrl(4).bits.mode, 0.U)(Seq(
+  exceptionFlags := MuxLookup(s4Mode, 0.U)(Seq(
     PipelinedF16F32MulUnit.FP32 -> s4FP32Flags,
     PipelinedF16F32MulUnit.FP16 -> s4FP16Flags
   ))

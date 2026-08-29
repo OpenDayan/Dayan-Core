@@ -9,7 +9,8 @@ object PipelinedF32AddSubUnit {
 /** Three-stage FP32 add/subtract unit based on YunSuan's close/far datapaths.
   *
   * S0 prepares the fused close/far candidates, S1 normalizes and rounds them,
-  * S2 registers the normal/special selection, and S3 registers the lane result.
+  * S2 registers the normal/special selection, and S3 registers the final result
+  * inside [[RVTNGFP32Adder]].
   */
 class PipelinedF32AddSubUnit extends Module with BinaryOpUnit {
   val latency: Int = PipelinedF32AddSubUnit.latency
@@ -20,17 +21,12 @@ class PipelinedF32AddSubUnit extends Module with BinaryOpUnit {
   val outValid = IO(Output(Bool()))
   val c = IO(Output(UInt(32.W)))
 
-  private val s1Valid = RegNext(inValid, false.B)
-  private val s2Valid = RegNext(s1Valid, false.B)
-  private val s3Valid = RegNext(s2Valid, false.B)
-  outValid := s3Valid
-
   private val adder = Module(new RVTNGFP32Adder)
+  adder.io.inValid := inValid
   adder.io.a := a
   adder.io.b := b
   adder.io.sub := inOp(0)
   adder.io.roundingMode := inOp(4, 2)
-
-  private val s3Result = RegNext(adder.io.result)
-  c := s3Result
+  outValid := adder.io.outValid
+  c := adder.io.result
 }

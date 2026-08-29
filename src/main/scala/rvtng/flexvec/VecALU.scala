@@ -616,7 +616,9 @@ class ConvertGroup(params: VecParams) extends Module {
       convertLanes(unit).io.mode := request.cmd.rm
     }
 
+    val mxfp8Issue = acceptReq && incomingIsBF16ToMXFP8
     val bf16ToMXFP8 = Module(new CvtBF16_MXFP8)
+    bf16ToMXFP8.enable := mxfp8Issue
     bf16ToMXFP8.io.in := io.req.bits.vrs1Data.asUInt
     bf16ToMXFP8.io.mode := io.req.bits.cmd.rm
     bf16ToMXFP8.io.func := 0.U
@@ -630,7 +632,6 @@ class ConvertGroup(params: VecParams) extends Module {
     } else {
       ShiftRegister(bf16ToMXFP8.io.out, mxfp8AlignLatency)
     }
-    val mxfp8Issue = acceptReq && incomingIsBF16ToMXFP8
     val mxfp8ReturnValid = ShiftRegister(mxfp8Issue, resultLatency, false.B, true.B)
     val mxfp8ReturnAddr = ShiftRegister(io.req.bits.cmd.dstAddr, resultLatency)
 

@@ -132,11 +132,12 @@ class VecCVTGroup(params: VecParams) extends Module {
 
     val mxfp8BlockCount = params.vecBytes / 32
     val bf16ToMxfp8 = Seq.tabulate(mxfp8BlockCount) { block =>
-        val cvt = Module(new CvtBF16_MXFP8).io
-        cvt.in := VecInit.tabulate(32)(i => inputHalfWordsAB(block * 32 + i)).asUInt
-        cvt.mode := io.aluReq.bits.rm
-        cvt.func := io.aluReq.bits.groupOp(2, 0)
-        cvt.out
+        val cvt = Module(new CvtBF16_MXFP8)
+        cvt.enable := io.aluReq.valid && inputUnit === 5.U
+        cvt.io.in := VecInit.tabulate(32)(i => inputHalfWordsAB(block * 32 + i)).asUInt
+        cvt.io.mode := io.aluReq.bits.rm
+        cvt.io.func := io.aluReq.bits.groupOp(2, 0)
+        cvt.io.out
     }
     val mxfp8Data = VecInit.tabulate(params.vecBytes) { byte =>
         val block = byte / 32

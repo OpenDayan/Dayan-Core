@@ -1,17 +1,11 @@
 package rvtng.fpmath.vec
 
 import chisel3._
-import chisel3.util._
+import chisel3.util.RegEnable
 import yunsuan.fpu.RVTNGF16F32Adder
 
 object PipelinedF16F32AddSubUnit {
   val latency = 3
-}
-
-private class F16F32AddSubCtrl extends Bundle {
-  val isFP32 = Bool()
-  val sub = Bool()
-  val roundingMode = UInt(3.W)
 }
 
 /** Three-stage FP16/FP32 add/subtract lane using YunSuan's mixed datapath.
@@ -30,31 +24,25 @@ class PipelinedF16F32AddSubUnit extends Module {
   val result = IO(Output(UInt(32.W)))
   val exceptionFlags = IO(Output(UInt(5.W)))
 
-  private val ctrl = Seq.tabulate(PipelinedF16F32AddSubUnit.latency + 1) { _ =>
-    Wire(Valid(new F16F32AddSubCtrl))
-  }
-  ctrl.head.valid := inValid
-  ctrl.head.bits.isFP32 := isFP32
-  ctrl.head.bits.sub := sub
-  ctrl.head.bits.roundingMode := roundingMode
-  for (stage <- 1 to PipelinedF16F32AddSubUnit.latency) {
-    val reg = RegInit(0.U.asTypeOf(Valid(new F16F32AddSubCtrl)))
-    reg := ctrl(stage - 1)
-    ctrl(stage) := reg
-  }
-  outValid := ctrl(PipelinedF16F32AddSubUnit.latency).valid
+  private val s1Valid = RegNext(inValid, false.B)
+  private val s2Valid = RegNext(s1Valid, false.B)
+  private val s3Valid = RegNext(s2Valid, false.B)
+  outValid := s3Valid
 
-  private val s1A = RegNext(a)
-  private val s1B = RegNext(b)
+  private val s1A = RegEnable(a, inValid)
+  private val s1B = RegEnable(b, inValid)
+  private val s1IsFP32 = RegEnable(isFP32, inValid)
+  private val s1Sub = RegEnable(sub, inValid)
+  private val s1RoundingMode = RegEnable(roundingMode, inValid)
 
   private val adder = Module(new RVTNGF16F32Adder)
-  adder.io.fire := ctrl(1).valid
+  adder.io.fire := s1Valid
   adder.io.a := s1A
   adder.io.b := s1B
-  adder.io.isFP32 := ctrl(1).bits.isFP32
-  adder.io.sub := ctrl(1).bits.sub
-  adder.io.roundingMode := ctrl(1).bits.roundingMode
+  adder.io.isFP32 := s1IsFP32
+  adder.io.sub := s1Sub
+  adder.io.roundingMode := s1RoundingMode
 
-  result := RegNext(adder.io.result)
-  exceptionFlags := RegNext(adder.io.exceptionFlags)
+  result := RegEnable(adder.io.result, s2Valid)
+  exceptionFlags := RegEnable(adder.io.exceptionFlags, s2Valid)
 }

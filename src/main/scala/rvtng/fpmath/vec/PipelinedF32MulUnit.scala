@@ -78,12 +78,12 @@ class PipelinedF32MulUnit extends Module {
   private val s4Valid = RegNext(s3Valid, false.B)
   private val inputIsFP32 = mode === PipelinedF32MulUnit.FP32
   private val inputIsSigned24 = mode === PipelinedF32MulUnit.SInt24
-  private val s1IsFP32 = RegNext(inputIsFP32)
-  private val s2IsFP32 = RegNext(s1IsFP32)
-  private val s3IsFP32 = RegNext(s2IsFP32)
-  private val s1RoundingMode = RegNext(rm)
-  private val s2RoundingMode = RegNext(s1RoundingMode)
-  private val s3RoundingMode = RegNext(s2RoundingMode)
+  private val s1IsFP32 = RegEnable(inputIsFP32, inValid)
+  private val s2IsFP32 = RegEnable(s1IsFP32, s1Valid)
+  private val s3IsFP32 = RegEnable(s2IsFP32, s2Valid)
+  private val s1RoundingMode = RegEnable(rm, inValid)
+  private val s2RoundingMode = RegEnable(s1RoundingMode, s1Valid)
+  private val s3RoundingMode = RegEnable(s2RoundingMode, s2Valid)
   outValid := s4Valid
 
   val inputRawA = rawFloatFromFN(8, 24, a)
@@ -169,14 +169,14 @@ class PipelinedF32MulUnit extends Module {
   require(boothCsa0.length == 9)
 
   // S1 stops after one 3:2 level because FP decode precedes Booth selection.
-  private val s1Rows = boothCsa0.map(RegNext(_))
-  private val s1SignedCorrection = RegNext(inputSignedCorrection)
-  val s1InvalidExc = RegNext(invalidExc)
-  val s1IsInf = RegNext(inputRawA.isInf || inputRawB.isInf)
-  val s1IsZero = RegNext(inputRawA.isZero || inputRawB.isZero)
-  val s1IsNaN = RegNext(inputRawA.isNaN || inputRawB.isNaN)
-  val s1Sign = RegNext(inputRawA.sign ^ inputRawB.sign)
-  val s1SExp = RegNext(commonSExp)
+  private val s1Rows = boothCsa0.map(row => RegEnable(row, inValid))
+  private val s1SignedCorrection = RegEnable(inputSignedCorrection, inValid)
+  val s1InvalidExc = RegEnable(invalidExc, inValid)
+  val s1IsInf = RegEnable(inputRawA.isInf || inputRawB.isInf, inValid)
+  val s1IsZero = RegEnable(inputRawA.isZero || inputRawB.isZero, inValid)
+  val s1IsNaN = RegEnable(inputRawA.isNaN || inputRawB.isNaN, inValid)
+  val s1Sign = RegEnable(inputRawA.sign ^ inputRawB.sign, inValid)
+  val s1SExp = RegEnable(commonSExp, inValid)
 
   // S2 follows YunSuan's mixed compressor tree: 9 -> 6 -> 4 -> 2.
   private val remainingCsa0 = csaLayer(s1Rows)
@@ -184,25 +184,25 @@ class PipelinedF32MulUnit extends Module {
   require(remainingCsa1.length == 4)
   private val finalCompressor = Module(new YunSuanCSA4to2(productWidth))
   finalCompressor.in := VecInit(remainingCsa1)
-  val s2ProductSum = RegNext(finalCompressor.out(0))
-  val s2ProductCarry = RegNext(finalCompressor.out(1))
-  private val s2SignedCorrection = RegNext(s1SignedCorrection)
-  val s2IsInf = RegNext(s1IsInf)
-  val s2IsZero = RegNext(s1IsZero)
-  val s2IsNaN = RegNext(s1IsNaN)
-  val s2Sign = RegNext(s1Sign)
-  val s2SExp = RegNext(s1SExp)
-  val s2InvalidExc = RegNext(s1InvalidExc)
+  val s2ProductSum = RegEnable(finalCompressor.out(0), s1Valid)
+  val s2ProductCarry = RegEnable(finalCompressor.out(1), s1Valid)
+  private val s2SignedCorrection = RegEnable(s1SignedCorrection, s1Valid)
+  val s2IsInf = RegEnable(s1IsInf, s1Valid)
+  val s2IsZero = RegEnable(s1IsZero, s1Valid)
+  val s2IsNaN = RegEnable(s1IsNaN, s1Valid)
+  val s2Sign = RegEnable(s1Sign, s1Valid)
+  val s2SExp = RegEnable(s1SExp, s1Valid)
+  val s2InvalidExc = RegEnable(s1InvalidExc, s1Valid)
 
   // S3: perform the only carry-propagate addition in the multiplier core.
-  val s3Product = RegNext(s2ProductSum + s2ProductCarry)
-  private val s3SignedCorrection = RegNext(s2SignedCorrection)
-  val s3IsInf = RegNext(s2IsInf)
-  val s3IsZero = RegNext(s2IsZero)
-  val s3IsNaN = RegNext(s2IsNaN)
-  val s3Sign = RegNext(s2Sign)
-  val s3SExp = RegNext(s2SExp)
-  val s3InvalidExc = RegNext(s2InvalidExc)
+  val s3Product = RegEnable(s2ProductSum + s2ProductCarry, s2Valid)
+  private val s3SignedCorrection = RegEnable(s2SignedCorrection, s2Valid)
+  val s3IsInf = RegEnable(s2IsInf, s2Valid)
+  val s3IsZero = RegEnable(s2IsZero, s2Valid)
+  val s3IsNaN = RegEnable(s2IsNaN, s2Valid)
+  val s3Sign = RegEnable(s2Sign, s2Valid)
+  val s3SExp = RegEnable(s2SExp, s2Valid)
+  val s3InvalidExc = RegEnable(s2InvalidExc, s2Valid)
 
   val s3RawOut = Wire(new RawFloat(8, 26))
   s3RawOut.isInf := s3IsInf
@@ -224,11 +224,14 @@ class PipelinedF32MulUnit extends Module {
   private val s3IntegerResult = Cat(s3IntegerUpper, s3Product(23, 0))
 
   // S4: terminate rounding, IEEE packing, and signed-integer correction.
-  private val s4Result = RegNext(Mux(
-    s3IsFP32,
-    fNFromRecFN(8, 24, rounder.out),
-    s3IntegerResult
-  ))
+  private val s4Result = RegEnable(
+    Mux(
+      s3IsFP32,
+      fNFromRecFN(8, 24, rounder.out),
+      s3IntegerResult
+    ),
+    s3Valid
+  )
   result := s4Result
 }
 

@@ -211,29 +211,47 @@ class CvtFP16_FP32 extends CvtUnit(16, 32, CvtLatency.Combinational) {
 }
 
 class CvtBF16_MXFP8 extends CvtUnit(32 * 16, 32 * 8 + 8, CvtLatency.BF16ToMXFP8) {
+  val enable = IO(Input(Bool()))
+
   private val in = io.in.asTypeOf(Vec(32, UInt(16.W)))
+  private val s1Valid = RegNext(enable, false.B)
+  private val s2Valid = RegNext(s1Valid, false.B)
+  private val s3Valid = RegNext(s2Valid, false.B)
+  private val s4Valid = RegNext(s3Valid, false.B)
 
-  private val s1In = RegNext(in)
-  private val s1Candidates = RegNext(VecInit(in.map(CvtUtils.bf16ScaleCandidate)))
-  private val s1AnyFiniteNormal = RegNext(VecInit(in.map { x =>
-    x(14, 7) =/= 0.U && x(14, 7) =/= "hff".U
-  }).asUInt.orR)
+  private val s1In = RegEnable(in, enable)
+  private val s1Candidates = RegEnable(
+    VecInit(in.map(CvtUtils.bf16ScaleCandidate)),
+    enable
+  )
+  private val s1AnyFiniteNormal = RegEnable(
+    VecInit(in.map { x =>
+      x(14, 7) =/= 0.U && x(14, 7) =/= "hff".U
+    }).asUInt.orR,
+    enable
+  )
 
-  private val s2In = RegNext(s1In)
-  private val s2GroupMax = RegNext(VecInit.tabulate(8) { group =>
-    CvtUtils.signedMax((0 until 4).map(lane => s1Candidates(group * 4 + lane)))
-  })
-  private val s2AnyFiniteNormal = RegNext(s1AnyFiniteNormal)
+  private val s2In = RegEnable(s1In, s1Valid)
+  private val s2GroupMax = RegEnable(
+    VecInit.tabulate(8) { group =>
+      CvtUtils.signedMax((0 until 4).map(lane => s1Candidates(group * 4 + lane)))
+    },
+    s1Valid
+  )
+  private val s2AnyFiniteNormal = RegEnable(s1AnyFiniteNormal, s1Valid)
 
-  private val s3In = RegNext(s2In)
-  private val s3MaxScale = RegNext(CvtUtils.signedMax(s2GroupMax))
-  private val s3AnyFiniteNormal = RegNext(s2AnyFiniteNormal)
+  private val s3In = RegEnable(s2In, s2Valid)
+  private val s3MaxScale = RegEnable(CvtUtils.signedMax(s2GroupMax), s2Valid)
+  private val s3AnyFiniteNormal = RegEnable(s2AnyFiniteNormal, s2Valid)
 
-  private val s4In = RegNext(s3In)
-  private val s4Scale = RegNext(CvtUtils.bf16MaxScaleToE8M0(s3MaxScale, s3AnyFiniteNormal))
+  private val s4In = RegEnable(s3In, s3Valid)
+  private val s4Scale = RegEnable(
+    CvtUtils.bf16MaxScaleToE8M0(s3MaxScale, s3AnyFiniteNormal),
+    s3Valid
+  )
 
   private val fp8 = VecInit(s4In.map(x => CvtUtils.bf16ToFP8E4M3(x, s4Scale)))
-  io.out := RegNext(Cat(s4Scale, fp8.asUInt))
+  io.out := RegEnable(Cat(s4Scale, fp8.asUInt), s4Valid)
 }
 
 class CvtS16_S32 extends CvtUnit(16, 32, CvtLatency.Combinational) {

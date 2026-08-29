@@ -37,18 +37,27 @@ private object FP32AdderShifts {
   *
   * S0 classifies both operands and prepares the close and far candidates.
   * S1 normalizes and rounds the selected arithmetic path.
-  * S2 registers the normal/special result selection. The surrounding lane
-  * adds the final S3 output register required by [[PipelinedF32AddSubUnit]].
+  * S2 registers the normal/special result selection, and S3 registers the
+  * final result and exception flags.
   */
 class RVTNGFP32Adder extends Module {
   val io = IO(new Bundle {
+    val inValid = Input(Bool())
     val a = Input(UInt(32.W))
     val b = Input(UInt(32.W))
     val sub = Input(Bool())
     val roundingMode = Input(UInt(3.W))
+    val outValid = Output(Bool())
     val result = Output(UInt(32.W))
     val exceptionFlags = Output(UInt(5.W))
   })
+
+  // Valid always advances so bubbles clear; datapath registers use the
+  // preceding stage's valid as a shared clock-gating enable.
+  private val s1Valid = RegNext(io.inValid, false.B)
+  private val s2Valid = RegNext(s1Valid, false.B)
+  private val s3Valid = RegNext(s2Valid, false.B)
+  io.outValid := s3Valid
 
   // --------------------------------------------------------------------------
   // S0: shared operand decode, classification, and path selection
@@ -135,16 +144,17 @@ class RVTNGFP32Adder extends Module {
   private val s0RoundNearestMaxMagnitude = io.roundingMode === "b100".U
 
   // Shared S0 -> S1 control registers.
-  private val s1EffectiveSubtract = RegNext(s0EffectiveSubtract)
-  private val s1UseFarPath = RegNext(s0UseFarPath)
-  private val s1Invalid = RegNext(s0Invalid)
-  private val s1Special = RegNext(s0Special)
-  private val s1RoundNearestEven = RegNext(s0RoundNearestEven)
-  private val s1RoundTowardZero = RegNext(s0RoundTowardZero)
-  private val s1RoundDown = RegNext(s0RoundDown)
-  private val s1RoundUp = RegNext(s0RoundUp)
-  private val s1RoundNearestMaxMagnitude = RegNext(
-    s0RoundNearestMaxMagnitude
+  private val s1EffectiveSubtract = RegEnable(s0EffectiveSubtract, io.inValid)
+  private val s1UseFarPath = RegEnable(s0UseFarPath, io.inValid)
+  private val s1Invalid = RegEnable(s0Invalid, io.inValid)
+  private val s1Special = RegEnable(s0Special, io.inValid)
+  private val s1RoundNearestEven = RegEnable(s0RoundNearestEven, io.inValid)
+  private val s1RoundTowardZero = RegEnable(s0RoundTowardZero, io.inValid)
+  private val s1RoundDown = RegEnable(s0RoundDown, io.inValid)
+  private val s1RoundUp = RegEnable(s0RoundUp, io.inValid)
+  private val s1RoundNearestMaxMagnitude = RegEnable(
+    s0RoundNearestMaxMagnitude,
+    io.inValid
   )
 
   // --------------------------------------------------------------------------
@@ -234,10 +244,10 @@ class RVTNGFP32Adder extends Module {
     s0FarAddendAPlusTwo(24, 18) + s0FarAddendB(24, 18)
 
   // The two split adders share the same S0 -> S1 pipeline boundary.
-  private val s1FarSum0Low = RegNext(s0FarSum0Low)
-  private val s1FarSum0High = RegNext(s0FarSum0High)
-  private val s1FarSum1Low = RegNext(s0FarSum1Low)
-  private val s1FarSum1High = RegNext(s0FarSum1High)
+  private val s1FarSum0Low = RegEnable(s0FarSum0Low, io.inValid)
+  private val s1FarSum0High = RegEnable(s0FarSum0High, io.inValid)
+  private val s1FarSum1Low = RegEnable(s0FarSum1Low, io.inValid)
+  private val s1FarSum1High = RegEnable(s0FarSum1High, io.inValid)
   private val s1FarSum0 = Cat(
     s1FarSum0High + s1FarSum0Low(18),
     s1FarSum0Low(17, 0)
@@ -247,12 +257,13 @@ class RVTNGFP32Adder extends Module {
     s1FarSum1Low(17, 0)
   )
 
-  private val s1FarNormalGrs = RegNext(
+  private val s1FarNormalGrs = RegEnable(
     Mux(
       s0EffectiveSubtract,
       (~Cat(s0FarGuard, s0FarRoundSticky)).asUInt + 1.U,
       Cat(s0FarGuard, s0FarRoundSticky)
-    )
+    ),
+    io.inValid
   )
   private val s0FarOverflowGrsSubtract = Cat(
     s0FarAddendA(0) ^ !s0FarAddendB(0) ^
@@ -265,19 +276,21 @@ class RVTNGFP32Adder extends Module {
     s0FarGuard,
     s0FarRoundSticky
   )
-  private val s1FarOverflowGrs = RegNext(
+  private val s1FarOverflowGrs = RegEnable(
     Mux(
       s0EffectiveSubtract,
       s0FarOverflowGrsSubtract,
       s0FarOverflowGrsAdd
-    )
+    ),
+    io.inValid
   )
-  private val s1FarResultSign = RegNext(
-    Mux(s0BExponentGreater, s0EffectiveBSign, s0ASign)
+  private val s1FarResultSign = RegEnable(
+    Mux(s0BExponentGreater, s0EffectiveBSign, s0ASign),
+    io.inValid
   )
-  private val s1FarExponent = RegNext(s0FarExponent)
-  private val s1FarExponentPlusOne = RegNext(s0FarExponentPlusOne)
-  private val s1FarExponentZero = RegNext(!s0FarExponent.orR)
+  private val s1FarExponent = RegEnable(s0FarExponent, io.inValid)
+  private val s1FarExponentPlusOne = RegEnable(s0FarExponentPlusOne, io.inValid)
+  private val s1FarExponentZero = RegEnable(!s0FarExponent.orR, io.inValid)
 
   // --------------------------------------------------------------------------
   // S0 close path: candidate differences, rounding cases, and LZC preparation
@@ -381,21 +394,21 @@ class RVTNGFP32Adder extends Module {
     Reverse(Cat(s0ClosePriorityMask, 1.U))
   )
 
-  private val s1CloseCs0123Result = Reg(UInt(25.W))
-  s1CloseCs0123Result := s0CloseCs0123Result
-  private val s1CloseLeadingZeroCount = Reg(UInt(5.W))
-  s1CloseLeadingZeroCount := s0CloseLeadingZeroCount
-  private val s1CloseGreaterSignificand = RegNext(s0GreaterSignificand)
-  private val s1CloseShiftedSmallerSignificand = RegNext(
-    Cat(0.U(1.W), s0SmallerSignificand(23, 1))
+  private val s1CloseCs0123Result = RegEnable(s0CloseCs0123Result, io.inValid)
+  private val s1CloseLeadingZeroCount = RegEnable(s0CloseLeadingZeroCount, io.inValid)
+  private val s1CloseGreaterSignificand = RegEnable(s0GreaterSignificand, io.inValid)
+  private val s1CloseShiftedSmallerSignificand = RegEnable(
+    Cat(0.U(1.W), s0SmallerSignificand(23, 1)),
+    io.inValid
   )
-  private val s1CloseExponent = RegNext(s0GreaterExponent)
-  private val s1CloseSelectCs4 = RegNext(s0CloseSelectCs4)
-  private val s1CloseCs0123NonZero = RegNext(s0CloseCs0123Result.orR)
-  private val s1CloseMaskOverlap = RegNext(
-    (s0CloseExponentMask & s0CloseCs0123Result).orR
+  private val s1CloseExponent = RegEnable(s0GreaterExponent, io.inValid)
+  private val s1CloseSelectCs4 = RegEnable(s0CloseSelectCs4, io.inValid)
+  private val s1CloseCs0123NonZero = RegEnable(s0CloseCs0123Result.orR, io.inValid)
+  private val s1CloseMaskOverlap = RegEnable(
+    (s0CloseExponentMask & s0CloseCs0123Result).orR,
+    io.inValid
   )
-  private val s1CloseInexact = RegNext(
+  private val s1CloseInexact = RegEnable(
     Mux(
       (s0CloseSelectCs2 &&
         s0CloseCs2Full(24) && s0CloseCs2Full(0) &&
@@ -406,9 +419,10 @@ class RVTNGFP32Adder extends Module {
         s0CloseSelectCs4,
       s0CloseGuard,
       false.B
-    )
+    ),
+    io.inValid
   )
-  private val s1CloseResultSign = RegNext(
+  private val s1CloseResultSign = RegEnable(
     Mux1H(
       Seq(
         s0CloseSelectCs0 && s0CloseExponentsEquivalent &&
@@ -428,7 +442,8 @@ class RVTNGFP32Adder extends Module {
         !s0ASign,
         Mux(s0BExponentGreater, !s0ASign, s0ASign)
       )
-    )
+    ),
+    io.inValid
   )
 
   // --------------------------------------------------------------------------
@@ -449,15 +464,18 @@ class RVTNGFP32Adder extends Module {
     io.sub ^ s0BSign
   )
 
-  private val s1NanResult = RegNext(s0NanResult)
-  private val s1InfiniteResult = RegNext(s0InfiniteResult)
-  private val s1BothZero = RegNext(s0BothZero)
-  private val s1AIsZero = RegNext(s0AIsZero)
-  private val s1BIsZero = RegNext(s0BIsZero)
-  private val s1ZeroZeroSign = RegNext(s0ZeroZeroSign)
-  private val s1ZeroAResult = RegNext(Cat(io.sub ^ s0BSign, io.b(30, 0)))
-  private val s1ZeroBResult = RegNext(io.a)
-  private val s1InfiniteSign = RegNext(s0InfiniteSign)
+  private val s1NanResult = RegEnable(s0NanResult, io.inValid)
+  private val s1InfiniteResult = RegEnable(s0InfiniteResult, io.inValid)
+  private val s1BothZero = RegEnable(s0BothZero, io.inValid)
+  private val s1AIsZero = RegEnable(s0AIsZero, io.inValid)
+  private val s1BIsZero = RegEnable(s0BIsZero, io.inValid)
+  private val s1ZeroZeroSign = RegEnable(s0ZeroZeroSign, io.inValid)
+  private val s1ZeroAResult = RegEnable(
+    Cat(io.sub ^ s0BSign, io.b(30, 0)),
+    io.inValid
+  )
+  private val s1ZeroBResult = RegEnable(io.a, io.inValid)
+  private val s1InfiniteSign = RegEnable(s0InfiniteSign, io.inValid)
 
   // --------------------------------------------------------------------------
   // S1 far path: carry merge, normalization, rounding, and exception flags
@@ -627,14 +645,26 @@ class RVTNGFP32Adder extends Module {
     )
   )
 
-  private val s2ResultCandidates = RegNext(
-    Cat(s1SpecialResult, s1NormalResult)
+  private val s2ResultCandidates = RegEnable(
+    Cat(s1SpecialResult, s1NormalResult),
+    s1Valid
   )
-  private val s2Special = RegNext(s1Special)
-  io.result := Mux(
-    s2Special,
-    s2ResultCandidates(63, 32),
-    s2ResultCandidates(31, 0)
+  private val s2Special = RegEnable(s1Special, s1Valid)
+  private val s2ExceptionFlags = RegEnable(s1ExceptionFlags, s1Valid)
+
+  // --------------------------------------------------------------------------
+  // S2 -> S3: final result and exception registers
+  // --------------------------------------------------------------------------
+
+  private val s3Result = RegEnable(
+    Mux(
+      s2Special,
+      s2ResultCandidates(63, 32),
+      s2ResultCandidates(31, 0)
+    ),
+    s2Valid
   )
-  io.exceptionFlags := RegNext(s1ExceptionFlags)
+  private val s3ExceptionFlags = RegEnable(s2ExceptionFlags, s2Valid)
+  io.result := s3Result
+  io.exceptionFlags := s3ExceptionFlags
 }

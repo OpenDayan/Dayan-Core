@@ -59,18 +59,17 @@ class VecElemReduceArray[OP <: Module with BinaryOpUnit](
         val c = Output(Vec(N, UInt(params.dataWidth.W)))
     })
 
-    // 有效信号及控制信号处理（移位寄存器）
-    private val ctrl = Seq.tabulate(latency + 1)(idx => Wire(Valid(Bool())))
-    ctrl(0).valid := io.inValid
-    ctrl(0).bits := io.reduce
-    for(i <- 1 until (latency + 1)) {
-        val r = RegInit(0.U.asTypeOf(Valid(Bool())))
-        r := ctrl(i-1)
-        ctrl(i) := r
+    // Valid must shift every cycle to clear bubbles. The associated reduce bit
+    // only changes for a real transaction, allowing all control-data flops in
+    // a stage to share the same clock-gating enable as the arithmetic lanes.
+    private val ctrlValid = Wire(Vec(latency + 1, Bool()))
+    private val ctrlReduce = Wire(Vec(latency + 1, Bool()))
+    ctrlValid(0) := io.inValid
+    ctrlReduce(0) := io.reduce
+    for (i <- 1 to latency) {
+        ctrlValid(i) := RegNext(ctrlValid(i - 1), false.B)
+        ctrlReduce(i) := RegEnable(ctrlReduce(i - 1), ctrlValid(i - 1))
     }
-
-    // 输出级流水，最后一级流水
-    private val oCtrl = ctrl(latency)
 
     // 生成内部运算器
     private val ops:Seq[OP] = Seq.tabulate(N) { idx =>
@@ -101,8 +100,12 @@ class VecElemReduceArray[OP <: Module with BinaryOpUnit](
     io.c.zipWithIndex.foreach { case (p, i) => {
         val normIdx = (i >> 1) + (((i & 1) * N) >> 1)
         // print(i, normIdx)
-        p := Mux((oCtrl.bits || (fixedMode == 2).B) && (fixedMode != 1).B, ops(i).c, ops(normIdx).c)
+        p := Mux(
+            (ctrlReduce(latency) || (fixedMode == 2).B) && (fixedMode != 1).B,
+            ops(i).c,
+            ops(normIdx).c
+        )
     }}
-    io.outValid := oCtrl.valid
-    io.outReduce := oCtrl.bits
+    io.outValid := ctrlValid(latency)
+    io.outReduce := ctrlReduce(latency)
 }
