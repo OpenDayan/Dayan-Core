@@ -178,13 +178,15 @@ class NeoDMATopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       dut.axi.b.valid.poke(true.B)
       dut.axi.b.bits.id.poke(0.U)
+      while (!dut.axi.b.ready.peek().litToBoolean) dut.clock.step()
+      dut.clock.step()
+      dut.axi.b.valid.poke(false.B)
       waitFor(dut.taskDone.valid.peek().litToBoolean, dut)
       dut.clock.step()
       waitFor(dut.sbComp.valid.peek().litToBoolean, dut)
       dut.sbComp.bits.entryId.expect(0x12345678.U)
       dut.sbComp.ready.poke(true.B)
       dut.clock.step()
-      dut.axi.b.valid.poke(false.B)
     }
   }
 
@@ -237,9 +239,11 @@ class NeoDMATopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       dut.axi.b.valid.poke(true.B)
       dut.axi.b.bits.id.poke(0.U)
-      waitFor(dut.taskDone.valid.peek().litToBoolean, dut)
+      while (!dut.axi.b.ready.peek().litToBoolean) dut.clock.step()
       dut.clock.step()
       dut.axi.b.valid.poke(false.B)
+      waitFor(dut.taskDone.valid.peek().litToBoolean, dut)
+      dut.clock.step()
     }
   }
 

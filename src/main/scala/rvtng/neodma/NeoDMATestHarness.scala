@@ -7,7 +7,7 @@ import rvtng.bus.AXI4URAMUser
 import rvtng.neouram.PartialURAM
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
 
-class NeoDMATestHarness(params: NeoDMAParams = NeoDMAParams()) extends Module {
+class NeoDMATestHarness(params: NeoDMAParams = NeoDMAParams()) extends Module with RequireAsyncReset {
   private val axiParams = AXI4URAMUser.bundleParameters(
     params.addressBits,
     params.dataBits,

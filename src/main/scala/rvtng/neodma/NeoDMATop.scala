@@ -5,10 +5,10 @@ import chisel3.util._
 import freechips.rocketchip.amba.axi4._
 import rvtng.bus.AXI4URAMUser
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
-import rvtng.utils.{Context, ControlStatusRegistersCore, InstScoreboard, RVTIntPlacer}
+import rvtng.utils.{ClockGate, Context, ControlStatusRegistersCore, InstScoreboard, RVTIntPlacer}
 import xs.utils.mbist.MbistPipeline
 
-class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
+class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module with RequireAsyncReset {
   private val axiParams = AXI4URAMUser.bundleParameters(
     params.addressBits,
     params.dataBits,
@@ -29,24 +29,32 @@ class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
   ))
   csr.contextTMap := csr.context.lsuTMap
   private val scoreboard = Module(new InstScoreboard(params.maxOutStanding))
-  private val dispatcher = Module(new NeoDMATaskDispatcher(params))
-  private val taskGen = Module(new NeoDMATaskGen(params))
+
+  // Any instruction request opens the engine clock. Once a task fires,
+  // InstScoreboard keeps it enabled until the final write completion retires.
+  val engineClockEnable = instReq.valid || scoreboard.io.busy
+  dontTouch(engineClockEnable)
+  private val engineClock = ClockGate(ClockGate.genTeSink.cgen, engineClockEnable, clock)
+
+  private val dispatcher = withClock(engineClock) { Module(new NeoDMATaskDispatcher(params)) }
+  private val taskGen = withClock(engineClock) { Module(new NeoDMATaskGen(params)) }
   // 先让 RTBuffer 收拢 64 个 bank；随后注册的 square queue 与 metadata 归入 ControlBlock。
-  private val rotb = Module(new NeoDMAROTB(params))
-  private val reader = Module(new NeoDMAReader(params))
-  private val writeController = Module(new NeoDMAWriteController(params))
-  private val axiWriter = Module(new NeoDMAAXIWriter(params))
-  private val uramWriter = Module(new NeoDMAURAMWriter(params))
+  private val rotb = withClock(engineClock) { Module(new NeoDMAROTB(params)) }
+  private val reader = withClock(engineClock) { Module(new NeoDMAReader(params)) }
+  private val writeController = withClock(engineClock) { Module(new NeoDMAWriteController(params)) }
+  private val axiWriter = withClock(engineClock) { Module(new NeoDMAAXIWriter(params)) }
+  private val uramWriter = withClock(engineClock) { Module(new NeoDMAURAMWriter(params)) }
 
   MbistPipeline.PlaceMbistPipeline(2, "ControlBlock", true)
   MbistPipeline.PlaceMbistPipeline(3, "RVT_DMA", true)
 
   val uram = IO(MixedVec(Seq(reader.uram.cloneType, uramWriter.uram.cloneType, dispatcher.uram.cloneType)))
 
+  // Top-level decode is still required to route the shared instruction port.
   private val instruction = instReq.bits.instWord
   private val decodeTask = instruction(31, 25) === 0b0000100.U
   private val decodeCsr = instruction(31, 23) === 0b000000001.U
-  private val decodeScoreboard = instruction(31, 23) === 0b000000000.U && instruction(22, 17) === 0.U
+  private val decodeScoreboard = instruction(31, 23) === 0.U && instruction(22, 17) === 0.U
   private val decodeContextWrite = instruction(31, 23) === 0.U &&
     instruction(22, 13) === Context.address.U && !instruction(12)
   private val decodeIllegal = !(decodeTask || decodeCsr || decodeScoreboard || decodeContextWrite)
@@ -81,25 +89,25 @@ class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
   taskGen.taskIn <> dispatcher.taskOut
 
   // 两项非穿透队列隔离跨模块的 ready/valid 组合路径，同时保持每周期一项的吞吐。
-  private val squarePipe = Module(
-    new Queue(new NeoDMASquare(params), 2, pipe = false, flow = false)
-  ).io
+  private val squarePipe = withClock(engineClock) {
+    Module(new Queue(new NeoDMASquare(params), 2, pipe = false, flow = false))
+  }.io
   squarePipe.enq <> taskGen.squareOut
   rotb.squareIn <> squarePipe.deq
   taskGen.release <> rotb.release
   reader.readReq <> taskGen.readOut
 
-  private val transactionPipe = Module(
-    new Queue(new NeoDMAInputTransaction(params), 2, pipe = false, flow = false)
-  ).io
+  private val transactionPipe = withClock(engineClock) {
+    Module(new Queue(new NeoDMAInputTransaction(params), 2, pipe = false, flow = false))
+  }.io
   transactionPipe.enq <> reader.transactionOut
   rotb.transactionIn <> transactionPipe.deq
 
   writeController.writeIn <> rotb.writeOut
 
-  private val writeRequestPipe = Module(
-    new Queue(new NeoDMAWriteRequest(params), 2, pipe = false, flow = false)
-  ).io
+  private val writeRequestPipe = withClock(engineClock) {
+    Module(new Queue(new NeoDMAWriteRequest(params), 2, pipe = false, flow = false))
+  }.io
   writeRequestPipe.enq <> writeController.writeOut
   private val writeRequest = writeRequestPipe.deq
   axiWriter.writeReq.bits := writeRequest.bits
@@ -112,7 +120,9 @@ class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
     uramWriter.writeReq.ready
   )
 
-  private val completionArbiter = Module(new RRArbiter(UInt(params.log2MaxOutStanding.W), 2, initLastGrant = true))
+  private val completionArbiter = withClock(engineClock) {
+    Module(new RRArbiter(UInt(params.log2MaxOutStanding.W), 2, initLastGrant = true))
+  }
   completionArbiter.io.in(0) <> axiWriter.completion
   completionArbiter.io.in(1) <> uramWriter.completion
   writeController.completion <> completionArbiter.io.out
@@ -132,21 +142,21 @@ class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
 
   // NeoDMA 的 AXI 边界不传播组合 ready/valid。两个表项既吸收短时反压，
   // 又保持各通道每周期一拍的持续吞吐。
-  private val arQueue = Module(
-    new Queue(new AXI4BundleAR(axiParams), 2, pipe = false, flow = false)
-  ).io
-  private val rQueue = Module(
-    new Queue(new AXI4BundleR(axiParams), 2, pipe = false, flow = false)
-  ).io
-  private val awQueue = Module(
-    new Queue(new AXI4BundleAW(axiParams), 2, pipe = false, flow = false)
-  ).io
-  private val wQueue = Module(
-    new Queue(new AXI4BundleW(axiParams), 2, pipe = false, flow = false)
-  ).io
-  private val bQueue = Module(
-    new Queue(new AXI4BundleB(axiParams), 2, pipe = false, flow = false)
-  ).io
+  private val arQueue = withClock(engineClock) {
+    Module(new Queue(new AXI4BundleAR(axiParams), 2, pipe = false, flow = false))
+  }.io
+  private val rQueue = withClock(engineClock) {
+    Module(new Queue(new AXI4BundleR(axiParams), 2, pipe = false, flow = false))
+  }.io
+  private val awQueue = withClock(engineClock) {
+    Module(new Queue(new AXI4BundleAW(axiParams), 2, pipe = false, flow = false))
+  }.io
+  private val wQueue = withClock(engineClock) {
+    Module(new Queue(new AXI4BundleW(axiParams), 2, pipe = false, flow = false))
+  }.io
+  private val bQueue = withClock(engineClock) {
+    Module(new Queue(new AXI4BundleB(axiParams), 2, pipe = false, flow = false))
+  }.io
 
   arQueue.enq <> reader.axi.ar
   axi.ar <> arQueue.deq
@@ -158,4 +168,17 @@ class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module {
   axi.w <> wQueue.deq
   bQueue.enq <> axi.b
   axiWriter.axi.b <> bQueue.deq
+
+  // All legal AXI/URAM responses belong to an issued task. Keep this invariant
+  // explicit so the scoreboard remains the single engine-liveness owner.
+  private val externalResponse = axi.r.valid || axi.b.valid ||
+    VecInit(uram.map(_.d.valid)).asUInt.orR
+  when(!reset.asBool && externalResponse) {
+    assert(scoreboard.io.busy, "NeoDMA received a response without an inflight task")
+  }
+
+  // Preserve the project-wide DFT hook while keeping functional enable minimal.
+  private val clockGateTest = ClockGate.genTeSrc
+  dontTouch(clockGateTest)
+  clockGateTest.cgen := false.B
 }

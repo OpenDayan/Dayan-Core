@@ -41,6 +41,7 @@ class InstScoreboard(
       val instIssue  = Input(Bool())
       val instCommit = Input(Bool())
       val instStall = Output(Bool())
+      val busy = Output(Bool())
   })
 
   // Keep the configured inflight and queued-completion capacity strictly
@@ -56,6 +57,7 @@ class InstScoreboard(
   private val onTheFly = RegInit(0.U(onTheFlyWidth.W))
   private val onTheFlyFull = onTheFly === maxOnTheFlyInst.U
 
+  io.busy := onTheFly =/= 0.U
   io.instStall := onTheFlyFull && !io.instCommit
 
   when(io.instIssue =/= io.instCommit) {
