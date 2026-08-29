@@ -3,7 +3,7 @@ package rvtng.neomat
 import chisel3._
 import chisel3.util._
 import _root_.circt.stage.ChiselStage
-import rvtng.fpmath.DPArray.DPArrayTop
+import rvtng.fpmath.DPArray.{DPArrayTop, DPUnitOperand}
 import rvtng.fpmath.signedFP.SignedFP
 import rvtng.utils.{RVTPerfPlacer, URAMRange}
 import xs.utils.mbist.MbistPipeline
@@ -149,10 +149,6 @@ class MatExec(params: MatParams) extends Module {
   dontTouch(busDataA_2B)
   dontTouch(busDataB_2B)
 
-  private val dpPairs = 8
-  private val dpCtrls = dpPairs * 2
-  private val dpFracWidth = 32
-  private val dpSumWidth = dpFracWidth + log2Ceil(dpCtrls)
   private val dpLatency = 7
   private val dpBlockM = 4
   private val dpBlockN = 4
@@ -178,8 +174,7 @@ class MatExec(params: MatParams) extends Module {
     cK = params.cK,
     bM = dpBlockM,
     bN = dpBlockN,
-    nPairs = dpPairs,
-    fracWidth = dpFracWidth,
+    fracWidth = 32,
     dpLatency = dpLatency
   ))
 
@@ -409,7 +404,7 @@ class MatExec(params: MatParams) extends Module {
     out.exp := Mux(isZero, (-(BigInt(1) << (params.wE - 1))).S(params.wE.W),
       clippedExp.asUInt(params.wE - 1, 0).asSInt)
     out.frac := Mux(isZero, 0.S(params.wF.W),
-      frac(dpSumWidth - 1, dpSumWidth - params.wF).asSInt)
+      frac(frac.getWidth - 1, frac.getWidth - params.wF).asSInt)
     out
   }
 
@@ -576,7 +571,8 @@ class MatExec(params: MatParams) extends Module {
   for (m <- 0 until params.cM) {
     val spatialDelay = m / dpBlockM
     val payloadDelay = spatialDelay + 1
-    val tileWords = MatOperandPacker.wordsFromStorageBytes(aTileWideBytes(m), dpPairs)
+    val tileWords = MatOperandPacker.wordsFromStorageBytes(
+      aTileWideBytes(m), DPUnitOperand.N_LANES / 2)
     dpa.io.in_a(m) := ShiftRegister(tileWords, payloadDelay)
 
     // Select with the current D1 mode before delaying.  Selecting a delayed
@@ -585,7 +581,7 @@ class MatExec(params: MatParams) extends Module {
       aScaleTile.io.data(m)(0), identityScaleExp)
     dpa.io.in_u8_scale_a(m) := ShiftRegister(selectedU8,
       payloadDelay + 4, identityScaleExp, true.B)
-    for (p <- 0 until dpPairs) {
+    for (p <- 0 until DPUnitOperand.N_LANES / 2) {
       val selectedU4 = Mux(calcAUsesMXFP4ScaleD1,
         aScaleTile.io.data(m)(p / 2), identityScaleExp)
       dpa.io.in_scale_a(m)(p) := ShiftRegister(selectedU4,
@@ -595,14 +591,15 @@ class MatExec(params: MatParams) extends Module {
   for (n <- 0 until params.cN) {
     val spatialDelay = n / dpBlockN
     val payloadDelay = spatialDelay + 1
-    val tileWords = MatOperandPacker.wordsFromStorageBytes(bTileWideBytes(n), dpPairs)
+    val tileWords = MatOperandPacker.wordsFromStorageBytes(
+      bTileWideBytes(n), DPUnitOperand.N_LANES / 2)
     dpa.io.in_b(n) := ShiftRegister(tileWords, payloadDelay)
 
     val selectedU8 = Mux(calcBUsesMXFP8ScaleD1,
       bScaleTile.io.data(n)(0), identityScaleExp)
     dpa.io.in_u8_scale_b(n) := ShiftRegister(selectedU8,
       payloadDelay + 4, identityScaleExp, true.B)
-    for (p <- 0 until dpPairs) {
+    for (p <- 0 until DPUnitOperand.N_LANES / 2) {
       val selectedU4 = Mux(calcBUsesMXFP4ScaleD1,
         bScaleTile.io.data(n)(p / 2), identityScaleExp)
       dpa.io.in_scale_b(n)(p) := ShiftRegister(selectedU4,
