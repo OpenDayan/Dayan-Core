@@ -2,6 +2,7 @@ package rvtng.flexvec
 
 import chisel3._
 import chisel3.simulator.PeekPokeAPI._
+import rvtng.top.TensorInst
 
 import scala.collection.mutable
 
@@ -12,6 +13,17 @@ private[flexvec] object FlexVecTestBuilder {
     maxInflightBlock = 4,
     maxThreadCount = 8,
     maxVecGroup = 1,
+    maxVecSubCore = 4,
+    laneWidth = 64,
+    subRegLaneWidth = 16,
+    lsuPortBytes = 128
+  )
+  val sharedFlexVecTopCacheKey = "flexvec-full-top"
+  val sharedFlexVecTopParams = VecParams(
+    maxInstCount = 16,
+    maxInflightBlock = 4,
+    maxThreadCount = 4,
+    maxVecGroup = 2,
     maxVecSubCore = 4,
     laneWidth = 64,
     subRegLaneWidth = 16,
@@ -138,6 +150,70 @@ private[flexvec] object FlexVecTestBuilder {
           (BigInt(left) << 7))))
     }
 
+    def scalarBinary(
+      name: String,
+      dst: Int,
+      left: Int,
+      right: Int,
+      func8: Int,
+      func2: Int
+    ): Unit = {
+      require(Seq(dst, left, right).forall(reg => reg >= 0 && reg < 8))
+      require(func8 >= 0 && func8 < 256)
+      require(func2 >= 0 && func2 < 4)
+      emit(KernelInst(name, raw(0x3e,
+        (BigInt(dst) << 23) |
+          (BigInt(func8) << 15) |
+          (BigInt(right) << 12) |
+          (BigInt(func2) << 10) |
+          (BigInt(left) << 7))))
+    }
+
+    def scalarShift(
+      name: String,
+      dst: Int,
+      left: Int,
+      right: Int,
+      op: Int
+    ): Unit = {
+      require(op >= 0 && op <= 3)
+      scalarBinary(name, dst, left, right, func8 = 0, func2 = op)
+    }
+
+    def scalarArithmetic(
+      name: String,
+      dst: Int,
+      left: Int,
+      right: Int,
+      op: Int
+    ): Unit = {
+      require(op >= 0 && op <= 2)
+      scalarBinary(name, dst, left, right, func8 = 1, func2 = op)
+    }
+
+    def scalarGetDim(name: String, dst: Int, selector: Int): Unit = {
+      require(dst >= 0 && dst < 8)
+      require(selector >= 0 && selector < 4)
+      scalarBinary(name, dst, left = selector, right = 0, func8 = 1, func2 = 3)
+    }
+
+    def scalarGetIterator(
+      name: String,
+      dst: Int,
+      selector: Int,
+      vector: Boolean
+    ): Unit = {
+      require(dst >= 0 && dst < 8)
+      require(selector >= 0 && selector < 4)
+      scalarBinary(
+        name,
+        dst,
+        left = 0,
+        right = selector,
+        func8 = if (vector) 3 else 2,
+        func2 = selector)
+    }
+
     def scalarBranch(
       name: String,
       predicate: Int,
@@ -197,6 +273,20 @@ private[flexvec] object FlexVecTestBuilder {
           (BigInt(func2) << 10))))
     }
 
+    def scalarBitwise(
+      name: String,
+      dst: Int,
+      left: Int,
+      right: Int,
+      lut: Int
+    ): Unit = {
+      require(Seq(dst, left, right).forall(reg => reg >= 0 && reg < 8))
+      require(lut >= 0 && lut < 16)
+      val func8 = (1 << 2) | ((lut >> 2) & 3)
+      val func2 = lut & 3
+      scalarBinary(name, dst, left, right, func8, func2)
+    }
+
     def g2sBroadcast64(name: String, dst: Int, value: BigInt): Unit = {
       require(dst >= 0 && dst < 8)
       emit(KernelInst(name, raw(0x10,
@@ -221,15 +311,92 @@ private[flexvec] object FlexVecTestBuilder {
         (BigInt(selector & 3) << 15) |
         (BigInt(1) << 12)), address))
 
+    def broadcastLoad(
+      name: String,
+      queue: Int,
+      source: Int,
+      addressOrValue: Long
+    ): ClockReg = {
+      require(source >= 2 && source <= 5)
+      write(queue, KernelInst(name, raw(0x10,
+        (BigInt(queue) << 25) | (BigInt(source) << 12)), addressOrValue))
+    }
+
+    def uramBroadcast32(name: String, queue: Int, address: Long): ClockReg =
+      broadcastLoad(name, queue, source = 2, address)
+
+    def sparseBroadcast32(name: String, queue: Int, address: Long): ClockReg =
+      broadcastLoad(name, queue, source = 3, address)
+
+    def scalarBroadcast32(
+      name: String,
+      queue: Int,
+      scalar: Int
+    ): ClockReg = {
+      require(scalar >= 0 && scalar < 8)
+      write(queue, KernelInst(name, raw(0x10,
+        (BigInt(queue) << 25) |
+          (BigInt(4) << 12) |
+          (BigInt(scalar) << 7))))
+    }
+
     /** Broadcasts a 32-bit instruction payload without accessing URAM. */
     def g2vBroadcast32(name: String, queue: Int, value: BigInt): ClockReg =
       write(queue, KernelInst(name, raw(0x10,
         (BigInt(queue) << 25) | (BigInt(5) << 12)), value))
 
+    def scalarLoad(
+      name: String,
+      dst: Int,
+      address: Long,
+      sparse: Boolean
+    ): Unit = {
+      require(dst >= 0 && dst < 8)
+      emit(KernelInst(name, raw(0x10,
+        (BigInt(dst) << 23) |
+          (BigInt(if (sparse) 7 else 6) << 12)), address))
+    }
+
+    def maskedLoad(
+      name: String,
+      queue: Int,
+      fallback: ClockReg,
+      maskScalar: Int,
+      kind: Int,
+      addressOrValue: Long,
+      valueScalar: Int = 0
+    ): ClockReg = {
+      require(Set(1, 3, 5, 7, 9, 10).contains(kind))
+      require(maskScalar >= 0 && maskScalar < 8)
+      require(valueScalar >= 0 && valueScalar < 8)
+      write(queue, KernelInst(name, raw(0x10,
+        (BigInt(queue) << 25) |
+          (BigInt(kind) << 20) |
+          (BigInt(source(fallback)) << 15) |
+          (BigInt(maskScalar) << 12) |
+          (BigInt(valueScalar) << 7)), addressOrValue))
+    }
+
     def store(name: String, selector: Int, value: ClockReg, address: Long): Unit =
       emit(KernelInst(name, raw(0x11,
         (BigInt(selector & 3) << 20) |
           (BigInt(source(value)) << 15)), address))
+
+    def sparseLinearStore(name: String, value: ClockReg, address: Long): Unit =
+      emit(KernelInst(name, raw(0x11,
+        (BigInt(source(value)) << 15) | (BigInt(1) << 12)), address))
+
+    def scalarStore(
+      name: String,
+      scalar: Int,
+      address: Long,
+      sparse: Boolean
+    ): Unit = {
+      require(scalar >= 0 && scalar < 8)
+      emit(KernelInst(name, raw(0x11,
+        (BigInt(scalar) << 15) |
+          (BigInt(if (sparse) 3 else 2) << 12)), address))
+    }
 
     def maskedStore(
       name: String,
@@ -238,6 +405,16 @@ private[flexvec] object FlexVecTestBuilder {
       address: Long
     ): Unit = emit(KernelInst(name, raw(0x11,
       (BigInt(1) << 22) |
+        (BigInt(source(value)) << 15) |
+        (BigInt(maskScalar & 7) << 12)), address))
+
+    def maskedSparseStore(
+      name: String,
+      value: ClockReg,
+      maskScalar: Int,
+      address: Long
+    ): Unit = emit(KernelInst(name, raw(0x11,
+      (BigInt(2) << 22) |
         (BigInt(source(value)) << 15) |
         (BigInt(maskScalar & 7) << 12)), address))
 
@@ -312,11 +489,13 @@ private[flexvec] object FlexVecTestBuilder {
       queue: Int,
       value: ClockReg,
       op: Int,
-      data: BigInt
+      data: BigInt,
+      amountScalar: Int = 0
     ): ClockReg = write(queue, KernelInst(name, raw(0x1f,
       (BigInt(queue) << 25) |
         (BigInt(source(value)) << 15) |
-        (BigInt(op & 7) << 12)), data))
+        (BigInt(op & 7) << 12) |
+        (BigInt(amountScalar & 7) << 7)), data))
 
     def shuffleXor(
       name: String,
@@ -405,6 +584,65 @@ private[flexvec] object FlexVecTestBuilder {
       unmasked: Boolean = false
     ): Unit = sparseAtomic(
       name, op6 = 0x14, operands, offsets, maskScalar, baseAddress, unmasked)
+
+    def sparseIndexed(
+      name: String,
+      op6: Int,
+      queue: Int,
+      operandsOrFallback: ClockReg,
+      offsets: ClockReg,
+      maskScalar: Int,
+      baseAddress: Long,
+      unmasked: Boolean = false
+    ): Option[ClockReg] = {
+      require(op6 >= 0x12 && op6 <= 0x17)
+      require(maskScalar >= 0 && maskScalar < 8)
+      val inst = KernelInst(name, raw(op6,
+        (if (unmasked) BigInt(1) << 25 else BigInt(queue) << 25) |
+          (BigInt(source(offsets)) << 20) |
+          (BigInt(source(operandsOrFallback)) << 15) |
+          (BigInt(maskScalar) << 12)), baseAddress)
+      if (op6 == 0x12) Some(write(queue, inst))
+      else {
+        emit(inst)
+        None
+      }
+    }
+
+    def sparseDynamic(
+      name: String,
+      op6: Int,
+      function: Int,
+      queue: Int,
+      operandsOrFallback: ClockReg,
+      offsets: ClockReg,
+      baseScalar: Int,
+      maskScalar: Int,
+      unmasked: Boolean = false
+    ): Option[ClockReg] = {
+      require(op6 == 0x18 || op6 == 0x19)
+      require(function >= 0 && function < 4)
+      require(baseScalar >= 0 && baseScalar < 8)
+      require(maskScalar >= 0 && maskScalar < 8)
+      val isStore = op6 == 0x18 && function == 1
+      val isAtomic =
+        (op6 == 0x18 && (function == 2 || function == 3)) ||
+          (op6 == 0x19 && (function == 0 || function == 1))
+      require(!unmasked || isAtomic,
+        "only dynamic SparseMem atomic instructions support the unmasked bit")
+      val vb = if (unmasked) 1 else queue
+      val inst = KernelInst(name, raw(op6,
+        (BigInt(vb) << 25) |
+          (BigInt(source(offsets)) << 20) |
+          (BigInt(source(operandsOrFallback)) << 15) |
+          (BigInt(maskScalar) << 12) |
+          (BigInt(function) << 10) |
+          (BigInt(baseScalar) << 7)))
+      if (isStore || isAtomic) {
+        emit(inst)
+        None
+      } else Some(write(queue, inst))
+    }
 
     def result(): KernelProgram =
       KernelProgram(
@@ -926,5 +1164,235 @@ private[flexvec] object FlexVecTestBuilder {
       scheduleCounts = scheduleCounts,
       aluConflictCounts = aluConflictCounts
     )
+  }
+
+  final case class FlexVecTopRunConfig(
+    tcsrWrites: Vector[(Int, BigInt)] = Vector.empty,
+    tcsrChecks: Vector[(Int, BigInt)] = Vector.empty,
+    responseLatency: Int = 1,
+    maxCycles: Int = 20000
+  ) {
+    require(responseLatency >= 1)
+    require(maxCycles > 0)
+  }
+
+  final case class FlexVecTopRunResult(
+    cycles: Int,
+    groupRequests: Vector[Int]
+  )
+
+  private final case class TopUramResponse(
+    dueCycle: Int,
+    id: BigInt,
+    data: Vector[BigInt]
+  )
+
+  private def topTcsrInst(addr: Int, read: Boolean, rd: Int = 1): BigInt =
+    (BigInt(3) << 23) |
+      (BigInt(addr) << 13) |
+      (BigInt(if (read) 1 else 0) << 12) |
+      (BigInt(rd & 0x1f) << 7) |
+      0x0b
+
+  private def topScoreboardInst: BigInt =
+    (BigInt(3) << 13) | 0x0b
+
+  private def clearTopInputs(dut: FlexVecTop): Unit = {
+    dut.io.instReq.valid.poke(false.B)
+    dut.io.instReq.bits.poke(0.U.asTypeOf(new TensorInst))
+    dut.io.instResp.ready.poke(true.B)
+    dut.io.sbComp.ready.poke(true.B)
+    dut.io.uramIfs.foreach { uram =>
+      uram.a.ready.poke(true.B)
+      uram.d.valid.poke(false.B)
+      uram.d.bits.id.poke(0.U)
+      uram.d.bits.data.get.foreach(_.poke(0.U))
+    }
+  }
+
+  private def sendTopInst(
+    dut: FlexVecTop,
+    instWord: BigInt,
+    rdData: BigInt
+  ): Unit = {
+    dut.io.instReq.valid.poke(true.B)
+    dut.io.instReq.bits.instWord.poke(instWord.U)
+    dut.io.instReq.bits.rs1Data.poke(0.U)
+    dut.io.instReq.bits.rs2Data.poke(0.U)
+    dut.io.instReq.bits.rdData.poke(rdData.U)
+    var cycles = 0
+    while (!dut.io.instReq.ready.peek().litToBoolean) {
+      assert(cycles < 1000, "timeout waiting for FlexVecTop instReq.ready")
+      dut.clock.step()
+      cycles += 1
+    }
+    dut.clock.step()
+    dut.io.instReq.valid.poke(false.B)
+  }
+
+  private def readTopTcsr(dut: FlexVecTop, address: Int): BigInt = {
+    dut.io.instReq.valid.poke(true.B)
+    dut.io.instReq.bits.instWord.poke(topTcsrInst(address, read = true).U)
+    dut.io.instReq.bits.rs1Data.poke(0.U)
+    dut.io.instReq.bits.rs2Data.poke(0.U)
+    dut.io.instReq.bits.rdData.poke(0.U)
+    var cycles = 0
+    while (!dut.io.instReq.ready.peek().litToBoolean) {
+      assert(cycles < 1000, s"timeout sending FlexVecTop TCSR $address read")
+      dut.clock.step()
+      cycles += 1
+    }
+    dut.clock.step()
+    dut.io.instReq.valid.poke(false.B)
+    while (!dut.io.instResp.valid.peek().litToBoolean) {
+      assert(cycles < 1000, s"timeout waiting for FlexVecTop TCSR $address response")
+      dut.clock.step()
+      cycles += 1
+    }
+    val result = dut.io.instResp.bits.data.peek().litValue
+    dut.clock.step()
+    result
+  }
+
+  private def unpackWords(value: BigInt, count: Int): Vector[BigInt] =
+    Vector.tabulate(count) { word =>
+      (value >> (word * 32)) & u32Mask
+    }
+
+  private def packWords(words: Seq[BigInt]): BigInt =
+    words.zipWithIndex.foldLeft(BigInt(0)) { case (packed, (word, index)) =>
+      packed | ((word & u32Mask) << (index * 32))
+    }
+
+  /** Runs one complete FlexVecTop program and waits for its scoreboard marker.
+    *
+    * Callers should compile `new FlexVecTop(sharedFlexVecTopParams)` with
+    * `sharedFlexVecTopCacheKey`, then use `runParallel` for independent cases.
+    * Every case gets a fresh process while all cases reuse the same Verilator
+    * executable and the same UramModel semantics as VecGroup workload tests.
+    */
+  def runFlexVecTop(
+    dut: FlexVecTop,
+    params: VecParams,
+    kernel: KernelProgram,
+    memory: UramModel,
+    config: FlexVecTopRunConfig = FlexVecTopRunConfig()
+  ): FlexVecTopRunResult = {
+    require(kernel.length <= params.maxInstCount,
+      s"FlexVecTop kernel has ${kernel.length}/${params.maxInstCount} instructions")
+
+    clearTopInputs(dut)
+    dut.reset.poke(true.B)
+    dut.clock.step(2)
+    dut.reset.poke(false.B)
+    clearTopInputs(dut)
+    dut.clock.step(2)
+
+    config.tcsrWrites.foreach { case (address, value) =>
+      sendTopInst(dut, topTcsrInst(address, read = false), value)
+    }
+    config.tcsrChecks.foreach { case (address, expected) =>
+      val actual = readTopTcsr(dut, address)
+      assert(actual == expected,
+        s"FlexVecTop TCSR $address read 0x${actual.toString(16)}, expected 0x${expected.toString(16)}")
+    }
+    if (kernel.flow.dim0 != 0) {
+      sendTopInst(dut, topTcsrInst(2, read = false), kernel.flow.dim0)
+    }
+    if (kernel.flow.dim1 != 0) {
+      sendTopInst(dut, topTcsrInst(3, read = false), kernel.flow.dim1)
+    }
+    kernel.program.foreach { inst =>
+      sendTopInst(dut, inst.raw, inst.data)
+    }
+    sendTopInst(
+      dut,
+      topTcsrInst(0, read = false),
+      kernel.flow.commandRaw(kernel.length))
+
+    val marker = BigInt("f1e5cafe", 16)
+    sendTopInst(dut, topScoreboardInst, marker)
+
+    val pending = Vector.fill(params.maxVecGroup)(mutable.Queue.empty[TopUramResponse])
+    val groupRequests = Array.fill(params.maxVecGroup)(0)
+    var cycle = 0
+    var completed = false
+
+    while (!completed) {
+      assert(cycle < config.maxCycles,
+        s"FlexVecTop timed out after $cycle cycles running ${kernel.program.map(_.name).mkString(", ")}")
+
+      val driveResponse = Array.fill(params.maxVecGroup)(false)
+      for (group <- 0 until params.maxVecGroup) {
+        val uram = dut.io.uramIfs(group)
+        uram.a.ready.poke(true.B)
+        uram.d.valid.poke(false.B)
+        pending(group).headOption.filter(_.dueCycle <= cycle).foreach { response =>
+          uram.d.valid.poke(true.B)
+          uram.d.bits.id.poke(response.id.U)
+          uram.d.bits.data.get.zipWithIndex.foreach { case (channelData, channel) =>
+            val start = channel * params.uramChannelLaneWidth
+            channelData.poke(packWords(
+              response.data.slice(start, start + params.uramChannelLaneWidth)).U)
+          }
+          driveResponse(group) = true
+        }
+      }
+
+      val acceptedResponses = Array.fill[Option[TopUramResponse]](params.maxVecGroup)(None)
+      val responseFires = Array.fill(params.maxVecGroup)(false)
+      for (group <- 0 until params.maxVecGroup) {
+        val uram = dut.io.uramIfs(group)
+        val requestFire =
+          uram.a.valid.peek().litToBoolean && uram.a.ready.peek().litToBoolean
+        responseFires(group) =
+          driveResponse(group) && uram.d.ready.peek().litToBoolean
+        if (requestFire) {
+          val ports = uram.a.bits.port
+          ports.foreach(_.valid.expect(true.B))
+          val address = ports.head.bits.address.peek().litValue.toLong
+          val channelStride = if (ports.length == 1) params.uramChannelBytes.toLong
+          else ports(1).bits.address.peek().litValue.toLong - address
+          val isWrite = ports.head.bits.writeEnable.get.peek().litToBoolean
+          ports.foreach { port =>
+            port.bits.writeEnable.get.expect(isWrite.B)
+          }
+          val mask = ports.zipWithIndex.foldLeft(BigInt(0)) {
+            case (laneMask, (port, channel)) =>
+              val bytes = port.bits.byteEnable.peek().litValue
+              (0 until params.uramChannelLaneWidth).foldLeft(laneMask) { (maskAcc, word) =>
+                val nibble = (bytes >> (word * 4)) & 0xf
+                assert(nibble == 0 || nibble == 0xf,
+                  s"FlexVecTop emitted a partial 32-bit word byte mask 0x${nibble.toString(16)}")
+                if (nibble == 0xf) maskAcc.setBit(channel * params.uramChannelLaneWidth + word)
+                else maskAcc
+              }
+          }
+          val data = ports.flatMap { port =>
+            unpackWords(port.bits.data.get.peek().litValue, params.uramChannelLaneWidth)
+          }.toVector
+          acceptedResponses(group) = Some(TopUramResponse(
+            dueCycle = cycle + config.responseLatency,
+            id = uram.a.bits.id.peek().litValue,
+            data = memory.accept(address, channelStride, isWrite, mask, data)))
+          groupRequests(group) += 1
+        }
+      }
+
+      completed = dut.io.sbComp.valid.peek().litToBoolean &&
+        dut.io.sbComp.ready.peek().litToBoolean
+      if (completed) {
+        dut.io.sbComp.bits.entryId.expect(marker.U)
+      }
+
+      dut.clock.step()
+      for (group <- 0 until params.maxVecGroup) {
+        if (responseFires(group)) pending(group).dequeue()
+        acceptedResponses(group).foreach(pending(group).enqueue(_))
+      }
+      cycle += 1
+    }
+
+    FlexVecTopRunResult(cycle, groupRequests.toVector)
   }
 }

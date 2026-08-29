@@ -4,22 +4,14 @@ import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 import rvtng.top.TensorInst
+import FlexVecTestBuilder.{sharedFlexVecTopCacheKey, sharedFlexVecTopParams}
 
 class FlexVecTopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "FlexVecTop"
 
-  private val params = VecParams(
-    maxInstCount = 16,
-    maxInflightBlock = 4,
-    maxThreadCount = 4,
-    maxVecGroup = 2,
-    maxVecSubCore = 4,
-    laneWidth = 64,
-    subRegLaneWidth = 16,
-    lsuPortBytes = 128
-  )
+  private val params = sharedFlexVecTopParams
   private lazy val compiled = compileCached(
-    cacheKey = "flexvec-full-top",
+    cacheKey = sharedFlexVecTopCacheKey,
     module = new FlexVecTop(params)
   )
   private val channelBytes = 32

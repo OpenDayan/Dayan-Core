@@ -160,9 +160,12 @@ class VecInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   }
 
   it should "register and discard illegal local decode requests" in {
-    simulate(new VecInstDispatch(params)) { dut =>
-      clearInputs(dut)
+    simulate({
+      val dut = new VecInstDispatch(params)
       assert(RVTIntPlacer.placed.contains("flexvec_decode_error"))
+      dut
+    }) { dut =>
+      clearInputs(dut)
 
       val illegalInstruction = (BigInt(15) << 23) | 0x0b
       enqueue(dut, illegalInstruction)

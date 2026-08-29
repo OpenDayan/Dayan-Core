@@ -264,9 +264,12 @@ class NeoDMATopSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   }
 
   it should "register and discard illegal decode requests" in {
-    simulate(new NeoDMATop(params)) { dut =>
-      initialize(dut)
+    simulate({
+      val dut = new NeoDMATop(params)
       assert(RVTIntPlacer.placed.contains("neodma_decode_error"))
+      dut
+    }) { dut =>
+      initialize(dut)
 
       val illegalInstruction = BigInt("12345678deadbeef", 16)
       dut.instReq.valid.poke(true.B)

@@ -118,9 +118,12 @@ class RVTNGInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   }
 
   it should "register and discard fired illegal instructions" in {
-    simulate(new RVTNGInstDispatch) { dut =>
-      clearInputs(dut)
+    simulate({
+      val dut = new RVTNGInstDispatch
       assert(RVTIntPlacer.placed.contains("instruction_decode_error"))
+      dut
+    }) { dut =>
+      clearInputs(dut)
 
       val illegalInstruction = BigInt("12345678deadbeef", 16)
       drive(dut, illegalInstruction)

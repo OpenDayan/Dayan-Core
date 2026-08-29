@@ -10,7 +10,11 @@ class NeoVecDecodeErrorSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "NeoVecTop decode error handling"
 
   it should "register and discard illegal decode requests" in {
-    simulate(new NeoVecTop(VecParams())) { dut =>
+    simulate({
+      val dut = new NeoVecTop(VecParams())
+      assert(RVTIntPlacer.placed.contains("neovec_decode_error"))
+      dut
+    }) { dut =>
       dut.io.instReq.valid.poke(false.B)
       dut.io.instReq.bits.poke(0.U.asTypeOf(new TensorInst))
       dut.io.instResp.ready.poke(true.B)
@@ -24,7 +28,6 @@ class NeoVecDecodeErrorSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         port.d.bits.data.foreach(_.foreach(_.poke(0.U)))
       }
       dut.clock.step()
-      assert(RVTIntPlacer.placed.contains("neovec_decode_error"))
 
       val illegalInstruction = BigInt("12345678deadbeef", 16)
       dut.io.instReq.valid.poke(true.B)
