@@ -36,7 +36,7 @@ class SFUCoreInterface extends Bundle {
 }
 
 /** SFU处理单元：纯流水线计算模块（无FIFO）
- *  流水线：预处理(2) -> LUT查询(1) -> 插值(4) -> 后处理(2)，总延迟9周期
+ *  流水线：预处理 -> LUT查询 -> 插值 -> 后处理
  *  总延迟自动从各阶段配置汇总（PreprocessStage.LATENCY + LUTQueryStage.LATENCY + InterpolationStage.LATENCY + PostprocessStage.LATENCY）
  *  
  *  流水线打满设计：

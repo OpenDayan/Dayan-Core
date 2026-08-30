@@ -6,11 +6,16 @@ import chisel3.experimental.hierarchy.{instantiable, public}
 import chisel3.util._
 import rvtng.fpmath.vec.{CvtLatency, PipelinedF32AddSubUnit, PipelinedF32MulUnit, PipelinedFloatConvertLane}
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
-import rvtng.utils.{InstScoreboard, RVTPerfEvent, RVTPerfPlacer}
-import rvtng.neouram.{URAMAccessChecker, URAMChannelParms, URAMIf, URAMParms}
+import rvtng.utils.{InstScoreboard, RVTPerfEvent, RVTPerfPlacer, URAMRange}
+import rvtng.neouram.{URAMAccessChecker, URAMChannelParms, URAMIf, URAMParms, URAMReq}
 import xs.utils.mbist.MbistPipeline
 import xs.utils.sram.SramCtrlBundle
 import xs.utils.sram.SramHelper
+
+class FlexVecUramCheckRequest(params: URAMChannelParms) extends Bundle {
+  val request = new URAMReq(params)
+  val range = new URAMRange
+}
 
 object FlexVecTiming {
   // SubRegisterFile accepts a request in cycle 0 and raises readResp.valid in
@@ -311,22 +316,33 @@ class FlexVecTop(params: VecParams) extends Module {
     val uramChecker = Module(new URAMAccessChecker(uramChannelParams, s"flexvec_uram_group_$g"))
     uramIf <> uramChecker.io.out
     val checkedUram = uramChecker.io.in
-    uramChecker.io.range := groupUramReq.bits.uramRange
+    val checkerInputQ = Module(new Queue(
+      new FlexVecUramCheckRequest(uramChannelParams),
+      1,
+      pipe = true,
+      flow = false
+    ))
 
-    groupUramReq.ready := checkedUram.a.ready
-    checkedUram.a.valid := groupUramReq.valid
-    checkedUram.a.bits.id := groupUramReq.bits.id
+    groupUramReq.ready := checkerInputQ.io.enq.ready
+    checkerInputQ.io.enq.valid := groupUramReq.valid
+    checkerInputQ.io.enq.bits.range := groupUramReq.bits.uramRange
+    checkerInputQ.io.enq.bits.request.id := groupUramReq.bits.id
     val portData = groupUramReq.bits.data.asUInt
       .asTypeOf(Vec(params.uramChannelsPerGroup, UInt((params.uramChannelBytes * 8).W)))
     val portByteEnable = FillInterleaved(4, groupUramReq.bits.mask)
       .asTypeOf(Vec(params.uramChannelsPerGroup, UInt(params.uramChannelBytes.W)))
-    checkedUram.a.bits.port.zipWithIndex.foreach { case (port, channel) =>
+    checkerInputQ.io.enq.bits.request.port.zipWithIndex.foreach { case (port, channel) =>
       port.valid := true.B
       port.bits.address := groupUramReq.bits.address + channel.U * groupUramReq.bits.channelStride
       port.bits.byteEnable := portByteEnable(channel)
       port.bits.writeEnable.get := groupUramReq.bits.isWrite
       port.bits.data.get := portData(channel)
     }
+
+    checkedUram.a.valid := checkerInputQ.io.deq.valid
+    checkedUram.a.bits := checkerInputQ.io.deq.bits.request
+    checkerInputQ.io.deq.ready := checkedUram.a.ready
+    uramChecker.io.range := checkerInputQ.io.deq.bits.range
     when(groupUramReq.fire) {
       assert(groupUramReq.bits.channelStride(log2Ceil(params.uramChannelBytes) - 1, 0) === 0.U,
         "FlexVec URAM channel stride must be 32-byte aligned")

@@ -17,7 +17,7 @@ object FP32Constants {
 
 /** 后处理阶段配置 */
 object PostprocessStage {
-  val LATENCY = 2  // 两级流水线
+  val LATENCY = 3  // 定点归一化、尾数对齐、结果调整
   val SINGLE_CYCLE_LATENCY = 0
 }
 
@@ -61,11 +61,19 @@ class FixedPointToFP32Stage extends Module {
  * LOG2: log2(mantissa) + exponent -> FP32
  * Others: fixed_in -> FP32
  */
-class UnifiedFixedToFP32Stage extends Module {
+class FixedToFP32Normalization extends Bundle {
+  val absValue = UInt(33.W)
+  val isNegative = Bool()
+  val hasValue = Bool()
+  val msbPosition = UInt(6.W)
+}
+
+class UnifiedFixedToFP32Stage(singleCycle: Boolean = false) extends Module {
   val io = IO(new Bundle {
     val mant_in = Input(UInt(27.W))    // Q3.24格式定点数 (LOG2时视为有符号，其他视为无符号绝对值)
     val exponent = Input(SInt(9.W))    // 指数值 (仅LOG2使用)
     val opcode = Input(UInt(3.W))      // 操作码
+    val valid = Input(Bool())
     val fp_out = Output(UInt(32.W))    // FP32结果
   })
   
@@ -89,31 +97,35 @@ class UnifiedFixedToFP32Stage extends Module {
   // 定点加法
   val sum_q9 = val_q9 +& operand_b
   
-  // Q9.24定点到FP32转换
+  // 归一化信息生成。流水模式在这里切断加法/CLZ与桶形移位的组合路径。
   val is_neg = sum_q9 < 0.S
   val abs_val_full = Mux(is_neg, -sum_q9, sum_q9)
   val abs_val = abs_val_full(32, 0).asUInt  // 取低33位
-  
-  // 查找MSB位置（优化：使用前导零计数）
   val has_value = abs_val =/= 0.U
   val clz = PriorityEncoder(Reverse(abs_val))  // 前导零计数
   val msb_pos = Mux(has_value, 32.U - clz, 0.U)
-  
-  // 计算FP32指数：小数点在bit24，MSB在bit24时为1.0（指数127）
-  val exp_raw = 127.S(10.W) + msb_pos.zext - 24.S(10.W)
-  val underflow = exp_raw < 1.S || !has_value
-  val overflow = exp_raw > 254.S
-  val exp_final = Mux(underflow, 0.U(8.W), Mux(overflow, 255.U(8.W), exp_raw.asUInt(7, 0)))
-  
-  // 提取尾数（MSB对齐到bit23）
-  val mant_shifted = Mux(
-    msb_pos >= 23.U,
-    abs_val >> (msb_pos - 23.U),
-    abs_val << (23.U - msb_pos)
+
+  val normalization = Wire(new FixedToFP32Normalization())
+  normalization.absValue := abs_val
+  normalization.isNegative := is_neg
+  normalization.hasValue := has_value
+  normalization.msbPosition := msb_pos
+
+  val normalized =
+    if (singleCycle) normalization else RegEnable(normalization, io.valid)
+
+  // Q9.24非零值的FP32指数范围固定为[103, 135]，不会溢出或下溢。
+  val exp_final = Mux(
+    normalized.hasValue,
+    103.U(8.W) + normalized.msbPosition,
+    0.U(8.W)
   )
-  val mant_final = Mux(underflow || overflow, 0.U(23.W), mant_shifted(22, 0))
-  
-  io.fp_out := Cat(is_neg, exp_final, mant_final)
+
+  // 在低位补23个零后只需一个右移桶形器，即可覆盖原来的双向对齐。
+  val aligned = Cat(normalized.absValue, 0.U(23.W)) >> normalized.msbPosition
+  val mant_final = Mux(normalized.hasValue, aligned(22, 0), 0.U(23.W))
+
+  io.fp_out := Cat(normalized.isNegative, exp_final, mant_final)
 }
 
 /** 浮点特殊值检测（内联版本，避免Module开销） */
@@ -309,13 +321,14 @@ class PostprocessStage2Handler extends Module {
 }
 
 /**
- * 后处理级：两级流水
+ * 后处理级：三级流水
  * 
- * Stage 1: 定点到浮点转换
+ * Stage 1: 定点求和、取绝对值和前导零检测
+ * Stage 2: 尾数对齐并生成FP32
  *   - LOG2: 定点加法 (Q3.24 -> Q9.24 -> FP32)
  *   - 其他: 通用定点转FP32
  * 
- * Stage 2: 指数调整+特殊值处理
+ * Stage 3: 指数调整+特殊值处理
  *   - 按opcode分派不同的处理逻辑
  */
 class PostprocessStage(singleCycle: Boolean = false) extends Module {
@@ -327,32 +340,38 @@ class PostprocessStage(singleCycle: Boolean = false) extends Module {
     val valid_out = Output(Bool())
   })
   
-  // ========== STAGE 1: 定点到浮点转换 ==========
+  // ========== STAGE 1-2: 定点到浮点转换 ==========
   val s1_out = Wire(new PostprocessStage1Output())
   
   // 统一的定点到FP32转换逻辑（LOG2与其他指令共享资源，节省 CLZ/Shift 面积）
-  val unified_converter = Module(new UnifiedFixedToFP32Stage())
+  val unified_converter = Module(new UnifiedFixedToFP32Stage(singleCycle = singleCycle))
   unified_converter.io.mant_in := io.input.result
   unified_converter.io.exponent := io.input.exponent
   unified_converter.io.opcode := io.input.opcode
+  unified_converter.io.valid := io.valid
+
+  val converter_input =
+    if (singleCycle) io.input else RegEnable(io.input, io.valid)
+  val converter_valid =
+    if (singleCycle) io.valid else RegNext(io.valid, false.B)
   
   // 选择转换结果
   s1_out.fp_result := unified_converter.io.fp_out
-  s1_out.opcode := io.input.opcode
-  s1_out.sign := io.input.sign
-  s1_out.exponent := io.input.exponent
-  s1_out.intPart := io.input.intPart
-  s1_out.original_input := io.input.original_input
-  s1_out.is_exp2_overflow := io.input.is_exp2_overflow
-  s1_out.is_exp2_underflow := io.input.is_exp2_underflow
-  s1_out.is_exp2_extreme_small := io.input.is_exp2_extreme_small
-  s1_out.is_sincos_extreme_small := io.input.is_sincos_extreme_small
+  s1_out.opcode := converter_input.opcode
+  s1_out.sign := converter_input.sign
+  s1_out.exponent := converter_input.exponent
+  s1_out.intPart := converter_input.intPart
+  s1_out.original_input := converter_input.original_input
+  s1_out.is_exp2_overflow := converter_input.is_exp2_overflow
+  s1_out.is_exp2_underflow := converter_input.is_exp2_underflow
+  s1_out.is_exp2_extreme_small := converter_input.is_exp2_extreme_small
+  s1_out.is_sincos_extreme_small := converter_input.is_sincos_extreme_small
   
-  // Stage1结果寄存
-  val s1_out_reg = if (singleCycle) s1_out else RegEnable(s1_out, io.valid)
-  val valid_s1 = if (singleCycle) io.valid else RegNext(io.valid, false.B)
+  // Stage2结果寄存
+  val s1_out_reg = if (singleCycle) s1_out else RegEnable(s1_out, converter_valid)
+  val valid_s1 = if (singleCycle) converter_valid else RegNext(converter_valid, false.B)
   
-  // ========== STAGE 2: 指数调整+特殊值处理 ==========
+  // ========== STAGE 3: 指数调整+特殊值处理 ==========
   val stage2 = Module(new PostprocessStage2Handler())
   stage2.io.input := s1_out_reg
   

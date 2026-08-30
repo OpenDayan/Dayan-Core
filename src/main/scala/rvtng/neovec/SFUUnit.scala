@@ -3,9 +3,9 @@ package rvtng.neovec
 import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
-import rvtng.sfu.SpecialFunctionUnit
+import rvtng.sfu.{SFUConfig, SpecialFunctionUnit}
 
-/* 3 Stages Latency
+/* Pipelined latency
 * OP List:
 *  0 - Log2
 *  1 - Exp2
@@ -18,7 +18,7 @@ import rvtng.sfu.SpecialFunctionUnit
 */
 
 class SFUUnit extends Module with UnaryOpUnit {
-    val latency: Int = 9
+    val latency: Int = SFUConfig.totalLatency(singleCycle = false)
     // PipeCtrlIn
     val stall = IO(Input(Bool()))
     // Input
@@ -30,7 +30,6 @@ class SFUUnit extends Module with UnaryOpUnit {
     val c = IO(Output(UInt(32.W)))
 
     // 有效信号及控制信号处理（移位寄存器）
-    // 注意： SFU 有轻微时许违例，建议将预处理级再打一拍。
     private val ctrl = Seq.tabulate(latency + 1)(idx => Wire(Valid(UInt(3.W))))
     ctrl(0).valid := inValid
     ctrl(0).bits := inOp
@@ -60,7 +59,7 @@ class SFUUnit extends Module with UnaryOpUnit {
 object UnarySFUArray extends App {
   ChiselStage.emitSystemVerilog(
     new VecUnaryArray(UnaryArrayParams(
-        latency = 9,
+        latency = SFUConfig.totalLatency(singleCycle = false),
         log2N = 5,
         dataWidth = 32,
         opWidth = 3
