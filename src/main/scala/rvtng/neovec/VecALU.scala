@@ -252,7 +252,7 @@ class VecALU(params: VecParams) extends Module {
         val steOut = Output(Vec(params.lane32Count, UInt(32.W)))
     })
     // 内部指令流队列
-    val cmdIn = Queue(io.cmdIn, 16, false, false)
+    val cmdIn = FastQueue(io.cmdIn, 16)
     // 软流水 + Credit FIFO -> 硬流水
     val repipe = Module(new VecCreditFIFO(params)).io
     repipe.cmdIn <> cmdIn
