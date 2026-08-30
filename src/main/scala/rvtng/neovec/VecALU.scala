@@ -4,6 +4,7 @@ import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
 import rvtng.fpmath.vec.{ElemReduceArrayParams, PipelinedF32MulUnit, VecElemReduceArray, VecFPAddSubGroup, VecMulGroup}
+import rvtng.sfu.SFUConfig
 import xs.utils.queue.FastQueue
 
 class VecCreditFIFO(params: VecParams) extends Module {
@@ -190,6 +191,7 @@ class MulGroup(params: VecParams) extends Module {
 class SFUGroup(params: VecParams) extends Module {
     val sfuLaneWidth = params.lane32Count / params.sfuScale
     val log2SfuLaneWidth = log2Ceil(sfuLaneWidth)
+    val sfuLatency = SFUConfig.totalLatency(singleCycle = false)
     val io = IO(new Bundle {
         // 内部 Valid 硬流水接口
         val aluBusy = Output(Bool()) // ALU 部件需要多拍处理时，拉高 busy
@@ -198,7 +200,7 @@ class SFUGroup(params: VecParams) extends Module {
         val aluResp = Output(Valid(new VecALUCmd(params: VecParams)))
         val c = Output(Vec(params.lane32Count, UInt(32.W)))
     })
-    io.aluResp := Pipe(io.aluReq, 9 + params.sfuScale - 1)
+    io.aluResp := Pipe(io.aluReq, sfuLatency + params.sfuScale - 1)
     // 内部打拍逻辑
     val inBeat = RegInit(0.U(params.log2SfuScale.W))
     when(io.aluReq.valid || inBeat =/= 0.U) {
@@ -212,17 +214,21 @@ class SFUGroup(params: VecParams) extends Module {
     }
     // Stallable
     val core = Module(new VecUnaryArray(UnaryArrayParams(
-        latency = 9,
+        latency = sfuLatency,
         log2N = params.log2Lane32Count - params.log2SfuScale,
         dataWidth = 32,
-        opWidth = 5
+        opWidth = SFUConfig.OPCODE_WIDTH
     ),
     () => new SFUUnit,
     "UnarySFUArray"
     )).io
     core.stall := 0.B
     core.inValid := io.aluReq.valid || io.aluBusy
-    core.inOp := Mux(io.aluReq.valid, io.aluReq.bits.groupOp, RegEnable(io.aluReq.bits.groupOp, io.aluReq.valid))
+    core.inOp := Mux(
+        io.aluReq.valid,
+        io.aluReq.bits.groupOp(SFUConfig.OPCODE_WIDTH - 1, 0),
+        RegEnable(io.aluReq.bits.groupOp(SFUConfig.OPCODE_WIDTH - 1, 0), io.aluReq.valid)
+    )
     when(!io.aluBusy) {
         core.a := io.a.slice(0, sfuLaneWidth)
     }.otherwise {
