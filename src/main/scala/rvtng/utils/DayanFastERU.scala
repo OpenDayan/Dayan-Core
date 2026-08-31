@@ -29,7 +29,7 @@ class DayanFastERUBase extends BlackBox
     val out = Output(UInt(264.W))
   })
 
-  addResource("/verilog/dayan_fast_eru.v")
+  addResource("/verilog/dayan_fast_eru.sv")
 }
 
 /** Five-stage, eight-lane FP32 exp2/reciprocal pipeline.
