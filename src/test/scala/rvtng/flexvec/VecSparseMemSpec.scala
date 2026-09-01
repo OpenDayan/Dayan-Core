@@ -19,6 +19,9 @@ class SparseMemSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     sparseBankCount = bankCount,
     sparseEntriesPerBank = entriesPerBank
   )
+  private val histogramDepth =
+    sys.env.get("RVTNG_SPARSE_HIST_DEPTH").fold(params.sparseOutstandingDepth)(_.toInt)
+  private val histogramParams = params.copy(sparseOutstandingDepth = histogramDepth)
   private val laneCount = params.sparseLaneWidth
 
   private val opLoad = 0
@@ -398,7 +401,7 @@ class SparseMemSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       expectVec(heldResponse, heldExpected)
       for (_ <- 0 until 3) {
         dut.resp.valid.expect(true.B)
-        dut.req.ready.expect(false.B)
+        dut.req.ready.expect(true.B)
         expectVec(peekResponse(dut), heldResponse)
         dut.clock.step()
       }
@@ -481,8 +484,114 @@ class SparseMemSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
+  it should "queue four requests and return them strictly in acceptance order" in {
+    simulate(new SparseMem(params)) { dut =>
+      initDut(dut)
+      dut.resp.ready.poke(false.B)
+
+      issue(dut, opStore, offsets(0 -> 0), data(0 -> 10), maskOf(0))
+      issue(dut, opStore, offsets(0 -> 0), data(0 -> 20), maskOf(0))
+      issue(dut, opLoad, offsets(0 -> 0), data(), maskOf(0))
+      val passthrough = Vector.tabulate(laneCount)(lane => BigInt(1000 + lane))
+      issue(dut, opLoad, offsets(), passthrough, mask = 0)
+
+      dut.req.ready.expect(false.B)
+      dut.resp.ready.poke(true.B)
+      assert(awaitResponse(dut).head == 10)
+      assert(awaitResponse(dut).head == 20)
+      assert(awaitResponse(dut).head == 20)
+      expectVec(awaitResponse(dut), passthrough)
+      dut.req.ready.expect(true.B)
+    }
+  }
+
+  it should "sustain the RadixSort histogram trace with ordered responses" in {
+    simulate(new SparseMem(histogramParams)) { dut =>
+      initDut(dut)
+
+      val fullMask = (BigInt(1) << laneCount) - 1
+      val zeroData = Vector.fill(laneCount)(BigInt(0))
+      for (baseBucket <- 0 until 64 by laneCount) {
+        issue(
+          dut,
+          opStore,
+          Vector.tabulate(laneCount)(lane => baseBucket + lane),
+          zeroData,
+          fullMask
+        )
+        awaitResponse(dut)
+      }
+
+      val inputCount = 64 * 1024
+      val input = Vector.tabulate(inputCount) { index =>
+        BigInt(0x00800000L + ((index * 40503 + 17) & 0xffff).toLong * 0x7f00L)
+      }
+      val requestBuckets = input
+        .grouped(laneCount)
+        .map(_.map(bits => ((bits >> 26) & 0x3f).toInt).toVector)
+        .toVector
+
+      val expectedCounts = Array.fill(64)(BigInt(0))
+      val expectedResponses = requestBuckets.map { buckets =>
+        val oldData = buckets.map(expectedCounts)
+        buckets.foreach(bucket => expectedCounts(bucket) += 1)
+        oldData
+      }
+
+      dut.resp.ready.poke(true.B)
+      var nextRequest = 0
+      var nextResponse = 0
+      var cycles = 0L
+      var requestStalls = 0L
+      while (nextResponse < requestBuckets.length) {
+        val requestValid = nextRequest < requestBuckets.length
+        dut.req.valid.poke(requestValid.B)
+        if (requestValid) {
+          dut.req.bits.baseAddr.poke(0.U)
+          dut.req.bits.op.poke(opAdd.U)
+          dut.req.bits.mask.poke(fullMask.U)
+          for (lane <- 0 until laneCount) {
+            dut.req.bits.offset(lane).poke((requestBuckets(nextRequest)(lane) * 4).U)
+            dut.req.bits.inData(lane).poke(1.U)
+          }
+        }
+
+        val requestFire = requestValid && dut.req.ready.peek().litToBoolean
+        val responseFire = dut.resp.valid.peek().litToBoolean
+        if (requestValid && !requestFire) requestStalls += 1
+        if (responseFire) {
+          expectVec(peekResponse(dut), expectedResponses(nextResponse))
+        }
+
+        dut.clock.step()
+        if (requestFire) nextRequest += 1
+        if (responseFire) nextResponse += 1
+        cycles += 1
+        assert(cycles < 20000, "RadixSort SparseMem histogram trace timed out")
+      }
+      dut.req.valid.poke(false.B)
+
+      val actualCounts = (0 until 64 by laneCount).flatMap { baseBucket =>
+        runOp(
+          dut,
+          opLoad,
+          Vector.tabulate(laneCount)(lane => baseBucket + lane),
+          zeroData,
+          fullMask
+        )
+      }.toVector
+      expectVec(actualCounts, expectedCounts.toVector)
+
+      println(f"[SparseMem radix perf] depth=$histogramDepth%d " +
+        f"requests=${requestBuckets.length}%d cycles=$cycles%d " +
+        f"requests/cycle=${requestBuckets.length.toDouble / cycles}%.6f " +
+        f"request-stalls=$requestStalls%d")
+    }
+  }
+
   private def initBank(dut: SparseMemBank): Unit = {
     dut.io.req.valid.poke(false.B)
+    dut.io.req.bits.context.poke(0.U)
     dut.io.req.bits.row.poke(0.U)
     dut.io.req.bits.op.poke(SparseMemOp.sm2v)
     dut.io.req.bits.operand.poke(0.U)
@@ -499,6 +608,7 @@ class SparseMemSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     laneMask: BigInt
   ): Unit = {
     dut.io.req.valid.poke(true.B)
+    dut.io.req.bits.context.poke(0.U)
     dut.io.req.bits.row.poke(row.U)
     dut.io.req.bits.op.poke(op)
     dut.io.req.bits.operand.poke(u32(operand).U)

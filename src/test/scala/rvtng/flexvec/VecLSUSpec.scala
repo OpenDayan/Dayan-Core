@@ -135,7 +135,7 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     simulate(new VecLSU(params)) { dut =>
       clearInputs(dut)
 
-      dut.io.cmdCredit.expect(4.U)
+      dut.io.cmdCredit.expect(params.lsuOutstandingDepth.U)
       assert(params.lsuPortBytes == 128)
       assert(params.lsuBeatLaneWidth == 32)
       assert(params.lsuBeatCount == 2)
@@ -285,7 +285,7 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.clock.step()
       }
 
-      dut.io.cmdCredit.expect(4.U)
+      dut.io.cmdCredit.expect((params.lsuOutstandingDepth - 2).U)
       dut.io.uramReq.valid.expect(false.B)
       var completions = 0
       for (_ <- 0 until 2 * params.lsuBeatCount) {
@@ -301,6 +301,60 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       while (completions < 2) {
         waitFor(dut, dut.io.issueResp.valid.peek().litToBoolean,
           s"queued store completion $completions")
+        dut.io.issueResp.bits.isStore.expect(true.B)
+        completions += 1
+        dut.clock.step()
+      }
+    }
+  }
+
+  it should "accept mixed backend commands and collect their responses in order" in {
+    simulate(new VecLSU(params)) { dut =>
+      clearInputs(dut)
+      issueCmd(dut, VecLSUOp.uramStore)
+      issueCmd(dut, VecLSUOp.sparseStore)
+
+      dut.io.uramReq.ready.poke(true.B)
+      dut.io.sparseReq.ready.poke(true.B)
+      for (beat <- 0 until params.lsuBeatCount) {
+        waitFor(dut, dut.io.uramReq.valid.peek().litToBoolean,
+          s"mixed URAM beat $beat")
+        dut.clock.step()
+      }
+      for (beat <- 0 until params.sparseBeatCount) {
+        waitFor(dut, dut.io.sparseReq.valid.peek().litToBoolean,
+          s"mixed SparseMem beat $beat")
+        dut.io.sparseReq.bits.id.expect(reqId(beat).U)
+        dut.clock.step()
+      }
+      dut.io.uramReq.ready.poke(false.B)
+      dut.io.sparseReq.ready.poke(false.B)
+
+      dut.io.sparseResp.valid.poke(true.B)
+      dut.io.sparseResp.bits.id.poke(reqId(0).U)
+      dut.io.sparseResp.ready.expect(false.B)
+
+      for (_ <- 0 until params.lsuBeatCount) {
+        dut.io.uramResp.valid.poke(true.B)
+        dut.io.uramResp.bits.id.poke(0.U)
+        dut.clock.step()
+      }
+      dut.io.uramResp.valid.poke(false.B)
+      dut.io.sparseResp.ready.expect(true.B)
+
+      var completions = 0
+      for (beat <- 0 until params.sparseBeatCount) {
+        dut.io.sparseResp.bits.id.poke(reqId(beat).U)
+        if (dut.io.issueResp.valid.peek().litToBoolean) {
+          dut.io.issueResp.bits.isStore.expect(true.B)
+          completions += 1
+        }
+        dut.clock.step()
+      }
+      dut.io.sparseResp.valid.poke(false.B)
+      while (completions < 2) {
+        waitFor(dut, dut.io.issueResp.valid.peek().litToBoolean,
+          s"mixed backend completion $completions")
         dut.io.issueResp.bits.isStore.expect(true.B)
         completions += 1
         dut.clock.step()
@@ -334,26 +388,6 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       }
       dut.io.uramResp.valid.poke(false.B)
       expectRfWrite(dut, Vector.fill(params.laneWidth)(BigInt(0)), "strided load RF write")
-      expectIssueResp(dut, isStore = false)
-    }
-  }
-
-  it should "broadcast a direct scalar and preserve masked-off RF lanes" in {
-    simulate(new VecLSU(params)) { dut =>
-      clearInputs(dut)
-      val fallback = laneData(8000)
-      val scalar = BigInt("89abcdef", 16)
-      val mask = (0 until params.laneWidth)
-        .filter(lane => lane % 3 != 1)
-        .foldLeft(BigInt(0))((bits, lane) => bits.setBit(lane))
-      val expected = fallback.indices.map { lane =>
-        if (mask.testBit(lane)) scalar else fallback(lane)
-      }.toVector
-
-      issueCmd(dut, VecLSUOp.scalarBroadcast, vrs1 = fallback, mask = mask, scalar = scalar)
-      dut.io.uramReq.valid.expect(false.B)
-      dut.io.sparseReq.valid.expect(false.B)
-      expectRfWrite(dut, expected, "direct broadcast RF write")
       expectIssueResp(dut, isStore = false)
     }
   }
@@ -435,15 +469,7 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
-  it should "move and transfer scalar values without touching the vector RF" in {
-    simulate(new VecLSU(params)) { dut =>
-      clearInputs(dut)
-      val scalar = BigInt("1234567889abcdef", 16)
-      issueCmd(dut, VecLSUOp.scalarMove, scalar = scalar)
-      expectScalarWrite(dut, scalar)
-      expectIssueResp(dut, isStore = false)
-    }
-
+  it should "transfer scalar values between memory and the scalar RF" in {
     simulate(new VecLSU(params)) { dut =>
       clearInputs(dut)
       val loaded = BigInt("0123456789abcdef", 16)
@@ -543,6 +569,7 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       val loaded = laneData(12000)
       issueCmd(dut, VecLSUOp.sparseLinearLoad, vrs1 = fallback, mask = mask)
       dut.io.sparseReq.ready.poke(true.B)
+      val ids = collection.mutable.ArrayBuffer.empty[BigInt]
       for (beat <- 0 until params.sparseBeatCount) {
         waitFor(dut, dut.io.sparseReq.valid.peek().litToBoolean, s"linear load beat $beat")
         dut.io.sparseReq.bits.req.op.expect(SparseMemOp.sm2v)
@@ -552,10 +579,13 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
           val lane = beat * params.sparseLaneWidth + laneInBeat
           dut.io.sparseReq.bits.req.offset(laneInBeat).expect((lane * 4).U)
         }
-        val id = dut.io.sparseReq.bits.id.peek().litValue
+        ids += dut.io.sparseReq.bits.id.peek().litValue
         dut.clock.step()
+      }
+      dut.io.sparseReq.ready.poke(false.B)
+      for (beat <- 0 until params.sparseBeatCount) {
         dut.io.sparseResp.valid.poke(true.B)
-        dut.io.sparseResp.bits.id.poke(id.U)
+        dut.io.sparseResp.bits.id.poke(ids(beat).U)
         for (laneInBeat <- 0 until params.sparseLaneWidth) {
           val lane = beat * params.sparseLaneWidth + laneInBeat
           dut.io.sparseResp.bits.outData(laneInBeat).poke(loaded(lane).U)
@@ -573,6 +603,7 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       val data = laneData(13000)
       issueCmd(dut, VecLSUOp.sparseLinearStore, vrs1 = data, mask = mask)
       dut.io.sparseReq.ready.poke(true.B)
+      val ids = collection.mutable.ArrayBuffer.empty[BigInt]
       for (beat <- 0 until params.sparseBeatCount) {
         waitFor(dut, dut.io.sparseReq.valid.peek().litToBoolean, s"linear store beat $beat")
         dut.io.sparseReq.bits.req.op.expect(SparseMemOp.v2sm)
@@ -583,10 +614,13 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
           dut.io.sparseReq.bits.req.offset(laneInBeat).expect((lane * 4).U)
           dut.io.sparseReq.bits.req.inData(laneInBeat).expect(data(lane).U)
         }
-        val id = dut.io.sparseReq.bits.id.peek().litValue
+        ids += dut.io.sparseReq.bits.id.peek().litValue
         dut.clock.step()
+      }
+      dut.io.sparseReq.ready.poke(false.B)
+      for (beat <- 0 until params.sparseBeatCount) {
         dut.io.sparseResp.valid.poke(true.B)
-        dut.io.sparseResp.bits.id.poke(id.U)
+        dut.io.sparseResp.bits.id.poke(ids(beat).U)
         dut.clock.step()
         dut.io.sparseResp.valid.poke(false.B)
       }
@@ -595,7 +629,7 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
-  it should "split sparse stores into two ordered 32-lane request-response beats" in {
+  it should "pipeline two ordered SparseMem store beats before their responses" in {
     simulate(new VecLSU(params)) { dut =>
       clearInputs(dut)
       val data = laneData(4000)
@@ -620,15 +654,14 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         }
         dut.clock.step()
 
-        // SparseMem only accepts the next half after returning this half.
-        dut.io.sparseReq.valid.expect(false.B)
+      }
+      dut.io.sparseReq.ready.poke(false.B)
+      for (beat <- 0 until params.sparseBeatCount) {
         dut.io.sparseResp.valid.poke(true.B)
         dut.io.sparseResp.bits.id.poke(reqId(beat).U)
         dut.clock.step()
         dut.io.sparseResp.valid.poke(false.B)
       }
-      dut.io.sparseReq.ready.poke(false.B)
-
       for (s <- 0 until params.maxVecSubCore) {
         dut.io.rfWriteReq(s).valid.expect(false.B)
       }
@@ -655,8 +688,9 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
           dut.io.sparseReq.bits.req.offset(laneInBeat).expect(offsets(lane).U)
         }
         dut.clock.step()
-
-        dut.io.sparseReq.valid.expect(false.B)
+      }
+      dut.io.sparseReq.ready.poke(false.B)
+      for (beat <- 0 until params.sparseBeatCount) {
         dut.io.sparseResp.valid.poke(true.B)
         dut.io.sparseResp.bits.id.poke(reqId(beat).U)
         for (laneInBeat <- 0 until params.sparseLaneWidth) {
@@ -666,8 +700,6 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.clock.step()
         dut.io.sparseResp.valid.poke(false.B)
       }
-      dut.io.sparseReq.ready.poke(false.B)
-
       expectRfWrite(dut, sparseOut, "sparse load RF write requests")
       expectIssueResp(dut, isStore = false)
     }
@@ -686,7 +718,9 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.io.sparseReq.bits.id.expect(reqId(beat).U)
         dut.io.sparseReq.bits.req.op.expect(SparseMemOp.intAdd)
         dut.clock.step()
-
+      }
+      dut.io.sparseReq.ready.poke(false.B)
+      for (beat <- 0 until params.sparseBeatCount) {
         dut.io.sparseResp.valid.poke(true.B)
         dut.io.sparseResp.bits.id.poke(reqId(beat).U)
         dut.clock.step()
@@ -695,62 +729,63 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
           dut.io.rfWriteReq(subCore).valid.expect(false.B)
         }
       }
-      dut.io.sparseReq.ready.poke(false.B)
-
       expectIssueResp(dut, isStore = true)
     }
   }
 
-  it should "complete an empty-mask sparse atomic without accessing SparseMem" in {
+  it should "send empty sparse atomic beats and wait for their responses" in {
     simulate(new VecLSU(params)) { dut =>
       clearInputs(dut)
       issueCmd(dut, VecLSUOp.sparseIntAdd, mask = 0)
 
+      dut.io.sparseReq.ready.poke(true.B)
+      for (beat <- 0 until params.sparseBeatCount) {
+        waitFor(dut, dut.io.sparseReq.valid.peek().litToBoolean,
+          s"empty sparse atomic beat $beat")
+        dut.io.sparseReq.bits.id.expect(reqId(beat).U)
+        dut.io.sparseReq.bits.req.mask.expect(0.U)
+        dut.clock.step()
+      }
       dut.io.sparseReq.ready.poke(false.B)
-      dut.io.sparseReq.valid.expect(false.B)
+      for (beat <- 0 until params.sparseBeatCount) {
+        dut.io.sparseResp.valid.poke(true.B)
+        dut.io.sparseResp.bits.id.poke(reqId(beat).U)
+        dut.clock.step()
+      }
+      dut.io.sparseResp.valid.poke(false.B)
       expectIssueResp(dut, isStore = true)
-      dut.io.sparseReq.valid.expect(false.B)
       for (subCore <- 0 until params.maxVecSubCore) {
         dut.io.rfWriteReq(subCore).valid.expect(false.B)
       }
     }
   }
 
-  it should "skip empty sparse atomic beats" in {
+  it should "send both sparse atomic beats when one mask is empty" in {
     val halfMask = (BigInt(1) << params.sparseLaneWidth) - 1
 
-    simulate(new VecLSU(params)) { dut =>
-      clearInputs(dut)
-      issueCmd(dut, VecLSUOp.sparseIntAdd, mask = halfMask << params.sparseLaneWidth)
-      dut.io.sparseReq.ready.poke(true.B)
+    for (mask <- Seq(halfMask, halfMask << params.sparseLaneWidth)) {
+      simulate(new VecLSU(params)) { dut =>
+        clearInputs(dut)
+        issueCmd(dut, VecLSUOp.sparseIntAdd, mask = mask)
+        dut.io.sparseReq.ready.poke(true.B)
 
-      waitFor(dut, dut.io.sparseReq.valid.peek().litToBoolean, "upper sparse atomic beat")
-      dut.io.sparseReq.bits.id.expect(reqId(1).U)
-      val id = dut.io.sparseReq.bits.id.peek().litValue
-      dut.clock.step()
-      dut.io.sparseResp.valid.poke(true.B)
-      dut.io.sparseResp.bits.id.poke(id.U)
-      dut.clock.step()
-      dut.io.sparseResp.valid.poke(false.B)
-      dut.io.sparseReq.valid.expect(false.B)
-      expectIssueResp(dut, isStore = true)
-    }
-
-    simulate(new VecLSU(params)) { dut =>
-      clearInputs(dut)
-      issueCmd(dut, VecLSUOp.sparseIntAdd, mask = halfMask)
-      dut.io.sparseReq.ready.poke(true.B)
-
-      waitFor(dut, dut.io.sparseReq.valid.peek().litToBoolean, "lower sparse atomic beat")
-      dut.io.sparseReq.bits.id.expect(reqId(0).U)
-      val id = dut.io.sparseReq.bits.id.peek().litValue
-      dut.clock.step()
-      dut.io.sparseResp.valid.poke(true.B)
-      dut.io.sparseResp.bits.id.poke(id.U)
-      dut.clock.step()
-      dut.io.sparseResp.valid.poke(false.B)
-      dut.io.sparseReq.valid.expect(false.B)
-      expectIssueResp(dut, isStore = true)
+        for (beat <- 0 until params.sparseBeatCount) {
+          waitFor(dut, dut.io.sparseReq.valid.peek().litToBoolean,
+            s"partially masked sparse atomic beat $beat")
+          dut.io.sparseReq.bits.id.expect(reqId(beat).U)
+          val expectedMask = (mask >> (beat * params.sparseLaneWidth)) & halfMask
+          dut.io.sparseReq.bits.req.mask.expect(expectedMask.U)
+          dut.clock.step()
+        }
+        dut.io.sparseReq.ready.poke(false.B)
+        for (beat <- 0 until params.sparseBeatCount) {
+          dut.io.sparseResp.valid.poke(true.B)
+          dut.io.sparseResp.bits.id.poke(reqId(beat).U)
+          dut.clock.step()
+        }
+        dut.io.sparseResp.valid.poke(false.B)
+        expectIssueResp(dut, isStore = true)
+      }
     }
   }
 }

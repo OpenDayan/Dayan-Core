@@ -21,6 +21,8 @@ SparseMem beat count   = 2
 SRAM bank count        = 32
 entries per bank       = 64
 word width             = 32 bit
+LSU outstanding depth = 8
+Sparse context depth   = 4
 ```
 
 因此，一条 64-lane sparse 指令由 LSU 拆成两个有序的 32-lane beat。每个 SparseMem 请求包含 32 个 `offset`、32-bit `mask` 和 32 个 32-bit `inData`；响应也返回 32 个 32-bit `outData`。
@@ -105,7 +107,43 @@ Atomic 的 C1 和 C2 连续占用同一个单端口 SRAM：C1 读旧值，C2 写
 
 普通 load 和 store 不需要 atomic 写回周期。在响应队列有 credit 时，Bank 的弹性输入寄存器允许它们保持一拍一项的 SRAM 访问吞吐。
 
-顶层 SparseMem 收集各 Bank response 中的 `laneMask`，更新对应的 `outData`。只有所有 active lane 都完成后，顶层才拉高整笔 32-lane 响应的 `valid`。若下游施加 backpressure，响应和数据会保持不变，同时拒绝新请求。
+顶层 SparseMem 收集各 Bank response 中的 `laneMask`，更新对应 context 的 `outData`。只有当前最早 context 的所有 active lane 都完成后，顶层才拉高整笔 32-lane 响应的 `valid`。若下游施加 backpressure，该响应和数据保持不变；只要 4-entry context ring 尚有空位，前端仍可继续接收请求。
+
+## SparseMem 有序流水
+
+SparseMem 使用 4-entry context ring，以 `allocatePtr`、`dispatchPtr` 和 `collectPtr` 分离请求接收、Bank 发射和响应收集。前一个 context 的 Bank 请求全部发出后，即可发射下一个 context，不需等待前者返回。
+
+每个 Bank 的 2-entry response queue 保持该 Bank 的请求顺序。顶层只对 `context == collectPtr` 的 Bank response 拉高 `ready`；后续 context 的响应留在各 Bank 的原有队列中，不进入额外的 ROB 或弹性 FIFO。因为 Bank 请求本身也按 context 顺序发射，队列头不会被后续 context 阻塞；SparseMem 的外部响应严格按 `req.fire` 顺序返回。
+
+2-entry Bank response queue 是普通 load/store 保持每拍一项 SRAM 访问的最小深度；收缩为 1 entry 会在 SRAM response 的寄存边界引入隔拍气泡。
+
+4 个 context 不用于响应重排，而是用来覆盖 Bank atomic 读、写回和顶层有序收集之间的流水距离。`SparseMemSpec` 使用 RadixSort 首轮 65,536 个 FP32 输入生成 2,048 笔 32-lane histogram atomic 请求，实测如下：
+
+| 实现 / Context depth | Cycles | Requests/cycle | Request stalls | 相对旧 FSM 周期 |
+| --- | ---: | ---: | ---: | ---: |
+| 旧单 context FSM | 12,288 | 0.166667 | 10,235 | 基线 |
+| 2 | 6,101 | 0.335683 | 4,047 | -50.4% |
+| 4 | 4,099 | 0.499634 | 2,043 | -66.6% |
+| 8 | 4,099 | 0.499634 | 2,035 | -66.6% |
+
+Depth 4 相比旧 FSM 减少 66.6% 周期，请求吞吐提高到 3.00 倍；相比 depth 2 减少 32.8% 周期，并已达到单 Bank atomic 每两拍接收一笔的结构上限。Depth 8 不再减少周期，因此默认保留 4。测试同时逐笔检查 atomic old-data response 的顺序，并回读 64 个 bucket 验证最终计数。
+
+VecLSU 的 context depth 是另一个独立参数。在修改前 `HEAD f9984d1` 和当前实现上运行同一个 65,536 输入、FP32 Top-1024 端到端回归，结果如下：
+
+| 阶段 | 旧 FSM cycles | 当前 cycles | 周期变化 |
+| --- | ---: | ---: | ---: |
+| Histogram 0 | 7,508 | 4,196 | -44.1% |
+| Prefix 0 | 197 | 202 | +2.5% |
+| Histogram 1 | 7,916 | 6,625 | -16.3% |
+| Prefix 1 | 197 | 202 | +2.5% |
+| Histogram 2 | 6,614 | 6,625 | +0.2% |
+| Prefix 2 | 197 | 202 | +2.5% |
+| Select | 4,275 | 4,208 | -1.6% |
+| **Total** | **26,904** | **22,260** | **-17.3%** |
+
+端到端 IPC 从 0.626152 提高到 0.756783，提高 20.9%。第 0 轮 Histogram 的 `LsuCredit` 暂停从 4,012 cycles 降到 58 cycles，是主要收益来源。第 1 轮修改前只发出 1,668 笔 active Sparse beat，当前固定发出 2,048 笔，仍减少 16.3% 周期；第 2 轮修改前只有 33 笔 active beat，固定空 beat 的开销使两者基本持平。
+
+完整 Top-K RadixSort 在当前 LSU depth 4 时为 23,311 cycles，depth 8 时为 22,260 cycles，后者减少 4.5% 周期，因此 LSU 恢复为 8-entry。该端到端测试中 SparseMem 使用行为模型，用于比较 VecGroup/LSU 路径，不用它判断 SparseMem RTL 的 context depth；前一张表才是真实 SparseMem RTL 的对比。
 
 ## `SparseMemSpec` 的参考模型
 
@@ -156,7 +194,9 @@ lane 2、5、9 向同一地址分别写入 222、555、999。测试期望三次�
 
 - `resp.valid` 持续为高；
 - `resp.bits.outData` 逐 bit 保持不变；
-- `req.ready` 保持为低，不接收下一请求。
+- context ring 未满时 `req.ready` 保持为高，响应 backpressure 不会立即阻塞请求端。
+
+另外连续接收 4 个请求，其中包含同地址 store/load 和空 mask load，在响应端 backpressure 下填满 context ring。恢复 `resp.ready` 后，测试检查 4 个响应严格按请求接收顺序返回。
 
 ### 随机模型对比
 
@@ -201,16 +241,18 @@ LSU beat 0: lane  0 .. 31
 LSU beat 1: lane 32 .. 63, channel address = base + 128 + channel * 32
 ```
 
-`VecLSUSpec` 检查 LSU beat 的 request ID、地址、mask、数据切片和乱序响应重组。`FlexVecTopSpec` 则检查每个 LSU beat 的四个 32B port 在同一次握手中发出，其地址和数据切片相互独立。这使每个 32B 地址都能独立参与 Swizzle 地址变换，同时保留宽 LSU 的并行带宽。
+`VecLSUSpec` 检查 LSU beat 的 request ID、地址、mask、数据切片和有序响应重组。`FlexVecTopSpec` 则检查每个 LSU beat 的四个 32B port 在同一次握手中发出，其地址和数据切片相互独立。这使每个 32B 地址都能独立参与 Swizzle 地址变换，同时保留宽 LSU 的并行带宽。
 
-SparseMem 同样使用两个 32-lane beat，但当前按 request-response 顺序逐 beat 执行：
+SparseMem 同样使用两个 32-lane beat。LSU 可在任一 response 返回前连续发出两个 beat：
 
 ```text
-发送 sparse beat 0 -> 等待 beat 0 response
-发送 sparse beat 1 -> 等待 beat 1 response
+发送 sparse beat 0 -> 发送 sparse beat 1
+接收 sparse beat 0 response -> 接收 sparse beat 1 response
 ```
 
-两个 beat 的 ID 低位分别为 0 和 1。测试检查每个 beat 的 mask、`inData` 和 `offset` 切片；sparse store 和 sparse atomic 都在两笔响应完成后产生 store 类 completion，且不写 RF。只有 sparse load 会收齐两个 response data，并重组为 64-lane 向量写回 RF。
+两个 beat 的 ID 低位分别为 0 和 1。测试检查每个 beat 的 mask、`inData` 和 `offset` 切片；sparse store 和 sparse atomic 都在两笔有序响应完成后产生 store 类 completion，且不写 RF。只有 sparse load 会收齐两个 response data，并重组为 64-lane 向量写回 RF。一个 URAM 命令后面的 SparseMem 响应即使提前到达，也会留在 SparseMem 端口，等待 URAM 响应按全局命令顺序先完成。
+
+LSU 不再检查 sparse beat 的 mask 是否为空；每条 sparse 指令固定发出两个 beat。`mask=0` 的请求由 SparseMem 分配一个 context 并返回有序空响应，因此 LSU 中没有空请求 bypass 或特殊 completion 路径。
 
 `FlexVecTopSpec` 还通过完整顶层路径检查了默认 128B LSU 的两 beat load/store，以及每个 beat 内四个 32B Channel 的地址递增规则。
 
@@ -230,9 +272,9 @@ Add、sub、mul 分别独立运行 32 task × 120 条向量指令 × 64 lane，�
 
 | 算子 | Cycles | 实测 FP ops/cycle | 单 VecGroup 结构峰值 | 利用率 |
 | --- | ---: | ---: | ---: | ---: |
-| add | 7,906 | 31.085 | 32.0 | 97.14% |
-| sub | 7,906 | 31.085 | 32.0 | 97.14% |
-| mul | 7,898 | 31.117 | 32.0 | 97.24% |
+| add | 7,871 | 31.223 | 32.0 | 97.57% |
+| sub | 7,871 | 31.223 | 32.0 | 97.57% |
+| mul | 7,975 | 30.816 | 32.0 | 96.30% |
 
 这三个 workload 的算术段不再访问 URAM：源操作数从 VecRF 读取，结果写回 VecRF，只有 task 边界的 load/store 计入总周期。Add/sub 使用 queue 1 中分布在四个 Bank 的只读常量，结果写 queue 0，不存在算术 RAW 依赖；mul 使用驻留在 queue 0 的 `1.0 × 1.0` 链，由 8 个 thread 隐藏固定结果延迟。`fpAddSubRatio=2` 和 `multiplyRatio=2`，因此单 `VecGroup` 中每类资源的结构上限均为 64 lane / 2 = 32 FP ops/cycle。
 
@@ -244,7 +286,7 @@ Add、sub、mul 分别独立运行 32 task × 120 条向量指令 × 64 lane，�
 
 | Workload | Cycles | FP add ops/cycle | Int add ops/cycle | Combined | 结构理想值 | 利用率 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| FP add + Int add | 4,917 | 24.991 | 24.991 | 49.982 | 64.0 | 78.10% |
+| FP add + Int add | 4,794 | 25.632 | 25.632 | 51.264 | 64.0 | 80.10% |
 
 混合实测尚未接近 32+32，差距不来自 LSU 或算术 RAW 依赖，可作为后续分析共享 issue、VecRF Bank reservation 和 thread fetch 调度的回归基线。
 
@@ -264,6 +306,15 @@ Add、sub、mul 分别独立运行 32 task × 120 条向量指令 × 64 lane，�
 ./mill --no-server test.testOnly rvtng.flexvec.FlexVecAttentionSpec
 ./mill --no-server test.testOnly rvtng.flexvec.FlexVecActivationSpec
 ./mill --no-server test.testOnly rvtng.flexvec.FlexVecRadixSortSpec
+```
+
+深度性能对比可用以下命令单独运行：
+
+```bash
+RVTNG_SPARSE_HIST_DEPTH=2 ./mill --no-server test.testOnly \
+  rvtng.flexvec.SparseMemSpec -- -z 'RadixSort histogram'
+RVTNG_RADIX_LSU_DEPTH=4 ./mill --no-server test.testOnly \
+  rvtng.flexvec.FlexVecRadixSortSpec
 ```
 
 ## 当前未覆盖项

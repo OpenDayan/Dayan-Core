@@ -33,6 +33,7 @@ object SparseMemOp {
 }
 
 class SparseMemBankReq(params: VecParams) extends Bundle {
+  val context = UInt(log2Ceil(params.sparseOutstandingDepth).W)
   val row = UInt(log2Ceil(params.sparseEntriesPerBank).W)
   val op = UInt(6.W)
   val operand = UInt(32.W)
@@ -40,6 +41,7 @@ class SparseMemBankReq(params: VecParams) extends Bundle {
 }
 
 class SparseMemBankResp(params: VecParams) extends Bundle {
+  val context = UInt(log2Ceil(params.sparseOutstandingDepth).W)
   val data = UInt(32.W)
   val laneMask = UInt(params.sparseLaneWidth.W)
   val hasData = Bool()
@@ -160,6 +162,7 @@ class SparseMemBank(params: VecParams) extends Module {
   }
 
   responseQ.io.enq.valid := completionValid
+  responseQ.io.enq.bits.context := completionReg.context
   responseQ.io.enq.bits.data := Mux(completionIsStore, 0.U, sram.io.r.resp.data(0))
   responseQ.io.enq.bits.laneMask := completionReg.laneMask
   responseQ.io.enq.bits.hasData := !completionIsStore
@@ -188,16 +191,13 @@ class SparseMemBank(params: VecParams) extends Module {
   assert(!(sram.io.r.req.fire && sram.io.w.req.fire), "SparseMem single-port bank read and wrote together")
 }
 
-object SparseMemState extends ChiselEnum {
-  val idle, active, response = Value
-}
-
 class SparseMem(params: VecParams) extends Module {
-  import SparseMemState._
-
   private val bankCount = params.sparseBankCount
   private val entriesPerBank = params.sparseEntriesPerBank
   private val laneCount = params.sparseLaneWidth
+  private val contextDepth = params.sparseOutstandingDepth
+  private val contextBits = log2Ceil(contextDepth)
+  private val contextCountBits = log2Ceil(contextDepth + 1)
   private val bankBits = log2Ceil(bankCount)
   private val rowBits = log2Ceil(entriesPerBank)
   private val wordAddrBits = bankBits + rowBits
@@ -217,6 +217,8 @@ class SparseMem(params: VecParams) extends Module {
   require(laneCount > 0)
   require(bankCount >= 2 && isPow2(bankCount), "SparseMem bank count must be a power of two")
   require(entriesPerBank >= 2 && isPow2(entriesPerBank), "SparseMem bank depth must be a power of two")
+  require(contextDepth > 1 && isPow2(contextDepth),
+    "SparseMem outstanding depth must be a power of two greater than one")
   require(params.sparsememAddrBits >= wordAddrBits + byteOffsetBits,
     "SparseMem byte address is too narrow for its SRAM organization")
   require(params.sparseWordBytes == 4, "SparseMem datapath requires 32-bit SRAM words")
@@ -231,15 +233,20 @@ class SparseMem(params: VecParams) extends Module {
   }
   MbistPipeline.PlaceMbistPipeline(2, "VecSparseMem", true)
 
-  private val state = RegInit(idle)
-  private val reqReg = Reg(new SparseMemReq(params))
-  private val bankReg = Reg(Vec(laneCount, UInt(bankBits.W)))
-  private val rowReg = Reg(Vec(laneCount, UInt(rowBits.W)))
-  private val binaryOperandReg = Reg(Vec(laneCount, Bool()))
-  private val oneOperandReg = Reg(Vec(laneCount, Bool()))
-  private val toIssue = RegInit(0.U(laneCount.W))
-  private val unfinished = RegInit(0.U(laneCount.W))
-  private val outReg = Reg(Vec(laneCount, UInt(32.W)))
+  private val contextOp = Reg(Vec(contextDepth, UInt(6.W)))
+  private val contextBank = Reg(Vec(contextDepth, Vec(laneCount, UInt(bankBits.W))))
+  private val contextRow = Reg(Vec(contextDepth, Vec(laneCount, UInt(rowBits.W))))
+  private val contextBinaryOperand = Reg(Vec(contextDepth, UInt(laneCount.W)))
+  private val contextOneOperand = Reg(Vec(contextDepth, UInt(laneCount.W)))
+  private val contextToIssue = RegInit(VecInit(Seq.fill(contextDepth)(0.U(laneCount.W))))
+  private val contextUnfinished = RegInit(VecInit(Seq.fill(contextDepth)(0.U(laneCount.W))))
+  private val contextData = Reg(Vec(contextDepth, Vec(laneCount, UInt(32.W))))
+
+  private val allocatePtr = RegInit(0.U(contextBits.W))
+  private val dispatchPtr = RegInit(0.U(contextBits.W))
+  private val collectPtr = RegInit(0.U(contextBits.W))
+  private val contextCount = RegInit(0.U(contextCountBits.W))
+  private val undispatchedCount = RegInit(0.U(contextCountBits.W))
 
   private val fullAddr = Wire(Vec(laneCount, UInt(params.sparsememAddrBits.W)))
   private val wordAddr = Wire(Vec(laneCount, UInt(wordAddrBits.W)))
@@ -252,101 +259,128 @@ class SparseMem(params: VecParams) extends Module {
     inputRow(lane) := wordAddr(lane)(wordAddrBits - 1, bankBits)
   }
 
-  private val isLoad = reqReg.op === SparseMemOp.sm2v
-  private val isBinaryAdd = reqReg.op === SparseMemOp.intAdd
-  private val binaryOperand = binaryOperandReg.asUInt
-  private val oneOperand = oneOperandReg.asUInt
+  private val dispatchValid = undispatchedCount =/= 0.U
+  private val dispatchOp = contextOp(dispatchPtr)
+  private val dispatchBank = contextBank(dispatchPtr)
+  private val dispatchRow = contextRow(dispatchPtr)
+  private val dispatchData = contextData(dispatchPtr)
+  private val dispatchBinaryOperand = contextBinaryOperand(dispatchPtr)
+  private val dispatchOneOperand = contextOneOperand(dispatchPtr)
+  private val dispatchToIssue = contextToIssue(dispatchPtr)
+  private val isLoad = dispatchOp === SparseMemOp.sm2v
+  private val isBinaryAdd = dispatchOp === SparseMemOp.intAdd
 
   private val bankGroupMask = Wire(Vec(bankCount, UInt(laneCount.W)))
   for (b <- 0 until bankCount) {
     val candidates = VecInit.tabulate(laneCount) { lane =>
-      toIssue(lane) && bankReg(lane) === b.U
+      dispatchToIssue(lane) && dispatchBank(lane) === b.U
     }.asUInt
     val selectedOH = lowestOneHot(candidates)
-    val selectedRow = Mux1H(selectedOH, rowReg)
-    val selectedData = Mux1H(selectedOH, reqReg.inData)
-    val selectedBinaryOperand = Mux1H(selectedOH, binaryOperand)
+    val selectedRow = Mux1H(selectedOH, dispatchRow)
+    val selectedData = Mux1H(selectedOH, dispatchData)
+    val selectedBinaryOperand = Mux1H(selectedOH, dispatchBinaryOperand)
     val sameRow = VecInit.tabulate(laneCount) { lane =>
-      candidates(lane) && rowReg(lane) === selectedRow
+      candidates(lane) && dispatchRow(lane) === selectedRow
     }.asUInt
     val sameRowBinaryAdd = VecInit.tabulate(laneCount) { lane =>
-      sameRow(lane) && binaryOperand(lane)
+      sameRow(lane) && dispatchBinaryOperand(lane)
     }.asUInt
     val mergeBinaryAdd = isBinaryAdd && selectedBinaryOperand &&
       (sameRowBinaryAdd & ~selectedOH).orR
     val groupMask = Mux(isLoad, sameRow, Mux(mergeBinaryAdd, sameRowBinaryAdd, selectedOH))
-    val addOneMask = (groupMask & oneOperand).pad(32)
+    val addOneMask = (groupMask & dispatchOneOperand).pad(32)
 
     bankGroupMask(b) := groupMask
-    banks(b).io.req.valid := state === active && candidates.orR
+    banks(b).io.req.valid := dispatchValid && candidates.orR
+    banks(b).io.req.bits.context := dispatchPtr
     banks(b).io.req.bits.row := selectedRow
-    banks(b).io.req.bits.op := reqReg.op
+    banks(b).io.req.bits.op := dispatchOp
     banks(b).io.req.bits.operand := Mux(
       mergeBinaryAdd,
       addOneMask,
       selectedData
     )
     banks(b).io.req.bits.laneMask := groupMask
-    banks(b).io.resp.ready := state === active
   }
 
   private val issuedMask = VecInit.tabulate(bankCount) { b =>
     Mux(banks(b).io.req.fire, bankGroupMask(b), 0.U(laneCount.W))
   }.reduce(_ | _)
+  private val nextDispatchToIssue = dispatchToIssue & ~issuedMask
+  private val dispatchFinishes = dispatchValid && !nextDispatchToIssue.orR
+
+  private val headComplete = contextCount =/= 0.U && !contextUnfinished(collectPtr).orR
+  resp.valid := headComplete
+  resp.bits.outData := contextData(collectPtr)
+  private val collectTarget = Mux(resp.fire, collectPtr + 1.U, collectPtr)
+  private val collectTargetValid = Mux(resp.fire, contextCount > 1.U, contextCount =/= 0.U)
+
+  for (b <- 0 until bankCount) {
+    banks(b).io.resp.ready := collectTargetValid &&
+      banks(b).io.resp.bits.context === collectTarget
+  }
+
   private val completedMask = VecInit.tabulate(bankCount) { b =>
     Mux(banks(b).io.resp.fire, banks(b).io.resp.bits.laneMask, 0.U(laneCount.W))
-  }.reduce(_ | _)
+  }.reduceTree(_ | _)
 
   for (lane <- 0 until laneCount) {
     val laneResponses = banks.map { bank =>
       bank.io.resp.fire && bank.io.resp.bits.hasData && bank.io.resp.bits.laneMask(lane)
     }
     when(VecInit(laneResponses).asUInt.orR) {
-      outReg(lane) := Mux1H(laneResponses.zip(banks.map(_.io.resp.bits.data)))
+      contextData(collectTarget)(lane) :=
+        Mux1H(laneResponses.zip(banks.map(_.io.resp.bits.data)))
     }
     assert(PopCount(VecInit(laneResponses)) <= 1.U, "multiple SparseMem banks responded to one lane")
   }
 
-  req.ready := state === idle
-  resp.valid := state === response
-  resp.bits.outData := outReg
+  req.ready := contextCount < contextDepth.U || resp.fire
 
-  switch(state) {
-    is(idle) {
-      when(req.fire) {
-        assert(SparseMemOp.isSupported(req.bits.op), "unsupported SparseMem operation")
-        reqReg := req.bits
-        binaryOperandReg := VecInit(req.bits.inData.map(data => data === 0.U || data === 1.U))
-        oneOperandReg := VecInit(req.bits.inData.map(_ === 1.U))
-        toIssue := req.bits.mask
-        unfinished := req.bits.mask
-        outReg := req.bits.inData
-        bankReg := inputBank
-        rowReg := inputRow
-        state := Mux(req.bits.mask.orR, active, response)
-      }
-    }
-
-    is(active) {
-      when(issuedMask.orR) {
-        toIssue := toIssue & ~issuedMask
-      }
-      when(completedMask.orR) {
-        val nextUnfinished = unfinished & ~completedMask
-        unfinished := nextUnfinished
-        when(!nextUnfinished.orR) {
-          assert(!(toIssue & ~issuedMask).orR, "SparseMem completed before all lanes were issued")
-          state := response
-        }
-      }
-    }
-
-    is(response) {
-      when(resp.fire) {
-        toIssue := 0.U
-        unfinished := 0.U
-        state := idle
-      }
-    }
+  when(req.fire) {
+    assert(SparseMemOp.isSupported(req.bits.op), "unsupported SparseMem operation")
+    contextOp(allocatePtr) := req.bits.op
+    contextBank(allocatePtr) := inputBank
+    contextRow(allocatePtr) := inputRow
+    contextBinaryOperand(allocatePtr) :=
+      VecInit(req.bits.inData.map(data => data === 0.U || data === 1.U)).asUInt
+    contextOneOperand(allocatePtr) := VecInit(req.bits.inData.map(_ === 1.U)).asUInt
+    contextToIssue(allocatePtr) := req.bits.mask
+    contextUnfinished(allocatePtr) := req.bits.mask
+    contextData(allocatePtr) := req.bits.inData
+    allocatePtr := allocatePtr + 1.U
   }
+
+  when(issuedMask.orR) {
+    contextToIssue(dispatchPtr) := nextDispatchToIssue
+  }
+  when(dispatchFinishes) {
+    contextToIssue(dispatchPtr) := 0.U
+    dispatchPtr := dispatchPtr + 1.U
+  }
+
+  when(completedMask.orR) {
+    assert((completedMask & ~contextUnfinished(collectTarget)) === 0.U,
+      "SparseMem completed a lane outside the collecting context")
+    contextUnfinished(collectTarget) :=
+      contextUnfinished(collectTarget) & ~completedMask
+  }
+
+  when(resp.fire) {
+    when(!req.fire || allocatePtr =/= collectPtr) {
+      contextUnfinished(collectPtr) := 0.U
+    }
+    collectPtr := collectPtr + 1.U
+  }
+
+  when(req.fire =/= resp.fire) {
+    contextCount := Mux(req.fire, contextCount + 1.U, contextCount - 1.U)
+  }
+  when(req.fire =/= dispatchFinishes) {
+    undispatchedCount :=
+      Mux(req.fire, undispatchedCount + 1.U, undispatchedCount - 1.U)
+  }
+
+  assert(undispatchedCount <= contextCount,
+    "SparseMem has more undispatched contexts than allocated contexts")
 }

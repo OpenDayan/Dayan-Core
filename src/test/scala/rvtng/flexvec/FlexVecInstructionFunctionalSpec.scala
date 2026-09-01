@@ -644,7 +644,7 @@ class FlexVecInstructionFunctionalSpec extends AnyFlatSpec with rvtng.IsolatedCh
       val value = builder.scalarBroadcast32("s2v-broadcast", queue = 0, scalar = 1)
       builder.store("output", selector = 0, value, outputAddress)
       FunctionalCase(
-        "lsu.regular-scalar-broadcast",
+        "shuffle.regular-scalar-broadcast",
         builder.result(),
         _ => (),
         memory => expectVector(memory,

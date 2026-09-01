@@ -48,7 +48,7 @@ class VecGroupScalerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.readResp.bits.data.peek().litValue
   }
 
-  it should "return two LSU metadata operands from one auxiliary read" in {
+  it should "return two vector metadata operands from one auxiliary read" in {
     simulate(new VecGroupScaler(params)) { dut =>
       clearInputs(dut)
       val value = BigInt("12345678", 16)
@@ -82,6 +82,8 @@ class VecGroupScalerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       instCount: Int = 8,
       coord: Int = 0,
       iterValue: BigInt = 0,
+      writeImmediate: Boolean = false,
+      immediate: BigInt = 0,
       thread: Int = 0): Unit = {
     dut.io.req.valid.poke(true.B)
     dut.io.req.bits.poke(0.U.asTypeOf(new VecGroupScalarIssueReq(params)))
@@ -96,6 +98,8 @@ class VecGroupScalerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.req.bits.branchOffset.poke((offset & 0xff).U)
     dut.io.req.bits.coord.poke(coord.U)
     dut.io.req.bits.iterValue.poke(iterValue.U)
+    dut.io.req.bits.writeImmediate.poke(writeImmediate.B)
+    dut.io.req.bits.immediate.poke(immediate.U)
     dut.io.req.ready.expect(true.B)
     dut.clock.step()
     dut.io.req.valid.poke(false.B)
@@ -159,6 +163,12 @@ class VecGroupScalerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       issue(dut, VecGroupScalarOp.getV, dst = 7, iterValue = iteratorValue)
       expectCompletion(dut)
       assert(readScalar(dut, 7) == iteratorValue)
+
+      val immediate = BigInt("1234567889abcdef", 16)
+      issue(dut, VecGroupScalarOp.invalid, dst = 0,
+        writeImmediate = true, immediate = immediate)
+      expectCompletion(dut)
+      assert(readScalar(dut, 0) == immediate)
 
       dut.io.clear.valid.poke(true.B)
       dut.io.clear.bits.poke(0.U)

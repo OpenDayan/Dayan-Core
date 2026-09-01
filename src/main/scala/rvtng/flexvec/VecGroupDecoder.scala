@@ -91,8 +91,14 @@ object VecRegularLoadDecode {
         (isMasked(inst) && inst.raw(24, 20) === 10.U) ||
             (!isMasked(inst) && inst.subfunc3 === 4.U)
 
+    def isLocalBroadcast(inst: VecInst): Bool =
+        isRegularLoad(inst) && isBroadcast(inst) && !fromUram(inst) && !fromSparse(inst)
+
     def isLocalUnmaskedBroadcast(inst: VecInst): Bool =
-        isRegularLoad(inst) && !isMasked(inst) && isOneOf(inst.subfunc3, Seq(4, 5))
+        isLocalBroadcast(inst) && !isMasked(inst)
+
+    def isLocalMaskedBroadcast(inst: VecInst): Bool =
+        isLocalBroadcast(inst) && isMasked(inst)
 
     def usesIterator(inst: VecInst): Bool =
         isRegularLoad(inst) && !isMasked(inst) &&
@@ -202,7 +208,7 @@ class VecGroupDecoder(params: VecParams) extends Module {
 
     private val regularLoadToScalar = VecRegularLoadDecode.isToScalar(inst)
     private val regularLoadMasked = VecRegularLoadDecode.isMasked(inst)
-    private val regularLoadUsesShuffle = VecRegularLoadDecode.isLocalUnmaskedBroadcast(inst)
+    private val regularLoadUsesShuffle = VecRegularLoadDecode.isLocalBroadcast(inst)
     private val regularStoreFromScalar = VecRegularStoreDecode.fromScalar(inst)
     private val sparseIndexedWritesVec = isSparseIndexed && op6 === "b010010".U
     private val sparseDynStore =
@@ -336,10 +342,12 @@ class VecGroupDecoder(params: VecParams) extends Module {
         latency := FlexVecTiming.compareReservationLatency.U
     }
 
-    io.decoded.isScalar := op6 === "b111110".U || op6 === "b111111".U
+    io.decoded.isScalar := op6 === "b111110".U || op6 === "b111111".U ||
+        VecRegularLoadDecode.isGlobalToScalar(inst)
     io.decoded.isScalarBranch := op6 === "b111111".U
     io.decoded.unit := Mux(regularLoadUsesShuffle || isShuffle, VecGroupIssueUnit.shuffle,
-        Mux(isRegularLoad || isRegularStore || isSparseIndexed || isSparseDyn,
+        Mux((isRegularLoad && !VecRegularLoadDecode.isGlobalToScalar(inst)) ||
+            isRegularStore || isSparseIndexed || isSparseDyn,
             VecGroupIssueUnit.lsu, VecGroupIssueUnit.subCore))
     io.decoded.aluGroup := group
     io.decoded.subOp := subOp

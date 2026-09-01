@@ -37,7 +37,7 @@ private class VecGroupScalerStage1(params: VecParams) extends Bundle {
 /*
 * Group shared Scaler unit:
 *   - 每个 thread 有 8 项 64-bit scaler register。
-*   - 整个 group 共享一个 scalar register file；辅助读取可同时取得两个 LSU 元数据操作数。
+*   - 整个 group 共享一个 scalar register file；辅助读取可同时取得两个向量发射元数据操作数。
 *   - 标量指令统一经过三级弹性流水返回。
 */
 class VecGroupScaler(params: VecParams) extends Module {
@@ -104,12 +104,16 @@ class VecGroupScaler(params: VecParams) extends Module {
     private val logicData = VecInit((0 until 64).map { bit =>
         pipe0.req.logicLut(Cat(pipe0.src1(bit), pipe0.src2(bit)))
     }).asUInt
-    private val nonIterWriteData = MuxLookup(pipe0.req.op, scalarResult32.pad(64))(Seq(
-        VecGroupScalarOp.getDim -> pipe0.req.coord.pad(64),
-        VecGroupScalarOp.getS -> pipe0.req.iterValue,
-        VecGroupScalarOp.getV -> pipe0.req.iterValue,
-        VecGroupScalarOp.bitwise -> logicData
-    ))
+    private val nonIterWriteData = Mux(
+        pipe0.req.writeImmediate,
+        pipe0.req.immediate,
+        MuxLookup(pipe0.req.op, scalarResult32.pad(64))(Seq(
+            VecGroupScalarOp.getDim -> pipe0.req.coord.pad(64),
+            VecGroupScalarOp.getS -> pipe0.req.iterValue,
+            VecGroupScalarOp.getV -> pipe0.req.iterValue,
+            VecGroupScalarOp.bitwise -> logicData
+        ))
+    )
 
     private val isBranch = pipe0.req.op >= VecGroupScalarOp.beq && pipe0.req.op <= VecGroupScalarOp.bge
     private val branchCond = MuxLookup(pipe0.req.op, false.B)(Seq(
@@ -146,7 +150,8 @@ class VecGroupScaler(params: VecParams) extends Module {
         pipe1Valid := pipe0Valid
         when(pipe0Valid) {
             pipe1.resp := nextResp
-            pipe1.writeValid := pipe0.req.op =/= VecGroupScalarOp.invalid && !isBranch
+            pipe1.writeValid := pipe0.req.writeImmediate ||
+                pipe0.req.op =/= VecGroupScalarOp.invalid && !isBranch
             pipe1.writeAddr := pipe0.req.dstAddr
             pipe1.nonIterWriteData := nonIterWriteData
         }

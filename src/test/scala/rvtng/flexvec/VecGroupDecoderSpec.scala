@@ -39,6 +39,8 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       // __tx_vec_lsu_g2s<sd=0, rd=x13>: rd is payload, not part of func11.
       dut.io.inst.raw.poke(raw(0x10, (BigInt(1) << 17) | (BigInt(13) << 7)).U)
+      dut.io.decoded.isScalar.expect(true.B)
+      dut.io.decoded.unit.expect(VecGroupIssueUnit.subCore)
       dut.io.decoded.writesVec.expect(false.B)
       dut.io.decoded.writesScalar.expect(true.B)
       dut.io.decoded.variableLatency.expect(false.B)
@@ -174,7 +176,7 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
-  it should "route unmasked local broadcast32 loads through Shuffle" in {
+  it should "route local broadcast32 loads through Shuffle" in {
     simulate(new VecGroupDecoder(params)) { dut =>
       dut.io.inst.poke(0.U.asTypeOf(new VecInst))
 
@@ -202,7 +204,7 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       }
 
       val fallback = 17
-      for (subfunc <- Seq(5, 7, 9, 10); maskReg <- Seq(2, 6, 7)) {
+      for (subfunc <- Seq(5, 7); maskReg <- Seq(2, 6, 7)) {
         dut.io.inst.raw.poke(raw(0x10,
           (BigInt(subfunc) << 20) | (BigInt(fallback) << 15) |
             (BigInt(maskReg) << 12) | (BigInt(3) << 7)).U)
@@ -212,6 +214,19 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.io.decoded.src1.expect(fallback.U)
         dut.io.decoded.writesVec.expect(true.B)
         dut.io.decoded.variableLatency.expect(true.B)
+      }
+
+      for (subfunc <- Seq(9, 10); maskReg <- Seq(2, 6, 7)) {
+        dut.io.inst.raw.poke(raw(0x10,
+          (BigInt(subfunc) << 20) | (BigInt(fallback) << 15) |
+            (BigInt(maskReg) << 12) | (BigInt(3) << 7)).U)
+        dut.io.decoded.unit.expect(VecGroupIssueUnit.shuffle)
+        dut.io.decoded.subOp.expect(36.U)
+        dut.io.decoded.src1Valid.expect(true.B)
+        dut.io.decoded.src1.expect(fallback.U)
+        dut.io.decoded.writesVec.expect(true.B)
+        dut.io.decoded.variableLatency.expect(false.B)
+        dut.io.decoded.fixedLatency.expect(params.vecShuffleLatency.U)
       }
 
       // Bit 21 stays set for the scalar masked-broadcast encoding, so low

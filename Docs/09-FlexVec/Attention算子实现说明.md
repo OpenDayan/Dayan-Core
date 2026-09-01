@@ -83,7 +83,9 @@ queue 0 保存 score、概率、扫描累积值等短生命周期数据；queue 
 
 ## LSU 与 RF 读取流水
 
-VecLSU 使用 8-entry ordered outstanding FIFO 跟踪 URAM 命令。一个命令的 request 发完后即可开始下一个命令，不等待前一个 response。URAM response 必须与 request 同序返回，因此 URAM request 的 `id` 恒为 0，response 也不再通过 ID 查找上下文。SparseMem 仍经过共享 route queue，继续使用原有 ID。
+VecLSU 使用统一的 8-entry ordered context ring 跟踪 URAM 和 SparseMem 命令，两类访存共用同一组 request、response 和 retire 指针，不再有 URAM 专用 pipeline 或 Sparse Access 状态机。一个命令的 request 发完后即可开始下一个命令，不等待前一个 response。Local G2V/S2V broadcast 由 Shuffle 处理，G2S move 直接进入 scalar pipeline，都不占用 LSU context。
+
+响应仅能推进当前 `responsePtr`。URAM response 必须与 request 同序返回，其 request `id` 恒为 0；SparseMem 经过共享 route queue 返回，两个 beat 使用连续 ID。如果后发后端的 response 先到，VecLSU 通过 `ready` 将它保留在原端口，直到前序命令完成。因此整条 LSU 路径不使用 ROB、CAM 或响应 ID 查找重排。
 
 store 和普通 Shuffle 还需要先从四个 SubCore 读取 VecRF。VecGroup 为这类读取增加了独立的 8-entry ordered FIFO：
 
@@ -92,7 +94,7 @@ store 和普通 Shuffle 还需要先从四个 SubCore 读取 VecRF。VecGroup �
 3. RF response 按请求顺序返回，FIFO 头决定数据送往 LSU 还是 Shuffle。
 4. 等待 RF response 的四个周期内，Group 可以继续选择其他 thread 发射。
 
-这条路径不携带额外 ID。带动态 Shuffle amount 或 scalar metadata 的 LSU 仍走原串行状态机；它们不在当前 Attention 指令流中。
+这条路径不携带额外 ID。带 scalar metadata 的 LSU 命令在 RF data 和 metadata 对齐后，也进入同一条 ordered context pipeline。
 
 ## RF 写回预约
 
@@ -125,8 +127,8 @@ LSU load 的返回时间不固定，但数据到达 LSU 后，RF 写回时间可
 | `RfWait` | RF 读写 reservation 冲突或 SubCore 入口阻塞 |
 | `AluConflict` | 对应 ALU group 的 initiation interval 尚未结束 |
 | `LsuCredit` | 没有未预留的 LSU command credit |
-| `LsuData` | 串行 LSU 路径等待 RF data |
-| `ShuffleData` | 串行 Shuffle 路径等待 RF data 或 metadata slot |
+| `LsuData` | LSU 路径等待 RF data |
+| `ShuffleData` | Shuffle 路径等待 RF data 或 metadata slot |
 | `Scalar` | 等待 scalar metadata、scalar pipeline 或 compare 写回 |
 | `Writeback` | LSU block-write 占用 RF，或 task 正在排空写回 |
 | `Other` | decode/状态切换等未归入上述项目的周期 |
@@ -149,14 +151,14 @@ CLI 的每个性能窗口分别显示 `Vec G0 IPC` 和 `Vec G1 IPC`，并紧凑�
 | eight-row，URAM outstanding、RF 取数仍串行 | 128 | 131 | 8,597 | 0.488 | 3.812 |
 | eight-row，URAM + RF 全流水、全局写回阻塞 | 128 | 131 | 6,853 | 0.612 | 4.782 |
 | eight-row，同 bank 写回屏蔽 | 128 | 131 | 6,439 | 0.651 | 5.089 |
-| eight-row，当前回归 | 128 | 131 | 5,114 | 0.820 | 6.408 |
+| eight-row，当前回归 | 128 | 131 | 5,160 | 0.812 | 6.350 |
 | eight-row，串行 LSU/RF | 256 | 244 | 22,219 | 0.351 | 2.950 |
 | eight-row，URAM + RF 全流水、全局写回阻塞 | 256 | 243 | 12,787 | 0.608 | 5.125 |
 | eight-row，同 bank 写回屏蔽 | 256 | 243 | 12,032 | 0.646 | 5.447 |
-| eight-row，当前回归 | 256 | 243 | 9,411 | 0.826 | 6.964 |
+| eight-row，当前回归 | 256 | 243 | 9,434 | 0.824 | 6.947 |
 
-相对最初的 eight-row 实现，当前 D=128/256 的周期数分别减少 56.6% 和
-57.6%，score 吞吐分别提高 130.6% 和 136.1%。旧 one-row Attention 测试已经
+相对最初的 eight-row 实现，当前 D=128/256 的周期数分别减少 56.2% 和
+57.5%，score 吞吐分别提高 128.5% 和 135.5%。旧 one-row Attention 测试已经
 删除，只保留 eight-row D=128/256 回归；门槛为 `IPC/Group >= 0.65` 且
 `Scores/(Cycle*Group) >= 2.7`。
 
@@ -164,14 +166,14 @@ CLI 的每个性能窗口分别显示 `Vec G0 IPC` 和 `Vec G1 IPC`，并紧凑�
 
 | D | Issue | Writeback | RfWait | AluConflict | SourceDependency | 其他 |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 128 | 4,192 / 82.0% | 58 / 1.1% | 558 / 10.9% | 68 / 1.3% | 114 / 2.2% | 124 / 2.4% |
-| 256 | 7,776 / 82.6% | 74 / 0.8% | 1,072 / 11.4% | 137 / 1.5% | 166 / 1.8% | 186 / 2.0% |
+| 128 | 4,192 / 81.2% | 53 / 1.0% | 513 / 9.9% | 106 / 2.1% | 180 / 3.5% | 116 / 2.2% |
+| 256 | 7,776 / 82.4% | 78 / 0.8% | 970 / 10.3% | 192 / 2.0% | 265 / 2.8% | 153 / 1.6% |
 
 测试输出会继续给出各 ALU group 的冲突明细。当前主要暂停项是 `RfWait`，
-`AluConflict` 已降到约 1.5%，`Writeback` 也不再是主要停顿。
+`AluConflict` 约为 2%，`Writeback` 也不再是主要停顿。
 
-默认顶层有两个 VecGroup，因此合计实测速率估算为 D=128 的 12.816
-scores/cycle 和 D=256 的 13.928 scores/cycle。单 Group 回归同时直接汇报
+默认顶层有两个 VecGroup，因此合计实测速率估算为 D=128 的 12.700
+scores/cycle 和 D=256 的 13.894 scores/cycle。单 Group 回归同时直接汇报
 `Scores/(Cycle*Group)`。NeoMat 的核心峰值是每拍生成 `16 * 8` 个 D=16
 partial score；计入 FlashAttention 的 QK 和 PV 两次矩阵乘法后，对应的完整
 score 速率是：
@@ -182,8 +184,8 @@ matrix score rate = 16 * 8 / (2 * D / 16)
 
 | D | 双 VecGroup Attention | QK+PV BF16 矩阵段 | 覆盖率 |
 | ---: | ---: | ---: | ---: |
-| 128 | 12.816 scores/cycle | 8 scores/cycle | 160.2% |
-| 256 | 13.928 scores/cycle | 4 scores/cycle | 348.2% |
+| 128 | 12.700 scores/cycle | 8 scores/cycle | 158.8% |
+| 256 | 13.894 scores/cycle | 4 scores/cycle | 347.4% |
 
 D=128 和 D=256 均能跟上对应 QK+PV BF16 矩阵段。这里的双 Group 数字按两个独立 VecGroup 的单 Group 实测速率相加；两个 Group 有各自的 LSU 与 URAM 接口。
 

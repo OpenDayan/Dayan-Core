@@ -100,8 +100,10 @@ case class VecParams(
                     sparseBankCount: Int = 32,
                     sparseEntriesPerBank: Int = 64,
                     sparseWordBytes: Int = 4,
+                    sparseOutstandingDepth: Int = 4,
 
                     vecWriteQueueTrackDepth: Int = 4,
+                    lsuOutstandingDepth: Int = 8,
                     lsuPortBytes: Int = 128,
                     ) {
   def log2MaxInstCount = log2Ceil(maxInstCount)
@@ -363,7 +365,7 @@ class FlexVecTop(params: VecParams) extends Module {
   private val sparseRouteQ = Module(new Queue(new Bundle {
     val group = UInt(groupIdxWidth.W)
     val id = UInt(params.lsuIdWidth.W)
-  }, 4))
+  }, params.sparseOutstandingDepth))
   sparseMem.req.valid := sparseReqArb.io.out.valid && sparseRouteQ.io.enq.ready
   sparseMem.req.bits := sparseReqArb.io.out.bits.req
   sparseReqArb.io.out.ready := sparseMem.req.ready && sparseRouteQ.io.enq.ready

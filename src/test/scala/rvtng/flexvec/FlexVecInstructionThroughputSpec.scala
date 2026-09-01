@@ -111,7 +111,12 @@ class FlexVecInstructionThroughputSpec extends AnyFlatSpec with rvtng.IsolatedCh
       Seq(1, 3, 5, 7, 9, 10).foreach { maskedKind =>
         decode(KernelInst(s"masked.load.$maskedKind",
           raw(0x10, (BigInt(maskedKind) << 20) | (BigInt(1) << 15))))
-        dut.io.decoded.unit.expect(VecGroupIssueUnit.lsu)
+        dut.io.decoded.unit.expect(
+          (if (maskedKind == 9 || maskedKind == 10) {
+            VecGroupIssueUnit.shuffle
+          } else {
+            VecGroupIssueUnit.lsu
+          }))
         dut.io.decoded.writesVec.expect(true.B)
       }
       for (subfunc <- 0 to 3) {

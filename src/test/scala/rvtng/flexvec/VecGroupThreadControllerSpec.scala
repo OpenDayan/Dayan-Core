@@ -606,8 +606,11 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
         (BigInt(10) << 20) | (BigInt(4) << 15) | (BigInt(2) << 12) | (BigInt(1) << 7)
       supplyDynamicInst(dut, pc = 4, instRaw = maskedScalarBroadcast)
       waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
-      dut.io.issueReq.bits.subOp.expect(VecGroupSubOp.lsuRegularLoad)
+      dut.io.issueReq.bits.unit.expect(VecGroupIssueUnit.shuffle)
+      dut.io.issueReq.bits.subOp.expect(36.U)
       dut.io.issueReq.bits.issueDelay.expect(0.U)
+      dut.io.issueReq.bits.variableLatency.expect(false.B)
+      dut.io.issueReq.bits.fixedLatency.expect(params.vecShuffleLatency.U)
     }
   }
 

@@ -95,6 +95,8 @@ class VecGroupScalarIssueReq(params: VecParams) extends Bundle {
     val branchOffset = UInt(8.W)
     val coord = UInt(24.W)
     val iterValue = UInt(64.W)
+    val writeImmediate = Bool()
+    val immediate = UInt(64.W)
 }
 
 class VecGroupScalarIssueResp(params: VecParams) extends Bundle {
@@ -126,8 +128,7 @@ class VecGroupThreadController(params: VecParams) extends Module {
     private val groupIdWidth = math.max(1, log2Ceil(params.maxVecGroup))
     private val globalThreadIdWidth = math.max(1, log2Ceil(params.totalThreadCount))
     private val subCoreRfReadLatency = FlexVecTiming.subCoreRfReadLatency
-    // VecLSU can hold four queued commands plus one active command.
-    private val maxPendingStores = 5
+    private val maxPendingStores = params.lsuOutstandingDepth
     private val pendingStoreCountWidth = log2Ceil(maxPendingStores + 1)
 
     @public val io = IO(new Bundle {
@@ -490,6 +491,9 @@ class VecGroupThreadController(params: VecParams) extends Module {
         scalarOp === VecGroupScalarOp.getV,
         iteratorCurrentAddress(vectorIteratorKind)(scalarFunc2),
         iteratorCurrentAddress(scalarIteratorKind)(scalarFunc2))
+    io.scalarIssueReq.bits.writeImmediate :=
+        VecRegularLoadDecode.isGlobalToScalar(instReg)
+    io.scalarIssueReq.bits.immediate := instReg.data
 
     io.busy := state =/= sIdle
     io.scheduleStatus.active := state =/= sIdle

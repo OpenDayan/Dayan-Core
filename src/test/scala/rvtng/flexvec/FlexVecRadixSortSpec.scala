@@ -9,9 +9,17 @@ import FlexVecTestBuilder._
 class FlexVecRadixSortSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "FlexVec FP32 Top-K radix sort"
 
-  private val params = sharedVecGroupParams
+  private def configuredDepth(name: String, default: Int): Int =
+    sys.env.get(name).fold(default)(_.toInt)
+
+  private val params = sharedVecGroupParams.copy(
+    lsuOutstandingDepth = configuredDepth(
+      "RVTNG_RADIX_LSU_DEPTH", sharedVecGroupParams.lsuOutstandingDepth)
+  )
+  private val radixCacheKey =
+    s"$sharedVecGroupCacheKey-radix-lsu${params.lsuOutstandingDepth}"
   private lazy val compiledVecGroup = compileCached(
-    sharedVecGroupCacheKey,
+    radixCacheKey,
     new VecGroup(params, groupId = 0)
   )
 
@@ -226,8 +234,8 @@ class FlexVecRadixSortSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
             memory,
             sparseMemory = Some(sparseMemory),
             maxCycles = 200000)
-          val activeBeatCount = active.iterator.map(_ / params.sparseLaneWidth).toSet.size
-          assert(countResult.sparseRequests == activeBeatCount,
+          val expectedSparseRequests = layout.vectorCount * params.sparseBeatCount
+          assert(countResult.sparseRequests == expectedSparseRequests,
             s"radix pass $passIndex issued ${countResult.sparseRequests} SparseMem requests")
           reportPerformance(
             s"histogram.$passIndex", countResult, inputCount, "inputs", inputScan = true)
