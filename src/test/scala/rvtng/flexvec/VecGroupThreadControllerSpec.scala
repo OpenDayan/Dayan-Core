@@ -170,7 +170,6 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
     waitFor(dut.io.instReq.valid.peek().litToBoolean, dut)
     dut.io.instReq.valid.expect(true.B)
     dut.io.instReq.bits.ptr.expect(ptr.U)
-    dut.io.instReq.bits.src(0).expect(true.B)
     dut.clock.step()
 
     dut.io.instResp(0).dst(0).poke(true.B)
@@ -751,6 +750,86 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
     }
   }
 
+  it should "limit variable writes independently of the fixed tracking depth" in {
+    val splitParams = params.copy(
+      vecFixedWriteTrackDepth = 4,
+      vecVariableWriteTrackDepth = 2)
+    simulate(new VecGroupThreadController(splitParams)) { dut =>
+      clearInputs(dut, splitParams)
+      enqueueDynamicTask(dut, instCount = 3, testParams = splitParams)
+
+      for (pc <- 0 until 2) {
+        supplyDynamicInst(dut, pc, vectorLoadRaw, testParams = splitParams)
+        waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+        dut.io.issueReq.bits.variableLatency.expect(true.B)
+        dut.io.issueReq.bits.variableId.expect(pc.U)
+        dut.clock.step()
+      }
+
+      supplyDynamicInst(dut, pc = 2, vectorLoadRaw, testParams = splitParams)
+      dut.io.issueReq.valid.expect(false.B)
+      dut.io.scheduleStatus.variableId.expect(true.B)
+
+      dut.io.issueResp.valid.poke(true.B)
+      dut.io.issueResp.bits.threadId.poke(0.U)
+      dut.io.issueResp.bits.variableId.poke(0.U)
+      dut.io.issueResp.bits.isStore.poke(false.B)
+      dut.clock.step()
+      dut.io.issueResp.valid.poke(false.B)
+
+      waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut, maxCycles = 4)
+      dut.io.issueReq.bits.variableId.expect(0.U)
+    }
+  }
+
+  it should "move scheduled variable dependencies from the CAM to the fixed table" in {
+    val splitParams = params.copy(
+      vecFixedWriteTrackDepth = 4,
+      vecVariableWriteTrackDepth = 1)
+    simulate(new VecGroupThreadController(splitParams)) { dut =>
+      clearInputs(dut, splitParams)
+      enqueueDynamicTask(dut, instCount = 3, testParams = splitParams)
+
+      supplyDynamicInst(dut, pc = 0, vectorLoadRaw, testParams = splitParams)
+      waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+      dut.io.issueReq.bits.variableId.expect(0.U)
+      dut.clock.step()
+
+      // A fixed write to the same queue ages the load dependency to offset 1.
+      supplyDynamicInst(
+        dut,
+        pc = 1,
+        instRaw = vectorIntRaw(vrs1 = 16, vrs2 = 16),
+        testParams = splitParams)
+      waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+      dut.io.issueReq.bits.variableLatency.expect(false.B)
+      dut.clock.step()
+
+      // The CAM must still find the older load by queue and relative offset.
+      supplyDynamicInst(
+        dut,
+        pc = 2,
+        instRaw = vectorIntRaw(vrs1 = 1, vrs2 = 1),
+        testParams = splitParams)
+      dut.io.issueReq.valid.expect(false.B)
+      dut.io.scheduleStatus.sourceDependency.expect(true.B)
+
+      dut.io.writeSchedule.valid.poke(true.B)
+      dut.io.writeSchedule.bits.threadId.poke(0.U)
+      dut.io.writeSchedule.bits.variableId.poke(0.U)
+      dut.io.writeSchedule.bits.remaining.poke(3.U)
+      dut.clock.step()
+      dut.io.writeSchedule.valid.poke(false.B)
+
+      // Scheduling releases the CAM slot, but RAW remains blocked until the
+      // fixed writeback countdown reaches zero.
+      dut.io.scheduleStatus.variableId.expect(false.B)
+      dut.io.issueReq.valid.expect(false.B)
+      dut.io.scheduleStatus.sourceDependency.expect(true.B)
+      waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut, maxCycles = 8)
+    }
+  }
+
   it should "retire sparse atomics as no-writeback store completions" in {
     simulate(new VecGroupThreadController(params)) { dut =>
       clearInputs(dut)
@@ -838,7 +917,7 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
   }
 
   it should "count the full VecLSU store capacity when track depth is one" in {
-    val shallowParams = params.copy(vecWriteQueueTrackDepth = 1)
+    val shallowParams = params.copy(vecFixedWriteTrackDepth = 1)
     simulate(new VecGroupThreadController(shallowParams)) { dut =>
       clearInputs(dut, shallowParams)
       enqueueDynamicTask(dut, instCount = 4, testParams = shallowParams)
@@ -854,7 +933,7 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
         dut.clock.step()
       }
 
-      // A trackDepth-derived two-bit counter used to wrap to zero here.
+      // A fixed-track-depth-derived two-bit counter used to wrap to zero here.
       dut.clock.step()
       dut.io.taskResp.valid.expect(false.B)
 

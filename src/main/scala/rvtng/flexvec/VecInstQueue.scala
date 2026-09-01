@@ -7,7 +7,11 @@ import xs.utils.mbist.MbistPipeline
 
 class VecInstFetchReq(params: VecParams) extends Bundle {
     val ptr = UInt(params.log2MaxInstCount.W)
-    val src = Vec(params.totalThreadCount, Bool())
+}
+
+class VecInstMergedFetchReq(params: VecParams) extends Bundle {
+    val ptr = UInt(params.log2MaxInstCount.W)
+    val dst = Vec(params.totalThreadCount, Bool())
 }
 
 class VecInstFetchResp(params: VecParams) extends Bundle {
@@ -48,14 +52,15 @@ class VecInstQueueBank(params: VecParams, entries: Int) extends Module {
     private val readReq = arb.io.out
     instMem.io.r.req.valid := readReq.valid
     instMem.io.r.req.bits(readReq.bits.ptr(log2Ceil(entries) - 1, 0))
+    readReq.ready := instMem.io.r.req.ready
 
-    private val readSrc = Reg(Vec(params.totalThreadCount, Bool()))
+    private val readDst = Reg(Vec(params.totalThreadCount, Bool()))
     when(instMem.io.r.req.fire) {
-        readSrc := readReq.bits.src
+        readDst := readReq.bits.dst
     }
 
     io.resp.inst := instMem.io.r.resp.data(0)
-    io.resp.dst := VecInit((0 until params.totalThreadCount).map(i => instMem.io.r.resp.valid && readSrc(i)))
+    io.resp.dst := VecInit((0 until params.totalThreadCount).map(i => instMem.io.r.resp.valid && readDst(i)))
 }
 
 class VecInstQueue(params: VecParams) extends Module {
@@ -103,7 +108,6 @@ class VecInstQueue(params: VecParams) extends Module {
         for (b <- 0 until bankCount) {
             banks(b).io.req(i).valid := io.req(i).valid && reqBank === b.U
             banks(b).io.req(i).bits.ptr := reqRow
-            banks(b).io.req(i).bits.src := io.req(i).bits.src
         }
         io.req(i).ready := VecInit((0 until bankCount).map(b => banks(b).io.req(i).ready))(reqBank)
     }

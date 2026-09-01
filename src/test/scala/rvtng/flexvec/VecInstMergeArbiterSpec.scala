@@ -19,10 +19,8 @@ class VecInstMergeArbiterSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     for (i <- 0 until portCount) {
       dut.io.in(i).valid.poke(false.B)
       dut.io.in(i).bits.ptr.poke(0.U)
-      for (j <- 0 until params.totalThreadCount) {
-        dut.io.in(i).bits.src(j).poke(false.B)
-      }
     }
+    dut.io.out.ready.poke(true.B)
   }
 
   private def driveBatch(dut: VecInstMergeArbiter, requests: Seq[Option[Int]]): Unit = {
@@ -51,68 +49,77 @@ class VecInstMergeArbiterSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.out.valid.expect(true.B)
     dut.io.out.bits.ptr.expect(ptr.U)
     for (i <- 0 until params.totalThreadCount) {
-      dut.io.out.bits.src(i).expect(sources.contains(i).B)
+      dut.io.out.bits.dst(i).expect(sources.contains(i).B)
     }
   }
 
   it should "merge all valid inputs with the same pointer into one output" in {
     simulate(new VecInstMergeArbiter(params, portCount)) { dut =>
       clearInputs(dut)
-      expectReady(dut, value = true)
       dut.io.out.valid.expect(false.B)
 
       driveBatch(dut, Seq(Some(5), None, Some(5), Some(5)))
+      dut.io.in(0).ready.expect(true.B)
+      dut.io.in(2).ready.expect(true.B)
+      dut.io.in(3).ready.expect(true.B)
       dut.clock.step()
       clearInputs(dut)
 
       expectOutput(dut, ptr = 5, sources = Set(0, 2, 3))
-      expectReady(dut, value = true)
-
       dut.clock.step()
       dut.io.out.valid.expect(false.B)
-      expectReady(dut, value = true)
     }
   }
 
-  it should "emit one output for each distinct pointer in a captured batch" in {
+  it should "emit one output for each distinct pointer without dropping held inputs" in {
     simulate(new VecInstMergeArbiter(params, portCount)) { dut =>
       clearInputs(dut)
 
       driveBatch(dut, Seq(Some(3), Some(7), Some(3), Some(9)))
-      dut.clock.step()
-      clearInputs(dut)
-
-      expectOutput(dut, ptr = 3, sources = Set(0, 2))
-      expectReady(dut, value = false)
+      dut.io.in(0).ready.expect(false.B)
+      dut.io.in(1).ready.expect(true.B)
+      dut.io.in(2).ready.expect(false.B)
+      dut.io.in(3).ready.expect(false.B)
       dut.clock.step()
 
       expectOutput(dut, ptr = 7, sources = Set(1))
-      expectReady(dut, value = false)
+      driveBatch(dut, Seq(Some(3), None, Some(3), Some(9)))
+      dut.io.in(0).ready.expect(true.B)
+      dut.io.in(2).ready.expect(true.B)
+      dut.io.in(3).ready.expect(false.B)
+      dut.clock.step()
+
+      expectOutput(dut, ptr = 3, sources = Set(0, 2))
+      driveBatch(dut, Seq(None, None, None, Some(9)))
+      dut.io.in(3).ready.expect(true.B)
       dut.clock.step()
 
       expectOutput(dut, ptr = 9, sources = Set(3))
-      expectReady(dut, value = true)
+      clearInputs(dut)
       dut.clock.step()
 
       dut.io.out.valid.expect(false.B)
-      expectReady(dut, value = true)
     }
   }
 
-  it should "keep input ready low until the final output beat" in {
+  it should "backpressure unmatched inputs while its output buffer is full" in {
     simulate(new VecInstMergeArbiter(params, portCount)) { dut =>
       clearInputs(dut)
 
-      driveBatch(dut, Seq(Some(1), Some(2), None, None))
+      driveBatch(dut, Seq(Some(1), None, None, None))
+      dut.io.out.ready.poke(false.B)
+      dut.io.in(0).ready.expect(true.B)
       dut.clock.step()
 
-      driveBatch(dut, Seq(None, None, Some(8), None))
+      driveBatch(dut, Seq(None, Some(2), Some(8), None))
       expectReady(dut, value = false)
       expectOutput(dut, ptr = 1, sources = Set(0))
+      dut.io.out.ready.poke(true.B)
       dut.clock.step()
 
-      expectReady(dut, value = true)
       expectOutput(dut, ptr = 2, sources = Set(1))
+      driveBatch(dut, Seq(None, None, Some(8), None))
+      dut.io.in(2).ready.expect(true.B)
       dut.clock.step()
 
       expectOutput(dut, ptr = 8, sources = Set(2))
@@ -120,11 +127,10 @@ class VecInstMergeArbiterSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.clock.step()
 
       dut.io.out.valid.expect(false.B)
-      expectReady(dut, value = true)
     }
   }
 
-  it should "accept the next batch on the last output beat without an empty cycle" in {
+  it should "accept a different pointer every cycle without an output bubble" in {
     simulate(new VecInstMergeArbiter(params, portCount)) { dut =>
       clearInputs(dut)
 
@@ -133,12 +139,12 @@ class VecInstMergeArbiterSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       driveBatch(dut, Seq(None, Some(6), None, Some(6)))
       expectOutput(dut, ptr = 4, sources = Set(0))
-      expectReady(dut, value = true)
+      dut.io.in(1).ready.expect(true.B)
+      dut.io.in(3).ready.expect(true.B)
       dut.clock.step()
       clearInputs(dut)
 
       expectOutput(dut, ptr = 6, sources = Set(1, 3))
-      expectReady(dut, value = true)
     }
   }
 }

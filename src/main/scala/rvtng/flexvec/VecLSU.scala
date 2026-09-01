@@ -27,7 +27,7 @@ object VecLSUOp extends ChiselEnum {
 class VecLSUCmd(params: VecParams) extends Bundle {
   private val addrWidth = params.log2MaxThreadCount + params.log2VecRegCount
   val threadId = UInt(math.max(1, log2Ceil(params.maxThreadCount)).W)
-  val variableId = UInt(math.max(1, log2Ceil(params.vecWriteQueueTrackDepth)).W)
+  val variableId = UInt(params.vecVariableIdWidth.W)
   val op = VecLSUOp()
 
   val rfWriteAddr = UInt(addrWidth.W)
@@ -52,7 +52,7 @@ class VecLSUInput(params: VecParams) extends Bundle {
 
 class VecLSURfWriteInfo(params: VecParams) extends Bundle {
   val threadId = UInt(math.max(1, log2Ceil(params.maxThreadCount)).W)
-  val variableId = UInt(math.max(1, log2Ceil(params.vecWriteQueueTrackDepth)).W)
+  val variableId = UInt(params.vecVariableIdWidth.W)
   val addr = UInt((params.log2MaxThreadCount + params.log2VecRegCount).W)
 }
 

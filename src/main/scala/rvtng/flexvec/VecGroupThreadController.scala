@@ -36,21 +36,21 @@ class VecGroupIssueReq(params: VecParams) extends Bundle {
     // metadata operands are read together in one cycle.
     val issueDelay = UInt(2.W)
     val variableLatency = Bool()
-    val variableId = UInt(math.max(1, log2Ceil(params.vecWriteQueueTrackDepth)).W)
+    val variableId = UInt(params.vecVariableIdWidth.W)
     val uramChannelStride = UInt(20.W)
     val uramRange = new URAMRange
 }
 
 class VecGroupIssueResp(params: VecParams) extends Bundle {
     val threadId = UInt(math.max(1, log2Ceil(params.maxThreadCount)).W)
-    val variableId = UInt(math.max(1, log2Ceil(params.vecWriteQueueTrackDepth)).W)
+    val variableId = UInt(params.vecVariableIdWidth.W)
     val isStore = Bool()
 }
 
 class VecGroupWriteSchedule(params: VecParams) extends Bundle {
     val threadId = UInt(math.max(1, log2Ceil(params.maxThreadCount)).W)
-    val variableId = UInt(math.max(1, log2Ceil(params.vecWriteQueueTrackDepth)).W)
-    val remaining = UInt(8.W)
+    val variableId = UInt(params.vecVariableIdWidth.W)
+    val remaining = UInt(params.vecWriteTrackRemainingWidth.W)
 }
 
 class VecThreadScheduleStatus extends Bundle {
@@ -110,20 +110,20 @@ class VecGroupScalarIssueResp(params: VecParams) extends Bundle {
 * 单个 Thread Controller：
 *   - 接收一个 VFork task。
 *   - 按 vFork cmd 生成 task 内部 PC 序列。
-*   - 用两组向量写回队列 scoreboard 跟踪最近写入项的依赖。
+*   - 用固定延迟表和动态延迟 CAM 跟踪两组向量写回队列的依赖。
 *   - 向量发射请求由 VecGroupCtrl 统一仲裁到 LSU / Shuffle / SubCore。
 *   - 标量发射请求独立仲裁到 Group 共享 Scalar ALU / Scalar RF。
 */
 @instantiable
 class VecGroupThreadController(params: VecParams) extends Module {
-    require(params.vecWriteQueueTrackDepth > 0 && params.vecWriteQueueTrackDepth <= 16)
     FlexVecTiming.requireSchedulerCompatible(params)
 
     private val threadIdWidth = math.max(1, log2Ceil(params.maxThreadCount))
     private val pcWidth = params.log2MaxInstCount + 1
-    private val trackDepth = params.vecWriteQueueTrackDepth
-    private val trackIdxWidth = math.max(1, log2Ceil(trackDepth))
-    private val variableIdWidth = math.max(1, log2Ceil(trackDepth))
+    private val fixedTrackDepth = params.vecFixedWriteTrackDepth
+    private val fixedTrackIdxWidth = math.max(1, log2Ceil(fixedTrackDepth))
+    private val fixedRemainingWidth = params.vecWriteTrackRemainingWidth
+    private val variableTrackDepth = params.vecVariableWriteTrackDepth
     private val rfAddrWidth = params.log2MaxThreadCount + params.log2VecRegCount
     private val groupIdWidth = math.max(1, log2Ceil(params.maxVecGroup))
     private val globalThreadIdWidth = math.max(1, log2Ceil(params.totalThreadCount))
@@ -181,10 +181,13 @@ class VecGroupThreadController(params: VecParams) extends Module {
     private val issueReqReg = Reg(new VecGroupIssueReq(params))
     private val issueDestQueueReg = Reg(UInt(1.W))
     private val writeHead = RegInit(VecInit(Seq.fill(2)(0.U(4.W))))
-    private val trackValid = RegInit(VecInit(Seq.fill(2)(VecInit(Seq.fill(trackDepth)(false.B)))))
-    private val trackVariable = RegInit(VecInit(Seq.fill(2)(VecInit(Seq.fill(trackDepth)(false.B)))))
-    private val trackVariableId = RegInit(VecInit(Seq.fill(2)(VecInit(Seq.fill(trackDepth)(0.U(variableIdWidth.W))))))
-    private val trackRemaining = RegInit(VecInit(Seq.fill(2)(VecInit(Seq.fill(trackDepth)(0.U(8.W))))))
+    // Zero means ready; nonzero entries count down to a fixed RF writeback.
+    private val fixedRemaining = RegInit(VecInit(Seq.fill(2)(
+        VecInit(Seq.fill(fixedTrackDepth)(0.U(fixedRemainingWidth.W))))))
+    // The CAM slot index is also the variable ID carried through the LSU.
+    private val variableValid = RegInit(VecInit(Seq.fill(variableTrackDepth)(false.B)))
+    private val variableQueue = Reg(Vec(variableTrackDepth, Bool()))
+    private val variableOffset = Reg(Vec(variableTrackDepth, UInt(fixedTrackIdxWidth.W)))
     private val pendingStoreCount = RegInit(0.U(pendingStoreCountWidth.W))
 
     private val pro0End = task.cmd.pro0End.pad(pcWidth)
@@ -239,21 +242,20 @@ class VecGroupThreadController(params: VecParams) extends Module {
     private val fetchedRegularLsuIteratorAddress =
         iteratorCurrentAddress(vectorIteratorKind)(fetchedRegularLsuSelector)
 
-    private val trackDone = Wire(Vec(2, Vec(trackDepth, Bool())))
-    for (b <- 0 until 2) {
-        for (i <- 0 until trackDepth) {
-            trackDone(b)(i) := !trackValid(b)(i) || (!trackVariable(b)(i) && trackRemaining(b)(i) === 0.U)
-        }
-    }
-
     private def sourceWaits(vrsValid: Bool, vrs: UInt): Bool = {
         val bank = vrs(4)
         val offset = vrs(3, 0)
-        val idx = offset(trackIdxWidth - 1, 0)
-        val tracked = offset < trackDepth.U
-        val q0Wait = if (trackDepth == 1) !trackDone(0)(0) else !trackDone(0)(idx)
-        val q1Wait = if (trackDepth == 1) !trackDone(1)(0) else !trackDone(1)(idx)
-        vrsValid && tracked && Mux(bank, q1Wait, q0Wait)
+        val fixedIdx = offset(fixedTrackIdxWidth - 1, 0)
+        val fixedTracked = offset < fixedTrackDepth.U
+        val q0FixedWait = if (fixedTrackDepth == 1) fixedRemaining(0)(0) =/= 0.U
+            else fixedRemaining(0)(fixedIdx) =/= 0.U
+        val q1FixedWait = if (fixedTrackDepth == 1) fixedRemaining(1)(0) =/= 0.U
+            else fixedRemaining(1)(fixedIdx) =/= 0.U
+        val fixedWait = fixedTracked && Mux(bank, q1FixedWait, q0FixedWait)
+        val variableWait = VecInit((0 until variableTrackDepth).map { i =>
+            variableValid(i) && variableQueue(i) === bank && variableOffset(i) === offset
+        }).asUInt.orR
+        vrsValid && (fixedWait || variableWait)
     }
 
     private val sourceReady =
@@ -289,25 +291,25 @@ class VecGroupThreadController(params: VecParams) extends Module {
     private val physicalWriteRegIdx = physicalRegIdx(writeRegIdx)
     private val writeAddr = Cat(io.threadId, physicalWriteRegIdx)(rfAddrWidth - 1, 0)
     private val writeBank = physicalWriteRegIdx(rfBankBits - 1, 0)
-    private val destOverflowDone = Mux(destQueue.asBool, trackDone(1)(trackDepth - 1), trackDone(0)(trackDepth - 1))
-    private val variableIdBusy = Wire(Vec(trackDepth, Bool()))
-    for (id <- 0 until trackDepth) {
-        variableIdBusy(id) := VecInit((0 until 2).flatMap { b =>
-            (0 until trackDepth).map { i =>
-                trackValid(b)(i) && trackVariable(b)(i) && trackVariableId(b)(i) === id.U
-            }
-        }).asUInt.orR
-    }
-    private val variableIdFree = VecInit(variableIdBusy.map(!_))
+    private val oldestVariableBusy = VecInit((0 until variableTrackDepth).map { i =>
+        variableValid(i) && variableQueue(i) === destQueue.asBool &&
+            variableOffset(i) === (fixedTrackDepth - 1).U
+    }).asUInt.orR
+    private val oldestFixedBusy = Mux(
+        destQueue.asBool,
+        fixedRemaining(1)(fixedTrackDepth - 1) =/= 0.U,
+        fixedRemaining(0)(fixedTrackDepth - 1) =/= 0.U)
+    private val destOverflowDone = !oldestFixedBusy && !oldestVariableBusy
+    private val variableIdFree = VecInit(variableValid.map(!_))
     private val hasVariableId = variableIdFree.asUInt.orR
     private val nextVariableId = PriorityEncoder(variableIdFree)
     private val writeQueueReady = !decodedReg.writesVec || destOverflowDone
     private val variableReady = !decodedReg.variableLatency || hasVariableId
     private val vectorCanIssue = sourceReady && writeQueueReady && variableReady
     private val storeCompletes = issueRespForThread && io.issueResp.bits.isStore
-    private val pendingVecWrite = VecInit((0 until 2).flatMap { b =>
-        (0 until trackDepth).map { i => !trackDone(b)(i) }
-    }).asUInt.orR
+    private val pendingFixedWrite = fixedRemaining.flatten.map(_ =/= 0.U).reduce(_ || _)
+    private val pendingVariableWrite = variableValid.asUInt.orR
+    private val pendingVecWrite = pendingFixedWrite || pendingVariableWrite
     private val pendingStore = pendingStoreCount =/= 0.U
     private val fetchNeeded =
         (phase === pDyn && !dynamicComplete) ||
@@ -349,7 +351,6 @@ class VecGroupThreadController(params: VecParams) extends Module {
 
     io.instReq.valid := state === sFetch && fetchNeeded
     io.instReq.bits.ptr := fetchPtr
-    io.instReq.bits.src := VecInit(UIntToOH(globalThreadId, params.totalThreadCount).asBools)
 
     private val preparedIssueReq = Wire(new VecGroupIssueReq(params))
     preparedIssueReq.threadId := io.threadId
@@ -660,68 +661,97 @@ class VecGroupThreadController(params: VecParams) extends Module {
         }
     }
 
-    private val agedValid = Wire(Vec(2, Vec(trackDepth, Bool())))
-    private val agedVariable = Wire(Vec(2, Vec(trackDepth, Bool())))
-    private val agedVariableId = Wire(Vec(2, Vec(trackDepth, UInt(variableIdWidth.W))))
-    private val agedRemaining = Wire(Vec(2, Vec(trackDepth, UInt(8.W))))
-    for (b <- 0 until 2) {
-        for (i <- 0 until trackDepth) {
-            val fixedTicks = trackValid(b)(i) && !trackVariable(b)(i) && trackRemaining(b)(i) =/= 0.U
-            val variableCompletes =
-                issueRespForThread && !io.issueResp.bits.isStore &&
-                trackValid(b)(i) && trackVariable(b)(i) &&
-                trackVariableId(b)(i) === io.issueResp.bits.variableId
-            val variableSchedules =
-                writeScheduleForThread && trackValid(b)(i) && trackVariable(b)(i) &&
-                trackVariableId(b)(i) === io.writeSchedule.bits.variableId
-            agedValid(b)(i) := trackValid(b)(i) && !variableCompletes
-            agedVariable(b)(i) := trackVariable(b)(i) && !variableSchedules
-            agedVariableId(b)(i) := trackVariableId(b)(i)
-            agedRemaining(b)(i) := Mux(variableSchedules,
-                io.writeSchedule.bits.remaining,
-                Mux(fixedTicks, trackRemaining(b)(i) - 1.U, trackRemaining(b)(i)))
-        }
+    private val variableIssues =
+        io.issueReq.fire && issueReqReg.writesVec && issueReqReg.variableLatency
+    private val variableCompletes = issueRespForThread && !io.issueResp.bits.isStore
+    private val variableCompletionMatches = VecInit((0 until variableTrackDepth).map { i =>
+        variableValid(i) && variableCompletes && io.issueResp.bits.variableId === i.U
+    })
+    private val variableScheduleMatches = VecInit((0 until variableTrackDepth).map { i =>
+        variableValid(i) && writeScheduleForThread && io.writeSchedule.bits.variableId === i.U
+    })
+    when(variableCompletes) {
+        assert(PopCount(variableCompletionMatches) === 1.U,
+            "VecGroupThreadController completion must match one variable dependency")
     }
-
     when(writeScheduleForThread) {
-        val scheduleMatches = VecInit((0 until 2).flatMap { b =>
-            (0 until trackDepth).map { i =>
-                trackValid(b)(i) && trackVariable(b)(i) &&
-                    trackVariableId(b)(i) === io.writeSchedule.bits.variableId
-            }
-        })
-        assert(PopCount(scheduleMatches) === 1.U,
+        assert(PopCount(variableScheduleMatches) === 1.U,
             "VecGroupThreadController write schedule must match one variable dependency")
     }
 
-    private val nextTrackValid = WireDefault(agedValid)
-    private val nextTrackVariable = WireDefault(agedVariable)
-    private val nextTrackVariableId = WireDefault(agedVariableId)
-    private val nextTrackRemaining = WireDefault(agedRemaining)
+    private val agedFixedRemaining = Wire(Vec(2,
+        Vec(fixedTrackDepth, UInt(fixedRemainingWidth.W))))
     for (b <- 0 until 2) {
-        when(io.issueReq.fire && issueReqReg.writesVec && issueDestQueueReg === b.U) {
-            for (i <- 1 until trackDepth) {
-                nextTrackValid(b)(i) := agedValid(b)(i - 1)
-                nextTrackVariable(b)(i) := agedVariable(b)(i - 1)
-                nextTrackVariableId(b)(i) := agedVariableId(b)(i - 1)
-                nextTrackRemaining(b)(i) := agedRemaining(b)(i - 1)
+        for (i <- 0 until fixedTrackDepth) {
+            agedFixedRemaining(b)(i) := Mux(
+                fixedRemaining(b)(i) === 0.U,
+                0.U,
+                fixedRemaining(b)(i) - 1.U)
+        }
+    }
+    for (v <- 0 until variableTrackDepth) {
+        when(variableScheduleMatches(v)) {
+            assert(variableOffset(v) < fixedTrackDepth.U,
+                "VecGroupThreadController variable dependency escaped the fixed tracking window")
+            for (b <- 0 until 2) {
+                for (i <- 0 until fixedTrackDepth) {
+                    when(variableQueue(v) === b.B && variableOffset(v) === i.U) {
+                        agedFixedRemaining(b)(i) := io.writeSchedule.bits.remaining
+                    }
+                }
             }
-            nextTrackValid(b)(0) := true.B
-            nextTrackVariable(b)(0) := issueReqReg.variableLatency
-            nextTrackVariableId(b)(0) := issueReqReg.variableId
-            nextTrackRemaining(b)(0) :=
+        }
+    }
+
+    private val vectorWriteIssues = io.issueReq.fire && issueReqReg.writesVec
+    private val nextFixedRemaining = WireDefault(agedFixedRemaining)
+    for (b <- 0 until 2) {
+        when(vectorWriteIssues && issueDestQueueReg === b.U) {
+            for (i <- 1 until fixedTrackDepth) {
+                nextFixedRemaining(b)(i) := agedFixedRemaining(b)(i - 1)
+            }
+            nextFixedRemaining(b)(0) :=
                 Mux(issueReqReg.variableLatency, 0.U,
                     issueReqReg.fixedLatency + (subCoreRfReadLatency - 1).U + issueReqReg.issueDelay)
         }
     }
-
     when(io.taskIn.fire) {
-        nextTrackValid := 0.U.asTypeOf(nextTrackValid)
+        nextFixedRemaining := 0.U.asTypeOf(nextFixedRemaining)
     }
-    trackValid := nextTrackValid
-    trackVariable := nextTrackVariable
-    trackVariableId := nextTrackVariableId
-    trackRemaining := nextTrackRemaining
+    fixedRemaining := nextFixedRemaining
+
+    private val nextVariableValid = Wire(Vec(variableTrackDepth, Bool()))
+    private val nextVariableQueue = Wire(Vec(variableTrackDepth, Bool()))
+    private val nextVariableOffset = Wire(Vec(variableTrackDepth, UInt(fixedTrackIdxWidth.W)))
+    for (v <- 0 until variableTrackDepth) {
+        nextVariableValid(v) := variableValid(v) &&
+            !variableCompletionMatches(v) && !variableScheduleMatches(v)
+        nextVariableQueue(v) := variableQueue(v)
+        val variableAges = vectorWriteIssues && variableValid(v) &&
+            variableQueue(v) === issueDestQueueReg.asBool
+        nextVariableOffset(v) := Mux(
+            variableAges,
+            variableOffset(v) + 1.U,
+            variableOffset(v))
+        when(variableAges) {
+            assert(variableOffset(v) < (fixedTrackDepth - 1).U ||
+                variableCompletionMatches(v) || variableScheduleMatches(v),
+                "VecGroupThreadController overflowed a variable dependency")
+        }
+        when(variableIssues && issueReqReg.variableId === v.U) {
+            assert(!variableValid(v),
+                "VecGroupThreadController reused a busy variable ID")
+            nextVariableValid(v) := true.B
+            nextVariableQueue(v) := issueDestQueueReg.asBool
+            nextVariableOffset(v) := 0.U
+        }
+    }
+    when(io.taskIn.fire) {
+        nextVariableValid := 0.U.asTypeOf(nextVariableValid)
+    }
+    variableValid := nextVariableValid
+    variableQueue := nextVariableQueue
+    variableOffset := nextVariableOffset
 
     when(io.taskResp.fire) {
         state := sIdle

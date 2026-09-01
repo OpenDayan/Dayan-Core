@@ -102,7 +102,10 @@ case class VecParams(
                     sparseWordBytes: Int = 4,
                     sparseOutstandingDepth: Int = 4,
 
-                    vecWriteQueueTrackDepth: Int = 4,
+                    // Fixed-latency dependency slots per logical write queue.
+                    vecFixedWriteTrackDepth: Int = 4,
+                    // Variable-latency CAM slots shared by both write queues.
+                    vecVariableWriteTrackDepth: Int = 2,
                     lsuOutstandingDepth: Int = 8,
                     lsuPortBytes: Int = 128,
                     ) {
@@ -119,7 +122,11 @@ case class VecParams(
   def lsuBeatCount = laneWidth / lsuBeatLaneWidth
   def log2LsuBeatCount = math.max(1, log2Ceil(lsuBeatCount))
   def lsuBeatIdWidth = math.max(log2LsuBeatCount, sparseBeatIdWidth)
-  def lsuCmdIdWidth = log2MaxThreadCount + math.max(1, log2Ceil(vecWriteQueueTrackDepth))
+  def vecVariableIdWidth = math.max(1, log2Ceil(vecVariableWriteTrackDepth))
+  def vecWriteTrackRemainingWidth = math.max(1, log2Ceil(
+    FlexVecTiming.schedulerFixedLatencies(this).max +
+      FlexVecTiming.subCoreRfReadLatency + FlexVecTiming.maxVectorIssueDelay + 1))
+  def lsuCmdIdWidth = log2MaxThreadCount + vecVariableIdWidth
   def lsuIdWidth = lsuCmdIdWidth + lsuBeatIdWidth
   def uramChannelBytes = uramParms.uramWord
   def uramChannelLaneWidth = uramChannelBytes / 4
@@ -148,10 +155,16 @@ case class VecParams(
   require(eruRatio > 0)
   require(maxVecGroup > 0)
   require(maxVecSubCore > 0)
+  require(vecFixedWriteTrackDepth > 0 && vecFixedWriteTrackDepth <= 16,
+    "FlexVec fixed write tracking depth must be between 1 and 16")
+  require(vecVariableWriteTrackDepth > 0,
+    "FlexVec variable write tracking depth must be positive")
   require(isPow2(laneWidth), "FlexVec shuffle requires a power-of-two lane width")
   require(laneWidth % 2 == 0, "FlexVec sparse memory requires an even lane width")
   require(laneWidth <= 64,
     "FlexVec scalar masks and compare results currently support at most 64 lanes")
+  require(vecRegCount == 32,
+    "FlexVec instruction encoding requires exactly 32 vector registers")
   require(laneWidth == maxVecSubCore * subRegLaneWidth,
     "FlexVec lane width must equal maxVecSubCore * subRegLaneWidth")
 

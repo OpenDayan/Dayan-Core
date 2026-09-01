@@ -14,7 +14,7 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     maxVecSubCore = 4,
     laneWidth = 64,
     subRegLaneWidth = 16,
-    vecWriteQueueTrackDepth = 4,
+    vecVariableWriteTrackDepth = 4,
     lsuPortBytes = 128
   )
 
@@ -24,7 +24,7 @@ class VecLSUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val scalarWriteAddr = 3
   private val baseAddr = 0x1000
   private val fullMask = (BigInt(1) << params.laneWidth) - 1
-  private val variableIdWidth = math.max(1, chisel3.util.log2Ceil(params.vecWriteQueueTrackDepth))
+  private val variableIdWidth = params.vecVariableIdWidth
 
   private def u32(value: BigInt): BigInt =
     value & ((BigInt(1) << 32) - 1)

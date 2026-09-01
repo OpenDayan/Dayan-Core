@@ -23,9 +23,6 @@ class VecInstQueueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     for (i <- 0 until threadCount) {
       dut.io.req(i).valid.poke(false.B)
       dut.io.req(i).bits.ptr.poke(0.U)
-      for (j <- 0 until threadCount) {
-        dut.io.req(i).bits.src(j).poke(false.B)
-      }
     }
   }
 
@@ -92,6 +89,9 @@ class VecInstQueueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       writeInsts(dut, insts)
 
       driveReqs(dut, Seq(Some(1), None, Some(1), Some(1)))
+      dut.io.req(0).ready.expect(true.B)
+      dut.io.req(2).ready.expect(true.B)
+      dut.io.req(3).ready.expect(true.B)
       dut.clock.step()
       clearInputs(dut)
 
@@ -105,16 +105,22 @@ class VecInstQueueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       expectNoResponses(dut)
 
       driveReqs(dut, Seq(Some(0), Some(2), None, Some(0)))
+      dut.io.req(0).ready.expect(false.B)
+      dut.io.req(1).ready.expect(true.B)
+      dut.io.req(3).ready.expect(false.B)
+      dut.clock.step()
+      driveReqs(dut, Seq(Some(0), None, None, Some(0)))
+      dut.io.req(0).ready.expect(true.B)
+      dut.io.req(3).ready.expect(true.B)
+
       dut.clock.step()
       clearInputs(dut)
-
-      dut.clock.step()
       expectNoResponses(dut)
       dut.clock.step()
-      expectResponses(dut, insts(0), bank = 0, Set(0, 3))
+      expectResponses(dut, insts(2), bank = 0, Set(1))
 
       dut.clock.step()
-      expectResponses(dut, insts(2), bank = 0, Set(1))
+      expectResponses(dut, insts(0), bank = 0, Set(0, 3))
 
       dut.clock.step()
       expectNoResponses(dut)

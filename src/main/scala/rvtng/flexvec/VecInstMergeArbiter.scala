@@ -9,48 +9,31 @@ class VecInstMergeArbiter(params: VecParams, N: Int) extends Module {
 
     val io = IO(new Bundle {
         val in = Vec(N, Flipped(Decoupled(new VecInstFetchReq(params))))
-        val out = Output(ValidIO(new VecInstFetchReq(params)))
+        val out = Decoupled(new VecInstMergedFetchReq(params))
     })
 
-    val busy = RegInit(false.B)
-    val issued = Reg(Vec(N, Bool()))
-    val rawReq = Reg(Vec(N, Valid(new VecInstFetchReq(params))))
+    private val selectArb = Module(new RRArbiter(
+        UInt(params.log2MaxInstCount.W), N, initLastGrant = true))
+    for (i <- 0 until N) {
+        selectArb.io.in(i).valid := io.in(i).valid
+        selectArb.io.in(i).bits := io.in(i).bits.ptr
+    }
 
-    val canIssue = VecInit((0 until N).map(i => rawReq(i).valid && !issued(i)))
-    val hasIssue = canIssue.asUInt.orR
-    val selOH = PriorityEncoderOH(canIssue)
-    val selReq = Mux1H(selOH, rawReq.map(_.bits))
-    val matchReq = VecInit(rawReq.map(iter => iter.valid && iter.bits.ptr === selReq.ptr))
-    val issueFire = busy && hasIssue
-    val nextIssued = VecInit((0 until N).map(i => issued(i) || matchReq(i)))
-    val hasRemainingAfterIssue = VecInit((0 until N).map(i => rawReq(i).valid && !nextIssued(i))).asUInt.orR
-    val lastIssue = !hasRemainingAfterIssue
-
-    val inputValid = io.in.map(_.valid)
-    val hasInput = VecInit(inputValid).asUInt.orR
-    val canAccept = !busy || lastIssue
-    val inFire = canAccept && hasInput
+    private val selectedPtr = selectArb.io.out.bits
+    private val matched = VecInit((0 until N).map { i =>
+        io.in(i).valid && io.in(i).bits.ptr === selectedPtr
+    })
+    private val mergedReq = Wire(Decoupled(new VecInstMergedFetchReq(params)))
+    mergedReq.valid := selectArb.io.out.valid
+    mergedReq.bits.ptr := selectedPtr
+    mergedReq.bits.dst := VecInit((0 until params.totalThreadCount).map { i =>
+        if (i < N) matched(i) else false.B
+    })
+    selectArb.io.out.ready := mergedReq.ready
 
     for (i <- 0 until N) {
-        io.in(i).ready := canAccept
+        io.in(i).ready := mergedReq.ready && matched(i)
     }
 
-    // 产生输出
-    io.out.valid := issueFire
-    io.out.bits := selReq
-    io.out.bits.src := VecInit((0 until params.totalThreadCount).map { i =>
-        if (i < N) matchReq(i) else false.B
-    })
-
-    when(inFire) {
-        for (i <- 0 until N) {
-            rawReq(i).valid := io.in(i).valid
-            rawReq(i).bits := io.in(i).bits
-            issued(i) := false.B
-        }
-        busy := true.B
-    }.elsewhen(issueFire) {
-        issued := nextIssued
-        busy := hasRemainingAfterIssue
-    }
+    io.out <> Queue(mergedReq, 1, pipe = true, flow = false)
 }
