@@ -2,6 +2,12 @@ package rvtng.flexvec
 
 import chisel3._
 import chisel3.util._
+import rvtng.uram.{
+  SparseMemAtomicOp,
+  SparseMemOp,
+  SparseMemReq,
+  SparseMemResp
+}
 import rvtng.utils.URAMRange
 
 object VecLSUOp extends ChiselEnum {
@@ -71,16 +77,6 @@ class VecLSUUramResp(params: VecParams) extends Bundle {
   val data = Vec(params.lsuBeatLaneWidth, UInt(32.W))
 }
 
-class VecLSUSparseReq(params: VecParams) extends Bundle {
-  val id = UInt(params.lsuIdWidth.W)
-  val req = new SparseMemReq(params)
-}
-
-class VecLSUSparseResp(params: VecParams) extends Bundle {
-  val id = UInt(params.lsuIdWidth.W)
-  val outData = Vec(params.sparseLaneWidth, UInt(32.W))
-}
-
 class VecLSU(params: VecParams) extends Module {
   private val contextDepth = params.lsuOutstandingDepth
   private val slotWidth = log2Ceil(contextDepth)
@@ -101,8 +97,9 @@ class VecLSU(params: VecParams) extends Module {
     val issueResp = Valid(new VecGroupIssueResp(params))
     val uramReq = Decoupled(new VecLSUUramReq(params))
     val uramResp = Flipped(Decoupled(new VecLSUUramResp(params)))
-    val sparseReq = Decoupled(new VecLSUSparseReq(params))
-    val sparseResp = Flipped(Decoupled(new VecLSUSparseResp(params)))
+    val sparseReq = Decoupled(new SparseMemReq(params.sparseMemChannelParms))
+    val sparseResp = Flipped(Decoupled(
+      new SparseMemResp(params.sparseMemChannelParms)))
   })
 
   private def isUram(op: VecLSUOp.Type): Bool =
@@ -167,19 +164,27 @@ class VecLSU(params: VecParams) extends Module {
     data
   }
 
-  private def sparseMemOp(op: VecLSUOp.Type): UInt = {
-    val result = WireDefault(SparseMemOp.sm2v)
+  private def sparseMemOp(op: VecLSUOp.Type): SparseMemOp.Type = {
+    val result = WireDefault(SparseMemOp.load)
     when(op === VecLSUOp.sparseLinearStore ||
       op === VecLSUOp.sparseScalarStore || op === VecLSUOp.sparseStore) {
-      result := SparseMemOp.v2sm
-    }.elsewhen(op === VecLSUOp.sparseIntAdd) {
-      result := SparseMemOp.intAdd
-    }.elsewhen(op === VecLSUOp.sparseIntAnd) {
-      result := SparseMemOp.intAnd
+      result := SparseMemOp.store
+    }.elsewhen(isSparseAtomic(op)) {
+      result := SparseMemOp.atomic
+    }
+    result
+  }
+
+  private def sparseMemAtomicOp(
+    op: VecLSUOp.Type
+  ): SparseMemAtomicOp.Type = {
+    val result = WireDefault(SparseMemAtomicOp.add)
+    when(op === VecLSUOp.sparseIntAnd) {
+      result := SparseMemAtomicOp.and
     }.elsewhen(op === VecLSUOp.sparseIntOr) {
-      result := SparseMemOp.intOr
+      result := SparseMemAtomicOp.or
     }.elsewhen(op === VecLSUOp.sparseIntXor) {
-      result := SparseMemOp.intXor
+      result := SparseMemAtomicOp.xor
     }
     result
   }
@@ -259,10 +264,11 @@ class VecLSU(params: VecParams) extends Module {
 
   io.sparseReq.valid := sendPending && sendSparse
   io.sparseReq.bits.id := sparseBeatId(sendInput.cmd, sendBeat)
-  io.sparseReq.bits.req.baseAddr :=
+  io.sparseReq.bits.baseAddress :=
     sendInput.cmd.base(params.sparsememAddrBits - 1, 0)
-  io.sparseReq.bits.req.op := sparseMemOp(sendInput.cmd.op)
-  io.sparseReq.bits.req.mask := Mux(
+  io.sparseReq.bits.op := sparseMemOp(sendInput.cmd.op)
+  io.sparseReq.bits.atomicOp := sparseMemAtomicOp(sendInput.cmd.op)
+  private val sparseMask = Mux(
     sendInput.cmd.op === VecLSUOp.sparseScalarLoad ||
       sendInput.cmd.op === VecLSUOp.sparseScalarStore,
     3.U(params.sparseLaneWidth.W),
@@ -270,12 +276,12 @@ class VecLSU(params: VecParams) extends Module {
       1.U(params.sparseLaneWidth.W),
       beatMask(sendInput.cmd.mask, sendBeat, params.sparseLaneWidth))
   )
-  io.sparseReq.bits.req.inData :=
-    beatData(sendVrs1, sendBeat, params.sparseLaneWidth)
+  private val sparseData = WireDefault(
+    beatData(sendVrs1, sendBeat, params.sparseLaneWidth))
   when(sendInput.cmd.op === VecLSUOp.sparseScalarStore) {
-    io.sparseReq.bits.req.inData := 0.U.asTypeOf(io.sparseReq.bits.req.inData)
-    io.sparseReq.bits.req.inData(0) := sendInput.cmd.scalar(31, 0)
-    io.sparseReq.bits.req.inData(1) := sendInput.cmd.scalar(63, 32)
+    sparseData := 0.U.asTypeOf(sparseData)
+    sparseData(0) := sendInput.cmd.scalar(31, 0)
+    sparseData(1) := sendInput.cmd.scalar(63, 32)
   }
 
   private val sparseOffsets =
@@ -283,7 +289,9 @@ class VecLSU(params: VecParams) extends Module {
   for (lane <- 0 until params.sparseLaneWidth) {
     val linearLane = sendBeat * params.sparseLaneWidth.U + lane.U
     val linearOffset = linearLane * params.sparseWordBytes.U
-    io.sparseReq.bits.req.offset(lane) := Mux(
+    io.sparseReq.bits.lanes(lane).valid := sparseMask(lane)
+    io.sparseReq.bits.lanes(lane).bits.data := sparseData(lane)
+    io.sparseReq.bits.lanes(lane).bits.offset := Mux(
       sendInput.cmd.op === VecLSUOp.sparseBroadcast,
       0.U,
       Mux(
@@ -344,7 +352,7 @@ class VecLSU(params: VecParams) extends Module {
         for (laneInBeat <- 0 until params.sparseLaneWidth) {
           val lane = beat * params.sparseLaneWidth + laneInBeat
           contextRespData(responsePtr)(lane) :=
-            io.sparseResp.bits.outData(laneInBeat)
+            io.sparseResp.bits.data(laneInBeat)
         }
       }
     }

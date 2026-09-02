@@ -3,6 +3,7 @@ package rvtng.flexvec
 import chisel3._
 import chisel3.experimental.hierarchy.{Definition, Instance, instantiable, public}
 import chisel3.util._
+import rvtng.uram.{SparseMemReq, SparseMemResp}
 import xs.utils.mbist.{Mbist, MbistBus, MbistPipeline}
 import xs.utils.sram.{SramCtrlBundle, SramHelper}
 
@@ -92,8 +93,10 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
 
         val uramReq = Decoupled(new VecLSUUramReq(params))
         val uramResp = Flipped(Decoupled(new VecLSUUramResp(params)))
-        val sparseReq = Decoupled(new VecLSUSparseReq(params))
-        val sparseResp = Flipped(Decoupled(new VecLSUSparseResp(params)))
+        val sparseReq = Decoupled(
+          new SparseMemReq(params.sparseMemChannelParms))
+        val sparseResp = Flipped(Decoupled(
+          new SparseMemResp(params.sparseMemChannelParms)))
 
         val schedulePerf = Output(new VecGroupSchedulePerf)
         val aluConflictPerf = Output(new VecGroupAluConflictPerf)

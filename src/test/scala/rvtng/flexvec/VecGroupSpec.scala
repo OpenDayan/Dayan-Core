@@ -3,6 +3,7 @@ package rvtng.flexvec
 import chisel3.simulator.scalatest.ChiselSim
 import chisel3._
 import org.scalatest.flatspec.AnyFlatSpec
+import rvtng.uram.{SparseMemOp, SparseMemResp}
 
 import scala.collection.mutable.ArrayBuffer
 
@@ -49,7 +50,8 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.uramResp.bits.poke(0.U.asTypeOf(new VecLSUUramResp(params)))
     dut.io.sparseReq.ready.poke(false.B)
     dut.io.sparseResp.valid.poke(false.B)
-    dut.io.sparseResp.bits.poke(0.U.asTypeOf(new VecLSUSparseResp(params)))
+    dut.io.sparseResp.bits.poke(
+      0.U.asTypeOf(new SparseMemResp(params.sparseMemChannelParms)))
   }
 
   private def waitFor(dut: VecGroup, cond: => Boolean, clue: String, maxCycles: Int = 200): Unit = {
@@ -189,15 +191,18 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   ): Unit = {
     dut.io.sparseReq.ready.poke(true.B)
     waitFor(dut, dut.io.sparseReq.valid.peek().litToBoolean, "scalar SparseMem request")
-    dut.io.sparseReq.bits.req.baseAddr.expect(base.U)
-    dut.io.sparseReq.bits.req.op.expect(
-      (if (isWrite) SparseMemOp.v2sm else SparseMemOp.sm2v))
-    dut.io.sparseReq.bits.req.mask.expect(3.U)
-    dut.io.sparseReq.bits.req.offset(0).expect(0.U)
-    dut.io.sparseReq.bits.req.offset(1).expect(params.sparseWordBytes.U)
+    dut.io.sparseReq.bits.baseAddress.expect(base.U)
+    dut.io.sparseReq.bits.op.expect(
+      if (isWrite) SparseMemOp.store else SparseMemOp.load)
+    dut.io.sparseReq.bits.lanes(0).valid.expect(true.B)
+    dut.io.sparseReq.bits.lanes(1).valid.expect(true.B)
+    dut.io.sparseReq.bits.lanes(0).bits.offset.expect(0.U)
+    dut.io.sparseReq.bits.lanes(1).bits.offset
+      .expect(params.sparseWordBytes.U)
     if (isWrite) {
-      dut.io.sparseReq.bits.req.inData(0).expect(u32(value).U)
-      dut.io.sparseReq.bits.req.inData(1).expect(u32(value >> 32).U)
+      dut.io.sparseReq.bits.lanes(0).bits.data.expect(u32(value).U)
+      dut.io.sparseReq.bits.lanes(1).bits.data
+        .expect(u32(value >> 32).U)
     }
     val id = dut.io.sparseReq.bits.id.peek().litValue
     dut.clock.step()
@@ -205,8 +210,8 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
     dut.io.sparseResp.valid.poke(true.B)
     dut.io.sparseResp.bits.id.poke(id.U)
-    dut.io.sparseResp.bits.outData(0).poke(u32(value).U)
-    dut.io.sparseResp.bits.outData(1).poke(u32(value >> 32).U)
+    dut.io.sparseResp.bits.data(0).poke(u32(value).U)
+    dut.io.sparseResp.bits.data(1).poke(u32(value >> 32).U)
     dut.clock.step()
     dut.io.sparseResp.valid.poke(false.B)
   }
@@ -223,12 +228,17 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     val laneBase = beat * params.sparseLaneWidth
     dut.io.sparseReq.ready.poke(true.B)
     waitFor(dut, dut.io.sparseReq.valid.peek().litToBoolean, s"sparse beat $beat request")
-    dut.io.sparseReq.bits.req.baseAddr.expect(expectedBase.U)
-    dut.io.sparseReq.bits.req.mask.expect(expectedMask.U)
+    dut.io.sparseReq.bits.baseAddress.expect(expectedBase.U)
+    for (laneInBeat <- 0 until params.sparseLaneWidth) {
+      dut.io.sparseReq.bits.lanes(laneInBeat).valid
+        .expect(expectedMask.testBit(laneInBeat).B)
+    }
     for (laneInBeat <- 0 until params.sparseLaneWidth) {
       val lane = laneBase + laneInBeat
-      dut.io.sparseReq.bits.req.inData(laneInBeat).expect(expectedData(lane).U)
-      dut.io.sparseReq.bits.req.offset(laneInBeat).expect(expectedOffsets(lane).U)
+      dut.io.sparseReq.bits.lanes(laneInBeat).bits.data
+        .expect(expectedData(lane).U)
+      dut.io.sparseReq.bits.lanes(laneInBeat).bits.offset
+        .expect(expectedOffsets(lane).U)
     }
     val id = dut.io.sparseReq.bits.id.peek().litValue
     dut.clock.step()
@@ -237,7 +247,8 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.sparseResp.valid.poke(true.B)
     dut.io.sparseResp.bits.id.poke(id.U)
     for (laneInBeat <- 0 until params.sparseLaneWidth) {
-      dut.io.sparseResp.bits.outData(laneInBeat).poke(response(laneBase + laneInBeat).U)
+      dut.io.sparseResp.bits.data(laneInBeat)
+        .poke(response(laneBase + laneInBeat).U)
     }
     dut.clock.step()
     dut.io.sparseResp.valid.poke(false.B)
@@ -435,14 +446,17 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       feedInst(dut, thread, raw(0x10, BigInt(3) << 12), 0x3000)
       dut.io.sparseReq.ready.poke(true.B)
       waitFor(dut, dut.io.sparseReq.valid.peek().litToBoolean, "SparseMem broadcast request")
-      dut.io.sparseReq.bits.req.baseAddr.expect(0x3000.U)
-      dut.io.sparseReq.bits.req.mask.expect(1.U)
+      dut.io.sparseReq.bits.baseAddress.expect(0x3000.U)
+      dut.io.sparseReq.bits.lanes(0).valid.expect(true.B)
+      for (lane <- 1 until params.sparseLaneWidth) {
+        dut.io.sparseReq.bits.lanes(lane).valid.expect(false.B)
+      }
       val sparseId = dut.io.sparseReq.bits.id.peek().litValue
       dut.clock.step()
       dut.io.sparseReq.ready.poke(false.B)
       dut.io.sparseResp.valid.poke(true.B)
       dut.io.sparseResp.bits.id.poke(sparseId.U)
-      dut.io.sparseResp.bits.outData(0).poke(sparseValue.U)
+      dut.io.sparseResp.bits.data(0).poke(sparseValue.U)
       dut.clock.step()
       dut.io.sparseResp.valid.poke(false.B)
       feedInst(dut, thread, raw(0x11), 0x4000)

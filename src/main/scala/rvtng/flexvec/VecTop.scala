@@ -8,6 +8,7 @@ import rvtng.fpmath.vec.{CvtLatency, PipelinedF32AddSubUnit, PipelinedF32MulUnit
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
 import rvtng.utils.{InstScoreboard, RVTPerfEvent, RVTPerfPlacer, URAMRange}
 import rvtng.neouram.{URAMAccessChecker, URAMChannelParms, URAMIf, URAMParms, URAMReq}
+import rvtng.uram.{SparseMem, SparseMemChannelParms, SparseMemParms}
 import xs.utils.mbist.MbistPipeline
 import xs.utils.sram.SramCtrlBundle
 import xs.utils.sram.SramHelper
@@ -118,6 +119,18 @@ case class VecParams(
   def log2SparseBeatCount = math.max(1, log2Ceil(sparseBeatCount))
   def sparseBeatIdWidth = log2SparseBeatCount
 
+  def sparseMemParms = SparseMemParms(
+    bankCount = sparseBankCount,
+    entriesPerBank = sparseEntriesPerBank,
+    wordBytes = sparseWordBytes
+  )
+  def sparseMemChannelParms = SparseMemChannelParms(
+    laneCount = sparseLaneWidth,
+    addressBits = sparsememAddrBits,
+    idWidth = lsuIdWidth,
+    fifoSize = sparseOutstandingDepth
+  )
+
   def lsuBeatLaneWidth = lsuPortBytes / 4
   def lsuBeatCount = laneWidth / lsuBeatLaneWidth
   def log2LsuBeatCount = math.max(1, log2Ceil(lsuBeatCount))
@@ -216,7 +229,10 @@ class FlexVecTop(params: VecParams) extends Module {
   vecMiscRamctl := DontCare
   SramHelper.genSramCtrlBundleTop() := vecMiscRamctl
   private val vfork = Module(new VecVFork(params))
-  private val sparseMem = Module(new SparseMem(params))
+  private val sparseMem = Module(new SparseMem(
+    params.sparseMemParms,
+    Seq.fill(params.maxVecGroup)(params.sparseMemChannelParms)
+  ))
   // MbistPipeline.PlaceMbistPipeline(3, "VecSparse", true)
   val vecSparseRamctl = Wire(new SramCtrlBundle)
   vecSparseRamctl := DontCare
@@ -370,35 +386,9 @@ class FlexVecTop(params: VecParams) extends Module {
     checkedUram.d.ready := groupUramResp.ready
   }
 
-  private val sparseReqArb = Module(new RRArbiter(new VecLSUSparseReq(params), params.maxVecGroup, initLastGrant = true))
   for (g <- 0 until params.maxVecGroup) {
-    sparseReqArb.io.in(g) <> groups(g).io.sparseReq
+    sparseMem.io.ifs(g).a <> groups(g).io.sparseReq
+    groups(g).io.sparseResp <> sparseMem.io.ifs(g).d
   }
-
-  private val sparseRouteQ = Module(new Queue(new Bundle {
-    val group = UInt(groupIdxWidth.W)
-    val id = UInt(params.lsuIdWidth.W)
-  }, params.sparseOutstandingDepth))
-  sparseMem.req.valid := sparseReqArb.io.out.valid && sparseRouteQ.io.enq.ready
-  sparseMem.req.bits := sparseReqArb.io.out.bits.req
-  sparseReqArb.io.out.ready := sparseMem.req.ready && sparseRouteQ.io.enq.ready
-  sparseRouteQ.io.enq.valid := sparseReqArb.io.out.fire
-  sparseRouteQ.io.enq.bits.group := sparseReqArb.io.chosen
-  sparseRouteQ.io.enq.bits.id := sparseReqArb.io.out.bits.id
-
-  private val sparseResp = Wire(Decoupled(new VecLSUSparseResp(params)))
-  sparseResp.valid := sparseMem.resp.valid && sparseRouteQ.io.deq.valid
-  sparseResp.bits.id := sparseRouteQ.io.deq.bits.id
-  sparseResp.bits.outData := sparseMem.resp.bits.outData
-  sparseMem.resp.ready := sparseResp.ready && sparseRouteQ.io.deq.valid
-  sparseRouteQ.io.deq.ready := sparseResp.fire
-
-  for (g <- 0 until params.maxVecGroup) {
-    groups(g).io.sparseResp.valid := sparseResp.valid && sparseRouteQ.io.deq.bits.group === g.U
-    groups(g).io.sparseResp.bits := sparseResp.bits
-  }
-  sparseResp.ready := Mux1H(
-    (0 until params.maxVecGroup).map(g => (sparseRouteQ.io.deq.bits.group === g.U) -> groups(g).io.sparseResp.ready)
-  )
   MbistPipeline.PlaceMbistPipeline(3, "VecTop", true)
 }

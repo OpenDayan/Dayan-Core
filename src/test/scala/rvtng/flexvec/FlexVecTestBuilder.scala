@@ -3,6 +3,7 @@ package rvtng.flexvec
 import chisel3._
 import chisel3.simulator.PeekPokeAPI._
 import rvtng.top.TensorInst
+import rvtng.uram.SparseMemResp
 
 import scala.collection.mutable
 
@@ -807,13 +808,14 @@ private[flexvec] object FlexVecTestBuilder {
     def accept(
       baseAddr: Long,
       op: Int,
+      atomicOp: Int,
       mask: BigInt,
       offsets: Vector[Long],
       operands: Vector[BigInt]
     ): Vector[BigInt] = {
       require(offsets.length == params.sparseLaneWidth)
       require(operands.length == params.sparseLaneWidth)
-      val response = Array.fill(params.sparseLaneWidth)(BigInt(0))
+      val response = operands.map(_ & wordMask).toArray
       for (lane <- 0 until params.sparseLaneWidth if mask.testBit(lane)) {
         val address = physicalAddress(baseAddr, offsets(lane))
         val oldData = words(address)
@@ -821,10 +823,15 @@ private[flexvec] object FlexVecTestBuilder {
         op match {
           case 0 => ()
           case 1 => words(address) = operands(lane) & wordMask
-          case 2 => words(address) = (oldData + operands(lane)) & wordMask
-          case 3 => words(address) = oldData & operands(lane)
-          case 4 => words(address) = oldData | operands(lane)
-          case 5 => words(address) = oldData ^ operands(lane)
+          case 2 =>
+            words(address) = (atomicOp match {
+              case 0 => oldData + operands(lane)
+              case 1 => oldData & operands(lane)
+              case 2 => oldData | operands(lane)
+              case 3 => oldData ^ operands(lane)
+              case _ => throw new IllegalArgumentException(
+                s"unsupported SparseMem atomic op $atomicOp")
+            }) & wordMask
           case _ => throw new IllegalArgumentException(s"unsupported SparseMem op $op")
         }
       }
@@ -867,7 +874,8 @@ private[flexvec] object FlexVecTestBuilder {
     dut.io.uramResp.bits.poke(0.U.asTypeOf(new VecLSUUramResp(params)))
     dut.io.sparseReq.ready.poke(false.B)
     dut.io.sparseResp.valid.poke(false.B)
-    dut.io.sparseResp.bits.poke(0.U.asTypeOf(new VecLSUSparseResp(params)))
+    dut.io.sparseResp.bits.poke(
+      0.U.asTypeOf(new SparseMemResp(params.sparseMemChannelParms)))
   }
 
   def runWorkload(
@@ -1008,7 +1016,8 @@ private[flexvec] object FlexVecTestBuilder {
       dut.io.issueResp.valid.poke(false.B)
       dut.io.sparseReq.ready.poke(sparseMemory.nonEmpty.B)
       dut.io.sparseResp.valid.poke(false.B)
-      dut.io.sparseResp.bits.poke(0.U.asTypeOf(new VecLSUSparseResp(params)))
+      dut.io.sparseResp.bits.poke(
+        0.U.asTypeOf(new SparseMemResp(params.sparseMemChannelParms)))
       val driveSparseResponse =
         pendingSparseResponses.headOption.exists(_.dueCycle <= cycle)
       if (driveSparseResponse) {
@@ -1016,7 +1025,7 @@ private[flexvec] object FlexVecTestBuilder {
         dut.io.sparseResp.valid.poke(true.B)
         dut.io.sparseResp.bits.id.poke(response.id.U)
         response.data.zipWithIndex.foreach { case (word, lane) =>
-          dut.io.sparseResp.bits.outData(lane).poke(word.U)
+          dut.io.sparseResp.bits.data(lane).poke(word.U)
         }
       }
 
@@ -1072,20 +1081,25 @@ private[flexvec] object FlexVecTestBuilder {
       } else None
 
       val acceptedSparseResponse = if (sparseReqFire) {
-        val request = dut.io.sparseReq.bits.req
+        val request = dut.io.sparseReq.bits
         val model = sparseMemory.get
+        val mask = request.lanes.zipWithIndex.foldLeft(BigInt(0)) {
+          case (bits, (lane, index)) =>
+            if (lane.valid.peek().litToBoolean) bits.setBit(index) else bits
+        }
         Some(SparseResponse(
           dueCycle = cycle + sparseResponseLatency,
           id = dut.io.sparseReq.bits.id.peek().litValue,
           data = model.accept(
-            baseAddr = request.baseAddr.peek().litValue.toLong,
+            baseAddr = request.baseAddress.peek().litValue.toLong,
             op = request.op.peek().litValue.toInt,
-            mask = request.mask.peek().litValue,
+            atomicOp = request.atomicOp.peek().litValue.toInt,
+            mask = mask,
             offsets = Vector.tabulate(params.sparseLaneWidth) { lane =>
-              request.offset(lane).peek().litValue.toLong
+              request.lanes(lane).bits.offset.peek().litValue.toLong
             },
             operands = Vector.tabulate(params.sparseLaneWidth) { lane =>
-              request.inData(lane).peek().litValue
+              request.lanes(lane).bits.data.peek().litValue
             }
           )
         ))
