@@ -290,6 +290,31 @@ class VecGroupCtrlSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
+  it should "acknowledge a dispatched thread without bubbling or duplicating the next issue" in {
+    simulate(new VecGroupCtrl(params)) { dut =>
+      clearInputs(dut)
+      dut.io.issueReq.ready.poke(false.B)
+      enqueueTask(dut, slotId = 0)
+      enqueueTask(dut, slotId = 1)
+      feedInst(dut, thread = 0, instRaw = fpRaw(op = 0))
+      feedInst(dut, thread = 1, instRaw = fpRaw(op = 2))
+
+      dut.clock.step()
+      waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+      val firstThread = dut.io.issueReq.bits.threadId.peek().litValue
+      dut.clock.step(2)
+      dut.io.issueReq.valid.expect(true.B)
+      dut.io.issueReq.bits.threadId.expect(firstThread.U)
+
+      dut.io.issueReq.ready.poke(true.B)
+      dut.clock.step()
+      dut.io.issueReq.valid.expect(true.B)
+      dut.io.issueReq.bits.threadId.expect((1 - firstThread).U)
+      dut.clock.step()
+      dut.io.issueReq.valid.expect(false.B)
+    }
+  }
+
   it should "sustain alternating FP add and multiply issue across resident threads" in {
     val program = Vector.tabulate(120) { index =>
       val op = if ((index & 1) == 0) 0 else 2

@@ -115,7 +115,7 @@ class VecGroupScalarIssueResp(params: VecParams) extends Bundle {
 *   - 标量发射请求独立仲裁到 Group 共享 Scalar ALU / Scalar RF。
 */
 @instantiable
-class VecGroupThreadController(params: VecParams) extends Module {
+class VecGroupThreadController(params: VecParams, issueAckDelay: Int = 0) extends Module {
     FlexVecTiming.requireSchedulerCompatible(params)
 
     private val threadIdWidth = math.max(1, log2Ceil(params.maxThreadCount))
@@ -128,6 +128,7 @@ class VecGroupThreadController(params: VecParams) extends Module {
     private val groupIdWidth = math.max(1, log2Ceil(params.maxVecGroup))
     private val globalThreadIdWidth = math.max(1, log2Ceil(params.totalThreadCount))
     private val subCoreRfReadLatency = FlexVecTiming.subCoreRfReadLatency
+    require(issueAckDelay >= 0 && issueAckDelay < subCoreRfReadLatency)
     private val maxPendingStores = params.lsuOutstandingDepth
     private val pendingStoreCountWidth = log2Ceil(maxPendingStores + 1)
 
@@ -712,7 +713,8 @@ class VecGroupThreadController(params: VecParams) extends Module {
             }
             nextFixedRemaining(b)(0) :=
                 Mux(issueReqReg.variableLatency, 0.U,
-                    issueReqReg.fixedLatency + (subCoreRfReadLatency - 1).U + issueReqReg.issueDelay)
+                    issueReqReg.fixedLatency +
+                        (subCoreRfReadLatency - 1 - issueAckDelay).U + issueReqReg.issueDelay)
         }
     }
     when(io.taskIn.fire) {

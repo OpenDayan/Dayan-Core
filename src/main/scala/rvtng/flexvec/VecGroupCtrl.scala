@@ -43,7 +43,7 @@ class VecGroupCtrl(params: VecParams) extends Module {
         val scheduleStatus = Output(new VecGroupCtrlScheduleStatus(params))
     })
 
-    private val threadDef = Definition(new VecGroupThreadController(params))
+    private val threadDef = Definition(new VecGroupThreadController(params, issueAckDelay = 1))
     private val threads = Seq.tabulate(params.maxThreadCount) { t =>
         val thread = Instance(threadDef)
         thread.suggestName(s"thread_$t")
@@ -181,6 +181,9 @@ class VecGroupCtrl(params: VecParams) extends Module {
     private val issueArb = Module(new RRArbiter(new VecGroupIssueReq(params), params.maxThreadCount, initLastGrant = true))
     private val scalarIssueArb = Module(new RRArbiter(new VecGroupScalarIssueReq(params), params.maxThreadCount, initLastGrant = true))
     private val respArb = Module(new Arbiter(new VecVForkTaskResp(params), params.maxThreadCount))
+    // Dispatch commits at the group boundary. The selected thread retires its
+    // request from this registered acknowledgment on the following cycle.
+    private val issueAckOH = RegInit(0.U(params.maxThreadCount.W))
     private val issueRfConflict = Wire(Vec(params.maxThreadCount, Bool()))
     private val issueLsuWriteConflict = Wire(Vec(params.maxThreadCount, Bool()))
     private val issueAluConflict = Wire(Vec(params.maxThreadCount, Bool()))
@@ -191,13 +194,25 @@ class VecGroupCtrl(params: VecParams) extends Module {
         issueAluConflict(t) := issueHasAluConflict(threads(t).io.issueReq.bits)
         val structuralReady =
             !issueRfConflict(t) && !issueLsuWriteConflict(t) && !issueAluConflict(t)
-        issueArb.io.in(t).valid := threads(t).io.issueReq.valid && structuralReady
+        issueArb.io.in(t).valid :=
+            threads(t).io.issueReq.valid && structuralReady && !issueAckOH(t)
         issueArb.io.in(t).bits := threads(t).io.issueReq.bits
-        threads(t).io.issueReq.ready := issueArb.io.in(t).ready && structuralReady
+        threads(t).io.issueReq.ready := issueAckOH(t)
+        when(issueAckOH(t)) {
+            assert(threads(t).io.issueReq.valid,
+                "VecGroup issue acknowledgment lost its pending thread request")
+        }
         scalarIssueArb.io.in(t) <> threads(t).io.scalarIssueReq
         respArb.io.in(t) <> threads(t).io.taskResp
     }
     io.issueReq <> issueArb.io.out
+    issueAckOH := Mux(io.issueReq.fire,
+        UIntToOH(io.issueReq.bits.threadId, params.maxThreadCount), 0.U)
+    assert(PopCount(issueAckOH) <= 1.U)
+    when(io.issueReq.fire) {
+        assert(!issueAckOH(io.issueReq.bits.threadId),
+            "VecGroup issued a thread request twice before acknowledgment")
+    }
     io.scalarIssueReq <> scalarIssueArb.io.out
     io.taskResp <> respArb.io.out
 

@@ -86,20 +86,12 @@ class PipelinedFloatConvertLane extends Module {
 
   io.bf16ToFP32 := Cat(inputReg(15, 0), 0.U(16.W))
 
-  private val fp32ToFP16 = Module(new RecFNToRecFN(8, 24, 5, 11))
-  fp32ToFP16.io.in := fp32RecReg
+  private val fp32ToFP16 = Module(new FP32ToFP16Round)
+  fp32ToFP16.io.in := inputReg
   fp32ToFP16.io.roundingMode := modeReg
-  fp32ToFP16.io.detectTininess := tininess_afterRounding
-  private val fp16Result = fNFromRecFN(5, 11, fp32ToFP16.io.out)
-
   private val fp32IsNaN = inputReg(30, 23).andR && inputReg(22, 0).orR
-  private val fp32ToFP16QuietPayload = inputReg(22, 13) | "h200".U(10.W)
   private val bf16QuietPayload = inputReg(22, 16) | "h40".U(7.W)
-  io.fp32ToFP16 := Mux(
-    fp32IsNaN,
-    Cat(inputReg(31), "h1f".U(5.W), fp32ToFP16QuietPayload),
-    fp16Result
-  )
+  io.fp32ToFP16 := fp32ToFP16.io.out
 
   // BF16 has the same exponent as FP32, so a full RecFN conversion is
   // unnecessary.  Round the discarded low half directly and preserve all

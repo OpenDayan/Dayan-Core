@@ -2,7 +2,37 @@ package rvtng.fpmath.vec
 
 import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
+import chisel3.util.Cat
+import hardfloat._
+import hardfloat.consts.tininess_afterRounding
 import org.scalatest.flatspec.AnyFlatSpec
+
+private class FP32ToFP16DifferentialHarness extends Module {
+  val io = IO(new Bundle {
+    val in = Input(UInt(32.W))
+    val roundingMode = Input(UInt(3.W))
+    val actual = Output(UInt(16.W))
+    val reference = Output(UInt(16.W))
+  })
+
+  private val direct = Module(new FP32ToFP16Round)
+  direct.io.in := io.in
+  direct.io.roundingMode := io.roundingMode
+  io.actual := direct.io.out
+
+  private val hardFloat = Module(new RecFNToRecFN(8, 24, 5, 11))
+  hardFloat.io.in := recFNFromFN(8, 24, io.in)
+  hardFloat.io.roundingMode := io.roundingMode
+  hardFloat.io.detectTininess := tininess_afterRounding
+  private val converted = fNFromRecFN(5, 11, hardFloat.io.out)
+  private val isNaN = io.in(30, 23).andR && io.in(22, 0).orR
+  private val quietPayload = io.in(22, 13) | "h200".U(10.W)
+  io.reference := Mux(
+    isNaN,
+    Cat(io.in(31), "h1f".U(5.W), quietPayload),
+    converted
+  )
+}
 
 class CvtSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "shared FP32/BF16 conversion"
@@ -20,6 +50,36 @@ class CvtSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       ).foreach { case (input, expected) =>
         dut.io.in.poke(input.U)
         dut.io.out.expect(expected.U)
+      }
+    }
+  }
+
+  it should "match HardFloat for direct FP32-to-FP16 rounding" in {
+    val roundingModes = Seq(0, 1, 2, 3, 4, 6)
+    val boundaryFractions = Seq(
+      BigInt(0), BigInt(1), BigInt("000fff", 16), BigInt("001000", 16),
+      BigInt("001001", 16), BigInt("3fffff", 16), BigInt("7fefff", 16),
+      BigInt("7fffff", 16)
+    )
+    val boundaryInputs = for {
+      sign <- Seq(BigInt(0), BigInt(1))
+      exponent <- 0 until 256
+      fraction <- boundaryFractions
+    } yield (sign << 31) | (BigInt(exponent) << 23) | fraction
+    val random = new scala.util.Random(0xf3216L)
+    val randomInputs = Seq.fill(32768)(BigInt(random.nextInt().toLong & 0xffffffffL))
+
+    simulate(new FP32ToFP16DifferentialHarness) { dut =>
+      (boundaryInputs ++ randomInputs).zipWithIndex.foreach { case (input, index) =>
+        val mode = roundingModes(index % roundingModes.length)
+        dut.io.in.poke(input.U)
+        dut.io.roundingMode.poke(mode.U)
+        val actual = dut.io.actual.peek().litValue
+        val reference = dut.io.reference.peek().litValue
+        assert(
+          actual == reference,
+          f"input 0x$input%08x mode=$mode expected 0x$reference%04x, got 0x$actual%04x"
+        )
       }
     }
   }

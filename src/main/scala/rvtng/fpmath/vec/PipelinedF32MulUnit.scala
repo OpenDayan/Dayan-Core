@@ -204,20 +204,15 @@ class PipelinedF32MulUnit extends Module {
   val s3SExp = RegEnable(s2SExp, s2Valid)
   val s3InvalidExc = RegEnable(s2InvalidExc, s2Valid)
 
-  val s3RawOut = Wire(new RawFloat(8, 26))
-  s3RawOut.isInf := s3IsInf
-  s3RawOut.isZero := s3IsZero
-  s3RawOut.sExp := s3SExp
-  s3RawOut.isNaN := s3IsNaN
-  s3RawOut.sign := s3Sign
-  s3RawOut.sig := Cat(s3Product(47, 22), s3Product(21, 0).orR)
-
-  val rounder = Module(new RoundRawFNToRecFN(8, 24, 0)).io
-  rounder.invalidExc := s3InvalidExc
-  rounder.infiniteExc := false.B
-  rounder.in := s3RawOut
-  rounder.roundingMode := s3RoundingMode
-  rounder.detectTininess := false.B
+  private val fp32Round = Module(new F32MulRoundToIEEE)
+  fp32Round.io.product := s3Product
+  fp32Round.io.sExp := s3SExp
+  fp32Round.io.isInf := s3IsInf
+  fp32Round.io.isZero := s3IsZero
+  fp32Round.io.isNaN := s3IsNaN
+  fp32Round.io.sign := s3Sign
+  fp32Round.io.invalidExc := s3InvalidExc
+  fp32Round.io.roundingMode := s3RoundingMode
 
   private val s3IntegerUpper = Wire(UInt(8.W))
   s3IntegerUpper := s3Product(31, 24) - s3SignedCorrection
@@ -227,7 +222,7 @@ class PipelinedF32MulUnit extends Module {
   private val s4Result = RegEnable(
     Mux(
       s3IsFP32,
-      fNFromRecFN(8, 24, rounder.out),
+      fp32Round.io.out,
       s3IntegerResult
     ),
     s3Valid

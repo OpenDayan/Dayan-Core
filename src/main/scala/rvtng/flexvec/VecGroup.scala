@@ -215,7 +215,7 @@ class VecGroup(params: VecParams, groupId: Int) extends Module {
                     op := VecLSUOp.uramBroadcast
                 }.elsewhen(VecRegularLoadDecode.fromSparse(req.inst)) {
                     op := VecLSUOp.sparseBroadcast
-                }.otherwise {
+                }.elsewhen(req.unit === VecGroupIssueUnit.lsu) {
                     assert(false.B, "local broadcast must be routed through Shuffle")
                 }
             }.elsewhen(VecRegularLoadDecode.fromSparse(req.inst)) {

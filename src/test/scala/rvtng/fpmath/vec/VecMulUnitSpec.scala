@@ -2,7 +2,36 @@ package rvtng.fpmath.vec
 
 import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
+import hardfloat._
 import org.scalatest.flatspec.AnyFlatSpec
+
+private class F32MulDifferentialHarness extends Module {
+  val io = IO(new Bundle {
+    val inValid = Input(Bool())
+    val a = Input(UInt(32.W))
+    val b = Input(UInt(32.W))
+    val roundingMode = Input(UInt(3.W))
+    val outValid = Output(Bool())
+    val actual = Output(UInt(32.W))
+    val reference = Output(UInt(32.W))
+  })
+
+  private val direct = Module(new PipelinedF32MulUnit)
+  direct.inValid := io.inValid
+  direct.mode := PipelinedF32MulUnit.FP32
+  direct.rm := io.roundingMode
+  direct.a := io.a
+  direct.b := io.b
+  io.outValid := direct.outValid
+  io.actual := direct.result
+
+  private val hardFloat = Module(new MulRecFN(8, 24))
+  hardFloat.io.a := recFNFromFN(8, 24, io.a)
+  hardFloat.io.b := recFNFromFN(8, 24, io.b)
+  hardFloat.io.roundingMode := io.roundingMode
+  hardFloat.io.detectTininess := false.B
+  io.reference := fNFromRecFN(8, 24, hardFloat.io.out)
+}
 
 class VecMulUnitSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "PipelinedF32MulUnit"
@@ -149,6 +178,72 @@ class VecMulUnitSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
           }
         } else {
           dut.outValid.expect(false.B)
+        }
+      }
+    }
+  }
+
+  it should "match HardFloat across FP32 rounding boundaries and modes" in {
+    case class Transaction(a: BigInt, b: BigInt, mode: Int)
+    val roundingModes = Seq(0, 1, 2, 3, 4, 6)
+    val boundaryValues = Seq(
+      BigInt("00000000", 16), BigInt("80000000", 16),
+      BigInt("00000001", 16), BigInt("007fffff", 16),
+      BigInt("00800000", 16), BigInt("00800001", 16),
+      BigInt("3f7fffff", 16), BigInt("3f800000", 16), BigInt("3f800001", 16),
+      BigInt("3fc00000", 16), BigInt("40000000", 16),
+      BigInt("7f7fffff", 16), BigInt("ff7fffff", 16),
+      BigInt("7f800000", 16), BigInt("ff800000", 16),
+      BigInt("7f800001", 16), BigInt("7fc12345", 16), BigInt("ffc12345", 16)
+    )
+    val boundaryTransactions = for {
+      a <- boundaryValues
+      b <- boundaryValues
+      mode <- roundingModes
+    } yield Transaction(a, b, mode)
+    val random = new scala.util.Random(0xf32a11L)
+    val randomTransactions = Seq.fill(32768) {
+      Transaction(
+        BigInt(random.nextInt().toLong & 0xffffffffL),
+        BigInt(random.nextInt().toLong & 0xffffffffL),
+        roundingModes(random.nextInt(roundingModes.length))
+      )
+    }
+    val transactions = boundaryTransactions ++ randomTransactions
+
+    simulate(new F32MulDifferentialHarness) { dut =>
+      dut.io.inValid.poke(false.B)
+      dut.io.a.poke(0.U)
+      dut.io.b.poke(0.U)
+      dut.io.roundingMode.poke(0.U)
+      dut.reset.poke(true.B)
+      dut.clock.step(2)
+      dut.reset.poke(false.B)
+
+      val references = new Array[BigInt](transactions.length)
+      for (cycle <- 0 until transactions.length + PipelinedF32MulUnit.latency) {
+        if (cycle < transactions.length) {
+          val transaction = transactions(cycle)
+          dut.io.inValid.poke(true.B)
+          dut.io.a.poke(transaction.a.U)
+          dut.io.b.poke(transaction.b.U)
+          dut.io.roundingMode.poke(transaction.mode.U)
+          references(cycle) = dut.io.reference.peek().litValue
+        } else {
+          dut.io.inValid.poke(false.B)
+        }
+
+        dut.clock.step()
+        val resultIndex = cycle - PipelinedF32MulUnit.latency + 1
+        if (resultIndex >= 0 && resultIndex < transactions.length) {
+          val transaction = transactions(resultIndex)
+          val actual = dut.io.actual.peek().litValue
+          val reference = references(resultIndex)
+          assert(
+            actual == reference,
+            f"a=0x${transaction.a}%08x b=0x${transaction.b}%08x " +
+              f"mode=${transaction.mode} expected 0x$reference%08x, got 0x$actual%08x"
+          )
         }
       }
     }
