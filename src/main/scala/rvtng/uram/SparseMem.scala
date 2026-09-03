@@ -26,7 +26,7 @@ case class SparseMemChannelParms(
   laneCount: Int,
   addressBits: Int,
   idWidth: Int,
-  fifoSize: Int = 4
+  fifoSize: Int = 5
 ) {
   require(laneCount > 0)
   require(addressBits > 0)
@@ -319,6 +319,15 @@ private[uram] class SparseMemSyncBar(
       channel.fifoSize
     )).io
   }
+  // Isolate lane grouping from cross-channel arbitration and Bank backpressure.
+  private val bankReqQ = Seq.fill(params.bankCount) {
+    Module(new Queue(
+      new SparseMemBankReq(params, sourceWidth, backendLaneCount),
+      entries = 2,
+      pipe = false,
+      flow = false
+    )).io
+  }
   private val routeQ = Seq.fill(channel.laneCount) {
     Module(new Queue(
       UInt(params.bankBits.W), channel.fifoSize,
@@ -413,9 +422,11 @@ private[uram] class SparseMemSyncBar(
     Seq.fill(params.bankCount)(0.U(channel.laneCount.W))))
   private val bankGroupMask = Wire(Vec(
     params.bankCount, UInt(channel.laneCount.W)))
+  private val bankScheduleFire = Wire(Vec(params.bankCount, Bool()))
 
   for (bank <- 0 until params.bankCount) {
     val token = bankTokenQ(bank)
+    val scheduledReq = bankReqQ(bank).enq
     val remaining = bankRemaining(bank)
     val fragmentMatches = VecInit.tabulate(channel.laneCount) { lane =>
       laneFragQ(lane).deq.valid &&
@@ -456,27 +467,29 @@ private[uram] class SparseMemSyncBar(
     }.asUInt.andR
 
     bankGroupMask(bank) := groupMask
-    io.reqOut(bank).valid :=
+    scheduledReq.valid :=
       bankActive(bank) && allTokenLanesReady && routesReady
-    io.reqOut(bank).bits.source := sourceId.U
-    io.reqOut(bank).bits.row := selectedRow
-    io.reqOut(bank).bits.op := selectedOp
-    io.reqOut(bank).bits.atomicOp := selectedAtomicOp
-    io.reqOut(bank).bits.operand :=
+    scheduledReq.bits.source := sourceId.U
+    scheduledReq.bits.row := selectedRow
+    scheduledReq.bits.op := selectedOp
+    scheduledReq.bits.atomicOp := selectedAtomicOp
+    scheduledReq.bits.operand :=
       Mux(mergeBinaryAdd, addOneMask, selectedData)
-    io.reqOut(bank).bits.laneMask := groupMask.pad(backendLaneCount)
+    scheduledReq.bits.laneMask := groupMask.pad(backendLaneCount)
+    io.reqOut(bank) <> bankReqQ(bank).deq
+    bankScheduleFire(bank) := scheduledReq.fire
 
     token.deq.ready := !bankActive(bank) ||
-      io.reqOut(bank).fire && lastGroup
+      scheduledReq.fire && lastGroup
     when(token.deq.fire) {
       bankActive(bank) := true.B
       bankRemaining(bank) := token.deq.bits
-    }.elsewhen(io.reqOut(bank).fire) {
+    }.elsewhen(scheduledReq.fire) {
       bankActive(bank) := !lastGroup
       bankRemaining(bank) := nextRemaining
     }
 
-    when(io.reqOut(bank).fire) {
+    when(scheduledReq.fire) {
       assert(groupMask.orR, "SparseMem bank issued an empty lane group")
       assert(allTokenLanesReady,
         "SparseMem bank issued before its ordered token was ready")
@@ -485,7 +498,7 @@ private[uram] class SparseMemSyncBar(
 
   for (lane <- 0 until channel.laneCount) {
     val bankFires = VecInit.tabulate(params.bankCount) { bank =>
-      io.reqOut(bank).fire && bankGroupMask(bank)(lane)
+      bankScheduleFire(bank) && bankGroupMask(bank)(lane)
     }
     val consumed = bankFires.asUInt.orR
     laneFragQ(lane).deq.ready := consumed

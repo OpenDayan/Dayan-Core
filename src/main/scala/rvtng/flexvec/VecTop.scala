@@ -101,7 +101,7 @@ case class VecParams(
                     sparseBankCount: Int = 32,
                     sparseEntriesPerBank: Int = 64,
                     sparseWordBytes: Int = 4,
-                    sparseOutstandingDepth: Int = 4,
+                    sparseOutstandingDepth: Int = 5,
 
                     // Fixed-latency dependency slots per logical write queue.
                     vecFixedWriteTrackDepth: Int = 4,

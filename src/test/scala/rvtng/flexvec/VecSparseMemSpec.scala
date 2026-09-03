@@ -502,7 +502,7 @@ class SparseMemSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
-  it should "queue four requests and return them strictly in acceptance order" in {
+  it should "queue the configured requests and return them in acceptance order" in {
     simulate(sparseMem(params)) { dut =>
       initDut(dut)
       resp(dut).ready.poke(false.B)
@@ -512,6 +512,9 @@ class SparseMemSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       issue(dut, opLoad, offsets(0 -> 0), data(), maskOf(0))
       val passthrough = Vector.tabulate(laneCount)(lane => BigInt(1000 + lane))
       issue(dut, opLoad, offsets(), passthrough, mask = 0)
+      val finalPassthrough =
+        Vector.tabulate(laneCount)(lane => BigInt(2000 + lane))
+      issue(dut, opLoad, offsets(), finalPassthrough, mask = 0)
 
       req(dut).ready.expect(false.B)
       resp(dut).ready.poke(true.B)
@@ -519,6 +522,7 @@ class SparseMemSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       assert(awaitResponse(dut).head == 20)
       assert(awaitResponse(dut).head == 20)
       expectVec(awaitResponse(dut), passthrough)
+      expectVec(awaitResponse(dut), finalPassthrough)
       req(dut).ready.expect(true.B)
     }
   }
