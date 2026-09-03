@@ -206,12 +206,27 @@ object `package` extends SbtModule with ScalafmtModule {
       "rvtng.flexvec.FlexVecActivationSpec",
       "rvtng.flexvec.FlexVecRadixSortSpec"
     )
+    private val chiselSimConfigProperties = Seq("emitVcd", "emitFst")
 
     override def mvnDeps = super.mvnDeps() ++ Seq(
       v.scalatest,
     )
     override def forkArgs = super.forkArgs()
     def testFramework = "org.scalatest.tools.Framework"
+
+    override def testOnly(args: String*) = {
+      // Mill consumes joined -D options as its own --define values even when
+      // they appear after testOnly's `--`. Restore the ChiselSim waveform
+      // options as ScalaTest runner arguments so the documented CLI keeps
+      // populating HasCliOptions' configMap.
+      val forwarded = chiselSimConfigProperties.flatMap { name =>
+        sys.props.get(name).map(value => s"-D$name=$value")
+      }.filterNot(args.contains)
+      val testArgs =
+        if (forwarded.isEmpty || args.contains("--")) args ++ forwarded
+        else args ++ Seq("--") ++ forwarded
+      super.testOnly(testArgs*)
+    }
 
     override def testForkGrouping = Task {
       val classes = discoveredTestClasses()

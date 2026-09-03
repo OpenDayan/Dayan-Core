@@ -20,6 +20,10 @@ SIM_RTL_TOP ?= $(SIM_MODULE_PREFIX)$(SIM_TOP)
 SIM_BUILD_DIR ?= sim/build
 SIM_CMAKE_ARGS ?=
 SIM_BUILD_JOBS ?=
+RVTNG_ENABLE_MAT ?= true
+RVTNG_ENABLE_LSU ?= true
+RVTNG_ENABLE_VEC ?= true
+RVTNG_ENABLE_MACRO ?= true
 NPU_QEMU_DIR ?= dependencies/npu-qemu
 NPU_QEMU_BIN ?= $(NPU_QEMU_DIR)/build/dl-riscv64
 NPU_QEMU_JOBS ?= 16
@@ -69,7 +73,7 @@ verilog:
 	./mill $(JAVA_OPTS) -D top=$(VERILOG_TOP) -D module-prefix=$(VERILOG_MODULE_PREFIX) gen
 
 sim-verilog:
-	./mill $(JAVA_OPTS) -D top=$(SIM_TOP_PACKAGE).$(SIM_TOP) -D module-prefix=$(SIM_MODULE_PREFIX) gen
+	./mill $(JAVA_OPTS) -D rvtng.enableMat=$(RVTNG_ENABLE_MAT) -D rvtng.enableLSU=$(RVTNG_ENABLE_LSU) -D rvtng.enableVec=$(RVTNG_ENABLE_VEC) -D rvtng.enableMacro=$(RVTNG_ENABLE_MACRO) -D top=$(SIM_TOP_PACKAGE).$(SIM_TOP) -D module-prefix=$(SIM_MODULE_PREFIX) gen
 
 sim-config: sim-verilog
 	cmake -S sim -B $(SIM_BUILD_DIR) -DTOP_NAME=$(SIM_RTL_TOP) -DTOP_CLASS=$(SIM_TOP) -DTOP_PACKAGE=$(SIM_TOP_PACKAGE) -DNPU_QEMU_BIN=$(abspath $(NPU_QEMU_BIN)) -DNPU_FIRMWARE_ELF=$(abspath $(NPU_FIRMWARE_ELF)) $(SIM_CMAKE_ARGS)
@@ -142,6 +146,23 @@ test-flexvec-parallel:
 test-flexvec-quick:
 	RVTNG_FLEXVEC_QUICK=1 ./mill --no-server test.testOnly \
 		rvtng.flexvec.FlexVecInstructionThroughputSpec
+
+NEOMAT_MATREG_CHISELSIM_SPEC := rvtng.neomat.MatRegV1ThroughputChiselSimSpec
+NEOMAT_MATREG_CHISELSIM_JOBS ?= 1
+NEOMAT_MATREG_SWIZZLE_PROFILE ?= zero
+
+.PHONY: test-neomat-matreg-sentinel test-neomat-matreg-full
+test-neomat-matreg-sentinel:
+	RVTNG_CHISELSIM_JOBS=$(NEOMAT_MATREG_CHISELSIM_JOBS) \
+	RVTNG_MATREG_SWIZZLE_PROFILE=$(NEOMAT_MATREG_SWIZZLE_PROFILE) \
+	RVTNG_MATREG_CASES=bf16_gemm,fp4_gemm \
+		./mill --no-server -j 1 test.testOnly $(NEOMAT_MATREG_CHISELSIM_SPEC)
+
+test-neomat-matreg-full:
+	env -u RVTNG_MATREG_CASES \
+	RVTNG_CHISELSIM_JOBS=$(NEOMAT_MATREG_CHISELSIM_JOBS) \
+	RVTNG_MATREG_SWIZZLE_PROFILE=$(NEOMAT_MATREG_SWIZZLE_PROFILE) \
+		./mill --no-server -j 1 test.testOnly $(NEOMAT_MATREG_CHISELSIM_SPEC)
 
 surver:
 	@args="$(filter-out $@,$(MAKECMDGOALS))"; \

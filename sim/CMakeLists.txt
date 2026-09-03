@@ -98,6 +98,9 @@ message(STATUS "THREADS (simulation runtime): ${THREADS}")
 
 option(TRACE_FST "Enable FST tracing" ON)
 message(STATUS "TRACE_FST: ${TRACE_FST}")
+set(VERILATOR_TRACE_DEPTH "" CACHE STRING
+    "Verilator --trace-depth for FST builds; empty means full model")
+message(STATUS "VERILATOR_TRACE_DEPTH: ${VERILATOR_TRACE_DEPTH}")
 
 set(VERILATOR_OUTPUT_SPLIT "8192" CACHE STRING
     "Approximate Verilator C++ output-file split threshold in internal statements")
@@ -144,6 +147,10 @@ set(RVTNG_VERILATOR_ARGS
   --output-split ${VERILATOR_OUTPUT_SPLIT}
   --output-split-cfuncs ${VERILATOR_OUTPUT_SPLIT_CFUNCS}
 )
+
+if(TRACE_FST AND NOT VERILATOR_TRACE_DEPTH STREQUAL "")
+  list(APPEND RVTNG_VERILATOR_ARGS --trace-depth ${VERILATOR_TRACE_DEPTH})
+endif()
 
 add_executable(${TOP_NAME} ${SIM_SOURCES})
 target_include_directories(${TOP_NAME} PRIVATE ${RVTNG_SIM_INCLUDE_DIRS})
