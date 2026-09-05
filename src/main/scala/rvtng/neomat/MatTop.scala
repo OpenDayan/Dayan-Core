@@ -6,6 +6,7 @@ import _root_.circt.stage.ChiselStage
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
 import rvtng.neouram.{PartialURAM, URAMIf, URAMParms, URAMReq, SwizzleAddr}
 import rvtng.utils.{Context, InstScoreboard, RVTIntPlacer}
+import rvtng.res.ResourceTcsr
 import xs.utils.mbist.MbistPipeline
 import xs.utils.queue.FastQueue
 
@@ -136,8 +137,7 @@ class MatTop(params: MatParams) extends Module {
   private val decodeContextWrite = io.instReq.bits.instWord(31, 23) === 0.U &&
     io.instReq.bits.instWord(22, 13) === Context.address.U &&
     !io.instReq.bits.instWord(12)
-  private val decodeCompReq      = io.instReq.bits.instWord(31, 23) === 0.U &&
-    io.instReq.bits.instWord(22, 17) === 0.U
+  private val decodeCompReq = ResourceTcsr.isUnitScoreboard(io.instReq.bits.instWord, 2)
   private val decodeBaseIllegal  = !(decodeTaskSplit | decodeSetPtr | decodeCsrReq |
     decodeContextWrite | decodeCompReq)
   private val curDataType = csr.sel.ctrl.DataType

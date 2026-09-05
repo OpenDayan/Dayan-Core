@@ -151,6 +151,8 @@ object `package` extends SbtModule with ScalafmtModule {
   def genEnableLSU = Task.Input { sys.props.getOrElse("rvtng.enableLSU", "true") }
   def genEnableVec = Task.Input { sys.props.getOrElse("rvtng.enableVec", "true") }
   def genEnableMacro = Task.Input { sys.props.getOrElse("rvtng.enableMacro", "true") }
+  def genResourceIssueEntries = Task.Input { sys.props.getOrElse("rvtng.resourceIssueEntries", "16") }
+  def genResourceWaitEntries = Task.Input { sys.props.getOrElse("rvtng.resourceWaitEntries", "64") }
   def gen = Task {
     val top = genTop()
     val modulePrefix = genModulePrefix()
@@ -159,6 +161,8 @@ object `package` extends SbtModule with ScalafmtModule {
     val enableLSU = genEnableLSU()
     val enableVec = genEnableVec()
     val enableMacro = genEnableMacro()
+    val resourceIssueEntries = genResourceIssueEntries()
+    val resourceWaitEntries = genResourceWaitEntries()
     if (top == "") {
       Task.log.error(
         "Please provide top name via -D top=[TOP Name]"
@@ -183,7 +187,9 @@ object `package` extends SbtModule with ScalafmtModule {
           s"-Drvtng.enableMat=${enableMat}",
           s"-Drvtng.enableLSU=${enableLSU}",
           s"-Drvtng.enableVec=${enableVec}",
-          s"-Drvtng.enableMacro=${enableMacro}"
+          s"-Drvtng.enableMacro=${enableMacro}",
+          s"-Drvtng.resourceIssueEntries=${resourceIssueEntries}",
+          s"-Drvtng.resourceWaitEntries=${resourceWaitEntries}"
         ),
         mainArgs = argMap
           .filter(kv => kv._2.nonEmpty)

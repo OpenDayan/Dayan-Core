@@ -3,6 +3,7 @@ package rvtng.utils
 import _root_.circt.stage.ChiselStage
 import chisel3._
 import chisel3.util._
+import rvtng.res.ResourceTcsr
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
 
 /** Tracks instruction completion using cumulative issue and commit watermarks.
@@ -72,6 +73,7 @@ class InstScoreboard(
   class ScoreBoardInst extends Bundle {
     val isCount = UInt(counterWidth.W)
     val isBar = Bool()
+    val isResource = Bool()
     val rd = UInt(5.W)
     val rdData = UInt(64.W)
   }
@@ -81,6 +83,7 @@ class InstScoreboard(
   io.instReq.ready := sbInst.ready
   sbInst.bits.isCount := isCounter
   sbInst.bits.isBar   := io.instReq.bits.instWord(12)
+  sbInst.bits.isResource := ResourceTcsr.isProduce(io.instReq.bits.instWord)
   sbInst.bits.rd      := io.instReq.bits.instWord(11, 7)
   sbInst.bits.rdData  := Mux(sbInst.bits.isBar, 0.U, io.instReq.bits.rdData)
 
@@ -94,6 +97,7 @@ class InstScoreboard(
   io.instResp.bits.data := compQ.bits.rdData
   io.sbComp.valid := compQ.valid & !compQ.bits.isBar & hasCommit
   io.sbComp.bits.entryId := compQ.bits.rdData
+  io.sbComp.bits.isResource := compQ.bits.isResource
 
   compQ.ready := hasCommit & Mux(compQ.bits.isBar, io.instResp.ready, io.sbComp.ready)
 

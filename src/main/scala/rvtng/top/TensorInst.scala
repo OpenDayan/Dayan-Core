@@ -16,5 +16,5 @@ class TensorResp extends Bundle {
 
 class ScoreboardComp extends Bundle {
   val entryId = UInt(64.W)
+  val isResource = Bool()
 }
-

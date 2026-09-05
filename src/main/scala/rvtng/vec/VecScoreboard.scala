@@ -34,5 +34,6 @@ class VecScoreboard(params: VecParams) extends Module {
   instResp.bits.rd := instReq.bits.vsrc1
   instResp.bits.data := instReq.bits.rdData
   sbComp.bits.entryId := instReq.bits.rdData
+  sbComp.bits.isResource := false.B
 
 }

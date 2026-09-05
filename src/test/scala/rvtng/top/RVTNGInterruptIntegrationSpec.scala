@@ -25,6 +25,7 @@ class RVTNGInterruptIntegrationHarness extends Module {
   dispatch.dmaReq.ready := true.B
   dispatch.vecReq.ready := true.B
   dispatch.macroReq.ready := true.B
+  dispatch.resourceReq.ready := true.B
 
   dispatch.sbResp.valid := false.B
   dispatch.sbResp.bits := DontCare
@@ -36,6 +37,8 @@ class RVTNGInterruptIntegrationHarness extends Module {
   dispatch.vecResp.bits := DontCare
   dispatch.macroResp.valid := false.B
   dispatch.macroResp.bits := DontCare
+  dispatch.resourceResp.valid := false.B
+  dispatch.resourceResp.bits := DontCare
 
   io.executionReqValid := Cat(
     dispatch.macroReq.valid,

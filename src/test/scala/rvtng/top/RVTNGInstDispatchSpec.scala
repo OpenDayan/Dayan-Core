@@ -52,6 +52,7 @@ class RVTNGInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.vecReq.ready.poke(true.B)
     dut.macroReq.ready.poke(true.B)
     dut.intReq.ready.poke(true.B)
+    dut.resourceReq.ready.poke(true.B)
 
     dut.sbResp.valid.poke(false.B)
     dut.sbResp.bits.data.poke(0.U)
@@ -71,6 +72,9 @@ class RVTNGInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.intResp.valid.poke(false.B)
     dut.intResp.bits.data.poke(0.U)
     dut.intResp.bits.rd.poke(0.U)
+    dut.resourceResp.valid.poke(false.B)
+    dut.resourceResp.bits.data.poke(0.U)
+    dut.resourceResp.bits.rd.poke(0.U)
     dut.instResp.ready.poke(true.B)
   }
 
@@ -113,6 +117,22 @@ class RVTNGInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         val instruction = dut.dmaReq.bits.instWord.peek().litValue
         assert(instruction.testBit(23) == gatherTable)
         assert(instruction.testBit(14) == scatterTable)
+      }
+    }
+  }
+
+  it should "route Resource TCSRs without aliasing ordinary Produce or execution-unit CSRs" in {
+    simulate(new RVTNGInstDispatch) { dut =>
+      clearInputs(dut)
+      for (address <- Seq(0x011) ++ (0x020 to 0x02f) ++ (0x030 to 0x036);
+           read <- Seq(false, true)) {
+        drive(dut, tcsrInst(unit = 0, addr = address, read = read))
+        dut.resourceReq.valid.expect(true.B)
+        dut.sbReq.valid.expect(false.B)
+        dut.matReq.valid.expect(false.B)
+        dut.dmaReq.valid.expect(false.B)
+        dut.vecReq.valid.expect(false.B)
+        dut.macroReq.valid.expect(false.B)
       }
     }
   }

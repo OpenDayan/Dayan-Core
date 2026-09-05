@@ -69,6 +69,11 @@ object Main {
           )
       }
 
+      // 中断源编号随启用单元变化，随 RTL 一同导出，供软件和 cmodel 对照。
+      if (rvtng.utils.RVTIntPlacer.placed.nonEmpty) {
+        rvtng.utils.RVTIntHandler.exportCsv((stagingPath / s"${top}.interrupts.csv").toString)
+      }
+
       FileRegisters.write(stagingPath.toString())
       val result = GeneratedTree.sync(stagingNio, outputPath.toNIO)
       println(

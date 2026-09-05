@@ -171,6 +171,16 @@ void initialize_dut_inputs() {
   dut->reset = 1;
   dut->instReq_valid = 0;
   dut->instResp_ready = 1;
+  // 独立单核仿真没有 Cluster 共享管理器；Local Resource 可用，共享端口保持背压。
+  dut->resourceClear = 0;
+  dut->sharedResource_req_ready = 0;
+  dut->sharedResource_resp_valid = 0;
+  dut->sharedResource_resp_bits_success = 0;
+  dut->sharedResource_resp_bits_error = 0;
+  dut->sharedResource_resp_bits_role = 0;
+  dut->sharedResource_resp_bits_state_valid = 0;
+  dut->sharedResource_resp_bits_state_busy = 0;
+  dut->sharedResource_resp_bits_state_phase = 0;
   dut->axi4s_ar_valid = 0;
   dut->axi4s_ar_bits_addr = 0;
   dut->axi4s_ar_bits_id = 0;

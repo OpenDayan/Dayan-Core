@@ -148,7 +148,7 @@ class VecInstDispatch(params: VecParams) extends Module {
     // 根据 op5 解码 TCSR
     val is_base = inst.op5 === 0.U
     val is_tcsr = is_base && inst.unit === vecUnit
-    val is_sb   = is_base && inst.unit === 0.U && inst.tcsr_address === vecUnit
+    val is_sb = rvtng.res.ResourceTcsr.isUnitScoreboard(inst.raw, 3)
     val is_tcsr_read = inst.tcsr_read
     val is_context_write = is_base && inst.unit === 0.U &&
         inst.tcsr_address === Context.address.U && !is_tcsr_read

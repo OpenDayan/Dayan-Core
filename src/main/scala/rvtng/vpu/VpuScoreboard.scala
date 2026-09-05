@@ -48,6 +48,7 @@ class VpuScoreboard(params: VpuParams) extends Module {
   instResp.bits.data := compQ.bits.rdData
   sbComp.valid := compQ.valid & !compQ.bits.isBar & hasCommit
   sbComp.bits.entryId := compQ.bits.rdData
+  sbComp.bits.isResource := false.B
 
   compQ.ready := hasCommit & Mux(compQ.bits.isBar, instResp.ready, sbComp.ready)
 

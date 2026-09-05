@@ -2,6 +2,7 @@ package rvtng.top
 
 import chisel3._
 import chisel3.util._
+import rvtng.res.ResourceTcsr
 import rvtng.utils.{Context, RVTGlobalControlStatusRegisters, RVTIntPlacer}
 
 class RVTNGInstDispatch(
@@ -26,6 +27,8 @@ class RVTNGInstDispatch(
   val sbResp = IO(Flipped(Decoupled(new TensorResp)))
   val intReq = IO(Decoupled(new TensorInst))
   val intResp = IO(Flipped(Decoupled(new TensorResp)))
+  val resourceReq = IO(Decoupled(new TensorInst))
+  val resourceResp = IO(Flipped(Decoupled(new TensorResp)))
 
   private val instQ = Queue(instReq, 2)
 
@@ -33,12 +36,14 @@ class RVTNGInstDispatch(
   private val inst = instQ.bits.instWord
   private val decodeIsTCSRorScoreboard = inst(31, 27) === 0.U
   private val decodeUnit = inst(26, 23)
-  private val decodeUnitSb = inst(17, 13)
+  private val decodeUnitSb = inst(22, 13)
 
   private val decodeIs64B = inst(6, 0) === "h3f".U
   private val decodeIs32B = inst(6, 0) === "h0b".U
 
   private val decodeIsScoreboard = decodeIsTCSRorScoreboard && decodeUnit === 0.U && decodeUnitSb === 0.U && decodeIs32B
+  // Context2 与全部 Resource TCSR 先交给 LocalScheduler，Produce 写登记成功后再送执行单元。
+  private val decodeIsResource = ResourceTcsr.handles(inst)
   private val decodeIsContext = decodeIsTCSRorScoreboard && decodeUnit === 0.U &&
     inst(22, 13) === Context.address.U && decodeIs32B
   private val decodeIsContextRead = decodeIsContext && inst(12)
@@ -55,7 +60,7 @@ class RVTNGInstDispatch(
   private val decodeIsVecInst = decodeIs32B && !decodeIsTCSRorScoreboard && !decodeIsDma && !decodeIsMat
   private val decodeIsVec = decodeIsVecTcsr || decodeIsVecInst
   private val decodeIsMacro = (decodeIsTCSRorScoreboard && (decodeUnit === 4.U || decodeUnit === 0.U && decodeUnitSb === 4.U) && decodeIs32B) || decodeIs64B
-  private val illegal = !(decodeIsScoreboard | decodeIsContext | decodeIsGlobalCsr |
+  private val illegal = !(decodeIsScoreboard | decodeIsContext | decodeIsGlobalCsr | decodeIsResource |
     decodeIsMat | decodeIsDma | decodeIsVec | decodeIsMacro)
 
   sbReq.bits    := instQ.bits
@@ -64,6 +69,7 @@ class RVTNGInstDispatch(
   vecReq.bits   := instQ.bits
   macroReq.bits := instQ.bits
   intReq.bits   := instQ.bits
+  resourceReq.bits := instQ.bits
   private val contextWriteValid = instQ.valid && decodeIsContextWrite
   private val matContextReady = if (enableMat) matReq.ready else true.B
   private val dmaContextReady = if (enableLSU) dmaReq.ready else true.B
@@ -74,6 +80,7 @@ class RVTNGInstDispatch(
 
   sbReq.valid := instQ.valid && decodeIsScoreboard
   intReq.valid := instQ.valid && decodeIsGlobalCsr
+  resourceReq.valid := instQ.valid && decodeIsResource
   matReq.valid := instQ.valid && decodeIsMat ||
     (if (enableMat) contextWriteValid && dmaContextReady && vecContextReady && macroContextReady else false.B)
   dmaReq.valid := instQ.valid && decodeIsDma ||
@@ -95,6 +102,7 @@ class RVTNGInstDispatch(
                  (dmaReq.ready & decodeIsDma)        | (vecReq.ready & decodeIsVec)     |
                  (macroReq.ready & decodeIsMacro)    |
                  (intReq.ready & decodeIsGlobalCsr)  |
+                 (resourceReq.ready & decodeIsResource) |
                  (allContextTargetsReady & decodeIsContextWrite) |
                  (contextResp.ready & decodeIsContextRead) |
                   illegal
@@ -104,7 +112,7 @@ class RVTNGInstDispatch(
   }
 
   // RR-Arbiter of write-back
-  private val arb = Module(new RRArbiter(instResp.bits.cloneType, 7, initLastGrant = true)).io
+  private val arb = Module(new RRArbiter(instResp.bits.cloneType, 8, initLastGrant = true)).io
   arb.in(0) <> sbResp
   arb.in(1) <> matResp
   arb.in(2) <> dmaResp
@@ -112,6 +120,7 @@ class RVTNGInstDispatch(
   arb.in(4) <> macroResp
   arb.in(5) <> contextResp
   arb.in(6) <> intResp
+  arb.in(7) <> resourceResp
   instResp <> Queue(arb.out, 2)
 
 }

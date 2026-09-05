@@ -36,8 +36,7 @@ class MatTopDecodeProbe extends Module {
   private val decodeCsrReq = io.inst.instWord(31, 23) === 0b000000010.U
   private val decodeContextWrite = io.inst.instWord(31, 23) === 0.U &&
     io.inst.instWord(22, 13) === Context.address.U && !io.inst.instWord(12)
-  private val decodeCompReq = io.inst.instWord(31, 23) === 0.U &&
-    io.inst.instWord(22, 17) === 0.U
+  private val decodeCompReq = rvtng.res.ResourceTcsr.isUnitScoreboard(io.inst.instWord, 2)
 
   io.decodeMatTaskSplit := decodeMatTaskSplit
   io.decodeConvTaskSplit := decodeConvTaskSplit

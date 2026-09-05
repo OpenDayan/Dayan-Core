@@ -5,6 +5,7 @@ import chisel3.util._
 import freechips.rocketchip.amba.axi4._
 import rvtng.bus.AXI4URAMUser
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
+import rvtng.res.ResourceTcsr
 import rvtng.utils.{ClockGate, Context, ControlStatusRegistersCore, InstScoreboard, RVTIntPlacer}
 import xs.utils.mbist.MbistPipeline
 
@@ -54,7 +55,7 @@ class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module with Requi
   private val instruction = instReq.bits.instWord
   private val decodeTask = instruction(31, 25) === 0b0000100.U
   private val decodeCsr = instruction(31, 23) === 0b000000001.U
-  private val decodeScoreboard = instruction(31, 23) === 0.U && instruction(22, 17) === 0.U
+  private val decodeScoreboard = ResourceTcsr.isUnitScoreboard(instruction, 1)
   private val decodeContextWrite = instruction(31, 23) === 0.U &&
     instruction(22, 13) === Context.address.U && !instruction(12)
   private val decodeIllegal = !(decodeTask || decodeCsr || decodeScoreboard || decodeContextWrite)

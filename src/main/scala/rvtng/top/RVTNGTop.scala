@@ -8,6 +8,7 @@ import rvtng.neomat.{MatParams, MatTop}
 import rvtng.neovec.{NeoVecTop, VecParams => NeoVecParams}
 import rvtng.neodma.{NeoDMAParams, NeoDMATop}
 import rvtng.neouram.{URAMParms, PartialURAM}
+import rvtng.res.{ResourceLocalScheduler, ShareResourcePort}
 import rvtng.utils.{
   genPipe,
   PerformanceCounterUnit,
@@ -31,7 +32,9 @@ case class RVTNGTopConfig(
   enableMat: Boolean = true,
   enableLSU: Boolean = true,
   enableVec: Boolean = true,
-  enableMacro: Boolean = true
+  enableMacro: Boolean = true,
+  resourceIssueEntries: Int = 16,
+  resourceWaitEntries: Int = 64
 )
 
 object RVTNGTopConfig {
@@ -43,7 +46,9 @@ object RVTNGTopConfig {
       enableMat = bool("enableMat", true),
       enableLSU = bool("enableLSU", true),
       enableVec = bool("enableVec", true),
-      enableMacro = bool("enableMacro", true)
+      enableMacro = bool("enableMacro", true),
+      resourceIssueEntries = sys.props.get(prefix + "resourceIssueEntries").map(_.toInt).getOrElse(16),
+      resourceWaitEntries = sys.props.get(prefix + "resourceWaitEntries").map(_.toInt).getOrElse(64)
     )
   }
 }
@@ -86,10 +91,21 @@ class RVTNGTop(
   SramHelper.genSramCtrlBundleTop() := uramRamctl
   // Scoreboard
   private val sb = Module(new RVTNGScoreBoard(16, 4))
+  private val unitIds = Seq(2, 3, 1, 4)
+  private val enabledUnits = Seq(config.enableMat, config.enableVec, config.enableLSU, config.enableMacro)
+  private val activeUnitIds = unitIds.zip(enabledUnits).collect { case (id, true) => id }
+  private val resource = Module(new ResourceLocalScheduler(
+    unitIds = activeUnitIds,
+    issueEntries = config.resourceIssueEntries,
+    waitEntries = config.resourceWaitEntries
+  ))
 
   val instReq = IO(Flipped(Decoupled(new TensorInst)))
   val instResp = IO(Decoupled(new TensorResp))
   val interrupt = IO(Output(Bool()))
+  // 每核只例化 LocalScheduler；Cluster 将这些端口连接到同一个 ResourceGlobalMgr。
+  val sharedResource = IO(new ShareResourcePort)
+  val resourceClear = IO(Input(Bool()))
   val axi4 = dma.toSeq.map(d => IO(d.axi.cloneType))
   val axi4s = IO(Flipped(axi2u.axi4.cloneType))
   val perf = IO(Output(new RVTPerfEvent))
@@ -109,11 +125,44 @@ class RVTNGTop(
   RVTIntPlacer("tensor_inst_watchdog_timeout", instWatchdog.io.timeout)
   disp.instResp <> instResp
 
+  resource.io.instReq <> disp.resourceReq
+  resource.io.instResp <> disp.resourceResp
+  resource.io.shared <> sharedResource
+  resource.io.clear := resourceClear
+  sb.resourceToken <> resource.io.token
+  resource.io.tokenExt := sb.tokenExt
+  RVTIntPlacer("resource_scheduler_error", resource.io.error, resource.io.errorAddr)
+
+  // Resource Produce 的登记与向单元转发共用一次握手，前端不能让后继指令越过它。
+  // 完成端按随指令保存的 isResource 分流，普通 Produce 继续进入原 Scoreboard。
+  private val resourceProduceReady = WireDefault(VecInit(Seq.fill(unitIds.size)(false.B)))
+  resource.io.produceReq.ready := resourceProduceReady.asUInt.orR
+  private def connectUnit(
+    index: Int,
+    unitReq: DecoupledIO[TensorInst], unitResp: DecoupledIO[TensorResp],
+    completion: DecoupledIO[ScoreboardComp],
+    dispatchReq: DecoupledIO[TensorInst], dispatchResp: DecoupledIO[TensorResp]
+  ): Unit = {
+    val selected = resource.io.produceReq.bits.instWord(16, 13) === unitIds(index).U
+    val resourceValid = resource.io.produceReq.valid && selected
+    unitReq.valid := dispatchReq.valid || resourceValid
+    unitReq.bits := Mux(resourceValid, resource.io.produceReq.bits, dispatchReq.bits)
+    dispatchReq.ready := unitReq.ready && !resourceValid
+    resourceProduceReady(index) := selected && unitReq.ready
+    unitResp <> dispatchResp
+    assert(!(dispatchReq.valid && resourceValid), "Resource Produce bypassed instruction order")
+
+    val resourceComp = resource.io.sbComp(activeUnitIds.indexOf(unitIds(index)))
+    sb.sbComp(index).valid := completion.valid && !completion.bits.isResource
+    sb.sbComp(index).bits := completion.bits
+    resourceComp.valid := completion.valid && completion.bits.isResource
+    resourceComp.bits := completion.bits
+    completion.ready := Mux(completion.bits.isResource, resourceComp.ready, sb.sbComp(index).ready)
+  }
+
   mat match {
     case Some(m) =>
-      m.instReq <> disp.matReq
-      m.instResp <> disp.matResp
-      m.sbComp <> sb.sbComp(0)
+      connectUnit(0, m.instReq, m.instResp, m.sbComp, disp.matReq, disp.matResp)
     case None =>
       disp.matReq.ready := true.B
       disp.matResp.valid := false.B
@@ -124,9 +173,7 @@ class RVTNGTop(
   }
   vec match {
     case Some(v) =>
-      v.instReq <> disp.vecReq
-      v.instResp <> disp.vecResp
-      v.sbComp <> sb.sbComp(1)
+      connectUnit(1, v.instReq, v.instResp, v.sbComp, disp.vecReq, disp.vecResp)
     case None =>
       disp.vecReq.ready := true.B
       disp.vecResp.valid := false.B
@@ -137,9 +184,7 @@ class RVTNGTop(
   }
   macroUnit match {
     case Some(m) =>
-      m.instReq <> disp.macroReq
-      m.instResp <> disp.macroResp
-      m.sbComp <> sb.sbComp(3)
+      connectUnit(3, m.instReq, m.instResp, m.sbComp, disp.macroReq, disp.macroResp)
     case None =>
       disp.macroReq.ready := true.B
       disp.macroResp.valid := false.B
@@ -150,9 +195,7 @@ class RVTNGTop(
   }
   dma match {
     case Some(d) =>
-      d.instReq <> disp.dmaReq
-      d.instResp <> disp.dmaResp
-      d.sbComp <> sb.sbComp(2)
+      connectUnit(2, d.instReq, d.instResp, d.sbComp, disp.dmaReq, disp.dmaResp)
       axi4.foreach(topAxi => d.axi <> topAxi)
     case None =>
       disp.dmaReq.ready := true.B
@@ -271,6 +314,8 @@ abstract class RVTNGDemoTopBase(
   val instReq = IO(Flipped(Decoupled(new TensorInst)))
   val instResp = IO(Decoupled(new TensorResp))
   val interrupt = IO(Output(Bool()))
+  val sharedResource = IO(new ShareResourcePort)
+  val resourceClear = IO(Input(Bool()))
   val axi4s = IO(Flipped(new AXI4Bundle(axi4sParms)))
   // DPI Instance
   private val axi4 = if (config.enableLSU) Some(Module(new DPIAXI4(axi4Parms, 0)).axi) else None
@@ -285,6 +330,8 @@ abstract class RVTNGDemoTopBase(
   core.instReq <> instReq
   core.instResp <> instResp
   interrupt := core.interrupt
+  core.sharedResource <> sharedResource
+  core.resourceClear := resourceClear
   core.axi4.foreach { dmaAxi => axi4.foreach(_ <> dmaAxi) }
   core.axi4s <> axi4s
   pcu.io.events(0).core := core.perf

@@ -5,6 +5,7 @@ import chisel3._
 import chisel3.util._
 import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
 import rvtng.utils.{Context, InstScoreboard, RVTIntPlacer}
+import rvtng.res.ResourceTcsr
 import rvtng.neouram.{URAMParms, URAMChannelParms, PartialURAM, URAMIf}
 
 case class VecParams(
@@ -63,7 +64,7 @@ class NeoVecTop(params: VecParams) extends Module {
     val is_64b = instWord(6, 0) === 0b0111111.U(7.W)
     val is_context_write = (instWord(31, 23) === 0.U) &&
         (instWord(22, 13) === Context.address.U) && !instWord(12) && !is_64b
-    val is_sb  = (instWord(31, 23) === 0.U) && (instWord(22, 17) === 0.U) && !is_64b
+    val is_sb = ResourceTcsr.isUnitScoreboard(instWord, 4)
     val is_csr = (instWord(31, 23) === 0b000000100.U(9.W)) && !is_64b
     val is_err = !(is_64b || is_sb || is_csr || is_context_write)
 
