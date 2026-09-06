@@ -8,11 +8,11 @@ object ResourceTable {
   def waitStatus(ready: UInt, free: UInt, phase: Bool, state: ResourceSnapshot): (Bool, UInt) = {
     val election = ready & free
     val occupied = state.valid | state.busy
-    // phase 未变且资源仍 FREE 时可成为生产者；phase 已变且资源 READY 时可成为消费者。
-    // 两者之外继续等待，防止下一代候选误用上一代结果。
+    // 同一生命周期内，FREE 候选可成为生产者，READY 候选可成为消费者。
+    // phase 失配的旧生命周期候选继续等待，不能误用当前生命周期的结果。
     val samePhase = (election & state.phase).orR === phase
     val producer = !(election & occupied).orR && samePhase
-    val consumer = !(election & ~state.valid).orR && !samePhase
+    val consumer = !(election & ~state.valid).orR && samePhase
     // 选举资源单独判定，其余输入必须 READY、输出必须 FREE。
     val available = !(ready & ~election & ~state.valid).orR &&
       !(free & ~election & occupied).orR &&
@@ -69,13 +69,15 @@ class ResourceTable extends Module {
       when(cmd.op === ResourceOp.tryAlloc && reserve(i)) {
         next(i).busy := true.B
         next(i).valid := false.B
-        next(i).phase := !entries(i).phase
       }
-      // Wait 只检查输入；直到 Produce 完成才递减消费者计数，最后一次消费使资源回到 FREE。
+      // Wait 只检查输入；直到 Produce 完成才递减计数。最后一次消费结束生命周期并翻转 phase。
       when(cmd.op === ResourceOp.produce) {
         when(cmd.ready(i)) {
           next(i).consumers := entries(i).consumers - 1.U
           next(i).valid := entries(i).consumers =/= 1.U
+          when(entries(i).consumers === 1.U) {
+            next(i).phase := !entries(i).phase
+          }
         }
         when(cmd.publish(i)) {
           next(i).consumers := cmd.consumers

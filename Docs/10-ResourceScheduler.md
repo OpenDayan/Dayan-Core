@@ -66,6 +66,12 @@ Consumer count and a phase bit. FREE has both state bits clear. The core keeps
 only `valid`, `busy` and `phase` for each shared entry, packed as three 32-bit
 maps; shared counts exist only in the central scheduler.
 
+`phase` is the Resource lifecycle code. It remains unchanged while one
+lifecycle moves from FREE to BUSY to READY, including non-final consumption.
+The final consumption changes READY to FREE and flips `phase`, starting the
+next lifecycle. An election Wait may become a PRODUCER on FREE or a CONSUMER
+on READY only when the current `phase` equals its registration snapshot.
+
 Wait registration and Resource Produce acceptance resolve logical masks through
 Context2. Context2 resets to `0x200400`: both windows have BASE=0, COUNT=32,
 matching cmodel. The current ISA text does not specify a Context2 reset value.
@@ -80,7 +86,9 @@ shared election registration. Issue Queue entries remain packed in registration 
 Selection uses signed 3-bit QoS, then the earliest eligible entry. Removing an
 entry shifts only its younger successors. No wrapping age counter is needed.
 Wait issue checks READY inputs without decrementing them; Produce completion
-performs the eventual input decrements and output publication atomically.
+performs the eventual input decrements and output publication atomically. A
+final input decrement also flips that Resource's `phase`; output publication
+does not change it.
 
 Local election registration snapshots the local phase. Shared election
 registration reserves a Wait slot and backpressures the CSR until the central
@@ -97,7 +105,7 @@ Each core allows one outstanding request, so transaction IDs are unnecessary.
 
 | Operation | Fields | Result |
 | --- | --- | --- |
-| `tryAlloc` | `ready`, `free`, election `phase` | Atomically check all dependencies and reserve all outputs. Contention returns `success=0, error=0`, without modifying any entry. |
+| `tryAlloc` | `ready`, `free`, election `phase` | Atomically check all dependencies and reserve all outputs without changing their lifecycle codes. An election Consumer requires a matching `phase`. Contention returns `success=0, error=0`, without modifying any entry. |
 | `produce` | `ready` is the consume mask; `publish` is zero or one-hot; `consumers` is the output count | Check every input/output, then consume and publish together. Invalid state returns `success=0, error=1`, without modifying any entry. |
 | `snapshot` | No resource masks required | Return the current state without modifying it. |
 
@@ -236,7 +244,8 @@ The cluster harness connects two schedulers to real `InstScoreboard` instances
 and one central scheduler. Tests cover completion watermarks and routing flags,
 Context2 and consume snapshots, full 8-bit counts, QoS/age ordering, 64-entry
 backpressure, 1/3/16-entry scheduling windows, queued runnable Waits outside the
-Issue Queue, producer election generations, cross-core reservation races and
+Issue Queue, lifecycle-code transitions, producer election generations,
+READY-time election Consumers, cross-core reservation races and
 retry after release, mixed-operation failure on either side, shared
 request/response backpressure and locking of younger Issue Queue entries,
 stale-copy progress under local load, malformed commands, table clearing and

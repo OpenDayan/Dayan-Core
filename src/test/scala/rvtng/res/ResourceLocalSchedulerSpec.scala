@@ -359,14 +359,17 @@ class ResourceLocalSchedulerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
       val winner = d.tokens.indices.find(i => d.tokens(i).contains((BigInt(40 + i), 1))).get
       val loser = 1 - winner
       assert(d.read(winner, ResourceTcsr.tokenExt) == 1)
-      d.produce(winner, output = 32, count = 1)
+      d.produce(winner, output = 32, count = 2)
       d.token(loser, 40 + loser, role = 2)
       assert(d.read(loser, ResourceTcsr.tokenExt) == 2)
+      // READY 期间登记的候选快照同一生命周期的 phase，应直接作为 Consumer 发射。
       d.waitFor(winner, 42, ready = shared, free = shared)
-      d.step(20)
-      assert(!d.tokens(winner).exists(_._1 == 42))
+      d.token(winner, 42, role = 2)
       d.produce(loser, output = 255, count = 0, consume = shared)
-      d.token(winner, 42, role = 1)
+      d.produce(winner, output = 255, count = 0, consume = shared)
+      // 最后一次消费结束生命周期并翻转 phase，之后登记的候选进入下一代。
+      d.waitFor(winner, 43, ready = shared, free = shared)
+      d.token(winner, 43, role = 1)
       assert(d.errors.forall(_ == 0))
     }
   }
@@ -395,7 +398,7 @@ class ResourceLocalSchedulerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
     }
   }
 
-  it should "keep election registration pending while another core changes the shared phase" in {
+  it should "snapshot a new shared lifecycle after an earlier lifecycle completes" in {
     simulate(new ResourceClusterHarness) { dut =>
       val d = new Driver(dut)
       val shared = BigInt(1) << 32
@@ -418,6 +421,8 @@ class ResourceLocalSchedulerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
       d.produce(0, output = 32, count = 1)
       d.waitFor(0, 82, ready = shared)
       d.token(0, 82)
+      d.produce(0, output = 255, count = 0, consume = shared)
+      d.until("earlier shared lifecycle completion") { !dut.io.busy(0).peek().litToBoolean }
       dut.io.sharedReqEnable(1).poke(true.B)
       d.step(8)
       dut.io.instReq(1).ready.expect(false.B)
@@ -425,9 +430,6 @@ class ResourceLocalSchedulerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
       d.until("election snapshot return") { dut.io.instReq(1).ready.peek().litToBoolean }
       d.step()
       dut.io.instReq(1).valid.poke(false.B)
-      d.step(20)
-      assert(d.tokens(1).isEmpty)
-      d.produce(0, output = 255, count = 0, consume = shared)
       d.token(1, 80, role = 1)
       assert(d.errors.forall(_ == 0))
     }

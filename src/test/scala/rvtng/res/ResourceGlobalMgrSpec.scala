@@ -64,7 +64,7 @@ class ResourceGlobalMgrSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.clients(0).resp.valid.expect(true.B)
       dut.io.clients(0).resp.bits.state.valid.expect(0.U)
       dut.io.clients(0).resp.bits.state.busy.expect(2.U)
-      dut.io.clients(0).resp.bits.state.phase.expect(2.U)
+      dut.io.clients(0).resp.bits.state.phase.expect(0.U)
 
       dut.io.clients(0).resp.ready.poke(true.B)
       dut.clock.step()

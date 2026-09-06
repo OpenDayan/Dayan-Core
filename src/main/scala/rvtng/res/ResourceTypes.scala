@@ -15,7 +15,9 @@ object ResourceRole {
   def consumer: UInt = 2.U(2.W)
 }
 
-/** 权威资源表的一项；valid 表示 READY，busy 表示 BUSY，两者均为零表示 FREE。 */
+/** 权威资源表的一项；valid 表示 READY，busy 表示 BUSY，两者均为零表示 FREE。
+  * phase 是生命周期代号，仅在最后一次消费使 READY 返回 FREE 时翻转。
+  */
 class ResourceEntry extends Bundle {
   val valid = Bool()
   val busy = Bool()
