@@ -27,13 +27,13 @@ object ResourceTable {
   *
   * 组合计算整组操作的合法性和下一状态；仅在所有检查通过且 commit 拉高时整体更新。
   * result.state 是提交后的候选快照，供 GlobalMgr 随响应返回；state 始终是当前状态。
-  * clear 将 valid、busy、消费者计数和 phase 全部清零，且不能与 commit 同拍。
+  * clear 的每个置位 bit 将对应项的 valid、busy、消费者计数和 phase 清零，且不能与 commit 同拍。
   */
 class ResourceTable extends Module {
   val io = IO(new Bundle {
     val command = Input(new ResourceCommand)
     val commit = Input(Bool())
-    val clear = Input(Bool())
+    val clear = Input(UInt(32.W))
     val state = Output(new ResourceSnapshot)
     val result = Output(new ResourceResult)
   })
@@ -93,8 +93,12 @@ class ResourceTable extends Module {
     assert(io.result.success, "Resource table committed a failed transaction")
     entries := next
   }
-  when(io.clear) {
+  when(io.clear.orR) {
     assert(!io.commit, "Resource clear overlapped a transaction")
-    entries := 0.U.asTypeOf(entries)
+    for (i <- 0 until 32) {
+      when(io.clear(i)) {
+        entries(i) := 0.U.asTypeOf(new ResourceEntry)
+      }
+    }
   }
 }

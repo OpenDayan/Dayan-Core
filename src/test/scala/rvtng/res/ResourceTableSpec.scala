@@ -8,7 +8,7 @@ class ResourceTableSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   it should "consume only at completion and reject a whole invalid transaction" in {
     simulate(new ResourceTable) { dut =>
-      dut.io.clear.poke(false.B)
+      dut.io.clear.poke(0.U)
       dut.io.commit.poke(false.B)
       dut.io.command.op.poke(ResourceOp.snapshot)
       dut.io.command.ready.poke(0.U)
@@ -90,7 +90,7 @@ class ResourceTableSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   it should "elect one producer per phase and defer next-generation candidates" in {
     simulate(new ResourceTable) { dut =>
-      dut.io.clear.poke(false.B)
+      dut.io.clear.poke(0.U)
       dut.io.commit.poke(false.B)
       dut.io.command.op.poke(ResourceOp.tryAlloc)
       dut.io.command.ready.poke(1.U)

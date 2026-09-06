@@ -364,7 +364,7 @@ class ResourceLocalScheduler(
   // Global 失败时 Local 不发生任何部分更新；非法 Produce 报错后结束该笔事务。
   local.io.commit := localWait || doProduce && !produceShared && local.io.result.success ||
     sharedSuccess && (action === allocateWait || action === completeProduce)
-  local.io.clear := io.clear || write && isClear
+  local.io.clear := Mux(io.clear || write && isClear, "hffffffff".U(32.W), 0.U(32.W))
   io.error := io.instReq.fire && csrError || doProduce && local.io.result.error ||
     sharedDone && io.shared.resp.bits.error
   // 异步错误携带对应 Produce 的地址，不能使用当拍已切换到其他指令的前端地址。

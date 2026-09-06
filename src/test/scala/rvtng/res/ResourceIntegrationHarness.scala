@@ -28,7 +28,7 @@ class ResourceIntegrationHarness(configs: Seq[RVTNGTopConfig]) extends Module wi
   })
 
   private val globalMgr = Module(new ResourceGlobalMgr(configs.size))
-  globalMgr.io.clear := false.B
+  globalMgr.io.clear := 0.U
   private val uram = URAMParms(uramBankSize = 4096)
   private val mat = NeoMatTestSupport.smallMatTopParams.copy(addrWidth = uram.addrWidth, uramParms = uram)
   private val dma = NeoDMAParams(log2MaxOutStanding = 6, maxBurstLen = 2, uramParams = uram)

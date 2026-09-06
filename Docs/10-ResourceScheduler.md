@@ -148,9 +148,10 @@ updates. Per-unit descriptor queues retain enough ordering information to drain
 pre-clear Produce completions without applying them to new allocations.
 Registered Wait entries are currently retained across external `clear`.
 
-The central scheduler exposes only `clear` as a table-clear control. It directly
-clears its 32 shared entries and blocks new requests for that cycle. The cluster
-owner ensures that prior resource users and accepted transactions have drained.
+The central scheduler exposes a 32-bit `clear` mask as its table-clear control.
+Each set bit directly clears the corresponding shared entry and blocks new
+requests for that cycle. The cluster owner ensures that prior resource users
+and accepted transactions have drained.
 Clearing one core's Shared copy does not clear the authoritative shared table.
 
 ## Top-Level Connections
@@ -182,10 +183,9 @@ is needed. LOCAL_RESOURCE_INIT checks pending Waits, Produces and resource
 tokens; software must drain other resource users before initialization.
 
 Cluster integration connects `core.sharedResource <> globalMgr.io.clients(i)`.
-The cluster's MMIO controller drives `globalMgr.io.clear` after draining users
-and accepted transactions. Neither the ISA repository nor cmodel currently
-defines a concrete cluster MMIO initialization address, so this implementation
-provides the control input without assigning an address.
+The ControlXbar register at `0x6000` drives the 32-bit
+`globalMgr.io.clear` mask after draining users and accepted transactions.
+Writing a set bit clears the corresponding physical shared-resource entry.
 
 ## Cmodel Compatibility
 

@@ -9,14 +9,14 @@ import chisel3.util._
   * 每拍轮询选中一核，原子检查并更新整组资源，随后返回成功/失败及更新后的状态快照。
   * Try-Alloc 竞争失败不修改任何资源；成功请求以 req.fire 为全局串行化点。
   * 本模块在 Cluster 层例化，不在 RVTNGTop 或 ResourceLocalScheduler 内例化。
-  * clear 由 Cluster 在资源使用者和已接受事务全部排空后拉高。
+  * clear 由 Cluster 在资源使用者和已接受事务全部排空后以 32 位掩码拉高。
   */
 class ResourceGlobalMgr(nCores: Int = 4) extends Module {
   require(nCores > 0)
 
   val io = IO(new Bundle {
     val clients = Vec(nCores, Flipped(new ShareResourcePort))
-    val clear = Input(Bool())
+    val clear = Input(UInt(32.W))
   })
 
   // 所有客户端共用一张资源表；每核独立保留一个响应槽，避免响应背压阻塞其他核。
@@ -34,8 +34,8 @@ class ResourceGlobalMgr(nCores: Int = 4) extends Module {
     io.clients(i).resp <> responses(i).deq
   }
 
-  // 失败操作只返回结果；成功操作才提交整张表的下一状态。clear 当拍禁止新请求握手。
-  arb.out.ready := !io.clear
+  // 失败操作只返回结果；成功操作才提交整张表的下一状态。非零 clear 掩码当拍禁止新请求握手。
+  arb.out.ready := !io.clear.orR
   table.io.command := arb.out.bits
   table.io.commit := arb.out.fire && table.io.result.success
   table.io.clear := io.clear

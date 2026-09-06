@@ -22,7 +22,7 @@ class ResourceClusterHarness(waitEntries: Int = 64, issueEntries: Int = 16) exte
   })
   // GlobalMgr 位于 Cluster 层，两核只通过流式接口访问共享资源。
   private val globalMgr = Module(new ResourceGlobalMgr(2))
-  globalMgr.io.clear := false.B
+  globalMgr.io.clear := 0.U
   for (i <- 0 until 2) {
     val core = Module(new ResourceLocalScheduler(
       unitIds = Seq(1, 2), waitEntries = waitEntries, issueEntries = issueEntries, tokenEntries = 2))
