@@ -124,7 +124,7 @@ class RVTNGInstDispatchSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   it should "route Resource TCSRs without aliasing ordinary Produce or execution-unit CSRs" in {
     simulate(new RVTNGInstDispatch) { dut =>
       clearInputs(dut)
-      for (address <- Seq(0x011) ++ (0x020 to 0x02f) ++ (0x030 to 0x036);
+      for (address <- Seq(0x011) ++ (0x020 to 0x02f) ++ (0x030 to 0x037);
            read <- Seq(false, true)) {
         drive(dut, tcsrInst(unit = 0, addr = address, read = read))
         dut.resourceReq.valid.expect(true.B)

@@ -65,10 +65,12 @@ class ResourceLocalSchedulerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
     def context(core: Int, base: Int = 0, count: Int = 32, sharedBase: Int = 0, sharedCount: Int = 32): Unit =
       request(core, ResourceTcsr.context, base | (count << 5) | (sharedBase << 11) | (sharedCount << 16))
 
-    def waitFor(core: Int, token: Int, ready: BigInt = 0, free: BigInt = 0, qos: Int = 0): Unit = {
+    def waitFor(core: Int, token: Int, ready: BigInt = 0, free: BigInt = 0, qos: Int = 0,
+      phase: BigInt = 0): Unit = {
       request(core, ResourceTcsr.waitReady, ready)
       request(core, ResourceTcsr.waitFree, free)
       request(core, ResourceTcsr.waitQos, qos & 7)
+      request(core, ResourceTcsr.waitPhase, phase)
       request(core, ResourceTcsr.waitToken, token)
     }
 
@@ -143,12 +145,14 @@ class ResourceLocalSchedulerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
       assert(d.read(0, ResourceTcsr.waitFree) == 0)
       assert(d.read(0, ResourceTcsr.waitReady) == 0)
       assert(d.read(0, ResourceTcsr.waitQos) == 0)
+      assert(d.read(0, ResourceTcsr.waitPhase) == 0)
       dut.io.token(0).ready.poke(true.B)
       d.until("QoS tokens") { d.tokens(0).size == 6 }
       assert(d.tokens(0).map(_._1).toSeq == Seq(900, 901, 3, 4, 2, 1).map(BigInt(_)))
 
       d.fillTokens(0)
       for (i <- 0 until 64) d.request(0, ResourceTcsr.waitToken, 1000 + i)
+      d.request(0, ResourceTcsr.waitPhase, BigInt(1) << 63)
       dut.io.instReq(0).bits.instWord.poke(((ResourceTcsr.waitToken << 13) | 0x0b).U)
       dut.io.instReq(0).bits.rdData.poke(1064.U)
       dut.io.instReq(0).valid.poke(true.B)
@@ -156,11 +160,18 @@ class ResourceLocalSchedulerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
         dut.io.instReq(0).ready.expect(false.B)
         d.step()
       }
+      // An unaccepted WAIT must leave all staging values intact.
+      dut.io.instReq(0).valid.poke(false.B)
+      assert(d.read(0, ResourceTcsr.waitPhase) == (BigInt(1) << 63))
+      dut.io.instReq(0).bits.instWord.poke(((ResourceTcsr.waitToken << 13) | 0x0b).U)
+      dut.io.instReq(0).bits.rdData.poke(1064.U)
+      dut.io.instReq(0).valid.poke(true.B)
       dut.io.token(0).ready.poke(true.B)
       d.until("Wait credit after issue") { dut.io.instReq(0).ready.peek().litToBoolean }
       d.step()
       dut.io.instReq(0).valid.poke(false.B)
       d.token(0, 1064)
+      assert(d.read(0, ResourceTcsr.waitPhase) == 0)
       assert(d.tokens(0).filter(_._1 >= 1000).map(_._1).toSeq == (1000 to 1064).map(BigInt(_)))
       assert(d.errors.forall(_ == 0))
     }
@@ -343,7 +354,7 @@ class ResourceLocalSchedulerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
     }
   }
 
-  it should "snapshot shared election phases and report roles at token pop" in {
+  it should "use software shared election phases and report roles at token pop" in {
     simulate(new ResourceClusterHarness) { dut =>
       val d = new Driver(dut)
       val shared = BigInt(1) << 32
@@ -362,13 +373,13 @@ class ResourceLocalSchedulerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
       d.produce(winner, output = 32, count = 2)
       d.token(loser, 40 + loser, role = 2)
       assert(d.read(loser, ResourceTcsr.tokenExt) == 2)
-      // READY 期间登记的候选快照同一生命周期的 phase，应直接作为 Consumer 发射。
+      // READY 期间提交相同期望 phase 的候选可直接作为 Consumer 发射。
       d.waitFor(winner, 42, ready = shared, free = shared)
       d.token(winner, 42, role = 2)
       d.produce(loser, output = 255, count = 0, consume = shared)
       d.produce(winner, output = 255, count = 0, consume = shared)
       // 最后一次消费结束生命周期并翻转 phase，之后登记的候选进入下一代。
-      d.waitFor(winner, 43, ready = shared, free = shared)
+      d.waitFor(winner, 43, ready = shared, free = shared, phase = shared)
       d.token(winner, 43, role = 1)
       assert(d.errors.forall(_ == 0))
     }
@@ -398,39 +409,133 @@ class ResourceLocalSchedulerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
     }
   }
 
-  it should "snapshot a new shared lifecycle after an earlier lifecycle completes" in {
+  it should "register a future shared election without sampling the current generation" in {
     simulate(new ResourceClusterHarness) { dut =>
       val d = new Driver(dut)
       val shared = BigInt(1) << 32
       d.context(0)
       d.context(1)
+      d.fillTokens(1)
       dut.io.sharedReqEnable(1).poke(false.B)
       dut.io.sharedRespEnable(1).poke(false.B)
-      d.request(1, ResourceTcsr.waitReady, shared)
-      d.request(1, ResourceTcsr.waitFree, shared)
-      dut.io.instReq(1).bits.instWord.poke(((ResourceTcsr.waitToken << 13) | 0x0b).U)
-      dut.io.instReq(1).bits.rdData.poke(80.U)
-      dut.io.instReq(1).valid.poke(true.B)
-      dut.io.instReq(1).ready.expect(false.B)
-      d.step(8)
-      dut.io.sharedReq(1).valid.expect(true.B)
-      dut.io.sharedReq(1).bits.op.expect(ResourceOp.snapshot)
+      d.waitFor(1, 80, ready = shared, free = shared, phase = shared)
+      assert(d.read(1, ResourceTcsr.waitPhase) == 0)
+      dut.io.token(1).ready.poke(true.B)
+      dut.io.sharedReqEnable(1).poke(true.B)
+      dut.io.sharedRespEnable(1).poke(true.B)
+      d.step(20)
+      assert(!d.tokens(1).exists(_._1 == 80))
 
       d.waitFor(0, 81, free = shared)
       d.token(0, 81)
       d.produce(0, output = 32, count = 1)
       d.waitFor(0, 82, ready = shared)
       d.token(0, 82)
+      d.step(20)
+      assert(!d.tokens(1).exists(_._1 == 80))
       d.produce(0, output = 255, count = 0, consume = shared)
-      d.until("earlier shared lifecycle completion") { !dut.io.busy(0).peek().litToBoolean }
-      dut.io.sharedReqEnable(1).poke(true.B)
-      d.step(8)
-      dut.io.instReq(1).ready.expect(false.B)
-      dut.io.sharedRespEnable(1).poke(true.B)
-      d.until("election snapshot return") { dut.io.instReq(1).ready.peek().litToBoolean }
-      d.step()
-      dut.io.instReq(1).valid.poke(false.B)
       d.token(1, 80, role = 1)
+      assert(d.errors.forall(_ == 0))
+    }
+  }
+
+  for (shared <- Seq(false, true)) {
+    it should s"retain mapped ${if (shared) "shared" else "local"} input phases until the next publication" in {
+      simulate(new ResourceClusterHarness) { dut =>
+        val d = new Driver(dut)
+        val offset = if (shared) 32 else 0
+        val input = BigInt(1) << offset
+        val other = input << 1
+        def context(base: Int): Unit =
+          if (shared) d.context(0, sharedBase = base, sharedCount = 2)
+          else d.context(0, base = base, count = 2)
+        context(30)
+        assert(d.read(0, ResourceTcsr.waitPhase) == 0)
+        d.waitFor(0, 600, free = input | other)
+        d.token(0, 600)
+        d.produce(0, output = offset, count = 2)
+        d.produce(0, output = offset + 1, count = 1)
+        d.waitFor(0, 601, ready = input | other)
+        d.token(0, 601)
+
+        // The two inputs will have different phases. Unused bits are ignored,
+        // even outside Context2, while the valid expected bit maps to entry 30.
+        val phase = input | (BigInt(1) << (offset + 31))
+        d.waitFor(0, 602, ready = input | other, phase = phase)
+        assert(d.read(0, ResourceTcsr.waitPhase) == 0)
+        d.request(0, ResourceTcsr.waitPhase, other)
+        assert(d.read(0, ResourceTcsr.waitPhase) == other)
+        context(0)
+        d.step(20)
+        assert(!d.tokens(0).exists(_._1 == 602))
+        context(30)
+        d.produce(0, output = 255, count = 0, consume = input)
+        d.step(20)
+        assert(!d.tokens(0).exists(_._1 == 602))
+
+        // The final consume remains pending behind asynchronous unit work.
+        dut.io.issue(0)(0).poke(true.B)
+        d.step()
+        dut.io.issue(0)(0).poke(false.B)
+        d.produce(0, output = 255, count = 0, consume = input)
+        d.step(20)
+        assert(!d.tokens(0).exists(_._1 == 602))
+        dut.io.commit(0)(0).poke(true.B)
+        d.step()
+        dut.io.commit(0)(0).poke(false.B)
+        // An ordinary FREE reservation ignores Phase 0 after the phase flips.
+        d.waitFor(0, 603, free = input)
+        d.token(0, 603)
+        d.step(20)
+        assert(!d.tokens(0).exists(_._1 == 602))
+        d.produce(0, output = offset, count = 1)
+        d.token(0, 602)
+        assert(d.tokens(0).count(_._1 == 602) == 1)
+        // WAIT_PHASE reset means Phase 0, so it cannot accept this Phase 1 input.
+        d.waitFor(0, 604, ready = input)
+        d.step(20)
+        assert(!d.tokens(0).exists(_._1 == 604))
+        d.waitFor(0, 605, ready = input, free = input, phase = input)
+        d.token(0, 605, role = 2)
+        assert(d.errors.forall(_ == 0))
+      }
+    }
+  }
+
+  it should "reject a stale shared phase without reserving local outputs" in {
+    simulate(new ResourceClusterHarness) { dut =>
+      val d = new Driver(dut)
+      val shared = BigInt(1) << 32
+      d.waitFor(0, 700, free = shared)
+      d.token(0, 700)
+      d.produce(0, output = 32, count = 1)
+      d.waitFor(1, 701, ready = shared)
+      d.token(1, 701)
+      d.fillTokens(1)
+      d.waitFor(1, 702, ready = shared, free = 1)
+      d.produce(0, output = 255, count = 0, consume = shared)
+      d.waitFor(0, 703, free = shared)
+      d.token(0, 703)
+      d.produce(0, output = 32, count = 1)
+      d.waitFor(0, 704, ready = shared, phase = shared)
+      d.token(0, 704)
+
+      dut.io.sharedReqEnable(1).poke(false.B)
+      dut.io.token(1).ready.poke(true.B)
+      d.until("stale shared allocation") { dut.io.sharedReq(1).valid.peek().litToBoolean }
+      for (_ <- 0 until 8) {
+        dut.io.sharedReq(1).bits.op.expect(ResourceOp.tryAlloc)
+        dut.io.sharedReq(1).bits.ready.expect(1.U)
+        dut.io.sharedReq(1).bits.phase.expect(0.U)
+        d.step()
+      }
+      dut.io.sharedReqEnable(1).poke(true.B)
+      d.step(20)
+      assert(!d.tokens(1).exists(_._1 == 702))
+      d.waitFor(1, 705, free = 1)
+      d.token(1, 705)
+      d.waitFor(1, 706, ready = shared, phase = shared)
+      d.token(1, 706)
       assert(d.errors.forall(_ == 0))
     }
   }
@@ -444,6 +549,11 @@ class ResourceLocalSchedulerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
       assert(d.read(0, ResourceTcsr.context) == original)
       d.waitFor(0, 50, free = 4)
       d.waitFor(0, 51, ready = 3, free = 3)
+      d.request(0, ResourceTcsr.waitPhase, 3)
+      d.request(0, ResourceTcsr.waitToken, 55)
+      assert(d.read(0, ResourceTcsr.waitPhase) == 3)
+      assert(d.read(0, ResourceTcsr.waitReady) == 3)
+      assert(d.read(0, ResourceTcsr.waitFree) == 3)
       d.produce(0, output = 64, count = 1)
       d.produce(0, output = 0, count = 0)
       d.produce(0, output = 255, count = 0)
@@ -452,15 +562,80 @@ class ResourceLocalSchedulerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
       d.token(0, 52)
       // 已登记的 Wait 尚未满足，内部状态必须阻止软件初始化清表。
       d.waitFor(0, 53, ready = 1)
-      d.request(0, ResourceTcsr.localClear, 0)
+      d.request(0, ResourceTcsr.localClear, BigInt(1) << 30)
       d.produce(0, output = 0, count = 1)
       d.token(0, 53)
       d.until("scheduler drain") { !dut.io.busy(0).peek().litToBoolean }
-      d.request(0, ResourceTcsr.localClear, 0)
+      d.request(0, ResourceTcsr.localClear, BigInt(1) << 30)
       d.waitFor(0, 54, free = 1)
       d.token(0, 54)
-      assert(d.errors.toSeq == Seq(8, 0))
+      assert(d.errors.toSeq == Seq(9, 0))
       assert(!d.tokens(0).exists(t => t._1 == 50 || t._1 == 51))
+    }
+  }
+
+  it should "initialize only an unused physical mask and preserve unrelated resource lifecycles" in {
+    simulate(new ResourceClusterHarness) { dut =>
+      val d = new Driver(dut)
+      d.context(0, base = 4, count = 4)
+      d.waitFor(0, 800, free = 7)
+      d.token(0, 800)
+      d.produce(0, output = 0, count = 1)
+      d.produce(0, output = 255, count = 0, consume = 1)
+      d.waitFor(0, 801, free = 1)
+      d.token(0, 801)
+      d.produce(0, output = 0, count = 2)
+      dut.io.token(0).ready.poke(false.B)
+      d.waitFor(0, 802, ready = 1, phase = 1)
+      d.waitFor(0, 808, ready = 1, phase = 1)
+      d.waitFor(0, 803, ready = 8)
+      dut.io.issue(0)(0).poke(true.B)
+      d.step()
+      dut.io.issue(0)(0).poke(false.B)
+      d.produce(0, output = 1, count = 1)
+
+      d.request(0, ResourceTcsr.localClear, 0)
+      assert(d.read(0, ResourceTcsr.localClear) == 0)
+      assert(d.errors(0) == 0)
+      d.request(0, ResourceTcsr.localClear, (BigInt(1) << 32) | 64)
+      d.request(0, ResourceTcsr.localClear, 16 | 64)
+      d.request(0, ResourceTcsr.localClear, 32)
+      d.request(0, ResourceTcsr.localClear, 128)
+      assert(d.errors(0) == 4)
+
+      // One of two unpopped tokens still owns physical Local[4].
+      dut.io.token(0).ready.poke(true.B)
+      d.token(0, 802)
+      dut.io.token(0).ready.poke(false.B)
+      d.request(0, ResourceTcsr.localClear, 16)
+      assert(d.errors(0) == 5)
+      dut.io.token(0).ready.poke(true.B)
+      d.token(0, 808)
+      // The rejected multi-resource initializations must have preserved Local[6].
+      d.waitFor(0, 804, free = 4)
+      d.step(12)
+      assert(!d.tokens(0).exists(_._1 == 804))
+      d.produce(0, output = 2, count = 1, unit = 2)
+      d.produce(0, output = 255, count = 0, consume = 4, unit = 2)
+      d.token(0, 804)
+
+      // Clear Local[4] while Local[5]'s Produce and Local[7]'s Wait remain live.
+      // The physical mask must ignore Context2 and restore Phase 0 from Phase 1.
+      d.context(0, base = 12, count = 4)
+      d.request(0, ResourceTcsr.localClear, 16)
+      assert(d.errors(0) == 5)
+      d.context(0, base = 4, count = 4)
+      d.waitFor(0, 805, ready = 1, free = 1)
+      d.token(0, 805, role = 1)
+      d.waitFor(0, 806, free = 4)
+      d.step(12)
+      assert(!d.tokens(0).exists(_._1 == 806))
+      dut.io.commit(0)(0).poke(true.B)
+      d.step()
+      dut.io.commit(0)(0).poke(false.B)
+      d.waitFor(0, 807, ready = 2)
+      d.token(0, 807)
+      assert(d.errors.toSeq == Seq(5, 0))
     }
   }
 

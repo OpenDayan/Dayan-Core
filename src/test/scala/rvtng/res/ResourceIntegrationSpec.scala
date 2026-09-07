@@ -80,12 +80,17 @@ class ResourceIntegrationSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     simulate(new ResourceIntegrationHarness(Seq(RVTNGTopConfig()))) { dut =>
       initialize(dut)
       assert(read(dut, 0, ResourceTcsr.context) == 0x200400)
+      assert(read(dut, 0, ResourceTcsr.waitPhase) == 0)
+      val allPhases = (BigInt(1) << 64) - 1
+      send(dut, 0, ResourceTcsr.waitPhase, allPhases)
+      assert(read(dut, 0, ResourceTcsr.waitPhase) == allPhases)
       send(dut, 0, ResourceTcsr.waitQos, 0xff)
       assert(read(dut, 0, ResourceTcsr.waitQos) == 7)
       waitFor(dut, 0, 1, 0, 0x100)
       pop(dut, 0, 0x100)
       assert(read(dut, 0, ResourceTcsr.waitFree) == 0)
       assert(read(dut, 0, ResourceTcsr.waitQos) == 0)
+      assert(read(dut, 0, ResourceTcsr.waitPhase) == 0)
 
       // LSU -> MAT -> VEC -> MACRO 逐级消费前驱；每个普通 Produce 标记也经过真实完成出口。
       for (unit <- 1 to 4) {
@@ -107,7 +112,13 @@ class ResourceIntegrationSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       send(dut, 0, ResourceTcsr.produce + 4, 0xff)
       waitFor(dut, 0, 8, 0, 0x130)
       pop(dut, 0, 0x130)
-      send(dut, 0, ResourceTcsr.localClear)
+      send(dut, 0, ResourceTcsr.waitPhase, 8)
+      waitFor(dut, 0, 0, 8, 0x131)
+      assert(read(dut, 0, ResourceTcsr.waitPhase) == 0)
+      assert(read(dut, 0, 0) == 0)
+      send(dut, 0, ResourceTcsr.produce + 4, 0x103)
+      pop(dut, 0, 0x131)
+      send(dut, 0, ResourceTcsr.localClear, 0xffffffffL)
       waitFor(dut, 0, 1, 1, 0)
       dut.clock.step(20)
       // Produce/Bar[0] 写入不能弹出零值 token，TOKEN_EXT 直到真正读取才变化。
@@ -173,13 +184,13 @@ class ResourceIntegrationSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       // 不弹出任何 token，先预留全部 32 项 Local Resource。发布最后一项必须成功，
       // 若出口不足 32 项，最后一个 Wait 尚未发射，Produce 会因输出仍 FREE 而报错。
-      send(dut, 0, ResourceTcsr.localClear)
+      send(dut, 0, ResourceTcsr.localClear, 0xffffffffL)
       for (index <- 0 until 32) waitFor(dut, 0, BigInt(1) << index, 0, 0x400 + index)
       dut.clock.step(100)
       send(dut, 0, ResourceTcsr.produce + 1, 0x11f)
       assert(read(dut, 0, 1) == 0)
       assert(read(dut, 0, RVTIntHandler.InterruptCountAddress, RVTIntHandler.UnitId) == 0)
-      send(dut, 0, ResourceTcsr.localClear)
+      send(dut, 0, ResourceTcsr.localClear, 0xffffffffL)
       until(dut, "initialization must reject unpopped resource tokens")(dut.io.interrupt(0).peek().litToBoolean)
       assert(read(dut, 0, RVTIntHandler.InterruptCountAddress, RVTIntHandler.UnitId) == 1)
       for (index <- 0 until 32) pop(dut, 0, 0x400 + index)
@@ -190,12 +201,15 @@ class ResourceIntegrationSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     val config = RVTNGTopConfig(enableMat = false, enableLSU = false, enableVec = false, enableMacro = false)
     simulate(new ResourceIntegrationHarness(Seq(config))) { dut =>
       initialize(dut)
+      send(dut, 0, ResourceTcsr.waitPhase, BigInt(1) << 63)
+      assert(read(dut, 0, ResourceTcsr.waitPhase) == (BigInt(1) << 63))
       waitFor(dut, 0, 1, 0, 0x300)
       pop(dut, 0, 0x300)
+      assert(read(dut, 0, ResourceTcsr.waitPhase) == 0)
       send(dut, 0, ResourceTcsr.produce + 1, 0x100)
       assert(read(dut, 0, ResourceTcsr.produce + 1) == 0)
       assert(read(dut, 0, RVTIntHandler.InterruptCountAddress, RVTIntHandler.UnitId) == 2)
-      send(dut, 0, ResourceTcsr.localClear)
+      send(dut, 0, ResourceTcsr.localClear, 0xffffffffL)
       waitFor(dut, 0, 1, 0, 0x301)
       pop(dut, 0, 0x301)
     }

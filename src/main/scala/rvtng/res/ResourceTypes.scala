@@ -33,7 +33,7 @@ class ResourceSnapshot extends Bundle {
 }
 
 /** 对一张 32 项物理资源表的原子请求。
-  * Try-Alloc 使用 ready/free 和选举 phase；Produce 的 ready 是消费集合，publish 至多一位。
+  * Try-Alloc 使用 ready/free 和逐资源期望 phase；Produce 的 ready 是消费集合，publish 至多一位。
   * Local/Shared 拆分后，Produce 在其中一张表上可以没有任何操作。
   */
 class ResourceCommand extends Bundle {
@@ -42,7 +42,7 @@ class ResourceCommand extends Bundle {
   val free = UInt(32.W)
   val publish = UInt(32.W)
   val consumers = UInt(8.W)
-  val phase = Bool()
+  val phase = UInt(32.W)
 }
 
 /** success 表示整组操作成功；error 区分非法操作与正常竞争失败，state 为操作后的快照。 */
@@ -73,7 +73,7 @@ class ResourceWait extends Bundle {
   val free = UInt(64.W)
   val qos = SInt(3.W)
   val token = UInt(64.W)
-  val phase = Bool()
+  val phase = UInt(64.W)
 }
 
 /** 单元尚未完成的 Produce 描述符，保存指令接受时的物理掩码，避免 Context2 切换影响。 */

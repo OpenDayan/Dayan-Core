@@ -16,7 +16,7 @@ class ResourceGlobalMgrSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         client.req.bits.free.poke(1.U)
         client.req.bits.publish.poke(0.U)
         client.req.bits.consumers.poke(0.U)
-        client.req.bits.phase.poke(false.B)
+        client.req.bits.phase.poke(0.U)
         client.resp.ready.poke(false.B)
       }
       val accepted = Array.fill(2)(false)

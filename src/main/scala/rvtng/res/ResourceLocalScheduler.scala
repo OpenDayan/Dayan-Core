@@ -59,6 +59,7 @@ class ResourceLocalScheduler(
   private val waitFree = RegInit(0.U(64.W))
   private val waitReady = RegInit(0.U(64.W))
   private val waitQos = RegInit(0.S(3.W))
+  private val waitPhase = RegInit(0.U(64.W))
   private val consumeReady = RegInit(0.U(64.W))
 
   // 两级 Wait 队列共享 waitEntries 个登记额度。None-Scheduling Queue 仅排队，
@@ -70,7 +71,10 @@ class ResourceLocalScheduler(
 
   // 体系结构保证至少容纳 32 个未弹出的 Produce/Wait token，因此 Resource 路径独立提供
   // 32 项出口额度；小容量仅用于模块测试。额度保留到软件从 Produce/Bar[0] 实际弹出。
-  private val tokens = Module(new Queue(new ResourceToken, tokenEntries)).io
+  private val tokens = Module(new Queue(new Bundle {
+    val token = new ResourceToken
+    val localMask = UInt(32.W)
+  }, tokenEntries)).io
   private val produces = unitIds.map(_ => Module(new Queue(new ResourceProduce, produceDepth)).io)
   private val completionInputs = Wire(Vec(unitIds.size, Decoupled(new ResourceProduce)))
   private val completions = Wire(Decoupled(new ResourceProduce))
@@ -86,13 +90,15 @@ class ResourceLocalScheduler(
     completions.bits := 0.U.asTypeOf(new ResourceProduce)
   }
   private val responses = Module(new Queue(new TensorResp, 2)).io
-  io.token <> tokens.deq
+  io.token.valid := tokens.deq.valid
+  io.token.bits := tokens.deq.bits.token
+  tokens.deq.ready := io.token.ready
   io.instResp <> responses.deq
 
   // 每核最多一笔共享事务。离开 idle 后冻结本地资源更新和后续发射，
   // 锁存的命令跨 req/resp 背压保持不变，避免 Global 成功后还需要撤销分配。
   private val idle :: sendReq :: waitResp :: Nil = Enum(3)
-  private val allocateWait :: completeProduce :: registerWait :: refresh :: Nil = Enum(4)
+  private val allocateWait :: completeProduce :: refresh :: Nil = Enum(3)
   private val state = RegInit(idle)
   private val action = Reg(UInt(2.W))
   private val pendingShared = Reg(new ResourceCommand)
@@ -153,17 +159,16 @@ class ResourceLocalScheduler(
   private val isClear = addr === ResourceTcsr.localClear.U
   private val known = inst(31, 23) === 0.U && inst(6, 0) === "h0b".U &&
     (addr === ResourceTcsr.context.U || isProduce && unitMatch.foldLeft(false.B)(_ || _) ||
-      addr >= ResourceTcsr.waitFree.U && addr <= ResourceTcsr.tokenExt.U)
+      addr >= ResourceTcsr.waitFree.U && addr <= ResourceTcsr.waitPhase.U)
 
-  // 同时出现在 ready/free 中的单个资源表示生产者选举，登记时需要记录其 phase。
+  // READY 输入和选举资源均快照软件期望 phase，并与依赖掩码使用相同的物理映射。
   private val newWait = Wire(new ResourceWait)
   newWait.ready := mapMask(waitReady)
   newWait.free := mapMask(waitFree)
   newWait.qos := waitQos
   newWait.token := data
   private val election = newWait.ready & newWait.free
-  newWait.phase := (local.io.state.phase & election(31, 0)).orR
-  private val sharedElection = election(63, 32).orR
+  newWait.phase := mapMask(waitPhase & waitReady)
   private val waitError = ((waitReady | waitFree) & ~allowed).orR || PopCount(election) > 1.U
 
   // Produce 快照消费集合和单个发布资源。0xff 表示仅消费输入，不发布输出。
@@ -179,7 +184,10 @@ class ResourceLocalScheduler(
     ((logicalOutput | consumeReady) & ~allowed).orR || (logicalOutput & consumeReady).orR
   // 软件初始化检查内部 Wait、Produce 和待输出 token；外部 clear 不受该 CSR 检查限制。
   private val hasProduce = produces.map(_.deq.valid).foldLeft(false.B)(_ || _)
-  private val clearError = waitCount.orR || hasProduce || tokens.deq.valid
+  private val localUsers = RegInit(VecInit(Seq.fill(32)(
+    0.U(log2Ceil(waitEntries + tokenEntries + unitIds.size * produceDepth + 1).W))))
+  private val usedLocal = VecInit(localUsers.map(_.orR)).asUInt
+  private val clearError = data(63, 32).orR || (data(31, 0) & usedLocal).orR
   private val csrError = !known || (!read && (
     isWait && waitError || isProduce && produceError || isClear && clearError ||
       addr === ResourceTcsr.context.U && !validContext(data) || addr === ResourceTcsr.tokenExt.U))
@@ -192,6 +200,7 @@ class ResourceLocalScheduler(
     ResourceTcsr.waitFree.U -> waitFree,
     ResourceTcsr.waitReady.U -> waitReady,
     ResourceTcsr.waitQos.U -> waitQos.asUInt,
+    ResourceTcsr.waitPhase.U -> waitPhase,
     ResourceTcsr.consumeReady.U -> consumeReady,
     ResourceTcsr.tokenExt.U -> io.tokenExt
   ))
@@ -204,20 +213,13 @@ class ResourceLocalScheduler(
   when(!read && !csrError) {
     when(isProduce) { io.instReq.ready := state === idle && produceSpace && io.produceReq.ready }
     when(isWait) {
-      io.instReq.ready := Mux(sharedElection,
-        state === waitResp && action === registerWait && io.shared.resp.valid && !discardShared,
-        state === idle && waitCount < waitEntries.U && nonSchedulingQueue.enq.ready)
+      io.instReq.ready := state === idle && waitCount < waitEntries.U && nonSchedulingQueue.enq.ready
     }
   }
   when(io.clear) { io.instReq.ready := false.B }
 
   private val write = io.instReq.fire && !read && !csrError
   private val admitWait = write && isWait
-  // 共享选举不能使用可能过期的 phase。先向 GlobalMgr 取快照，返回时才接受 WAIT_TOKEN；
-  // 此期间指令源必须保持请求稳定，且没有其他登记者能占用预留的 Wait 空间。
-  private val beginSharedElection = io.instReq.valid && state === idle && !read &&
-    isWait && !csrError && sharedElection && waitCount < waitEntries.U && nonSchedulingQueue.enq.ready && !io.clear
-
   // 单元完成与描述符逐项对应。clear 只记录旧描述符数量，继续按原顺序排空旧完成，
   // 防止迟到的 Produce 修改 clear 之后重新分配的资源。
   for (i <- unitIds.indices) {
@@ -245,6 +247,7 @@ class ResourceLocalScheduler(
       is(ResourceTcsr.waitFree.U) { waitFree := data }
       is(ResourceTcsr.waitReady.U) { waitReady := data }
       is(ResourceTcsr.waitQos.U) { waitQos := data(2, 0).asSInt }
+      is(ResourceTcsr.waitPhase.U) { waitPhase := data }
       is(ResourceTcsr.consumeReady.U) { consumeReady := data }
     }
   }
@@ -252,25 +255,21 @@ class ResourceLocalScheduler(
     waitFree := 0.U
     waitReady := 0.U
     waitQos := 0.S
+    waitPhase := 0.U
   }
   when(io.produceReq.fire) { consumeReady := 0.U }
 
-  // 所有已登记 Wait 先进入 None-Scheduling Queue；共享选举使用刚返回的权威 phase。
-  nonSchedulingQueue.enq.valid := admitWait && !sharedElection || sharedSuccess && action === registerWait
+  // 所有已登记 Wait 先进入 None-Scheduling Queue，登记不需要查询当前资源代次。
+  nonSchedulingQueue.enq.valid := admitWait
   nonSchedulingQueue.enq.bits := newWait
-  when(state =/= idle) {
-    nonSchedulingQueue.enq.bits := pendingWait
-    nonSchedulingQueue.enq.bits.phase := (io.shared.resp.bits.state.phase & pendingWait.ready(63, 32) &
-      pendingWait.free(63, 32)).orR
-  }
 
   // 只并行检查 Issue Queue 中的有效项。Shared 副本用于预筛选，命中后仍需 Try-Alloc。
   private val eligible = Wire(Vec(issueEntries, Bool()))
   private val localEligible = Wire(Vec(issueEntries, Bool()))
   for (i <- 0 until issueEntries) {
     val entry = issueQueue(i)
-    val (localReady, _) = ResourceTable.waitStatus(entry.ready(31, 0), entry.free(31, 0), entry.phase, local.io.state)
-    val (sharedReady, _) = ResourceTable.waitStatus(entry.ready(63, 32), entry.free(63, 32), entry.phase, shared)
+    val (localReady, _) = ResourceTable.waitStatus(entry.ready(31, 0), entry.free(31, 0), entry.phase(31, 0), local.io.state)
+    val (sharedReady, _) = ResourceTable.waitStatus(entry.ready(63, 32), entry.free(63, 32), entry.phase(63, 32), shared)
     localEligible(i) := i.U < issueCount && localReady
     eligible(i) := localEligible(i) && sharedReady
   }
@@ -285,7 +284,7 @@ class ResourceLocalScheduler(
   private val canWait = selectedValid && tokens.enq.ready
 
   // state 非 idle 时禁止所有新发射和 Produce 提交，使本地检查结果一直保持到响应返回。
-  private val schedule = state === idle && !beginSharedElection && !(write && isClear) && !io.clear
+  private val schedule = state === idle && !(write && isClear) && !io.clear
   private val needRefresh = VecInit.tabulate(issueEntries) { i =>
     localEligible(i) && !eligible(i) &&
       (issueQueue(i).ready(63, 32) | issueQueue(i).free(63, 32)).orR
@@ -309,7 +308,7 @@ class ResourceLocalScheduler(
     cmd.free := Mux(doProduce, 0.U, selected.free(hi, lo))
     cmd.publish := Mux(doProduce, completions.bits.publish(hi, lo), 0.U)
     cmd.consumers := Mux(cmd.publish.orR, completions.bits.consumers, 0.U)
-    cmd.phase := selected.phase
+    cmd.phase := selected.phase(hi, lo)
     cmd
   }
   private val localCommand = command(shared = false)
@@ -320,17 +319,16 @@ class ResourceLocalScheduler(
 
   // Try-Alloc 启动前已满足本地依赖且 token 队列有空位。锁住后续发射后，
   // 该空位和本地状态不会被其他操作抢占；失败响应只更新副本，不删除 Issue Queue 项。
-  when(beginSharedElection || startProduce || startTryAlloc || startRefresh) {
+  when(startProduce || startTryAlloc || startRefresh) {
     state := sendReq
     pendingShared := sharedCommand
     pendingLocal := localCommand
-    pendingWait := Mux(beginSharedElection, newWait, selected)
+    pendingWait := selected
     pendingIndex := selectedIndex
     pendingRole := local.io.result.role
     pendingErrorAddr := Mux(startProduce, ResourceTcsr.produce.U | completionUnit, ResourceTcsr.waitToken.U)
-    action := Mux(beginSharedElection, registerWait,
-      Mux(startProduce, completeProduce, Mux(startTryAlloc, allocateWait, refresh)))
-    when(beginSharedElection || startRefresh) {
+    action := Mux(startProduce, completeProduce, Mux(startTryAlloc, allocateWait, refresh))
+    when(startRefresh) {
       pendingShared := 0.U.asTypeOf(new ResourceCommand)
       pendingShared.op := ResourceOp.snapshot
     }
@@ -341,21 +339,16 @@ class ResourceLocalScheduler(
   private val localWait = doWait && !waitShared
   private val sharedWait = sharedSuccess && action === allocateWait
   tokens.enq.valid := localWait || sharedWait
-  tokens.enq.bits.token := Mux(state === idle, selected.token, pendingWait.token)
-  tokens.enq.bits.role := Mux(state === idle, local.io.result.role,
+  tokens.enq.bits.token.token := Mux(state === idle, selected.token, pendingWait.token)
+  tokens.enq.bits.token.role := Mux(state === idle, local.io.result.role,
     Mux(io.shared.resp.bits.role === ResourceRole.normal, pendingRole, io.shared.resp.bits.role))
+  tokens.enq.bits.localMask := Mux(state === idle,
+    selected.ready(31, 0) | selected.free(31, 0), pendingWait.ready(31, 0) | pendingWait.free(31, 0))
   when(sharedWait) {
     assert(tokens.enq.ready, "Shared allocation lost its reserved token slot")
   }
-  when(sharedDone && (action === registerWait || action === refresh)) {
+  when(sharedDone && action === refresh) {
     assert(io.shared.resp.bits.success, "Shared snapshot must succeed")
-  }
-  when(sharedDone && action === registerWait) {
-    assert(admitWait && sharedElection && data === pendingWait.token,
-      "Election WAIT must stay valid and stable until its snapshot returns")
-  }
-  when(sharedSuccess && action === registerWait) {
-    assert(nonSchedulingQueue.enq.ready, "Election registration lost its reserved Wait slot")
   }
   when(sharedDone) {
     assert(!(io.shared.resp.bits.success && io.shared.resp.bits.error))
@@ -364,13 +357,28 @@ class ResourceLocalScheduler(
   // Global 失败时 Local 不发生任何部分更新；非法 Produce 报错后结束该笔事务。
   local.io.commit := localWait || doProduce && !produceShared && local.io.result.success ||
     sharedSuccess && (action === allocateWait || action === completeProduce)
-  local.io.clear := Mux(io.clear || write && isClear, "hffffffff".U(32.W), 0.U(32.W))
+  local.io.clear := Mux(io.clear, "hffffffff".U(32.W), Mux(write && isClear, data(31, 0), 0.U(32.W)))
   io.error := io.instReq.fire && csrError || doProduce && local.io.result.error ||
     sharedDone && io.shared.resp.bits.error
   // 异步错误携带对应 Produce 的地址，不能使用当拍已切换到其他指令的前端地址。
   io.errorAddr := Mux(io.instReq.fire && csrError, addr,
     Mux(doProduce && local.io.result.error, ResourceTcsr.produce.U | completionUnit, pendingErrorAddr))
   io.busy := waitCount.orR || hasProduce || state =/= idle || tokens.deq.valid
+
+  // Wait 的使用期从登记延续到软件弹出 token；Produce 延续到对应完成握手。
+  // 共享完成已离开描述符队列时，事务锁仍阻止初始化，直至响应提交。外部 clear
+  // 不丢弃这些引用，迟到完成和保留的 Wait/token 仍须排空后才能重新初始化。
+  private val acquiredLocal = Mux(admitWait, newWait.ready | newWait.free, newProduce.consume | newProduce.publish)
+  for (r <- 0 until 32) {
+    val acquire = (admitWait || io.produceReq.fire) && acquiredLocal(r)
+    val release = PopCount(Seq(tokens.deq.fire && tokens.deq.bits.localMask(r)) ++ produces.map { q =>
+      q.deq.fire && (q.deq.bits.consume(r) || q.deq.bits.publish(r))
+    })
+    when(acquire || release.orR) {
+      assert(localUsers(r) +& acquire.asUInt >= release, "Local Resource use count underflow")
+      localUsers(r) := localUsers(r) + acquire.asUInt - release
+    }
+  }
 
   // 只有真正发射才删除 Issue Queue 项。移动后继保持年龄顺序，再将等待队列头部补入尾部；
   // 共享事务等待期间可以补入空槽，但不移动尚未完成分配的项目，因此 pendingIndex 稳定。

@@ -15,7 +15,7 @@ class ResourceTableSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.command.free.poke(0.U)
       dut.io.command.publish.poke(0.U)
       dut.io.command.consumers.poke(0.U)
-      dut.io.command.phase.poke(false.B)
+      dut.io.command.phase.poke(0.U)
 
       def commit(): Unit = {
         dut.io.result.success.expect(true.B)
@@ -100,7 +100,7 @@ class ResourceTableSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.command.free.poke(1.U)
       dut.io.command.publish.poke(0.U)
       dut.io.command.consumers.poke(0.U)
-      dut.io.command.phase.poke(false.B)
+      dut.io.command.phase.poke(0.U)
 
       def commit(): Unit = {
         dut.io.result.success.expect(true.B)
@@ -129,7 +129,7 @@ class ResourceTableSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       commit()
       dut.io.state.valid.expect(1.U)
       dut.io.state.phase.expect(0.U)
-      dut.io.command.phase.poke(true.B)
+      dut.io.command.phase.poke(1.U)
       dut.io.result.success.expect(false.B)
       dut.io.command.op.poke(ResourceOp.produce)
       dut.io.command.free.poke(0.U)
@@ -137,9 +137,9 @@ class ResourceTableSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.state.phase.expect(1.U)
       dut.io.command.op.poke(ResourceOp.tryAlloc)
       dut.io.command.free.poke(1.U)
-      dut.io.command.phase.poke(false.B)
+      dut.io.command.phase.poke(0.U)
       dut.io.result.success.expect(false.B)
-      dut.io.command.phase.poke(true.B)
+      dut.io.command.phase.poke(1.U)
       dut.io.result.role.expect(ResourceRole.producer)
       commit()
       dut.io.state.phase.expect(1.U)
@@ -148,6 +148,65 @@ class ResourceTableSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.command.free.poke(3.U)
       dut.io.result.error.expect(true.B)
       dut.io.result.state.busy.expect(1.U)
+    }
+  }
+
+  it should "match each READY input phase and ignore phases outside the input mask" in {
+    simulate(new ResourceTable) { dut =>
+      dut.io.clear.poke(0.U)
+      dut.io.commit.poke(false.B)
+      val high = BigInt(1) << 31
+      def command(op: ResourceOp.Type, ready: BigInt = 0, free: BigInt = 0,
+        publish: BigInt = 0, count: Int = 0, phase: BigInt = 0): Unit = {
+        dut.io.command.op.poke(op)
+        dut.io.command.ready.poke(ready.U)
+        dut.io.command.free.poke(free.U)
+        dut.io.command.publish.poke(publish.U)
+        dut.io.command.consumers.poke(count.U)
+        dut.io.command.phase.poke(phase.U)
+      }
+      def commit(): Unit = {
+        dut.io.result.success.expect(true.B)
+        dut.io.commit.poke(true.B)
+        dut.clock.step()
+        dut.io.commit.poke(false.B)
+      }
+      command(ResourceOp.tryAlloc, free = high | 1)
+      commit()
+      command(ResourceOp.produce, publish = high, count = 1)
+      commit()
+      command(ResourceOp.produce, ready = high)
+      commit()
+      dut.io.state.phase.expect(high.U)
+      command(ResourceOp.tryAlloc, free = high)
+      commit()
+      command(ResourceOp.produce, publish = high, count = 1)
+      commit()
+      command(ResourceOp.produce, publish = 1, count = 1)
+      commit()
+
+      // Mismatched inputs must not reserve any of the otherwise FREE outputs.
+      for (phase <- Seq(BigInt(0), high | 1)) {
+        command(ResourceOp.tryAlloc, ready = high | 1, free = 2, phase = phase)
+        dut.io.result.success.expect(false.B)
+        dut.io.result.error.expect(false.B)
+        dut.io.result.state.busy.expect(0.U)
+        dut.io.result.state.valid.expect((high | 1).U)
+      }
+      command(ResourceOp.tryAlloc, ready = high | 1, free = 2, phase = high | 2 | 4)
+      commit()
+      command(ResourceOp.tryAlloc, ready = high | 1, phase = high)
+      commit()
+      // The elected resource and its ordinary inputs have independent phases.
+      command(ResourceOp.tryAlloc, ready = high | 1, free = high, phase = high | 1)
+      dut.io.result.success.expect(false.B)
+      command(ResourceOp.tryAlloc, ready = high | 1, free = high, phase = high)
+      dut.io.result.role.expect(ResourceRole.consumer)
+      commit()
+      command(ResourceOp.produce, ready = high | 1)
+      commit()
+      dut.io.state.valid.expect(0.U)
+      dut.io.state.phase.expect(1.U)
     }
   }
 

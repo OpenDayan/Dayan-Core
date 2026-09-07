@@ -1,7 +1,7 @@
 # Resource HW Scheduler
 
 Implemented against the current `riscv-tensor-extension-spec` working tree
-(HEAD `80a7181`, including its uncommitted Named Resource and Produce/Bar
+(HEAD `82d502f`, including its uncommitted `WAIT_PHASE` and masked initialization
 updates), especially `src/CN/Instruction/01.Basic/TCSR/04.resource-scheduler.adoc`,
 `01.produce+bar.adoc` and Context2.
 `ResourceGlobalMgr` owns the shared resource state. Each
@@ -69,8 +69,11 @@ maps; shared counts exist only in the central scheduler.
 `phase` is the Resource lifecycle code. It remains unchanged while one
 lifecycle moves from FREE to BUSY to READY, including non-final consumption.
 The final consumption changes READY to FREE and flips `phase`, starting the
-next lifecycle. An election Wait may become a PRODUCER on FREE or a CONSUMER
-on READY only when the current `phase` equals its registration snapshot.
+next lifecycle. `WAIT_PHASE` (`0x037`) holds a 64-bit expected-phase bitmap.
+Every `WAIT_READY` input must be READY and match its expected phase; zero means
+Phase 0, not disabled comparison. An election Wait may become a PRODUCER on
+FREE or a CONSUMER on READY only when its resource matches the software-specified
+phase. Ordinary `WAIT_FREE` outputs do not compare phases.
 
 Wait registration and Resource Produce acceptance resolve logical masks through
 Context2. Context2 resets to `0x200400`: both windows have BASE=0, COUNT=32,
@@ -81,8 +84,8 @@ handshake; only then does CONSUME_READY clear. Unit completion pops the matching
 descriptor. Resource Produce reads return zero immediately without reaching the
 unit, and completed Resource Produces never create tokens.
 
-Wait admission accounts for the None-Scheduling Queue, Issue Queue and a pending
-shared election registration. Issue Queue entries remain packed in registration order.
+Wait admission accounts for the None-Scheduling Queue and Issue Queue.
+Issue Queue entries remain packed in registration order.
 Selection uses signed 3-bit QoS, then the earliest eligible entry. Removing an
 entry shifts only its younger successors. No wrapping age counter is needed.
 Wait issue checks READY inputs without decrementing them; Produce completion
@@ -90,13 +93,20 @@ performs the eventual input decrements and output publication atomically. A
 final input decrement also flips that Resource's `phase`; output publication
 does not change it.
 
-Local election registration snapshots the local phase. Shared election
-registration reserves a Wait slot and backpressures the CSR until the central
-`snapshot` response returns. The CSR handshake and FIFO enqueue then coincide,
-using that authoritative phase. The central snapshot is the registration
-serialization point within this outstanding CSR operation, including when the
-transport buffers requests. The instruction source must hold its request valid
-and stable until acceptance, as an instruction FIFO does.
+Wait registration snapshots `WAIT_FREE`, `WAIT_READY`, `WAIT_QOS` and
+`WAIT_PHASE`. The effective phase bits (`WAIT_PHASE & WAIT_READY`) map through
+the same Context2 windows as the dependency masks. All four staging registers
+clear only after a legal WAIT is accepted; rejected or backpressured writes
+preserve them. Later staging writes or context switches cannot change the
+registered physical masks or phases. Both local and shared elections register
+without sampling the current resource phase or requesting a shared snapshot.
+
+Software can submit the next expected phase while the old generation is still
+READY. The Wait remains blocked through the final consume, FREE and BUSY, and
+can issue after publication of the expected generation. Each buffer's phase
+must follow its own completed lifecycles. The one-bit phase can wrap, so software
+must prevent pending participants from being overtaken by two full lifecycles.
+Phase matching does not reserve consumer credits or decrement counts at issue.
 
 ## Shared Protocol
 
@@ -105,7 +115,7 @@ Each core allows one outstanding request, so transaction IDs are unnecessary.
 
 | Operation | Fields | Result |
 | --- | --- | --- |
-| `tryAlloc` | `ready`, `free`, election `phase` | Atomically check all dependencies and reserve all outputs without changing their lifecycle codes. An election Consumer requires a matching `phase`. Contention returns `success=0, error=0`, without modifying any entry. |
+| `tryAlloc` | `ready`, `free`, 32-bit expected `phase` bitmap | Atomically check all dependencies, including every READY input's phase, and reserve outputs without changing their lifecycle codes. Election Producers and Consumers also require a matching phase. Contention or phase mismatch returns `success=0, error=0`, without modifying any entry. |
 | `produce` | `ready` is the consume mask; `publish` is zero or one-hot; `consumers` is the output count | Check every input/output, then consume and publish together. Invalid state returns `success=0, error=1`, without modifying any entry. |
 | `snapshot` | No resource masks required | Return the current state without modifying it. |
 
@@ -148,6 +158,15 @@ central scheduler.
 
 ## Clear Interface
 
+`LOCAL_RESOURCE_INIT` (`0x035`) accepts a 32-bit physical Local Resource mask;
+high bits are reserved and writing zero is a no-op. It initializes selected
+entries to FREE, count zero and Phase 0 without Context2 remapping. Per-resource
+use counts track registered Waits through token pop and Produce descriptors
+through completion. A mask that intersects these users, or sets a reserved bit,
+fails atomically. Unrelated Waits, Produces and tokens do not prevent a masked
+initialization. Runtime must also finish users not represented in these queues
+before reassigning the selected resources.
+
 Both schedulers expose `clear`. On the local scheduler it clears the 32-entry
 Local table and the cached Shared state. New CSR and shared request handshakes
 are blocked during the clear cycle. An already accepted shared request is
@@ -165,7 +184,7 @@ Clearing one core's Shared copy does not clear the authoritative shared table.
 ## Top-Level Connections
 
 `RVTNGInstDispatch` sends Context2 (`0x011`), Resource Produce (`0x020-0x02f`)
-and Wait/helper CSRs (`0x030-0x036`) exclusively to LocalScheduler. Exact full
+and Wait/helper CSRs (`0x030-0x037`) exclusively to LocalScheduler. Exact full
 address decoding prevents aliases with ordinary Produce/Bar and Context1.
 Only accepted, implemented-unit Resource Produce writes are forwarded to the
 selected unit; reads return zero locally. Disabled units have no descriptor or
@@ -188,7 +207,8 @@ response and do not pop tokens.
 Synchronous errors carry the rejected CSR address; asynchronous completion
 errors carry the corresponding Resource Produce address. No `quiescent` input
 is needed. LOCAL_RESOURCE_INIT checks pending Waits, Produces and resource
-tokens; software must drain other resource users before initialization.
+tokens against the selected physical mask; software must drain other users
+of those resources before initialization.
 
 Cluster integration connects `core.sharedResource <> globalMgr.io.clients(i)`.
 The ControlXbar register at `0x6000` drives the 32-bit
@@ -197,11 +217,14 @@ Writing a set bit clears the corresponding physical shared-resource entry.
 
 ## Cmodel Compatibility
 
-Checked against `~/rvtng-cmodel` using its actual `core_context_t::fetch_one`,
-IPC responses and all four execution threads, as well as scheduler unit tests.
+The earlier scheduler was checked against `~/rvtng-cmodel` using its actual
+`core_context_t::fetch_one`, IPC responses and all four execution threads,
+as well as scheduler unit tests.
 The accompanying cmodel changes fix complete-address decoding, duplicate CSR
 delivery, invalid Produce forwarding, Context2 validation, CONSUME_READY reads,
 QoS masking and initialization with unpopped resource tokens.
+The `WAIT_PHASE` and masked initialization changes are validated by RTL tests;
+cmodel compatibility for this revision has not been revalidated.
 
 The shared test scenarios check the same observable sequence in RTL and cmodel:
 
@@ -245,7 +268,9 @@ and one central scheduler. Tests cover completion watermarks and routing flags,
 Context2 and consume snapshots, full 8-bit counts, QoS/age ordering, 64-entry
 backpressure, 1/3/16-entry scheduling windows, queued runnable Waits outside the
 Issue Queue, lifecycle-code transitions, producer election generations,
-READY-time election Consumers, cross-core reservation races and
+READY-time election Consumers, software-selected future elections, per-input
+phase matching and Context2 mapping, delayed final consumption, stale shared
+phase rejection, per-resource initialization ownership, cross-core reservation races and
 retry after release, mixed-operation failure on either side, shared
 request/response backpressure and locking of younger Issue Queue entries,
 stale-copy progress under local load, malformed commands, table clearing and

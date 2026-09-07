@@ -5,18 +5,18 @@ import chisel3.util._
 
 /** Local 完整资源表和 Shared 状态副本使用相同的 Wait 就绪判定。 */
 object ResourceTable {
-  def waitStatus(ready: UInt, free: UInt, phase: Bool, state: ResourceSnapshot): (Bool, UInt) = {
+  def waitStatus(ready: UInt, free: UInt, phase: UInt, state: ResourceSnapshot): (Bool, UInt) = {
     val election = ready & free
     val occupied = state.valid | state.busy
     // 同一生命周期内，FREE 候选可成为生产者，READY 候选可成为消费者。
-    // phase 失配的旧生命周期候选继续等待，不能误用当前生命周期的结果。
-    val samePhase = (election & state.phase).orR === phase
-    val producer = !(election & occupied).orR && samePhase
-    val consumer = !(election & ~state.valid).orR && samePhase
-    // 选举资源单独判定，其余输入必须 READY、输出必须 FREE。
+    // 所有 READY 输入（含选举资源）均须匹配软件指定的期望 phase。
+    val samePhase = !(ready & (state.phase ^ phase)).orR
+    val producer = !(election & occupied).orR
+    val consumer = !(election & ~state.valid).orR
+    // 选举资源单独判定，其余输入必须 READY、输出必须 FREE，普通输出不比较 phase。
     val available = !(ready & ~election & ~state.valid).orR &&
       !(free & ~election & occupied).orR &&
-      (!election.orR || producer || consumer)
+      samePhase && (!election.orR || producer || consumer)
     val role = Mux(!election.orR, ResourceRole.normal,
       Mux(producer, ResourceRole.producer, ResourceRole.consumer))
     (available, role)
