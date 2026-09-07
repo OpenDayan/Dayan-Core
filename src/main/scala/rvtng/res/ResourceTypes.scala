@@ -54,7 +54,7 @@ class ResourceResult extends Bundle {
 }
 
 /** 从 LocalScheduler 看向 GlobalMgr 的 req/resp 流式接口。
-  * 每核最多一笔未完成请求，响应有序返回，无需事务编号；两端都必须遵守握手背压。
+  * 响应按请求顺序返回，无事务编号；两端都必须遵守握手背压。
   */
 class ShareResourcePort extends Bundle {
   val req = Decoupled(new ResourceCommand)

@@ -111,7 +111,9 @@ Phase matching does not reserve consumer credits or decrement counts at issue.
 ## Shared Protocol
 
 All masks on this interface address the 32 **physical shared** resources.
-Each core allows one outstanding request, so transaction IDs are unnecessary.
+Responses return in request order without transaction IDs. The local shared
+controller waits for each response before starting another shared transaction;
+instruction admission proceeds independently.
 
 | Operation | Fields | Result |
 | --- | --- | --- |
@@ -131,8 +133,10 @@ For a mixed local/shared transaction, the core:
    yet issue the Wait or remove its entry.
 2. Locks the selected command in `sendReq`, holds `shared.req` stable across
    backpressure, then enters `waitResp` after the request handshake. Both states
-   block subsequent Wait issues and local resource updates, including Produce
-   completions.
+   block subsequent Wait issues and Produce completions. CSR reads and staging
+   writes, Wait registration, Produce input and NSQ-to-IQ refill continue subject
+   to their own queue capacities. The selected Wait stays in the IQ, so only its
+   index needs to be retained alongside the Local/Shared commands.
 3. `ResourceGlobalMgr` atomically checks the whole shared mask and updates it on
    a successful request. Its response reports success or failure and carries
    the resulting state snapshot.
@@ -143,10 +147,13 @@ For a mixed local/shared transaction, the core:
    subsequent scheduling. An invalid Produce retires with an error pulse and no
    local update.
 
-Local resources cannot change between checking and committing, and the reserved
-token slot cannot be taken by another transaction. Thus a central grant never
-requires rollback or a second commit message. This deliberately trades local
-throughput during shared latency for a small, serial transaction controller.
+The checked local resources cannot change before commit, and the reserved token
+slot cannot be taken by another transaction. Thus a central grant never requires
+rollback or a second commit message. The shared controller pauses scheduling
+during shared latency; it does not serialize the instruction input pipeline.
+Local-only Waits can issue every cycle. IQ removal and NSQ refill can occur in
+the same cycle even when the IQ starts full, including a one-entry IQ. The token
+queue likewise accepts a replacement when its full queue is popped.
 
 Shared copies are scheduling hints, never authority to allocate or consume.
 Failed attempts refresh them. When locally eligible entries are blocked by a
@@ -162,9 +169,12 @@ central scheduler.
 high bits are reserved and writing zero is a no-op. It initializes selected
 entries to FREE, count zero and Phase 0 without Context2 remapping. Per-resource
 use counts track registered Waits through token pop and Produce descriptors
-through completion. A mask that intersects these users, or sets a reserved bit,
+through completion. A pending shared Produce retains its local mask until its
+response returns. A mask that intersects these users, or sets a reserved bit,
 fails atomically. Unrelated Waits, Produces and tokens do not prevent a masked
-initialization. Runtime must also finish users not represented in these queues
+initialization, including during a shared transaction. A legal initialization
+waits one cycle if a shared response commits to the local table that cycle.
+Runtime must also finish users not represented in these queues
 before reassigning the selected resources.
 
 Both schedulers expose `clear`. On the local scheduler it clears the 32-entry

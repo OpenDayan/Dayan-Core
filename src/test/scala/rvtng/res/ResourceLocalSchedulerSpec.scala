@@ -178,6 +178,24 @@ class ResourceLocalSchedulerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
   }
 
   for (issueEntries <- Seq(1, 3)) {
+    it should s"refill a full $issueEntries-entry issue window and emit one local token per cycle" in {
+      simulate(new ResourceClusterHarness(waitEntries = 8, issueEntries = issueEntries)) { dut =>
+        val d = new Driver(dut)
+        d.fillTokens(0)
+        for (i <- 0 until 8) d.request(0, ResourceTcsr.waitToken, 100 + i)
+        d.step(4)
+        dut.io.token(0).ready.poke(true.B)
+        for (token <- Seq(900, 901) ++ (100 until 108)) {
+          dut.io.token(0).valid.expect(true.B)
+          dut.io.token(0).bits.token.expect(token.U)
+          d.step()
+        }
+        dut.io.token(0).valid.expect(false.B)
+        dut.io.busy(0).expect(false.B)
+        assert(d.errors.forall(_ == 0))
+      }
+    }
+
     it should s"schedule only the $issueEntries active waits before admitting queued commands" in {
       simulate(new ResourceClusterHarness(waitEntries = issueEntries + 1, issueEntries = issueEntries)) { dut =>
         val d = new Driver(dut)
@@ -283,7 +301,7 @@ class ResourceLocalSchedulerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
         dut.io.sharedReq(0).bits.op.expect(ResourceOp.tryAlloc)
         dut.io.sharedReq(0).bits.free.expect(1.U)
         dut.io.sharedReq(0).bits.ready.expect(0.U)
-        dut.io.instReq(0).ready.expect(false.B)
+        dut.io.instReq(0).ready.expect(true.B)
         assert(d.tokens(0).isEmpty)
         d.step()
       }
@@ -291,7 +309,7 @@ class ResourceLocalSchedulerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
       dut.io.sharedReqEnable(0).poke(true.B)
       d.step(12)
       dut.io.token(0).valid.expect(false.B)
-      dut.io.instReq(0).ready.expect(false.B)
+      dut.io.instReq(0).ready.expect(true.B)
       dut.io.sharedRespEnable(0).poke(true.B)
       d.until("reserved token enqueue") { dut.io.token(0).valid.peek().litToBoolean }
       for (_ <- 0 until 8) {
@@ -308,6 +326,92 @@ class ResourceLocalSchedulerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
       d.produce(0, output = 255, count = 0, consume = 1)
       d.token(0, 61)
       assert(d.errors.forall(_ == 0))
+    }
+  }
+
+  it should "admit instructions through NSQ up to Wait capacity while shared issue is stalled" in {
+    simulate(new ResourceClusterHarness(waitEntries = 5, issueEntries = 2)) { dut =>
+      val d = new Driver(dut)
+      val shared = BigInt(1) << 32
+      d.waitFor(0, 510, ready = 8)
+      dut.io.sharedReqEnable(0).poke(false.B)
+      dut.io.sharedRespEnable(0).poke(false.B)
+      d.waitFor(0, 511, free = shared | 1)
+      d.until("shared allocation from the second IQ entry") { dut.io.sharedReq(0).valid.peek().litToBoolean }
+
+      // CSR 快照和后续 Wait 登记继续推进；锁定的请求不受 Context2 或 QoS 修改影响。
+      d.context(0, base = 4, count = 4)
+      assert(d.read(0, ResourceTcsr.context) == (4 | (4 << 5) | (32 << 16)))
+      d.waitFor(0, 512, free = 1, qos = 3)
+      dut.io.sharedReq(0).bits.op.expect(ResourceOp.tryAlloc)
+      dut.io.sharedReq(0).bits.free.expect(1.U)
+      dut.io.sharedReqEnable(0).poke(true.B)
+      d.step(4)
+      dut.io.sharedReq(0).valid.expect(false.B)
+      d.waitFor(0, 513)
+      d.waitFor(0, 514)
+
+      dut.io.instReq(0).bits.instWord.poke(((ResourceTcsr.waitToken << 13) | 0x0b).U)
+      dut.io.instReq(0).bits.rdData.poke(515.U)
+      dut.io.instReq(0).valid.poke(true.B)
+      for (_ <- 0 until 8) {
+        dut.io.instReq(0).ready.expect(false.B)
+        dut.io.token(0).valid.expect(false.B)
+        d.step()
+      }
+      dut.io.sharedRespEnable(0).poke(true.B)
+      d.until("Wait credit released by shared issue") { dut.io.instReq(0).ready.peek().litToBoolean }
+      d.step()
+      dut.io.instReq(0).valid.poke(false.B)
+      d.token(0, 515)
+      assert(d.tokens(0).map(_._1).toSeq == (511 to 515).map(BigInt(_)))
+
+      // 新登记的 Wait 使用 Local[4]，不能覆盖共享事务锁定的 Local[0]。
+      d.context(0)
+      d.waitFor(0, 516, free = 1)
+      d.step(8)
+      assert(!d.tokens(0).exists(_._1 == 516))
+      d.produce(0, output = 0, count = 1)
+      d.produce(0, output = 255, count = 0, consume = 1)
+      d.token(0, 516)
+      assert(d.errors.forall(_ == 0))
+    }
+  }
+
+  it should "accept Produce inputs and protect pending shared completion resources from initialization" in {
+    simulate(new ResourceClusterHarness) { dut =>
+      val d = new Driver(dut)
+      val shared = BigInt(1) << 32
+      d.waitFor(0, 520, free = shared | 3)
+      d.token(0, 520)
+      d.produce(0, output = 32, count = 1)
+      d.waitFor(0, 521, ready = shared)
+      d.token(0, 521)
+
+      dut.io.sharedRespEnable(0).poke(false.B)
+      d.produce(0, output = 0, count = 1, consume = shared)
+      d.until("mixed Produce request") { dut.io.sharedReq(0).valid.peek().litToBoolean }
+      d.step(4)
+      d.produce(0, output = 1, count = 1, unit = 2)
+      d.request(0, ResourceTcsr.localClear, 1)
+      assert(d.errors(0) == 1)
+      d.request(0, ResourceTcsr.localClear, 4)
+      assert(d.errors(0) == 1)
+      d.waitFor(0, 522, ready = 3)
+      assert(!d.tokens(0).exists(_._1 == 522))
+
+      // 合法初始化与响应提交争用同一个表端口，只延迟这一拍。
+      dut.io.instReq(0).bits.instWord.poke(((ResourceTcsr.localClear << 13) | 0x0b).U)
+      dut.io.instReq(0).bits.rdData.poke(4.U)
+      dut.io.instReq(0).valid.poke(true.B)
+      dut.io.sharedRespEnable(0).poke(true.B)
+      dut.io.instReq(0).ready.expect(false.B)
+      d.step()
+      dut.io.instReq(0).ready.expect(true.B)
+      d.step()
+      dut.io.instReq(0).valid.poke(false.B)
+      d.token(0, 522)
+      assert(d.errors.toSeq == Seq(1, 0))
     }
   }
 
