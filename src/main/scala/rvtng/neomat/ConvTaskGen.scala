@@ -18,6 +18,8 @@ class ConvTaskGen(params: MatParams) extends Module {
     val ppAlloc = Flipped(Decoupled(Bool()))
   })
 
+  private val cmdIn = Queue(io.cmdIn, 8)
+
   val pA = Module(new ConvAProducerTaskGen(params))
   val pB = Module(new ConvBProducerTaskGen(params))
   val c = Module(new ConvConsumerTaskGen(params))
@@ -38,84 +40,84 @@ class ConvTaskGen(params: MatParams) extends Module {
   io.pp <> Queue(pp.io.cmdOut, 2)
 
   val aCmd = Wire(DecoupledIO(new ConvAProducerTaskGenCmd(params)))
-  aCmd.valid := io.cmdIn.fire
-  aCmd.bits.dataType := io.cmdIn.bits.dataType
-  aCmd.bits.bf16 := io.cmdIn.bits.bf16
-  aCmd.bits.addr := io.cmdIn.bits.aBaseAddr
-  aCmd.bits.scaleBaseAddr := io.cmdIn.bits.aScaleBaseAddr
-  aCmd.bits.scaleBlockStride := io.cmdIn.bits.aScaleBlockStride
-  aCmd.bits.hiStride := io.cmdIn.bits.hiStride
-  aCmd.bits.wiStride := io.cmdIn.bits.wiStride
-  aCmd.bits.swizzle := io.cmdIn.bits.ASwizzleMBS
-  aCmd.bits.uramRange := io.cmdIn.bits.uramRange
-  aCmd.bits.taskHi := io.cmdIn.bits.taskHi
-  aCmd.bits.taskWi := io.cmdIn.bits.taskWi
-  aCmd.bits.taskCi := io.cmdIn.bits.taskCi
-  aCmd.bits.taskHk := io.cmdIn.bits.taskHk
-  aCmd.bits.taskWk := io.cmdIn.bits.taskWk
-  aCmd.bits.taskHo := io.cmdIn.bits.taskHo
-  aCmd.bits.taskWo := io.cmdIn.bits.taskWo
-  aCmd.bits.strideH := io.cmdIn.bits.strideH
-  aCmd.bits.strideW := io.cmdIn.bits.strideW
-  aCmd.bits.dilationH := io.cmdIn.bits.dilationH
-  aCmd.bits.dilationW := io.cmdIn.bits.dilationW
-  aCmd.bits.padU := io.cmdIn.bits.padU
-  aCmd.bits.padL := io.cmdIn.bits.padL
-  aCmd.bits.strideDilationH := io.cmdIn.bits.strideDilationH
-  aCmd.bits.strideDilationW := io.cmdIn.bits.strideDilationW
+  aCmd.valid := cmdIn.fire
+  aCmd.bits.dataType := cmdIn.bits.dataType
+  aCmd.bits.bf16 := cmdIn.bits.bf16
+  aCmd.bits.addr := cmdIn.bits.aBaseAddr
+  aCmd.bits.scaleBaseAddr := cmdIn.bits.aScaleBaseAddr
+  aCmd.bits.scaleBlockStride := cmdIn.bits.aScaleBlockStride
+  aCmd.bits.hiStride := cmdIn.bits.hiStride
+  aCmd.bits.wiStride := cmdIn.bits.wiStride
+  aCmd.bits.swizzle := cmdIn.bits.ASwizzleMBS
+  aCmd.bits.uramRange := cmdIn.bits.uramRange
+  aCmd.bits.taskHi := cmdIn.bits.taskHi
+  aCmd.bits.taskWi := cmdIn.bits.taskWi
+  aCmd.bits.taskCi := cmdIn.bits.taskCi
+  aCmd.bits.taskHk := cmdIn.bits.taskHk
+  aCmd.bits.taskWk := cmdIn.bits.taskWk
+  aCmd.bits.taskHo := cmdIn.bits.taskHo
+  aCmd.bits.taskWo := cmdIn.bits.taskWo
+  aCmd.bits.strideH := cmdIn.bits.strideH
+  aCmd.bits.strideW := cmdIn.bits.strideW
+  aCmd.bits.dilationH := cmdIn.bits.dilationH
+  aCmd.bits.dilationW := cmdIn.bits.dilationW
+  aCmd.bits.padU := cmdIn.bits.padU
+  aCmd.bits.padL := cmdIn.bits.padL
+  aCmd.bits.strideDilationH := cmdIn.bits.strideDilationH
+  aCmd.bits.strideDilationW := cmdIn.bits.strideDilationW
 
   val bCmd = Wire(DecoupledIO(new ConvBProducerTaskGenCmd(params)))
-  bCmd.valid := io.cmdIn.fire
-  bCmd.bits.dataType := io.cmdIn.bits.dataType
-  bCmd.bits.bf16 := io.cmdIn.bits.bf16
-  bCmd.bits.addr := io.cmdIn.bits.bBaseAddr
-  bCmd.bits.scaleBaseAddr := io.cmdIn.bits.bScaleBaseAddr
-  bCmd.bits.scaleBlockStride := io.cmdIn.bits.bScaleBlockStride
-  bCmd.bits.coStride := io.cmdIn.bits.coStride
-  bCmd.bits.hkStride := io.cmdIn.bits.hkStride
-  bCmd.bits.wkStride := io.cmdIn.bits.wkStride
-  bCmd.bits.swizzle := io.cmdIn.bits.BSwizzleMBS
-  bCmd.bits.uramRange := io.cmdIn.bits.uramRange
-  bCmd.bits.taskCi := io.cmdIn.bits.taskCi
-  bCmd.bits.taskCo := io.cmdIn.bits.taskCo
-  bCmd.bits.taskHk := io.cmdIn.bits.taskHk
-  bCmd.bits.taskWk := io.cmdIn.bits.taskWk
-  bCmd.bits.taskHo := io.cmdIn.bits.taskHo
-  bCmd.bits.taskWo := io.cmdIn.bits.taskWo
+  bCmd.valid := cmdIn.fire
+  bCmd.bits.dataType := cmdIn.bits.dataType
+  bCmd.bits.bf16 := cmdIn.bits.bf16
+  bCmd.bits.addr := cmdIn.bits.bBaseAddr
+  bCmd.bits.scaleBaseAddr := cmdIn.bits.bScaleBaseAddr
+  bCmd.bits.scaleBlockStride := cmdIn.bits.bScaleBlockStride
+  bCmd.bits.coStride := cmdIn.bits.coStride
+  bCmd.bits.hkStride := cmdIn.bits.hkStride
+  bCmd.bits.wkStride := cmdIn.bits.wkStride
+  bCmd.bits.swizzle := cmdIn.bits.BSwizzleMBS
+  bCmd.bits.uramRange := cmdIn.bits.uramRange
+  bCmd.bits.taskCi := cmdIn.bits.taskCi
+  bCmd.bits.taskCo := cmdIn.bits.taskCo
+  bCmd.bits.taskHk := cmdIn.bits.taskHk
+  bCmd.bits.taskWk := cmdIn.bits.taskWk
+  bCmd.bits.taskHo := cmdIn.bits.taskHo
+  bCmd.bits.taskWo := cmdIn.bits.taskWo
 
   val cCmd = Wire(DecoupledIO(new ConvConsumerTaskGenCmd(params)))
-  cCmd.valid := io.cmdIn.fire
-  cCmd.bits.dataType := io.cmdIn.bits.dataType
-  cCmd.bits.bf16 := io.cmdIn.bits.bf16
-  cCmd.bits.taskCi := io.cmdIn.bits.taskCi
-  cCmd.bits.taskCo := io.cmdIn.bits.taskCo
-  cCmd.bits.taskHk := io.cmdIn.bits.taskHk
-  cCmd.bits.taskWk := io.cmdIn.bits.taskWk
-  cCmd.bits.taskHo := io.cmdIn.bits.taskHo
-  cCmd.bits.taskWo := io.cmdIn.bits.taskWo
+  cCmd.valid := cmdIn.fire
+  cCmd.bits.dataType := cmdIn.bits.dataType
+  cCmd.bits.bf16 := cmdIn.bits.bf16
+  cCmd.bits.taskCi := cmdIn.bits.taskCi
+  cCmd.bits.taskCo := cmdIn.bits.taskCo
+  cCmd.bits.taskHk := cmdIn.bits.taskHk
+  cCmd.bits.taskWk := cmdIn.bits.taskWk
+  cCmd.bits.taskHo := cmdIn.bits.taskHo
+  cCmd.bits.taskWo := cmdIn.bits.taskWo
 
   val ppCmd = Wire(DecoupledIO(new ConvPostProcessTaskGenCmd(params)))
-  ppCmd.valid := io.cmdIn.fire
-  ppCmd.bits.dataType := io.cmdIn.bits.dataType
-  ppCmd.bits.addr := io.cmdIn.bits.cBaseAddr
-  ppCmd.bits.hoStride := io.cmdIn.bits.hoStride
-  ppCmd.bits.woStride := io.cmdIn.bits.woStride
-  ppCmd.bits.swizzle := io.cmdIn.bits.CSwizzleMBS
-  ppCmd.bits.uramRange := io.cmdIn.bits.uramRange
-  ppCmd.bits.taskCi := io.cmdIn.bits.taskCi
-  ppCmd.bits.taskCo := io.cmdIn.bits.taskCo
-  ppCmd.bits.taskHk := io.cmdIn.bits.taskHk
-  ppCmd.bits.taskWk := io.cmdIn.bits.taskWk
-  ppCmd.bits.taskHo := io.cmdIn.bits.taskHo
-  ppCmd.bits.taskWo := io.cmdIn.bits.taskWo
-  ppCmd.bits.accumulate := io.cmdIn.bits.mma
+  ppCmd.valid := cmdIn.fire
+  ppCmd.bits.dataType := cmdIn.bits.dataType
+  ppCmd.bits.addr := cmdIn.bits.cBaseAddr
+  ppCmd.bits.hoStride := cmdIn.bits.hoStride
+  ppCmd.bits.woStride := cmdIn.bits.woStride
+  ppCmd.bits.swizzle := cmdIn.bits.CSwizzleMBS
+  ppCmd.bits.uramRange := cmdIn.bits.uramRange
+  ppCmd.bits.taskCi := cmdIn.bits.taskCi
+  ppCmd.bits.taskCo := cmdIn.bits.taskCo
+  ppCmd.bits.taskHk := cmdIn.bits.taskHk
+  ppCmd.bits.taskWk := cmdIn.bits.taskWk
+  ppCmd.bits.taskHo := cmdIn.bits.taskHo
+  ppCmd.bits.taskWo := cmdIn.bits.taskWo
+  ppCmd.bits.accumulate := cmdIn.bits.mma
 
   pA.io.cmdIn <> Queue(aCmd, 2)
   pB.io.cmdIn <> Queue(bCmd, 2)
   c.io.cmdIn <> Queue(cCmd, 2)
   pp.io.cmdIn <> Queue(ppCmd, 2)
 
-  io.cmdIn.ready := aCmd.ready & bCmd.ready & cCmd.ready & ppCmd.ready
+  cmdIn.ready := aCmd.ready & bCmd.ready & cCmd.ready & ppCmd.ready
 }
 
 object ConvTaskGen extends App {

@@ -172,7 +172,7 @@ class ConvTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
-  it should "backpressure cmdIn once the per-stage command queues are filled" in {
+  it should "buffer eight more tasks once the per-stage command queues are filled" in {
     simulate(new ConvTaskGen(params)) { dut =>
       initIO(dut)
       dut.io.ldA.ready.poke(false.B)
@@ -189,9 +189,18 @@ class ConvTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       pokeCmd(dut)
       issueCmd(dut)
 
+      dut.clock.step(8)
+      for (_ <- 0 until 8) {
+        dut.io.cmdIn.ready.expect(true.B)
+        issueCmd(dut)
+      }
+
       pokeCmd(dut)
       dut.io.cmdIn.valid.poke(true.B)
-      dut.io.cmdIn.ready.expect(false.B)
+      for (_ <- 0 until 4) {
+        dut.io.cmdIn.ready.expect(false.B)
+        dut.clock.step()
+      }
     }
   }
 

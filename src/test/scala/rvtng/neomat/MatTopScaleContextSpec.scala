@@ -111,6 +111,8 @@ class MatTopScaleContextSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.instReq.bits.rs2Data.poke(0x20.U)
     dut.io.instReq.bits.rdData.poke(0x30.U)
     dut.io.instReq.ready.expect(true.B)
+    dut.clock.step()
+    dut.io.instReq.valid.poke(false.B)
     dut.ctgenCmdReady.expect(true.B)
     dut.ctgenCmdValid.expect(true.B)
   }

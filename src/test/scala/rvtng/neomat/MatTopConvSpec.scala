@@ -218,6 +218,8 @@ class MatTopConvSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.clock.step()
       }
 
+      dut.clock.step()
+      dut.io.instReq.valid.poke(false.B)
       dut.io.ctgenCmdFire.expect(true.B)
       dut.io.tgenCmdFire.expect(false.B)
       dut.io.routeConv.expect(true.B)

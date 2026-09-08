@@ -105,6 +105,8 @@ class MatTop(params: MatParams) extends Module {
 
   })
 
+  private val instReq = Queue(io.instReq, 4)
+
   // MAT CSR
   // Mat TCSR
   val csr = Module(new MatControlStatusRegisters(params)).io
@@ -127,17 +129,17 @@ class MatTop(params: MatParams) extends Module {
   // 000 mm, 001 mma, 010 conv2d, 011 conv2da, 100 setptr.
   // bit12 is reused as mma/accumulate within each task family, so decode
   // families by the upper two bits and keep inst[12] for the mode bit.
-  private val decodeMatTaskClass = io.instReq.bits.instWord(31, 29) === 0b001.U
-  private val decodeTaskFunc3    = io.instReq.bits.instWord(14, 12)
+  private val decodeMatTaskClass = instReq.bits.instWord(31, 29) === 0b001.U
+  private val decodeTaskFunc3    = instReq.bits.instWord(14, 12)
   private val decodeMatTaskSplit = decodeMatTaskClass && (decodeTaskFunc3(2, 1) === 0b00.U)
   private val decodeConvTaskSplit = decodeMatTaskClass && (decodeTaskFunc3(2, 1) === 0b01.U)
   private val decodeSetPtr       = decodeMatTaskClass && decodeTaskFunc3 === 0b100.U
   private val decodeTaskSplit    = decodeMatTaskSplit | decodeConvTaskSplit
-  private val decodeCsrReq       = io.instReq.bits.instWord(31, 23) === 0b000000010.U
-  private val decodeContextWrite = io.instReq.bits.instWord(31, 23) === 0.U &&
-    io.instReq.bits.instWord(22, 13) === Context.address.U &&
-    !io.instReq.bits.instWord(12)
-  private val decodeCompReq = ResourceTcsr.isUnitScoreboard(io.instReq.bits.instWord, 2)
+  private val decodeCsrReq       = instReq.bits.instWord(31, 23) === 0b000000010.U
+  private val decodeContextWrite = instReq.bits.instWord(31, 23) === 0.U &&
+    instReq.bits.instWord(22, 13) === Context.address.U &&
+    !instReq.bits.instWord(12)
+  private val decodeCompReq = ResourceTcsr.isUnitScoreboard(instReq.bits.instWord, 2)
   private val decodeBaseIllegal  = !(decodeTaskSplit | decodeSetPtr | decodeCsrReq |
     decodeContextWrite | decodeCompReq)
   private val curDataType = csr.sel.ctrl.DataType
@@ -150,22 +152,22 @@ class MatTop(params: MatParams) extends Module {
 
   val scaleABasePtrs = RegInit(VecInit(Seq.fill(params.tcsrBanks)(0.U(params.addrWidth.W))))
   val scaleBBasePtrs = RegInit(VecInit(Seq.fill(params.tcsrBanks)(0.U(params.addrWidth.W))))
-  private val setptrGroup = io.instReq.bits.instWord(27, 25)
+  private val setptrGroup = instReq.bits.instWord(27, 25)
   private val physicalGroupBits = log2Ceil(params.tcsrBanks)
   private val setptrPhysicalGroupWide = setptrGroup +& csr.context.matTMap.tcsrBase
   private val setptrPhysicalGroup = setptrPhysicalGroupWide(physicalGroupBits - 1, 0)
-  private val setptrFire = io.instReq.fire && decodeSetPtr
+  private val setptrFire = instReq.fire && decodeSetPtr
   // setptr publishes a pointer value for future task admissions.  Every
   // admitted task already carries an absolute scale address snapshot, so it
   // must not cancel or flush scale requests belonging to the live task.
   when(setptrFire) {
-    scaleABasePtrs(setptrPhysicalGroup) := io.instReq.bits.rs1Data(params.addrWidth - 1, 0)
-    scaleBBasePtrs(setptrPhysicalGroup) := io.instReq.bits.rs2Data(params.addrWidth - 1, 0)
+    scaleABasePtrs(setptrPhysicalGroup) := instReq.bits.rs1Data(params.addrWidth - 1, 0)
+    scaleBBasePtrs(setptrPhysicalGroup) := instReq.bits.rs2Data(params.addrWidth - 1, 0)
   }
 
   // SB
-  sb.instReq.bits := io.instReq.bits
-  sb.instReq.valid := io.instReq.valid & decodeCompReq
+  sb.instReq.bits := instReq.bits
+  sb.instReq.valid := instReq.valid & decodeCompReq
   sb.instIssue := ctgen.cmdIn.fire
   sb.instCommit := pp.finish
   sb.sbComp <> io.sbComp
@@ -173,7 +175,7 @@ class MatTop(params: MatParams) extends Module {
   // Invalid datatype tasks complete as side-effect-free no-ops.  A small event
   // counter serializes the rare cycle in which a real completion and a no-op
   // completion arrive together, so neither finish event is lost.
-  private val invalidTaskFire = io.instReq.fire && invalidDataType
+  private val invalidTaskFire = instReq.fire && invalidDataType
   private val finishPending = RegInit(0.U(3.W))
   private val finishArrivals = pp.finish.asUInt +& invalidTaskFire.asUInt
   private val finishAvailable = finishPending +& finishArrivals
@@ -183,17 +185,17 @@ class MatTop(params: MatParams) extends Module {
     "MAT finish event counter overflowed.")
 
   // CSR
-  csr.instReq.bits  := io.instReq.bits
-  csr.instReq.valid := io.instReq.valid & (decodeCsrReq | decodeContextWrite)
+  csr.instReq.bits  := instReq.bits
+  csr.instReq.valid := instReq.valid & (decodeCsrReq | decodeContextWrite)
 
   RVTIntPlacer(
     "neomat_decode_error",
-    io.instReq.fire && decodeIllegal,
-    io.instReq.bits.instWord(31, 0)
+    instReq.fire && decodeIllegal,
+    instReq.bits.instWord(31, 0)
   )
   RVTIntPlacer(
     "neomat_datatype_error",
-    io.instReq.fire && invalidDataType,
+    instReq.fire && invalidDataType,
     curDataType
   )
 
@@ -210,19 +212,19 @@ class MatTop(params: MatParams) extends Module {
   private val matTaskN = csr.sel.ctrl.N + 1.U
   private val matTaskKBytes = Mux(curIs16BitFloat, (csr.sel.ctrl.K << 1) + 2.U, csr.sel.ctrl.K + 1.U)
 
-  private val taskLogicalGroup = io.instReq.bits.instWord(27, 25)
+  private val taskLogicalGroup = instReq.bits.instWord(27, 25)
   private val taskPhysicalGroupWide = taskLogicalGroup +& csr.context.matTMap.tcsrBase
   private val taskPhysicalGroup = taskPhysicalGroupWide(physicalGroupBits - 1, 0)
   csr.sel.addr := taskLogicalGroup
-  csr.sel.read := io.instReq.fire && legalTask
-  csr.sel.info := io.instReq.bits.instWord(31, 0)
-  ctgen.cmdIn.valid := io.instReq.valid && legalTask && !sb.instStall
+  csr.sel.read := instReq.fire && legalTask
+  csr.sel.info := instReq.bits.instWord(31, 0)
+  ctgen.cmdIn.valid := instReq.valid && legalTask && !sb.instStall
   ctgen.cmdIn.bits.dataType := curDataType
   ctgen.cmdIn.bits.bf16 := curIsBF16
-  ctgen.cmdIn.bits.mma := io.instReq.bits.instWord(12)
-  ctgen.cmdIn.bits.aBaseAddr := io.instReq.bits.rs1Data
-  ctgen.cmdIn.bits.bBaseAddr := io.instReq.bits.rs2Data
-  ctgen.cmdIn.bits.cBaseAddr := io.instReq.bits.rdData
+  ctgen.cmdIn.bits.mma := instReq.bits.instWord(12)
+  ctgen.cmdIn.bits.aBaseAddr := instReq.bits.rs1Data
+  ctgen.cmdIn.bits.bBaseAddr := instReq.bits.rs2Data
+  ctgen.cmdIn.bits.cBaseAddr := instReq.bits.rdData
   ctgen.cmdIn.bits.aScaleBaseAddr := scaleABasePtrs(taskPhysicalGroup)
   ctgen.cmdIn.bits.bScaleBaseAddr := scaleBBasePtrs(taskPhysicalGroup)
   ctgen.cmdIn.bits.aScaleBlockStride := csr.sel.ctrl.AScaleBlockStride
@@ -314,7 +316,7 @@ class MatTop(params: MatParams) extends Module {
   connectRegisteredUramRequest("uramCReadReqQ", uramCRead.uramIf, io.uramIfs(4))
   connectRegisteredUramRequest("uramCWriteReqQ", uramCWrite.uramIf, io.uramIfs(5))
 
-  io.instReq.ready := (legalTask && taskCmdReady) |
+  instReq.ready := (legalTask && taskCmdReady) |
     invalidDataType |
     decodeSetPtr |
     ((decodeCsrReq | decodeContextWrite) & csr.instReq.ready) |

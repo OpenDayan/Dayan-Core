@@ -77,6 +77,8 @@ class MatTopSetPtrSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.clock.step()
     dut.io.instReq.valid.poke(false.B)
     expectNoVisibleSideEffects(dut)
+    dut.clock.step()
+    expectNoVisibleSideEffects(dut)
   }
 
   private def scenario(
@@ -126,6 +128,62 @@ class MatTopSetPtrSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
         dut.clock.step()
         dut.io.instReq.valid.poke(false.B)
+        expectNoVisibleSideEffects(dut)
+        dut.clock.step()
+        expectNoVisibleSideEffects(dut)
+      },
+
+      scenario("four instructions buffer behind a stalled CSR read and retire in order") { dut =>
+        dut.io.instResp.ready.poke(false.B)
+        for (rd <- 1 to 2) {
+          dut.io.instReq.valid.poke(true.B)
+          dut.io.instReq.bits.instWord.poke(
+            NeoMatTestSupport.matCsrInstWord(bank = 0, subAddr = 0, isRead = true, rd = rd).U)
+          dut.io.instReq.ready.expect(true.B)
+          dut.clock.step()
+        }
+        dut.io.instReq.valid.poke(false.B)
+        dut.clock.step()
+        dut.io.instResp.valid.expect(true.B)
+
+        // The third read stalls at the FIFO head behind the two held responses.
+        dut.io.instReq.valid.poke(true.B)
+        dut.io.instReq.bits.instWord.poke(
+          NeoMatTestSupport.matCsrInstWord(bank = 0, subAddr = 0, isRead = true, rd = 3).U)
+        dut.io.instReq.ready.expect(true.B)
+        dut.clock.step()
+        for (value <- 1 to 3) {
+          dut.io.instReq.bits.instWord.poke(NeoMatTestSupport.setptrInstWord(bank = 2).U)
+          dut.io.instReq.bits.rs1Data.poke(value.U)
+          dut.io.instReq.bits.rs2Data.poke((value + 10).U)
+          dut.io.instReq.ready.expect(true.B)
+          dut.clock.step()
+        }
+        for (_ <- 0 until 4) {
+          dut.io.instReq.ready.expect(false.B)
+          dut.scaleABasePtrs(2).expect(0.U)
+          dut.scaleBBasePtrs(2).expect(0.U)
+          dut.clock.step()
+        }
+
+        dut.io.instReq.valid.poke(false.B)
+        dut.io.instResp.ready.poke(true.B)
+        var pointerValues = Vector.empty[BigInt]
+        var responseRds = Vector.empty[BigInt]
+        for (_ <- 0 until 16) {
+          val value = dut.scaleABasePtrs(2).peek().litValue
+          if (value != 0 && pointerValues.lastOption != Some(value)) {
+            pointerValues :+= value
+            dut.scaleBBasePtrs(2).expect((value + 10).U)
+          }
+          if (dut.io.instResp.valid.peek().litToBoolean) {
+            responseRds :+= dut.io.instResp.bits.rd.peek().litValue
+          }
+          dut.clock.step()
+        }
+        assert(pointerValues == Vector(1, 2, 3))
+        assert(responseRds == Vector(1, 2, 3))
+        dut.io.instReq.ready.expect(true.B)
         expectNoVisibleSideEffects(dut)
       }
     )

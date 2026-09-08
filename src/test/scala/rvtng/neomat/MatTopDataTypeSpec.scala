@@ -127,6 +127,8 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.instReq.bits.rs2Data.poke(0x20.U)
     dut.io.instReq.bits.rdData.poke(0x30.U)
     dut.io.instReq.ready.expect(true.B)
+    dut.clock.step()
+    dut.io.instReq.valid.poke(false.B)
     dut.ctgenCmdReady.expect(true.B)
   }
 
@@ -203,6 +205,8 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.io.instReq.valid.poke(true.B)
         dut.io.instReq.bits.instWord.poke(gemmTaskInstWord(bank = 2).U)
         dut.io.instReq.ready.expect(true.B)
+        dut.clock.step()
+        dut.io.instReq.valid.poke(false.B)
         dut.ctgenCmdValid.expect(false.B)
         dut.csrTaskRead.expect(false.B)
         dut.scoreboardIssue.expect(false.B)
