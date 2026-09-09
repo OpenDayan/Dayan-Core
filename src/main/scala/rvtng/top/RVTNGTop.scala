@@ -105,7 +105,7 @@ class RVTNGTop(
   val interrupt = IO(Output(Bool()))
   // 每核只例化 LocalScheduler；Cluster 将这些端口连接到同一个 ResourceGlobalMgr。
   val sharedResource = IO(new ShareResourcePort)
-  val resourceClear = IO(Input(Bool()))
+  // val resourceClear = IO(Input(Bool()))
   val axi4 = dma.toSeq.map(d => IO(d.axi.cloneType))
   val axi4s = IO(Flipped(axi2u.axi4.cloneType))
   val perf = IO(Output(new RVTPerfEvent))
@@ -128,7 +128,7 @@ class RVTNGTop(
   resource.io.instReq <> disp.resourceReq
   resource.io.instResp <> disp.resourceResp
   resource.io.shared <> sharedResource
-  resource.io.clear := resourceClear
+  resource.io.clear := false.B
   sb.resourceToken <> resource.io.token
   resource.io.tokenExt := sb.tokenExt
   RVTIntPlacer("resource_scheduler_error", resource.io.error, resource.io.errorAddr)
@@ -315,7 +315,7 @@ abstract class RVTNGDemoTopBase(
   val instResp = IO(Decoupled(new TensorResp))
   val interrupt = IO(Output(Bool()))
   val sharedResource = IO(new ShareResourcePort)
-  val resourceClear = IO(Input(Bool()))
+  // val resourceClear = IO(Input(Bool()))
   val axi4s = IO(Flipped(new AXI4Bundle(axi4sParms)))
   // DPI Instance
   private val axi4 = if (config.enableLSU) Some(Module(new DPIAXI4(axi4Parms, 0)).axi) else None
@@ -331,7 +331,7 @@ abstract class RVTNGDemoTopBase(
   core.instResp <> instResp
   interrupt := core.interrupt
   core.sharedResource <> sharedResource
-  core.resourceClear := resourceClear
+  // core.resourceClear := resourceClear
   core.axi4.foreach { dmaAxi => axi4.foreach(_ <> dmaAxi) }
   core.axi4s <> axi4s
   pcu.io.events(0).core := core.perf

@@ -172,7 +172,7 @@ void initialize_dut_inputs() {
   dut->instReq_valid = 0;
   dut->instResp_ready = 1;
   // 独立单核仿真没有 Cluster 共享管理器；Local Resource 可用，共享端口保持背压。
-  dut->resourceClear = 0;
+  // dut->resourceClear = 0;
   dut->sharedResource_req_ready = 0;
   dut->sharedResource_resp_valid = 0;
   dut->sharedResource_resp_bits_success = 0;

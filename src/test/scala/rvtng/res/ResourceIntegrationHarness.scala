@@ -42,7 +42,7 @@ class ResourceIntegrationHarness(configs: Seq[RVTNGTopConfig]) extends Module wi
     core.instReq <> io.instReq(i)
     io.instResp(i) <> core.instResp
     io.interrupt(i) := core.interrupt
-    core.resourceClear := io.clear(i)
+    // core.resourceClear := io.clear(i)
 
     globalMgr.io.clients(i).req.valid := core.sharedResource.req.valid && io.reqEnable(i)
     globalMgr.io.clients(i).req.bits := core.sharedResource.req.bits
