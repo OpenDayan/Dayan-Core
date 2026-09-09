@@ -50,7 +50,7 @@ class DMAIssueQueue(params: DMAParams) extends Module {
   private val compResp = Wire(DecoupledIO(new TensorResp()))
 
   private val respArb = Module(new RRArbiter(instResp.bits.cloneType, 2, initLastGrant = true)).io
-  private val sb = Module(new InstScoreboard(1 << params.log2MaxOutStanding)).io
+  private val sb = Module(new InstScoreboard((1 << params.log2MaxOutStanding) * 2)).io // Guard ScoreBoard with extra entries
   instResp <> respArb.out
   respArb.in(0) <> csrResp
   respArb.in(1) <> compResp

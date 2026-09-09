@@ -40,7 +40,7 @@ class NeoVecTop(params: VecParams) extends Module {
     val stu = Module(new VecStu(params, "neovec_uram_store")).io
 
     // ScoreBoard
-    val sb = Module(new InstScoreboard(16)).io
+    val sb = Module(new InstScoreboard(128)).io // Extra Guarded ScoreBoard
 
     // CSR
     val csr = Module(new VecControlStatusRegisters(params)).io
@@ -81,13 +81,13 @@ class NeoVecTop(params: VecParams) extends Module {
     execCmt := stu.finish
 
     // 指令分派
-    ctrl.instReq.valid := is_64b & instReq.valid & !lock & !sb.instStall
+    ctrl.instReq.valid := is_64b & instReq.valid & !lock // & !sb.instStall
     ctrl.instReq.bits := instReq.bits
     sb.instReq.valid   := is_sb & instReq.valid
     sb.instReq.bits := instReq.bits
     csr.instReq.valid  := (is_csr | is_context_write) & instReq.valid
     csr.instReq.bits := instReq.bits
-    instReq.ready := (is_64b && !lock && ctrl.instReq.ready && !sb.instStall) ||
+    instReq.ready := (is_64b && !lock && ctrl.instReq.ready/* && !sb.instStall */) ||
                         (is_sb  && sb.instReq.ready) ||
                         ((is_csr || is_context_write) && csr.instReq.ready) ||
                          is_err

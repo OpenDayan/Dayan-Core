@@ -112,7 +112,7 @@ class MatTop(params: MatParams) extends Module {
   val csr = Module(new MatControlStatusRegisters(params)).io
 
   // Mat Scoreboard
-  val sb = Module(new InstScoreboard(32)).io
+  val sb = Module(new InstScoreboard(128)).io // Extra Guarded ScoreBoard
 
   // Mat/Conv Task Generator
   val ctgen = Module(new ConvTaskGen(params)).io
@@ -207,7 +207,7 @@ class MatTop(params: MatParams) extends Module {
 
   // unified task generator cmdIn generation
   private val taskIsConv = decodeConvTaskSplit
-  private val taskCmdReady = ctgen.cmdIn.ready && !sb.instStall
+  private val taskCmdReady = ctgen.cmdIn.ready // && !sb.instStall
   private val matTaskM = csr.sel.ctrl.M + 1.U
   private val matTaskN = csr.sel.ctrl.N + 1.U
   private val matTaskKBytes = Mux(curIs16BitFloat, (csr.sel.ctrl.K << 1) + 2.U, csr.sel.ctrl.K + 1.U)
@@ -218,7 +218,7 @@ class MatTop(params: MatParams) extends Module {
   csr.sel.addr := taskLogicalGroup
   csr.sel.read := instReq.fire && legalTask
   csr.sel.info := instReq.bits.instWord(31, 0)
-  ctgen.cmdIn.valid := instReq.valid && legalTask && !sb.instStall
+  ctgen.cmdIn.valid := instReq.valid && legalTask // && !sb.instStall
   ctgen.cmdIn.bits.dataType := curDataType
   ctgen.cmdIn.bits.bf16 := curIsBF16
   ctgen.cmdIn.bits.mma := instReq.bits.instWord(12)

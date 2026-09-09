@@ -237,7 +237,7 @@ class FlexVecTop(params: VecParams) extends Module {
   val vecSparseRamctl = Wire(new SramCtrlBundle)
   vecSparseRamctl := DontCare
   SramHelper.genSramCtrlBundleTop() := vecSparseRamctl
-  private val scoreboard = Module(new InstScoreboard(params.maxInflightBlock + 1))
+  private val scoreboard = Module(new InstScoreboard(params.maxInflightBlock + 60)) // Guard VFork with 60 extra entries
   val vecGroupRamctls = Wire(Vec(params.maxVecGroup, new SramCtrlBundle))
   vecGroupRamctls := DontCare
   private val groups = Seq.tabulate(params.maxVecGroup){iter =>
@@ -264,8 +264,8 @@ class FlexVecTop(params: VecParams) extends Module {
   instQueue.io.instReq <> dispatch.io.instQEnq
   dispatch.io.sbReq <> scoreboard.io.instReq
 
-  dispatch.io.vForkReq.ready := vfork.io.req.ready && !scoreboard.io.instStall
-  vfork.io.req.valid := dispatch.io.vForkReq.valid && !scoreboard.io.instStall
+  dispatch.io.vForkReq.ready := vfork.io.req.ready // && !scoreboard.io.instStall
+  vfork.io.req.valid := dispatch.io.vForkReq.valid // && !scoreboard.io.instStall
   vfork.io.req.bits := dispatch.io.vForkReq.bits
 
   scoreboard.io.instIssue := dispatch.io.vForkReq.fire

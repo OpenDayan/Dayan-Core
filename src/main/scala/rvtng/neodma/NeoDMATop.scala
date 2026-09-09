@@ -29,7 +29,7 @@ class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module with Requi
     enableCksum = false
   ))
   csr.contextTMap := csr.context.lsuTMap
-  private val scoreboard = Module(new InstScoreboard(params.maxOutStanding))
+  private val scoreboard = Module(new InstScoreboard(params.maxOutStanding * 2)) // Extra guarded scoreboard
 
   // Any instruction request opens the engine clock. Once a task fires,
   // InstScoreboard keeps it enabled until the final write completion retires.
@@ -61,7 +61,7 @@ class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module with Requi
   private val decodeIllegal = !(decodeTask || decodeCsr || decodeScoreboard || decodeContextWrite)
 
   dispatcher.instReq.bits := instReq.bits
-  dispatcher.instReq.valid := instReq.valid && decodeTask && !scoreboard.io.instStall
+  dispatcher.instReq.valid := instReq.valid && decodeTask // && !scoreboard.io.instStall
   dispatcher.control := csr.groupCtrlOut
   dispatcher.uramRange := csr.context.uramRange
   csr.groupCtrlAddr := instruction(params.tcsrBankBits + 19, 20)
@@ -72,7 +72,7 @@ class NeoDMATop(params: NeoDMAParams = NeoDMAParams()) extends Module with Requi
   csr.instReq.valid := instReq.valid && (decodeCsr || decodeContextWrite)
   scoreboard.io.instReq.bits := instReq.bits
   scoreboard.io.instReq.valid := instReq.valid && decodeScoreboard
-  instReq.ready := decodeTask && dispatcher.instReq.ready && !scoreboard.io.instStall ||
+  instReq.ready := decodeTask && dispatcher.instReq.ready /* && !scoreboard.io.instStall */ ||
     (decodeCsr || decodeContextWrite) && csr.instReq.ready ||
     decodeScoreboard && scoreboard.io.instReq.ready || decodeIllegal
   RVTIntPlacer("neodma_decode_error", instReq.fire && decodeIllegal, instruction(31, 0))
