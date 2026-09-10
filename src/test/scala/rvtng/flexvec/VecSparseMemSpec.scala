@@ -614,6 +614,75 @@ class SparseMemSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
+  it should "preserve mixed overlapping requests while response credits fill" in {
+    simulate(sparseMem(params)) { dut =>
+      initDut(dut)
+      val random = new Random(0x5a125e)
+      val memory = Array.fill(memorySize)(BigInt(0))
+      val fullMask = (BigInt(1) << laneCount) - 1
+      for (row <- 0 until 8) {
+        checkedOp(dut, memory, opStore,
+          Vector.tabulate(laneCount)(lane => row * bankCount + lane),
+          Vector.fill(laneCount)(BigInt(0)), fullMask)
+      }
+
+      val requests = Vector.tabulate(96) { index =>
+        val op = allOps(index % allOps.length)
+        val addresses = Vector.fill(laneCount)(random.nextInt(8 * bankCount))
+        val values = Vector.fill(laneCount) {
+          if (op == opAdd && random.nextBoolean()) BigInt(random.nextInt(2))
+          else BigInt(32, random)
+        }
+        val mask = if (index % 13 == 0) BigInt(0) else BigInt(laneCount, random)
+        (op, addresses, values, mask)
+      }
+      val expected = scala.collection.mutable.Queue.empty[Vector[BigInt]]
+      var sent = 0
+      var received = 0
+      var cycle = 0
+      var fullCycles = 0
+      while (received < requests.length) {
+        val ready = cycle % 47 >= 25 && random.nextBoolean()
+        resp(dut).ready.poke(ready.B)
+        req(dut).valid.poke((sent < requests.length).B)
+        if (sent < requests.length) {
+          val (op, addresses, values, mask) = requests(sent)
+          req(dut).bits.id.poke((sent % 16).U)
+          req(dut).bits.baseAddress.poke(0.U)
+          req(dut).bits.op.poke(
+            if (op == opLoad) SparseMemOp.load
+            else if (op == opStore) SparseMemOp.store else SparseMemOp.atomic)
+          req(dut).bits.atomicOp.poke(op match {
+            case `opAnd` => SparseMemAtomicOp.and
+            case `opOr` => SparseMemAtomicOp.or
+            case `opXor` => SparseMemAtomicOp.xor
+            case _ => SparseMemAtomicOp.add
+          })
+          for (lane <- 0 until laneCount) {
+            req(dut).bits.lanes(lane).valid.poke(mask.testBit(lane).B)
+            req(dut).bits.lanes(lane).bits.offset.poke((addresses(lane) * 4).U)
+            req(dut).bits.lanes(lane).bits.data.poke(values(lane).U)
+          }
+          if (req(dut).ready.peek().litToBoolean) {
+            expected.enqueue(modelOp(memory, op, addresses, values, mask))
+            sent += 1
+          }
+        }
+        if (sent - received == params.sparseOutstandingDepth) fullCycles += 1
+        if (ready && resp(dut).valid.peek().litToBoolean) {
+          resp(dut).bits.id.expect((received % 16).U)
+          expectVec(peekResponse(dut), expected.dequeue())
+          received += 1
+        }
+        dut.clock.step()
+        cycle += 1
+        assert(cycle < 10000, "overlapping SparseMem requests did not complete")
+      }
+      assert(fullCycles > 0, "response backpressure did not exhaust credits")
+      assert(expected.isEmpty)
+    }
+  }
+
   it should "route contending Bank responses back to the originating Channel" in {
     val memoryParams = SparseMemParms(
       bankCount = 2,

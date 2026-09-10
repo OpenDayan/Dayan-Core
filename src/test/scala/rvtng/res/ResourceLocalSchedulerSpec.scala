@@ -178,18 +178,16 @@ class ResourceLocalSchedulerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
   }
 
   for (issueEntries <- Seq(1, 3)) {
-    it should s"refill a full $issueEntries-entry issue window and emit one local token per cycle" in {
+    it should s"refill a full $issueEntries-entry issue window and drain in age order with scheduling bubbles" in {
       simulate(new ResourceClusterHarness(waitEntries = 8, issueEntries = issueEntries)) { dut =>
         val d = new Driver(dut)
         d.fillTokens(0)
         for (i <- 0 until 8) d.request(0, ResourceTcsr.waitToken, 100 + i)
         d.step(4)
         dut.io.token(0).ready.poke(true.B)
-        for (token <- Seq(900, 901) ++ (100 until 108)) {
-          dut.io.token(0).valid.expect(true.B)
-          dut.io.token(0).bits.token.expect(token.U)
-          d.step()
-        }
+        d.token(0, 107)
+        d.step(8)
+        assert(d.tokens(0).map(_._1).toSeq == (Seq(900, 901) ++ (100 until 108)).map(BigInt(_)))
         dut.io.token(0).valid.expect(false.B)
         dut.io.busy(0).expect(false.B)
         assert(d.errors.forall(_ == 0))
@@ -219,6 +217,85 @@ class ResourceLocalSchedulerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
         assert(issued.head == BigInt(300))
         assert(issued.sorted == ((300 until 300 + issueEntries) :+ 400).map(BigInt(_)).sorted)
         assert(d.errors.forall(_ == 0))
+      }
+    }
+  }
+
+  it should "keep readiness aligned with moving waits across local allocation and phase changes" in {
+    simulate(new ResourceClusterHarness) { dut =>
+      val d = new Driver(dut)
+      d.fillTokens(0)
+      d.waitFor(0, 600, free = 1, qos = 3)
+      d.waitFor(0, 601, free = 1, qos = 2)
+      d.waitFor(0, 602, ready = 1)
+      d.waitFor(0, 603, ready = 1, phase = 1)
+      d.waitFor(0, 604, ready = 2)
+      dut.io.token(0).ready.poke(true.B)
+      d.token(0, 600)
+      d.step(20)
+      assert(d.tokens(0).map(_._1).toSeq == Seq(900, 901, 600).map(BigInt(_)))
+
+      d.produce(0, output = 0, count = 1)
+      d.token(0, 602)
+      d.step(8)
+      assert(d.tokens(0).map(_._1).toSeq == Seq(900, 901, 600, 602).map(BigInt(_)))
+      d.produce(0, output = 255, count = 0, consume = 1)
+      d.token(0, 601)
+      d.produce(0, output = 0, count = 1)
+      d.token(0, 603)
+      d.waitFor(0, 605, free = 2)
+      d.token(0, 605)
+      d.produce(0, output = 1, count = 1)
+      d.token(0, 604)
+      d.step(20)
+      assert(d.tokens(0).map(_._1).toSeq == Seq(900, 901, 600, 602, 601, 603, 605, 604).map(BigInt(_)))
+      dut.io.busy(0).expect(false.B)
+      assert(d.errors.forall(_ == 0))
+    }
+  }
+
+  for (issueEntries <- Seq(1, 3, 16)) {
+    it should s"arbitrate signed QoS and age across all $issueEntries slots while holes compact" in {
+      simulate(new ResourceClusterHarness(waitEntries = issueEntries, issueEntries = issueEntries)) { dut =>
+        val d = new Driver(dut)
+        val random = new scala.util.Random(0x5eed)
+        for (round <- 0 until 3) {
+          val before = d.tokens(0).size
+          d.fillTokens(0)
+          val batch = (0 until issueEntries).map(i => (1000 + round * 32 + i, random.nextInt(8) - 4))
+          for ((token, qos) <- batch) d.waitFor(0, token, qos = qos)
+          d.step(issueEntries * 2 + 4)
+          dut.io.token(0).ready.poke(true.B)
+          d.until("whole QoS batch") { d.tokens(0).size == before + issueEntries + 2 }
+          d.step(8)
+          val expected = Seq(900, 901) ++ batch.sortBy { case (token, qos) => (-qos, token) }.map(_._1)
+          assert(d.tokens(0).drop(before).map(_._1).toSeq == expected.map(BigInt(_)))
+          dut.io.busy(0).expect(false.B)
+        }
+        assert(d.errors.forall(_ == 0))
+      }
+    }
+
+    it should s"preserve all registered waits across clear with a full $issueEntries-entry issue window" in {
+      simulate(new ResourceClusterHarness(waitEntries = issueEntries + 3, issueEntries = issueEntries)) { dut =>
+        val d = new Driver(dut)
+        d.waitFor(0, 610, free = (BigInt(1) << (issueEntries + 3)) - 1)
+        d.token(0, 610)
+        // Fill both IQ and NSQ with waits for distinct occupied outputs.
+        for (i <- 0 until issueEntries + 3) d.waitFor(0, 620 + i, free = BigInt(1) << i)
+        d.step(issueEntries * 2)
+        dut.io.clear(0).poke(true.B)
+        d.step(2)
+        dut.io.clear(0).poke(false.B)
+        assert(d.tokens(0).map(_._1).toSeq == Seq(BigInt(610)))
+        // The preserved references must still prevent CSR initialization.
+        d.request(0, ResourceTcsr.localClear, 1)
+        assert(d.errors(0) == 1)
+        d.token(0, 620 + issueEntries + 2)
+        d.step(12)
+        assert(d.tokens(0).map(_._1).toSeq == (Seq(610) ++ (620 until 623 + issueEntries)).map(BigInt(_)))
+        dut.io.busy(0).expect(false.B)
+        assert(d.errors.toSeq == Seq(1, 0))
       }
     }
   }
@@ -795,6 +872,50 @@ class ResourceLocalSchedulerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
       d.waitFor(0, 212, free = 1)
       d.token(0, 212)
       assert(d.errors.forall(_ == 0))
+    }
+  }
+
+  for (requestAccepted <- Seq(false, true)) {
+    it should s"retain and retry a shared Wait across clear with requestAccepted=$requestAccepted" in {
+      simulate(new ResourceClusterHarness) { dut =>
+        val d = new Driver(dut)
+        val shared = BigInt(1) << 32
+        d.waitFor(1, 850, free = shared)
+        d.token(1, 850)
+        d.produce(1, output = 32, count = 1)
+        // Populate this core's shared copy so the stalled request is Try-Alloc.
+        d.waitFor(0, 851, ready = shared)
+        d.token(0, 851)
+        dut.io.sharedReqEnable(0).poke(false.B)
+        dut.io.sharedRespEnable(0).poke(false.B)
+        d.waitFor(0, 852, ready = shared, free = 1)
+        d.until("shared Wait before clear") { dut.io.sharedReq(0).valid.peek().litToBoolean }
+        dut.io.sharedReq(0).bits.op.expect(ResourceOp.tryAlloc)
+        if (requestAccepted) {
+          dut.io.sharedReqEnable(0).poke(true.B)
+          d.step(4)
+          dut.io.sharedReq(0).valid.expect(false.B)
+        }
+        for (token <- 853 to 858) d.request(0, ResourceTcsr.waitToken, token)
+        dut.io.clear(0).poke(true.B)
+        d.step(2)
+        dut.io.clear(0).poke(false.B)
+        assert(d.tokens(0).map(_._1).toSeq == Seq(BigInt(851)))
+        dut.io.sharedReqEnable(0).poke(true.B)
+        dut.io.sharedRespEnable(0).poke(true.B)
+        d.until("retained shared Wait and younger entries") { d.tokens(0).size == 8 }
+        d.step(20)
+        assert(d.tokens(0).map(_._1).sorted.toSeq == (851 to 858).map(BigInt(_)))
+        dut.io.busy(0).expect(false.B)
+        // Retried Wait must have reserved Local[0] exactly once.
+        d.waitFor(0, 859, free = 1)
+        d.step(12)
+        assert(!d.tokens(0).exists(_._1 == 859))
+        d.produce(0, output = 0, count = 1)
+        d.produce(0, output = 255, count = 0, consume = 1)
+        d.token(0, 859)
+        assert(d.errors.forall(_ == 0))
+      }
     }
   }
 }

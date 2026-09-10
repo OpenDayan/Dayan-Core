@@ -3,12 +3,17 @@
 本文说明 FlexVec SparseMem 的接口、请求合并规则、Bank 时序，以及当前测试实际覆盖的行为。对应的主要测试文件是：
 
 - `src/test/scala/rvtng/flexvec/VecSparseMemSpec.scala`
+- `src/test/scala/rvtng/uram/SparseMemSyncBarSpec.scala`
+- `src/test/scala/rvtng/uram/SparseMemRequestQueueSpec.scala`
 - `src/test/scala/rvtng/flexvec/VecLSUSpec.scala`
 - `src/test/scala/rvtng/flexvec/VecGroupDecoderSpec.scala`
 - `src/test/scala/rvtng/flexvec/VecGroupThreadControllerSpec.scala`
 - `src/test/scala/rvtng/flexvec/FlexVecTopSpec.scala`
 - `src/test/scala/rvtng/flexvec/FlexVecInstructionThroughputSpec.scala`
 - `src/test/scala/rvtng/flexvec/FlexVecRadixSortSpec.scala`
+
+2026-09-10 的调度组合路径调整及前后吞吐对比见
+[SparseMem 时序优化记录](SparseMem时序优化-20260910.md)。
 
 ## 配置与接口宽度
 

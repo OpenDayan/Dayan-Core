@@ -3,7 +3,6 @@ package rvtng.uram
 import chisel3._
 import chisel3.util._
 import xs.utils.mbist.MbistPipeline
-import xs.utils.queue.FastQueue
 import xs.utils.sram._
 
 case class SparseMemParms(
@@ -249,6 +248,33 @@ class SparseMemBank(
     "SparseMem single-port bank read and wrote together")
 }
 
+/** Two front entries keep refill independent of the scheduler's late ready.
+  * A full front can drain for one cycle while refill resumes on the next, so
+  * neither continuous dequeue nor the one-cycle empty-queue latency is lost.
+  */
+private[uram] class SparseMemRequestQueue[T <: Data](gen: T, entries: Int)
+    extends Module {
+  require(entries >= 2)
+
+  val io = IO(new Bundle {
+    val enq = Flipped(Decoupled(gen))
+    val deq = Decoupled(gen)
+  })
+
+  private val front = Module(new Queue(gen, 2, pipe = false, flow = false))
+  io.deq <> front.io.deq
+  if (entries > 2) {
+    // pipe lets a full backing queue refill the front and accept a new entry
+    // together. Its ready ends at front's registered occupancy, not io.deq.ready.
+    val backing = Module(new Queue(
+      gen, entries - 2, pipe = true, flow = true))
+    backing.io.enq <> io.enq
+    front.io.enq <> backing.io.deq
+  } else {
+    front.io.enq <> io.enq
+  }
+}
+
 /** One ordered SparseMem channel following PartialURAM's SyncBar structure. */
 private[uram] class SparseMemSyncBar(
   params: SparseMemParms,
@@ -311,10 +337,10 @@ private[uram] class SparseMemSyncBar(
   private val reqInQ = Queue(stagedReq, 2, pipe = false, flow = false)
 
   private val laneFragQ = Seq.fill(channel.laneCount) {
-    Module(new FastQueue(new LaneFragment, channel.fifoSize)).io
+    Module(new SparseMemRequestQueue(new LaneFragment, channel.fifoSize)).io
   }
   private val bankTokenQ = Seq.fill(params.bankCount) {
-    Module(new FastQueue(
+    Module(new SparseMemRequestQueue(
       UInt(channel.laneCount.W),
       channel.fifoSize
     )).io
@@ -377,7 +403,7 @@ private[uram] class SparseMemSyncBar(
 
   private val laneFragReady = VecInit.tabulate(channel.laneCount) { lane =>
     val need = reqInQ.valid && activeLanes(lane)
-    !need || laneFragQ(lane).enq.ready
+    !need || laneFragQ(lane).enq.ready && routeQ(lane).enq.ready
   }.asUInt.andR
   private val bankTokenReady = VecInit.tabulate(params.bankCount) { bank =>
     val need = reqInQ.valid && neededBanks(bank)
@@ -402,8 +428,14 @@ private[uram] class SparseMemSyncBar(
     q.enq.bits.data := data
     q.enq.bits.binaryOperand := data === 0.U || data === 1.U
     q.enq.bits.oneOperand := data === 1.U
+    // The physical Bank is already known here. Record the ordered route before
+    // scheduling so route capacity and its write enable leave the grouping path.
+    routeQ(lane).enq.valid := q.enq.valid
+    routeQ(lane).enq.bits := inputBank(lane)
     assert(!(q.enq.valid && !q.enq.ready),
       "SparseMem lane fragment was not accepted atomically")
+    assert(!(routeQ(lane).enq.valid && !routeQ(lane).enq.ready),
+      "SparseMem lane route was not recorded atomically")
   }
 
   for (bank <- 0 until params.bankCount) {
@@ -424,6 +456,24 @@ private[uram] class SparseMemSyncBar(
     params.bankCount, UInt(channel.laneCount.W)))
   private val bankScheduleFire = Wire(Vec(params.bankCount, Bool()))
 
+  // Compare lane heads in parallel with priority selection, once per channel.
+  // The Bank's remaining mask restricts these candidates to the same request;
+  // allTokenLanesReady prevents a later lane head from being used prematurely.
+  private val mergePeers = VecInit.tabulate(channel.laneCount) { lane =>
+    val fragment = laneFragQ(lane).deq.bits
+    val mergeLoad = fragment.op === SparseMemOp.load
+    val mergeAdd = fragment.op === SparseMemOp.atomic &&
+      fragment.atomicOp === SparseMemAtomicOp.add && fragment.binaryOperand
+    VecInit.tabulate(channel.laneCount) { peer =>
+      val other = laneFragQ(peer).deq.bits
+      // A lower lane cannot remain when this lane wins lowestOneHot.
+      if (peer < lane) false.B
+      else if (lane == peer) true.B
+      else fragment.row === other.row &&
+        (mergeLoad || mergeAdd && other.binaryOperand)
+    }.asUInt
+  }
+
   for (bank <- 0 until params.bankCount) {
     val token = bankTokenQ(bank)
     val scheduledReq = bankReqQ(bank).enq
@@ -441,34 +491,18 @@ private[uram] class SparseMemSyncBar(
       Mux1H(selectedOH, laneFragQ.map(_.deq.bits.op.asUInt)))._1
     val selectedAtomicOp =
       Mux1H(selectedOH, laneFragQ.map(_.deq.bits.atomicOp))
-    val selectedBinaryOperand =
-      Mux1H(selectedOH, laneFragQ.map(_.deq.bits.binaryOperand))
-    val sameRow = VecInit.tabulate(channel.laneCount) { lane =>
-      remaining(lane) && laneFragQ(lane).deq.bits.row === selectedRow
-    }.asUInt
-    val sameRowBinaryAdd = VecInit.tabulate(channel.laneCount) { lane =>
-      sameRow(lane) && laneFragQ(lane).deq.bits.binaryOperand
-    }.asUInt
+    val groupMask = remaining & Mux1H(selectedOH, mergePeers)
+    // Only binary adds form multi-lane atomic groups. A singleton still carries
+    // its literal operand; the Bank counts the one-mask only for merged adds.
     val mergeBinaryAdd = selectedOp === SparseMemOp.atomic &&
-      selectedAtomicOp === SparseMemAtomicOp.add &&
-      selectedBinaryOperand && (sameRowBinaryAdd & ~selectedOH).orR
-    val groupMask = Mux(
-      selectedOp === SparseMemOp.load,
-      sameRow,
-      Mux(mergeBinaryAdd, sameRowBinaryAdd, selectedOH)
-    )
+      (groupMask & ~selectedOH).orR
     val addOneMask = VecInit.tabulate(channel.laneCount) { lane =>
       groupMask(lane) && laneFragQ(lane).deq.bits.oneOperand
     }.asUInt.pad(32)
     val nextRemaining = remaining & ~groupMask
     val lastGroup = !nextRemaining.orR
-    val routesReady = VecInit.tabulate(channel.laneCount) { lane =>
-      !groupMask(lane) || routeQ(lane).enq.ready
-    }.asUInt.andR
-
     bankGroupMask(bank) := groupMask
-    scheduledReq.valid :=
-      bankActive(bank) && allTokenLanesReady && routesReady
+    scheduledReq.valid := bankActive(bank) && allTokenLanesReady
     scheduledReq.bits.source := sourceId.U
     scheduledReq.bits.row := selectedRow
     scheduledReq.bits.op := selectedOp
@@ -502,15 +536,8 @@ private[uram] class SparseMemSyncBar(
     }
     val consumed = bankFires.asUInt.orR
     laneFragQ(lane).deq.ready := consumed
-    routeQ(lane).enq.valid := consumed
-    routeQ(lane).enq.bits := Mux1H(
-      bankFires,
-      (0 until params.bankCount).map(_.U(params.bankBits.W))
-    )
     assert(PopCount(bankFires) <= 1.U,
       "multiple SparseMem banks consumed one lane")
-    assert(!(routeQ(lane).enq.valid && !routeQ(lane).enq.ready),
-      "SparseMem lane route was not recorded atomically")
   }
 
   private val bankResponseLaneFire = Wire(Vec(

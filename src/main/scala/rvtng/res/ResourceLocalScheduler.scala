@@ -6,12 +6,18 @@ import rvtng.top.{ScoreboardComp, TensorInst, TensorResp}
 
 /** 每个张量核的 Resource 调度器，处理 Context2、Wait 登记和 Resource Produce 完成。
   *
-  * Wait 先进入 None-Scheduling Queue，再按登记顺序补入 Issue Queue。
-  * 只有 Issue Queue 中的项目参与资源检查和 QoS/年龄仲裁，issueEntries 可配 1 到 16，默认 16。
-  * waitEntries 限制两个队列中尚未发射的 Wait 总数，默认 64。
+  * Wait 先进入 None-Scheduling Queue，再从固定的物理尾槽补入 Issue Queue。
+  * Issue Queue 逐槽 valid 标记，每个表项每拍最多向前搬移一格；空洞用多拍从后
+  * 往前回填，不使用贯穿全队的组合压缩链。只有 IQ 有效项参与资源检查和 QoS/年龄
+  * 仲裁，issueEntries 可配 1 到 16，默认 16。waitEntries 限制两个队列中尚未发射
+  * 的 Wait 总数，默认 64。新补入的表项就绪位先置无效，下一拍再检查。
+  *
+  * 就绪检查与仲裁之间打拍：Local/Shared 就绪结果存入逐槽寄存器，随表项搬移同步
+  * 迁移；资源提交、Local 初始化或共享副本更新后插入一拍停发，重新检查全表。
+  * QoS/年龄仲裁用平衡树规约，不做长链扫描。
   *
   * 本核维护 32 项 Local Resource，以及 32 项 Shared Resource 的状态副本。
-  * 本地发射支持每拍一项；共享事务只暂停发射和 Produce 提交，不阻塞指令登记和 NSQ 补入。
+  * 本地提交后停发一拍重查；共享事务只暂停发射和 Produce 提交，不阻塞指令登记和 NSQ 补入。
   * 涉及共享资源时，经 shared.req 向 ResourceGlobalMgr 发起 Try-Alloc。
   * shared.resp 成功后才更新本地资源、输出 token 并移除 Wait；失败则保留 Wait 等待重试。
   * 共享资源副本仅用于筛选候选项，实际分配由 GlobalMgr 原子裁决。
@@ -64,11 +70,17 @@ class ResourceLocalScheduler(
   private val consumeReady = RegInit(0.U(64.W))
 
   // 两级 Wait 队列共享 waitEntries 个登记额度。None-Scheduling Queue 仅排队，
-  // 不检查依赖；Issue Queue 中前 issueCount 项有效，按年龄紧凑排列。
+  // 不检查依赖；Issue Queue 逐槽 valid，新项始终从物理尾槽进入。
   private val waitCount = RegInit(0.U(log2Ceil(waitEntries + 1).W))
   private val nonSchedulingQueue = Module(new Queue(new ResourceWait, waitEntries)).io
   private val issueQueue = Reg(Vec(issueEntries, new ResourceWait))
-  private val issueCount = RegInit(0.U(log2Ceil(issueEntries + 1).W))
+  private val issueValid = RegInit(VecInit(Seq.fill(issueEntries)(false.B)))
+
+  // 逐槽寄存的就绪结果随表项搬移迁移，保证结果始终对应同一表项。
+  private val localEligibleReg = RegInit(VecInit(Seq.fill(issueEntries)(false.B)))
+  private val eligibleReg = RegInit(VecInit(Seq.fill(issueEntries)(false.B)))
+  // 资源提交、初始化或共享副本更新后，旧的检查结果可能过期：停发一拍重查全表。
+  private val recheck = RegInit(true.B)
 
   // 体系结构保证至少容纳 32 个未弹出的 Produce/Wait token，因此 Resource 路径独立提供
   // 32 项出口额度；小容量仅用于模块测试。额度保留到软件从 Produce/Bar[0] 实际弹出。
@@ -267,33 +279,46 @@ class ResourceLocalScheduler(
   nonSchedulingQueue.enq.valid := admitWait
   nonSchedulingQueue.enq.bits := newWait
 
-  // 只并行检查 Issue Queue 中的有效项。Shared 副本用于预筛选，命中后仍需 Try-Alloc。
-  private val eligible = Wire(Vec(issueEntries, Bool()))
-  private val localEligible = Wire(Vec(issueEntries, Bool()))
+  // 每槽并行预筛选的结果打拍后参与仲裁；Local 表仍负责选中操作的合法性、
+  // 选举角色和原子更新。两处共用 waitStatus 语义，但不再组合级联预筛选与仲裁。
+  private val localEligibleNext = Wire(Vec(issueEntries, Bool()))
+  private val eligibleNext = Wire(Vec(issueEntries, Bool()))
   for (i <- 0 until issueEntries) {
     val entry = issueQueue(i)
     val (localReady, _) = ResourceTable.waitStatus(entry.ready(31, 0), entry.free(31, 0), entry.phase(31, 0), local.io.state)
     val (sharedReady, _) = ResourceTable.waitStatus(entry.ready(63, 32), entry.free(63, 32), entry.phase(63, 32), shared)
-    localEligible(i) := i.U < issueCount && localReady
-    eligible(i) := localEligible(i) && sharedReady
+    localEligibleNext(i) := issueValid(i) && localReady
+    eligibleNext(i) := localEligibleNext(i) && sharedReady
   }
+
   // 有符号 QoS 越大越优先；相同 QoS 保留较小下标，即登记年龄更老的项目。
-  private val selection = (0 until issueEntries).foldLeft((false.B, 0.U(issueIndexWidth.W), (-4).S(3.W))) {
-    case ((valid, index, qos), i) =>
-      val better = eligible(i) && (!valid || issueQueue(i).qos > qos)
-      (valid || eligible(i), Mux(better, i.U, index), Mux(better, issueQueue(i).qos, qos))
+  // 索引从左到右单调递增，平衡树在相等 QoS 时取左侧即保留更老的项目。
+  private class Candidate extends Bundle {
+    val valid = Bool()
+    val index = UInt(issueIndexWidth.W)
+    val qos = SInt(3.W)
   }
-  private val (selectedValid, selectedIndex, _) = selection
+  private val selection = VecInit.tabulate(issueEntries) { i =>
+    val candidate = Wire(new Candidate)
+    candidate.valid := eligibleReg(i)
+    candidate.index := i.U
+    candidate.qos := issueQueue(i).qos
+    candidate
+  }.reduceTree { (a, b) =>
+    Mux(b.valid && (!a.valid || b.qos > a.qos), b, a)
+  }
+  private val selectedValid = selection.valid
+  private val selectedIndex = selection.index
   private val issueIndex = Mux(sharedBusy, pendingIndex, selectedIndex)
   private val selected = if (issueEntries == 1) issueQueue(0) else issueQueue(issueIndex)
   private val canWait = selectedValid && tokens.enq.ready
 
   // 共享请求等待期间暂停发射和 Produce 提交，已检查的本地依赖保持到响应返回。
-  private val schedule = !sharedBusy && !(write && isClear) && !io.clear
+  private val schedule = !sharedBusy && !(write && isClear) && !recheck && !io.clear
   private val needRefresh = VecInit.tabulate(issueEntries) { i =>
-    localEligible(i) && !eligible(i) &&
+    localEligibleReg(i) && !eligibleReg(i) &&
       (issueQueue(i).ready(63, 32) | issueQueue(i).free(63, 32)).orR
-  }.asUInt.orR
+  }.reduceTree(_ || _)
   // 副本中的未就绪状态也可能过期，因此刷新请求与有效工作交替进行，避免双方饿死。
   private val startRefresh = schedule && needRefresh &&
     (refreshDue || !canWait && !completions.valid)
@@ -359,6 +384,9 @@ class ResourceLocalScheduler(
   local.io.commit := localWait || doProduce && !produceShared && local.io.result.success ||
     sharedCommit
   local.io.clear := Mux(io.clear, "hffffffff".U(32.W), Mux(write && isClear, data(31, 0), 0.U(32.W)))
+  // 变更当拍的检查仍看到旧状态，因此下一拍停发并重查，再下一拍使用新结果。
+  // 每拍直接记录是否发生变更，不能依赖 schedule 解除，否则 recheck 会自锁。
+  recheck := local.io.commit || local.io.clear.orR || sharedDone
   io.error := io.instReq.fire && csrError || doProduce && local.io.result.error ||
     sharedDone && io.shared.resp.bits.error
   // 异步错误携带对应 Produce 的地址，不能使用当拍已切换到其他指令的前端地址。
@@ -381,16 +409,47 @@ class ResourceLocalScheduler(
     }
   }
 
-  // 只有真正发射才删除 Issue Queue 项。移动后继保持年龄顺序，再将等待队列头部补入尾部；
-  // 共享事务等待期间可以补入空槽，但不移动尚未完成分配的项目，因此 pendingIndex 稳定。
+  // 压缩局部化：槽位 i 只在本拍寄存器中看到 i-1 为空且自己有效时前移一格，
+  // 不级联前一项的下一拍状态，也不提前用“即将发射”补洞。多个互不相邻的搬移
+  // 可以同拍发生；被选中发射或锁定共享事务的槽位取消本拍搬移，保证 pendingIndex
+  // 在响应返回前始终指向原表项。NSQ 只补物理尾槽，与搬移、发射并行不冲突。
   private val issued = tokens.enq.fire
-  nonSchedulingQueue.deq.ready := (issueCount < issueEntries.U || issued) && !io.clear
-  when(issued) {
-    for (i <- 0 until issueEntries - 1) {
-      when(i.U >= issueIndex) { issueQueue(i) := issueQueue(i + 1) }
+  nonSchedulingQueue.deq.ready := !issueValid(issueEntries - 1) && !io.clear
+  private val issueRemove = VecInit.tabulate(issueEntries)(i => issued && issueIndex === i.U)
+  private val move = VecInit.tabulate(issueEntries) { i =>
+    if (i == 0) false.B else {
+      val held = sharedBusy && pendingShared.op === ResourceOp.tryAlloc && pendingIndex === i.U ||
+        startTryAlloc && selectedIndex === i.U
+      issueValid(i) && !issueValid(i - 1) && !issueRemove(i) && !held
     }
-    preferWait := false.B
   }
+  for (i <- 0 until issueEntries) {
+    localEligibleReg(i) := localEligibleNext(i)
+    eligibleReg(i) := eligibleNext(i)
+    when(move(i) || issueRemove(i)) {
+      issueValid(i) := false.B
+      localEligibleReg(i) := false.B
+      eligibleReg(i) := false.B
+    }
+    // 搬移目标为空，与本槽移出/发射互斥；就绪位使用源表项本拍的检查结果。
+    if (i < issueEntries - 1) {
+      when(move(i + 1)) {
+        issueValid(i) := true.B
+        issueQueue(i) := issueQueue(i + 1)
+        localEligibleReg(i) := localEligibleNext(i + 1)
+        eligibleReg(i) := eligibleNext(i + 1)
+      }
+    }
+    if (i == issueEntries - 1) {
+      when(nonSchedulingQueue.deq.fire) {
+        issueValid(i) := true.B
+        issueQueue(i) := nonSchedulingQueue.deq.bits
+        localEligibleReg(i) := false.B
+        eligibleReg(i) := false.B
+      }
+    }
+  }
+  when(issued) { preferWait := false.B }
   // 每次推进有效工作后让出一次刷新机会；共享响应返回后清除刷新请求，继续有效工作。
   when(completions.fire) { preferWait := true.B }
   when(sharedDone) {
@@ -398,18 +457,10 @@ class ResourceLocalScheduler(
   }.elsewhen(issued || completions.fire) {
     refreshDue := true.B
   }
-  when(nonSchedulingQueue.deq.fire) {
-    if (issueEntries == 1) {
-      issueQueue(0) := nonSchedulingQueue.deq.bits
-    } else {
-      issueQueue((issueCount - issued.asUInt)(issueIndexWidth - 1, 0)) := nonSchedulingQueue.deq.bits
-    }
-  }
-  when(nonSchedulingQueue.deq.fire =/= issued) {
-    issueCount := Mux(issued, issueCount - 1.U, issueCount + 1.U)
-  }
   // 从等待队列迁入 Issue Queue 不释放登记额度；额度只由 Wait 登记和真实发射增减。
   when(admitWait =/= issued) {
     waitCount := Mux(issued, waitCount - 1.U, waitCount + 1.U)
   }
+  // 外部 clear 只清资源，NSQ/IQ 中尚未发射的 Wait 仍保留登记额度。
+  assert(waitCount === nonSchedulingQueue.count +& PopCount(issueValid), "Wait queues lost a registered entry")
 }
