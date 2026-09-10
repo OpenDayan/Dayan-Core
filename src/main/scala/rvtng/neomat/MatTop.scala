@@ -40,11 +40,9 @@ case class MatParams(
   val countATile = sM * sK
   val countBTile = sN * sK
   val countCTile = sM * sN
-  val countPETile = sM * sN * 2
   val log2CountATile = log2Ceil(countATile)
   val log2CountBTile = log2Ceil(countBTile)
   val log2CountCTile = log2Ceil(countCTile)
-  val log2CountPETile = log2Ceil(countPETile)
   val scaleEntryWidth = math.max(1, math.max(log2CountATile, log2CountBTile))
 }
 

@@ -15,7 +15,6 @@ import _root_.circt.stage.ChiselStage
 import rvtng.uram.Adv2R1WURAM
 import rvtng.top._
 import rvtng.uram._
-import rvtng.mat.MatScoreboard
 
 class VPUTop[T <: Data](params: VpuParams)(implicit ev: Arithmetic[T]) extends Module{
     import params._

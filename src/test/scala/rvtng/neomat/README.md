@@ -16,7 +16,7 @@ metadata 中的 tier 不是运行时测试阶段；所有可执行 Spec 仍由�
 | --- | --- | --- | --- | --- |
 | Conv taskgen | `ConvAddressGenSpec`, `ConvConsumerTaskGenSpec`, `ConvPostProcessTaskGenSpec` | `ConvAProducerTaskGenSpec`, `ConvBProducerTaskGenSpec`, `ConvATileLoadSpec`, `ConvBTileLoadSpec`, `ConvTaskGenSpec` | `ConvTaskGenRealFlowSpec`, `ConvTileLoadWithMemIssueSpec`, `ConvWritebackIntegrationSpec` | |
 | MatTop / control | `MatControlStatusRegistersSpec`, `MatTopDecodeSpec`, `MatTopSetPtrSpec`, `MatTopScaleContextSpec`, `MatTopDataTypeSpec`, `MatTopMatCommandSpec` | `MatTopConvPackSpec`, `MatTopConvSpec` | — | `NeoMatTestSupport` |
-| Exec / scale / postprocess | `MatExecScaleConnectSpec`, `MatMemIssueSpec`, `MatOperandPackerSpec`, `MatPostProcessFPAddSpec`, `MatTaskRouteStateSpec` | `MatExecPostProcessFramerSpec`, `MatPostProcessClearSpec`, `MatScaleRegistersSpec`, `MatTileRegistersSpec` | `MatExecBF16OneHotProbeSpec` | `MatExecBF16OneHotProbe`, `NeomatSramTestUtils` |
+| Exec / scale / postprocess | `MatExecScaleConnectSpec`, `MatMemIssueSpec`, `MatOperandPackerSpec`, `MatPostProcessFPAddSpec` | `MatExecPostProcessFramerSpec`, `MatPostProcessClearSpec`, `MatScaleRegistersSpec`, `MatTileRegistersSpec` | `MatExecBF16OneHotProbeSpec` | `MatExecBF16OneHotProbe`, `NeomatSramTestUtils` |
 
 ## Elaboration 隔离
 
@@ -30,6 +30,7 @@ metadata 中的 tier 不是运行时测试阶段；所有可执行 Spec 仍由�
 
 ## 当前审核记录
 
+- GEMM 与卷积均走 `ConvTaskGen`。旧 Mat consumer、post-process generator 和 task-owner 路由的专用测试随旧模块删除；C-slot 尾块与 cohort 由 `ConvConsumerTaskGenSpec`、`ConvPostProcessTaskGenSpec` 维护，GEMM 命令映射由 `MatTopMatCommandSpec` 维护。
 - MXFP8 scale 在 `MatExec` 延迟到 DPArray 的 Stage-4 接口；`MatExecScaleConnectSpec` 和 DPUnit 测试必须按 Stage-4 契约驱动/观察 scale。
 - `MatScaleRegistersSpec` 维护 slot admission、物理 slot 隔离/复用、padding 和 MXFP4 group 等一般契约。
 - `MatTopDecodeSpec` 的 probe 会镜像 decode 方程，只用于公开 encoding 契约；真实 MAT command packing 由 `MatTopMatCommandSpec` 保护。

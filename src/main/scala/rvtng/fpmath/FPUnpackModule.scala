@@ -2,7 +2,6 @@ package rvtng.fpmath
 
 import chisel3._
 import chisel3.util._
-import rvtng.mat.DPArrayTop
 import _root_.circt.stage.ChiselStage
 
 class FPUnpackModule(wE: Int, wF: Int, bias: Int) extends Module {
@@ -51,5 +50,4 @@ object TestFPUnpackPack extends App {
     )
   )
 }
-
 

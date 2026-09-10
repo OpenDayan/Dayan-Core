@@ -1,10 +1,10 @@
 # conv拓展修改内容
 
-当前 RTL 侧改动主要位于 `src/main/scala/rvtng/neomat`，目标是在尽量不扰动原 GEMM/MM/MMA 路径的前提下，把 `conv2d/conv2da` 接入现有 MAT 后端。conv 与原 MAT 路径共享 `MatExec`、`MatPostProcess`、URAM load/store 和 PP slot 分配接口；新增逻辑集中在 conv task 展开、共享后端路由和 C tile RMW hazard 处理上。
+本文记录 `src/main/scala/rvtng/neomat` 的卷积扩展及 RMW 修复。当前 GEMM/MM/MMA 与 `conv2d/conv2da` 均由 `MatTop` 转换为 `ConvTask`，通过同一个 `ConvTaskGen` 驱动 `MatExec`、`MatPostProcess` 和 URAM 通道。现行实例关系见 [矩阵处理单元](01-MAT模块.md)。
 
-## 协作分支
+## 早期协作分支
 
-本次内部 GitLab 交付以以下分支 tip 为准，不再引用 GitHub 临时分支或中间调试提交。
+以下分支和提交说明记录最初的卷积扩展交付，供追溯该阶段实现。
 
 RTL 侧参考版本：
 
@@ -22,7 +22,7 @@ branch:     conv-kernel
 commit log: Add conv kernel cosim tests
 ```
 
-`conv-extend` 中包含 RTL 侧 conv 扩展、共享后端路由以及 RMW hazard 修复；`conv-kernel` 中包含设备侧 conv kernel、host 侧 `test_bf16_conv2d` 测试入口，以及必要的 MAT conv CSR alias。协作者如果要复现 cosim，需要同时使用上述两个内部 GitLab 分支。
+`conv-extend` 当时包含 RTL 侧 conv 扩展、共享后端路由以及 RMW hazard 修复；`conv-kernel` 包含设备侧 conv kernel、host 侧 `test_bf16_conv2d` 测试入口，以及必要的 MAT conv CSR alias。复现该阶段的 cosim 需要配套使用这两个分支的对应版本。
 
 ## 修改总览
 
@@ -30,7 +30,7 @@ conv 拓展包含四类核心变化：
 
 - `MatTop` 解码扩展：识别 `conv2d/conv2da` task，并把它们路由到 `ConvTaskGen`。
 - `ConvTaskGen` 数据流：根据 conv CSR 配置展开 input tile load、kernel tile load、calc command 和 output tile post-process command。
-- 共享后端 owner 锁存：MAT 与 conv 共用后端时，task 生命周期内保持稳定路由，避免 ack/release/ppAlloc 回到错误 generator。
+- 统一后端调度：GEMM 和卷积复用一套 task generator，ack/release/ppAlloc 直接连接，原来的双 generator owner 路由已删除。
 - `MatPostProcess` RMW 修复：处理 `clear=false` 对同一 C tile 快速重复访问时的 RAW hazard。
 
 设计边界仍尽量保持在 `neomat` 内部；host/kernel 侧改动只用于真实 cosim 覆盖，不承担 RTL 功能修复。
@@ -84,12 +84,12 @@ conv 路径复用同一个 MAT CSR bank，新增的 conv 语义 alias 包括：
 
 ## ConvTaskGen数据流
 
-conv 路径新增独立的 `ConvTaskGen`，把一条 `conv2d/conv2da` 指令展开成后端可执行的 load、calc 和 post-process command。它从 CSR 中读取输入尺寸、kernel 尺寸、stride、dilation、padding、数据类型、swizzle 和各类地址步长，再生成 A tile、B tile、计算命令和 C tile 写回命令。
+`MatTop` 读取 CSR 中的尺寸、stride、dilation、padding、数据类型和 swizzle，构造统一的 `ConvTask`。`ConvTaskGen` 将任务展开成 A/B load、calc 和 C post-process command。GEMM 映射到 `taskHk=taskWk=taskHo=1`、无 padding 的循环形状，使用相同的四个子任务生成器。
 
 主要子模块职责如下：
 
 ```text
-ConvAddressGen              // 根据 Ho/Wo/Hk/Wk/Ci 等参数生成输入窗口地址
+ConvLoopGenerator           // 共用循环推进、地址步进和边界计算
 ConvAProducerTaskGen         // 生成 A/input tile load
 ConvBProducerTaskGen         // 生成 B/kernel tile load
 ConvConsumerTaskGen          // 生成 calc 命令并管理 tile 复用
@@ -97,22 +97,13 @@ ConvPostProcessTaskGen       // 生成 C/output tile 写回命令
 ConvTaskGen                  // 汇总上述流程，对外提供统一 task generator 接口
 ```
 
-这套拆分让地址展开、tile load、计算调度和写回调度可以分别验证，也避免把 conv 逻辑直接塞进原有 `MatTaskGen`。原 MAT/GEMM task generator 仍保留独立实现，conv 只在进入共享后端前与它竞争资源。
+地址展开、tile load、计算调度和写回调度分别验证。共用的 `DPALoadCmd`、`DPACalcCmd`、`DPAPostProcessCmd`、scale 描述和 producer 应答定义在 `MatTaskInterfaces.scala`。
 
-## 共享后端路由
+## 统一后端连接
 
-`MatTop` 内部同时存在原有 `MatTaskGen` 和新增 `ConvTaskGen`。两者共享 `MatExec`、`MatPostProcess`、A/B load 通道、C read/write 通道和 PP slot 分配接口，所以共享接口不能只根据当前周期的 `instValid` 临时选择路由。
+`MatTop` 仅实例化 `ConvTaskGen`。其 `ldA/ldB/calc` 连接 `MatExec`，`pp` 连接 `MatPostProcess`；`ldA/ldB ack`、release 和 `ppAlloc` 直接返回相应子任务生成器。`MatPostProcess.finish` 用于指令计分板提交。
 
-当前实现通过 `MatTaskRouteState` 记录 active task owner：
-
-```text
-activeTaskValid
-ownerIsConv
-```
-
-当 `MatTaskGen` 发出 task 时，owner 记录为 MAT；当 `ConvTaskGen` 发出 task 时，owner 记录为 conv；直到 `MatPostProcess` 发出 finish，当前 task 才释放。active task 存在时，`routeConv` 由锁存 owner 决定；idle 且当前周期有新 instruction 时，才根据新 instruction 类型临时选择路由。
-
-这个约束保证多拍返回的 `ldA/ldB ack`、`ldA/ldB release`、PP 反压和 finish 都回到发起该 task 的 generator，避免 conv task 执行中途被错误切回 MAT 路径。
+旧独立 GEMM 任务生成器及 `MatTaskRouteState` 已删除，后端不再根据指令类型切换任务所有者。
 
 ## RMW正确性修复
 

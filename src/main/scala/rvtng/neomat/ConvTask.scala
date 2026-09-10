@@ -4,12 +4,6 @@ import chisel3._
 import chisel3.util._
 import rvtng.utils.URAMRange
 
-object NeoMatOpType {
-  val width = 2
-  def gemm: UInt = 0.U(width.W)
-  def conv: UInt = 1.U(width.W)
-}
-
 object NeoMatDataType {
   val width = 16
   val operandWidth = 6

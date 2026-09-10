@@ -74,14 +74,6 @@ class MatScaleReadResp(params: MatParams, regIdWidth: Int, posWidth: Int) extend
   val data = Vec(params.channelWidth, UInt(8.W))
 }
 
-class MatInnerTileWriteReq(params: MatParams) extends Bundle {
-  val addr = UInt(params.addrWidth.W)
-  val swizzle = UInt(24.W)
-  val uramRange = new URAMRange
-  val last = Bool()
-  val data = Vec(params.channelWidth, UInt(8.W))
-}
-
 class MatAtomicCWriteReq(params: MatParams) extends Bundle {
   val addr = Vec(params.busWriteChannel, UInt(params.addrWidth.W))
   val data = Vec(params.busWriteChannel, Vec(params.channelWidth, UInt(8.W)))
