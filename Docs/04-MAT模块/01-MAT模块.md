@@ -69,10 +69,10 @@ MatTop
 │   ├── MatScaleRegisters × 2
 │   └── DPArrayTop（rvtng.fpmath.DPArray）
 ├── MatPostProcess → PipelinedSignedFPAdder
-├── MatMemLoadTaskIssue × 2（A/B）
-├── MatScaleLoadTaskIssue × 2（A/B scale）
+├── MatTileReadTaskIssue × 2（A/B）
+├── MatScaleReadTaskIssue × 2（A/B scale）
 ├── MatCReadTaskIssue
-└── MatMemStoreTaskIssue
+└── MatCWriteTaskIssue
 ```
 
 四个子任务生成器共用 `MatLoopGenerator`；tile 和 scale 存储使用 `SRAMTemplate`。

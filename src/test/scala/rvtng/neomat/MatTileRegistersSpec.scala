@@ -44,11 +44,11 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     padMask: BigInt,
     last: Boolean
   ): Unit = {
-    resp.dataType.poke(dataType)
-    resp.wideK.poke(wideK.B)
-    resp.zeroPad.hiValid.poke(true.B)
-    resp.zeroPad.wiValidMask.poke(padMask.U)
-    resp.last.poke(last.B)
+    resp.info.dataType.poke(dataType)
+    resp.info.wideK.poke(wideK.B)
+    resp.info.zeroPad.hiValid.poke(true.B)
+    resp.info.zeroPad.wiValidMask.poke(padMask.U)
+    resp.info.last.poke(last.B)
   }
 
   private def clearResp(dut: MatTileRegisters): Unit = {
@@ -84,9 +84,9 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.cmdIn.valid.poke(false.B)
 
       dut.io.busResp.valid.poke(true.B)
-      dut.io.busResp.bits.portMask.poke("hff".U)
-      dut.io.busResp.bits.regId.poke(0.U)
-      dut.io.busResp.bits.position.poke(0.U)
+      dut.io.busResp.bits.info.portMask.poke("hff".U)
+      dut.io.busResp.bits.info.regId.poke(0.U)
+      dut.io.busResp.bits.info.position.poke(0.U)
       pokeRespMeta(dut.io.busResp.bits, NeoMatDataType.bf16,
         wideK = false, padMask = 0x00ff, last = false)
       for (c <- 0 until operand.portCount) {
@@ -94,7 +94,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       }
       dut.clock.step()
 
-      dut.io.busResp.bits.position.poke(1.U)
+      dut.io.busResp.bits.info.position.poke(1.U)
       pokeRespMeta(dut.io.busResp.bits, NeoMatDataType.bf16,
         wideK = false, padMask = 0x00ff, last = true)
       for (c <- 0 until operand.portCount) {
@@ -158,16 +158,16 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
             guard += 1
           }
           assert(guard < 100, s"tile chunk $chunk request did not appear")
-          dut.io.busReq.bits.position.expect(chunk.U)
+          dut.io.busReq.bits.info.position.expect(chunk.U)
           val localMask = (mask >> (chunk * operand.portCount)) & 0xff
-          dut.io.busReq.bits.portMask.expect(localMask.U)
-          val last = dut.io.busReq.bits.last.peek().litToBoolean
+          dut.io.busReq.bits.info.portMask.expect(localMask.U)
+          val last = dut.io.busReq.bits.info.last.peek().litToBoolean
 
           val resp = dut.io.busResp
           resp.valid.poke(true.B)
-          resp.bits.portMask.poke(localMask.U)
-          resp.bits.regId.poke(0.U)
-          resp.bits.position.poke(chunk.U)
+          resp.bits.info.portMask.poke(localMask.U)
+          resp.bits.info.regId.poke(0.U)
+          resp.bits.info.position.poke(chunk.U)
           pokeRespMeta(resp.bits, NeoMatDataType.fp8E4M3, wideK = false,
             padMask = mask, last = last)
           for (port <- 0 until operand.portCount) {
@@ -236,18 +236,18 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       val expectedAddrs = Seq(10, 11, 42, 43)
       for (pos <- expectedAddrs.indices) {
         dut.io.busReq.valid.expect(true.B)
-        dut.io.busReq.bits.position.expect(pos.U)
+        dut.io.busReq.bits.info.position.expect(pos.U)
         dut.io.busReq.bits.addr.expect(expectedAddrs(pos).U)
-        dut.io.busReq.bits.last.expect((pos == expectedAddrs.length - 1).B)
+        dut.io.busReq.bits.info.last.expect((pos == expectedAddrs.length - 1).B)
         dut.clock.step()
       }
 
       for (pos <- expectedAddrs.indices) {
         val base = if (pos % 2 == 0) (pos / 2) * 16 else 100 + pos * 16
         dut.io.busResp.valid.poke(true.B)
-        dut.io.busResp.bits.portMask.poke("hff".U)
-        dut.io.busResp.bits.regId.poke(1.U)
-        dut.io.busResp.bits.position.poke(pos.U)
+        dut.io.busResp.bits.info.portMask.poke("hff".U)
+        dut.io.busResp.bits.info.regId.poke(1.U)
+        dut.io.busResp.bits.info.position.poke(pos.U)
         pokeRespMeta(dut.io.busResp.bits, NeoMatDataType.fp4, wideK = true,
           padMask = 0xffff, last = pos == expectedAddrs.length - 1)
         for (c <- 0 until operand.portCount) {
@@ -308,22 +308,22 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.cmdIn.valid.poke(false.B)
 
       dut.io.busReq.valid.expect(true.B)
-      dut.io.busReq.bits.position.expect(0.U)
+      dut.io.busReq.bits.info.position.expect(0.U)
       dut.io.busReq.bits.addr.expect(16.U)
-      dut.io.busReq.bits.last.expect(false.B)
+      dut.io.busReq.bits.info.last.expect(false.B)
       dut.clock.step()
 
       dut.io.busReq.valid.expect(true.B)
-      dut.io.busReq.bits.position.expect(1.U)
+      dut.io.busReq.bits.info.position.expect(1.U)
       dut.io.busReq.bits.addr.expect(48.U)
-      dut.io.busReq.bits.last.expect(true.B)
+      dut.io.busReq.bits.info.last.expect(true.B)
       dut.clock.step()
 
       for (k <- 0 until 32) {
         dut.io.busResp.valid.poke(true.B)
-        dut.io.busResp.bits.portMask.poke(1.U)
-        dut.io.busResp.bits.regId.poke(0.U)
-        dut.io.busResp.bits.position.poke(0.U)
+        dut.io.busResp.bits.info.portMask.poke(1.U)
+        dut.io.busResp.bits.info.regId.poke(0.U)
+        dut.io.busResp.bits.info.position.poke(0.U)
         pokeRespMeta(dut.io.busResp.bits, NeoMatDataType.fp4,
           wideK = true, padMask = 1, last = false)
         dut.io.busResp.bits.data(0)(k).poke(k.U)
@@ -332,9 +332,9 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       for (k <- 0 until 32) {
         dut.io.busResp.valid.poke(true.B)
-        dut.io.busResp.bits.portMask.poke(1.U)
-        dut.io.busResp.bits.regId.poke(0.U)
-        dut.io.busResp.bits.position.poke(1.U)
+        dut.io.busResp.bits.info.portMask.poke(1.U)
+        dut.io.busResp.bits.info.regId.poke(0.U)
+        dut.io.busResp.bits.info.position.poke(1.U)
         pokeRespMeta(dut.io.busResp.bits, NeoMatDataType.fp4,
           wideK = true, padMask = 1, last = true)
         dut.io.busResp.bits.data(0)(k).poke((64 + k).U)
@@ -385,15 +385,15 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.cmdIn.valid.poke(false.B)
 
       dut.io.busReq.valid.expect(true.B)
-      dut.io.busReq.bits.position.expect(0.U)
+      dut.io.busReq.bits.info.position.expect(0.U)
       dut.io.busReq.bits.addr.expect(16.U)
-      dut.io.busReq.bits.last.expect(true.B)
+      dut.io.busReq.bits.info.last.expect(true.B)
       dut.clock.step()
 
       dut.io.busResp.valid.poke(true.B)
-      dut.io.busResp.bits.portMask.poke(1.U)
-      dut.io.busResp.bits.regId.poke(0.U)
-      dut.io.busResp.bits.position.poke(0.U)
+      dut.io.busResp.bits.info.portMask.poke(1.U)
+      dut.io.busResp.bits.info.regId.poke(0.U)
+      dut.io.busResp.bits.info.position.poke(0.U)
       pokeRespMeta(dut.io.busResp.bits, NeoMatDataType.bf16,
         wideK = false, padMask = 1, last = true)
       for (i <- 0 until 16) {
@@ -448,19 +448,19 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.cmdIn.valid.poke(false.B)
 
       dut.io.busReq.valid.expect(true.B)
-      dut.io.busReq.bits.position.expect(0.U)
+      dut.io.busReq.bits.info.position.expect(0.U)
       dut.io.busReq.bits.addr.expect(16.U)
-      dut.io.busReq.bits.last.expect(false.B)
+      dut.io.busReq.bits.info.last.expect(false.B)
       dut.clock.step()
-      dut.io.busReq.bits.position.expect(1.U)
+      dut.io.busReq.bits.info.position.expect(1.U)
       dut.io.busReq.bits.addr.expect(48.U)
-      dut.io.busReq.bits.last.expect(true.B)
+      dut.io.busReq.bits.info.last.expect(true.B)
       dut.clock.step()
 
       dut.io.busResp.valid.poke(true.B)
-      dut.io.busResp.bits.portMask.poke(1.U)
-      dut.io.busResp.bits.regId.poke(0.U)
-      dut.io.busResp.bits.position.poke(0.U)
+      dut.io.busResp.bits.info.portMask.poke(1.U)
+      dut.io.busResp.bits.info.regId.poke(0.U)
+      dut.io.busResp.bits.info.position.poke(0.U)
       pokeRespMeta(dut.io.busResp.bits, pairedTF16,
         wideK = false, padMask = 1, last = false)
       for (i <- 0 until 16) {
@@ -469,7 +469,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       }
       dut.clock.step()
 
-      dut.io.busResp.bits.position.poke(1.U)
+      dut.io.busResp.bits.info.position.poke(1.U)
       pokeRespMeta(dut.io.busResp.bits, pairedTF16,
         wideK = false, padMask = 1, last = true)
       for (i <- 0 until 16) {

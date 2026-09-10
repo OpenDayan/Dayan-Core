@@ -2,8 +2,8 @@ package rvtng.neomat
 
 import chisel3._
 import chisel3.util._
-import rvtng.utils.{PartialAssign, URAMRange}
-import rvtng.neouram.{URAMAccessChecker, URAMIf, URAMChannelParms, SwizzleAddr}
+import rvtng.utils.URAMRange
+import rvtng.neouram.{SwizzleAddr, URAMAccessChecker, URAMChannelParms, URAMIf}
 
 /** One C row block; all write ports are accepted as one transaction. */
 class MatCWriteReq(matParams: MatTaskConfig) extends Bundle {
@@ -20,7 +20,7 @@ class MatCWriteResp extends Bundle {
   val last = Bool()
 }
 
-class MatMemStoreTaskIssue(
+class MatCWriteTaskIssue(
     matParams: MatTaskConfig,
     resultParams: MatResultParams,
     interruptSource: String = "neomat_uram_c_write"
@@ -28,11 +28,16 @@ class MatMemStoreTaskIssue(
   require(resultParams.cols == matParams.cN && resultParams.wordBytes == matParams.channelWidth &&
     resultParams.wordBytes == matParams.uramParms.uramWord && resultParams.rowsPerBlock == matParams.resultRowsPerBlock)
   private val channelParams = URAMChannelParms(
-    matParams.resultRowsPerBlock, matParams.channelWidth, matParams.uramParms,
-    false, true, 1, 16
+    portCount = matParams.resultRowsPerBlock,
+    portBytes = matParams.channelWidth,
+    uramParams = matParams.uramParms,
+    readable = false,
+    writeable = true,
+    idWidth = 1,
+    fifoSize = 16
   )
 
-  val io = IO(new Bundle{
+  val io = IO(new Bundle {
     val busWReq = Flipped(Decoupled(new MatCWriteReq(matParams)))
     val busWResp = Output(new MatCWriteResp)
 
@@ -42,24 +47,24 @@ class MatMemStoreTaskIssue(
   private val uramChecker = Module(new URAMAccessChecker(channelParams, interruptSource))
   io.uramIf <> uramChecker.io.out
   uramChecker.io.range := io.busWReq.bits.uramRange
-  private val checkedUram = uramChecker.io.in
+  private val issueSideUramIf = uramChecker.io.in
 
-  checkedUram.a.valid := io.busWReq.valid
-  checkedUram.a.bits.id := io.busWReq.bits.last.asUInt
-  io.busWReq.ready := checkedUram.a.ready
-  when(checkedUram.a.fire) {
+  issueSideUramIf.a.valid := io.busWReq.valid
+  issueSideUramIf.a.bits.id := io.busWReq.bits.last.asUInt
+  io.busWReq.ready := issueSideUramIf.a.ready
+  when(issueSideUramIf.a.fire) {
     chisel3.assert(io.busWReq.fire,
       "NeoMat C-write atomic request and URAM request diverged.")
   }
 
   for (c <- 0 until matParams.resultRowsPerBlock) {
-    val port = checkedUram.a.bits.port(c)
+    val port = issueSideUramIf.a.bits.port(c)
     port.valid := true.B
     port.bits.address := SwizzleAddr(io.busWReq.bits.addr(c), io.busWReq.bits.swizzle)
     port.bits.byteEnable := Fill(matParams.channelWidth, 1.U(1.W))
     port.bits.data.foreach(_ := io.busWReq.bits.data(c).asUInt)
   }
-  io.busWResp.valid := checkedUram.d.valid
-  io.busWResp.last := checkedUram.d.bits.id.asBool
-  checkedUram.d.ready := 1.B
+  io.busWResp.valid := issueSideUramIf.d.valid
+  io.busWResp.last := issueSideUramIf.d.bits.id.asBool
+  issueSideUramIf.d.ready := 1.B
 }

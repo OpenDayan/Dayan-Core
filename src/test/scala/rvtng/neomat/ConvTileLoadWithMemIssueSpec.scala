@@ -15,7 +15,7 @@ class ConvATileWithMemIssueProbe(params: MatTaskConfig, operand: MatOperandParam
   val producer = Module(new MatAProducerTaskGen(params))
   val tile = Module(new MatTileRegisters(
     params, operand, enableLaneMask = true))
-  val issue = Module(new MatMemLoadTaskIssue(
+  val issue = Module(new MatTileReadTaskIssue(
     matParams = params,
     operandParams = operand))
 
@@ -43,19 +43,7 @@ class ConvATileWithMemIssueProbe(params: MatTaskConfig, operand: MatOperandParam
   producer.io.releaseIn := false.B
 
   tile.io.cmdIn <> producer.io.cmdOut
-  issue.io.busRReq.valid := tile.io.busReq.valid
-  tile.io.busReq.ready := issue.io.busRReq.ready
-  issue.io.busRReq.bits.regId := tile.io.busReq.bits.regId
-  issue.io.busRReq.bits.position := tile.io.busReq.bits.position
-  issue.io.busRReq.bits.addr := tile.io.busReq.bits.addr
-  issue.io.busRReq.bits.stride := tile.io.busReq.bits.stride
-  issue.io.busRReq.bits.swizzle := tile.io.busReq.bits.swizzle
-  issue.io.busRReq.bits.uramRange := tile.io.busReq.bits.uramRange
-  issue.io.busRReq.bits.portMask := tile.io.busReq.bits.portMask
-  issue.io.busRReq.bits.dataType := tile.io.busReq.bits.dataType
-  issue.io.busRReq.bits.wideK := tile.io.busReq.bits.wideK
-  issue.io.busRReq.bits.zeroPad := tile.io.busReq.bits.zeroPad
-  issue.io.busRReq.bits.last := tile.io.busReq.bits.last
+  issue.io.busRReq <> tile.io.busReq
   tile.io.busResp <> issue.io.busRResp
   tile.io.re := io.tileRe
   tile.io.regId := io.tileRegId
@@ -78,7 +66,7 @@ class ConvBTileWithMemIssueProbe(params: MatTaskConfig, operand: MatOperandParam
   val producer = Module(new MatBProducerTaskGen(params))
   val tile = Module(new MatTileRegisters(
     params, operand, enableLaneMask = false))
-  val issue = Module(new MatMemLoadTaskIssue(
+  val issue = Module(new MatTileReadTaskIssue(
     matParams = params,
     operandParams = operand))
 
@@ -106,19 +94,7 @@ class ConvBTileWithMemIssueProbe(params: MatTaskConfig, operand: MatOperandParam
   producer.io.releaseIn := false.B
 
   tile.io.cmdIn <> producer.io.cmdOut
-  issue.io.busRReq.valid := tile.io.busReq.valid
-  tile.io.busReq.ready := issue.io.busRReq.ready
-  issue.io.busRReq.bits.regId := tile.io.busReq.bits.regId
-  issue.io.busRReq.bits.position := tile.io.busReq.bits.position
-  issue.io.busRReq.bits.addr := tile.io.busReq.bits.addr
-  issue.io.busRReq.bits.stride := tile.io.busReq.bits.stride
-  issue.io.busRReq.bits.swizzle := tile.io.busReq.bits.swizzle
-  issue.io.busRReq.bits.uramRange := tile.io.busReq.bits.uramRange
-  issue.io.busRReq.bits.portMask := tile.io.busReq.bits.portMask
-  issue.io.busRReq.bits.dataType := tile.io.busReq.bits.dataType
-  issue.io.busRReq.bits.wideK := tile.io.busReq.bits.wideK
-  issue.io.busRReq.bits.zeroPad := tile.io.busReq.bits.zeroPad
-  issue.io.busRReq.bits.last := tile.io.busReq.bits.last
+  issue.io.busRReq <> tile.io.busReq
   tile.io.busResp <> issue.io.busRResp
   tile.io.re := io.tileRe
   tile.io.regId := io.tileRegId
@@ -380,7 +356,7 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChisel
     }
   }
 
-  behavior of "Conv tile load with MatMemLoadTaskIssue"
+  behavior of "Conv tile load with MatTileReadTaskIssue"
 
   it should "place a left-padded valid suffix without shifting payload lanes" in {
     verifyMaskedALoad(

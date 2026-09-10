@@ -17,7 +17,7 @@ import org.scalatest.matchers.should.Matchers
 class MatCWordUramHarness(params: MatTaskParams) extends Module {
   private val result = MatResultParams(params.cM, params.cN, 1, params.channelWidth, 1,
     params.resultRowsPerBlock)
-  private val store = Module(new MatMemStoreTaskIssue(params, result))
+  private val store = Module(new MatCWriteTaskIssue(params, result))
   private val read = Module(new MatCReadTaskIssue(params, result))
   private val uram = PartialURAM(Seq(store.io.uramIf, read.io.uramIf))
 
@@ -64,10 +64,10 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
   private val fullZeroPadMask = (BigInt(1) << loadParams.cM) - 1
 
   private def pokeDefaultReadMeta(req: MatTileReadReq): Unit = {
-    req.dataType.poke(NeoMatDataType.bf16)
-    req.wideK.poke(false.B)
-    req.zeroPad.hiValid.poke(true.B)
-    req.zeroPad.wiValidMask.poke(fullZeroPadMask.U)
+    req.info.dataType.poke(NeoMatDataType.bf16)
+    req.info.wideK.poke(false.B)
+    req.info.zeroPad.hiValid.poke(true.B)
+    req.info.zeroPad.wiValidMask.poke(fullZeroPadMask.U)
     req.uramRange.lo.poke(0.U)
     req.uramRange.hi.poke(48.U)
   }
@@ -153,17 +153,17 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
     uram.a.valid.expect(false.B)
   }
 
-  behavior of "MatMemLoadTaskIssue"
+  behavior of "MatTileReadTaskIssue"
 
   it should "pipeline generated requests with their ranges under backpressure at full throughput" in {
-    simulate(new MatMemLoadTaskIssue(loadParams, loadOperand.copy(slotCount = 16))) { dut =>
+    simulate(new MatTileReadTaskIssue(loadParams, loadOperand.copy(slotCount = 16))) { dut =>
       val req = dut.io.busRReq
       req.bits.poke(0.U.asTypeOf(req.bits))
       pokeDefaultReadMeta(req.bits)
-      req.bits.portMask.poke(((BigInt(1) << loadOperand.portCount) - 1).U)
+      req.bits.info.portMask.poke(((BigInt(1) << loadOperand.portCount) - 1).U)
       dut.io.busRResp.ready.poke(true.B)
       checkReadPipeline(req, dut.io.uramIf, dut.clock) { (index, addr, lo, hi) =>
-        req.bits.regId.poke(index.U)
+        req.bits.info.regId.poke(index.U)
         req.bits.addr.poke(addr.U)
         req.bits.uramRange.lo.poke(lo.U)
         req.bits.uramRange.hi.poke(hi.U)
@@ -172,7 +172,7 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
   }
 
   it should "preserve port-to-channel payload ordering on URAM read responses" in {
-    simulate(new MatMemLoadTaskIssue(loadParams, loadOperand)) { dut =>
+    simulate(new MatTileReadTaskIssue(loadParams, loadOperand)) { dut =>
       dut.io.busRReq.valid.poke(false.B)
       dut.io.busRResp.ready.poke(true.B)
       dut.io.uramIf.a.ready.poke(true.B)
@@ -180,14 +180,14 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
       dut.io.uramIf.d.bits.id.poke(0.U)
       dut.io.uramIf.d.bits.data.get.foreach(_.poke(0.U))
 
-      dut.io.busRReq.bits.regId.poke(1.U)
-      dut.io.busRReq.bits.position.poke(2.U)
+      dut.io.busRReq.bits.info.regId.poke(1.U)
+      dut.io.busRReq.bits.info.position.poke(2.U)
       dut.io.busRReq.bits.addr.poke("h100".U)
       dut.io.busRReq.bits.stride.poke("h20".U)
       dut.io.busRReq.bits.swizzle.poke(0.U)
-      dut.io.busRReq.bits.portMask.poke(((BigInt(1) << loadOperand.portCount) - 1).U)
+      dut.io.busRReq.bits.info.portMask.poke(((BigInt(1) << loadOperand.portCount) - 1).U)
       pokeDefaultReadMeta(dut.io.busRReq.bits)
-      dut.io.busRReq.bits.last.poke(true.B)
+      dut.io.busRReq.bits.info.last.poke(true.B)
       dut.io.busRReq.valid.poke(true.B)
       enqueueRead(dut.io.busRReq, dut.clock)
 
@@ -207,15 +207,15 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
       dut.io.uramIf.d.valid.poke(true.B)
 
       dut.io.busRResp.valid.expect(true.B)
-      dut.io.busRResp.bits.portMask
+      dut.io.busRResp.bits.info.portMask
         .expect(((BigInt(1) << loadOperand.portCount) - 1).U)
-      dut.io.busRResp.bits.regId.expect(1.U)
-      dut.io.busRResp.bits.position.expect(2.U)
-      dut.io.busRResp.bits.dataType.expect(NeoMatDataType.bf16)
-      dut.io.busRResp.bits.wideK.expect(false.B)
-      dut.io.busRResp.bits.zeroPad.hiValid.expect(true.B)
-      dut.io.busRResp.bits.zeroPad.wiValidMask.expect(fullZeroPadMask.U)
-      dut.io.busRResp.bits.last.expect(true.B)
+      dut.io.busRResp.bits.info.regId.expect(1.U)
+      dut.io.busRResp.bits.info.position.expect(2.U)
+      dut.io.busRResp.bits.info.dataType.expect(NeoMatDataType.bf16)
+      dut.io.busRResp.bits.info.wideK.expect(false.B)
+      dut.io.busRResp.bits.info.zeroPad.hiValid.expect(true.B)
+      dut.io.busRResp.bits.info.zeroPad.wiValidMask.expect(fullZeroPadMask.U)
+      dut.io.busRResp.bits.info.last.expect(true.B)
       for (chan <- 0 until loadOperand.portCount) {
         val expectedBytes = (0 until loadParams.channelWidth).map(byteIdx => ((chan + 1) * 16 + byteIdx) & 0xff)
         dut.io.busRResp.bits.data(chan).zip(expectedBytes).foreach { case (got, exp) =>
@@ -226,7 +226,7 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
   }
 
   it should "honor port masks and only mark active read response channels valid" in {
-    simulate(new MatMemLoadTaskIssue(loadParams, loadOperand)) { dut =>
+    simulate(new MatTileReadTaskIssue(loadParams, loadOperand)) { dut =>
       dut.io.busRReq.valid.poke(false.B)
       dut.io.busRResp.ready.poke(true.B)
       dut.io.uramIf.a.ready.poke(true.B)
@@ -234,14 +234,14 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
       dut.io.uramIf.d.bits.id.poke(0.U)
       dut.io.uramIf.d.bits.data.get.foreach(_.poke(0.U))
 
-      dut.io.busRReq.bits.regId.poke(1.U)
-      dut.io.busRReq.bits.position.poke(0.U)
+      dut.io.busRReq.bits.info.regId.poke(1.U)
+      dut.io.busRReq.bits.info.position.poke(0.U)
       dut.io.busRReq.bits.addr.poke("h100".U)
       dut.io.busRReq.bits.stride.poke(loadParams.channelWidth.U)
       dut.io.busRReq.bits.swizzle.poke(0.U)
-      dut.io.busRReq.bits.portMask.poke("b0011".U)
+      dut.io.busRReq.bits.info.portMask.poke("b0011".U)
       pokeDefaultReadMeta(dut.io.busRReq.bits)
-      dut.io.busRReq.bits.last.poke(true.B)
+      dut.io.busRReq.bits.info.last.poke(true.B)
       dut.io.busRReq.valid.poke(true.B)
       enqueueRead(dut.io.busRReq, dut.clock)
 
@@ -265,12 +265,12 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
       dut.io.uramIf.d.valid.poke(true.B)
 
       dut.io.busRResp.valid.expect(true.B)
-      dut.io.busRResp.bits.portMask.expect("b0011".U)
+      dut.io.busRResp.bits.info.portMask.expect("b0011".U)
     }
   }
 
   it should "backpressure one atomic response without consuming the URAM transaction" in {
-    simulate(new MatMemLoadTaskIssue(
+    simulate(new MatTileReadTaskIssue(
       loadParams, loadOperand)) { dut =>
       dut.io.busRReq.valid.poke(false.B)
       dut.io.busRResp.ready.poke(false.B)
@@ -289,15 +289,15 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
     }
   }
 
-  behavior of "MatScaleLoadTaskIssue"
+  behavior of "MatScaleReadTaskIssue"
 
   it should "pipeline scale requests with their ranges under backpressure at full throughput" in {
-    simulate(new MatScaleLoadTaskIssue(scaleParams, MatScaleParams(lanes = 32, ownerCount = 16))) { dut =>
+    simulate(new MatScaleReadTaskIssue(scaleParams, MatScaleParams(lanes = 32, ownerCount = 16))) { dut =>
       val req = dut.io.busRReq
       req.bits.poke(0.U.asTypeOf(req.bits))
       dut.io.busRResp.ready.poke(true.B)
       checkReadPipeline(req, dut.io.uramIf, dut.clock) { (index, addr, lo, hi) =>
-        req.bits.ownerId.poke(index.U)
+        req.bits.info.ownerId.poke(index.U)
         req.bits.addr.poke(addr.U)
         req.bits.uramRange.lo.poke(lo.U)
         req.bits.uramRange.hi.poke(hi.U)
@@ -306,7 +306,7 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
   }
 
   it should "issue one aligned 32-byte word and preserve response backpressure" in {
-    simulate(new MatScaleLoadTaskIssue(
+    simulate(new MatScaleReadTaskIssue(
       scaleParams, MatScaleParams(lanes = 32, ownerCount = 8))) { dut =>
       dut.io.busRReq.valid.poke(false.B)
       dut.io.busRResp.ready.poke(false.B)
@@ -317,8 +317,8 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
 
       val req = dut.io.busRReq
       req.bits.poke(0.U.asTypeOf(req.bits))
-      req.bits.ownerId.poke(5.U)
-      req.bits.position.poke(2.U)
+      req.bits.info.ownerId.poke(5.U)
+      req.bits.info.position.poke(2.U)
       req.bits.addr.poke("h1240".U)
       req.bits.uramRange.lo.poke(0.U)
       req.bits.uramRange.hi.poke(48.U)
@@ -349,8 +349,8 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
 
       dut.io.busRResp.valid.expect(true.B)
       dut.io.uramIf.d.ready.expect(false.B)
-      dut.io.busRResp.bits.ownerId.expect(5.U)
-      dut.io.busRResp.bits.position.expect(2.U)
+      dut.io.busRResp.bits.info.ownerId.expect(5.U)
+      dut.io.busRResp.bits.info.position.expect(2.U)
       dut.io.busRResp.bits.data.zip(bytes).foreach { case (got, expected) =>
         got.expect(expected.U)
       }
@@ -364,7 +364,7 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
   }
 
   it should "omit the constant B position from the transport sideband" in {
-    simulate(new MatScaleLoadTaskIssue(
+    simulate(new MatScaleReadTaskIssue(
       scaleParams, MatScaleParams(lanes = 8, ownerCount = 8))) { dut =>
       assert(dut.io.uramIf.a.bits.id.getWidth == 3)
       dut.io.busRReq.valid.poke(false.B)
@@ -375,8 +375,8 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
       dut.io.uramIf.d.bits.data.get.foreach(_.poke(0.U))
 
       dut.io.busRReq.bits.poke(0.U.asTypeOf(dut.io.busRReq.bits))
-      dut.io.busRReq.bits.ownerId.poke(5.U)
-      dut.io.busRReq.bits.position.poke(0.U)
+      dut.io.busRReq.bits.info.ownerId.poke(5.U)
+      dut.io.busRReq.bits.info.position.poke(0.U)
       dut.io.busRReq.bits.addr.poke("h1280".U)
       dut.io.busRReq.bits.uramRange.hi.poke(48.U)
       dut.io.busRReq.valid.poke(true.B)
@@ -387,8 +387,8 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
       dut.io.busRReq.valid.poke(false.B)
       dut.io.uramIf.d.bits.id.poke(capturedId.U)
       dut.io.uramIf.d.valid.poke(true.B)
-      dut.io.busRResp.bits.ownerId.expect(5.U)
-      dut.io.busRResp.bits.position.expect(0.U)
+      dut.io.busRResp.bits.info.ownerId.expect(5.U)
+      dut.io.busRResp.bits.info.position.expect(0.U)
     }
   }
 
@@ -539,10 +539,10 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
     }
   }
 
-  behavior of "MatMemStoreTaskIssue"
+  behavior of "MatCWriteTaskIssue"
 
   it should "preserve two-channel payload ordering on URAM write requests" in {
-    simulate(new MatMemStoreTaskIssue(storeParams, storeResult)) { dut =>
+    simulate(new MatCWriteTaskIssue(storeParams, storeResult)) { dut =>
       dut.io.busWReq.valid.poke(false.B)
       dut.io.uramIf.a.ready.poke(false.B)
       dut.io.uramIf.d.valid.poke(false.B)

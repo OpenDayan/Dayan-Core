@@ -58,11 +58,11 @@ class ConvATileLoadSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val fullZeroPadMask = (BigInt(1) << params.cM) - 1
 
   private def pokeRespMeta(resp: MatTileReadResp, last: Boolean): Unit = {
-    resp.dataType.poke(NeoMatDataType.bf16)
-    resp.wideK.poke(false.B)
-    resp.zeroPad.hiValid.poke(true.B)
-    resp.zeroPad.wiValidMask.poke(fullZeroPadMask.U)
-    resp.last.poke(last.B)
+    resp.info.dataType.poke(NeoMatDataType.bf16)
+    resp.info.wideK.poke(false.B)
+    resp.info.zeroPad.hiValid.poke(true.B)
+    resp.info.zeroPad.wiValidMask.poke(fullZeroPadMask.U)
+    resp.info.last.poke(last.B)
   }
 
   private def initIO(dut: ConvATileLoadProbe): Unit = {
@@ -105,9 +105,9 @@ class ConvATileLoadSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     // Keep the non-selected rows valid and filled with BF16 zero rather than
     // relying on untouched SRAM initialization for those rows.
     dut.io.busResp.valid.poke(true.B)
-    dut.io.busResp.bits.portMask.poke(((BigInt(1) << 8) - 1).U)
-    dut.io.busResp.bits.regId.poke(regId.U)
-    dut.io.busResp.bits.position.poke(0.U)
+    dut.io.busResp.bits.info.portMask.poke(((BigInt(1) << 8) - 1).U)
+    dut.io.busResp.bits.info.regId.poke(regId.U)
+    dut.io.busResp.bits.info.position.poke(0.U)
     pokeRespMeta(dut.io.busResp.bits, last = true)
     dut.io.busResp.bits.data.zipWithIndex.foreach { case (row, respChannel) =>
       row.zipWithIndex.foreach { case (byte, idx) =>
@@ -141,8 +141,8 @@ class ConvATileLoadSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.busReq.valid.expect(true.B)
       dut.io.busReq.bits.addr.expect(0.U)
       dut.io.busReq.bits.stride.expect(32.U)
-      dut.io.busReq.bits.regId.expect(0.U)
-      dut.io.busReq.bits.position.expect(0.U)
+      dut.io.busReq.bits.info.regId.expect(0.U)
+      dut.io.busReq.bits.info.position.expect(0.U)
 
       driveOneHotRow(dut, regId = 0, channel = 3, elemK = 5)
       dut.clock.step()
@@ -182,19 +182,19 @@ class ConvATileLoadSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.clock.step()
       }
       dut.io.busReq.bits.addr.expect(0.U)
-      dut.io.busReq.bits.regId.expect(0.U)
+      dut.io.busReq.bits.info.regId.expect(0.U)
       driveOneHotRow(dut, regId = 0, channel = 0, elemK = 0)
       dut.clock.step()
       dut.io.busResp.valid.poke(false.B)
 
-      while (!dut.io.busReq.valid.peek().litToBoolean || dut.io.busReq.bits.regId.peek().litValue != 1) {
+      while (!dut.io.busReq.valid.peek().litToBoolean || dut.io.busReq.bits.info.regId.peek().litValue != 1) {
         dut.clock.step()
       }
       dut.io.busReq.valid.expect(true.B)
       dut.io.busReq.bits.addr.expect(256.U)
       dut.io.busReq.bits.stride.expect(32.U)
-      dut.io.busReq.bits.regId.expect(1.U)
-      dut.io.busReq.bits.position.expect(0.U)
+      dut.io.busReq.bits.info.regId.expect(1.U)
+      dut.io.busReq.bits.info.position.expect(0.U)
 
       driveOneHotRow(dut, regId = 1, channel = 3, elemK = 5)
       dut.clock.step()

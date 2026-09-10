@@ -76,7 +76,7 @@ class MatTileRegisters(
   // 输入命令转 busReq
   // 注意，一条输入命令可能对应若干 busReq
   io.busReq.valid := valid
-  io.busReq.bits.regId := cmd.regId
+  io.busReq.bits.info.regId := cmd.regId
   val reqBasePos = Mux(cmdDoubleRead, curPos >> 1, curPos)
   val reqGroupOffset = Mux(cmdDoubleRead && curPos(0),
     matParams.channelWidth.U(matParams.addrWidth.W), 0.U(matParams.addrWidth.W))
@@ -84,7 +84,7 @@ class MatTileRegisters(
   if (enableLaneMask) {
     // cmd.addr is the modulo-affine address of physical lane zero. Preserve
     // physical lane numbers in portMask and advance it by each chunk's physical
-    // lane base. MatMemLoadTaskIssue's `base + port * stride` then lands on the
+    // lane base. MatTileReadTaskIssue's `base + port * stride` then lands on the
     // real spatial coordinate without selecting one of cM complete addresses.
     val fullLaneMask = Mux(cmd.zeroPad.hiValid,
       cmd.zeroPad.wiValidMask, 0.U(matParams.cM.W))
@@ -109,7 +109,7 @@ class MatTileRegisters(
     // safe in-footprint address.
     io.busReq.bits.addr := Mux(chunkHasData, maskedBase,
       Mux(tileHasData, validDummyBase, cmd.addr + reqGroupOffset))
-    io.busReq.bits.portMask := Mux(chunkHasData, chunkMask, 1.U)
+    io.busReq.bits.info.portMask := Mux(chunkHasData, chunkMask, 1.U)
 
     // A normal Conv affine mapping can only create one contiguous valid
     // interval.  Catch unsupported sparse masks before they silently map data
@@ -123,32 +123,32 @@ class MatTileRegisters(
     // B tiles have no spatial padding.  Keep their original, smaller address
     // path and full-port requests.
     io.busReq.bits.addr := cmd.addr + reqBasePos * cmd.stride * payloadPorts.U + reqGroupOffset
-    io.busReq.bits.portMask := allPorts
+    io.busReq.bits.info.portMask := allPorts
   }
   io.busReq.bits.stride := cmd.stride
   io.busReq.bits.swizzle := cmd.swizzle
   io.busReq.bits.uramRange := cmd.uramRange
-  io.busReq.bits.position := curPos
-  io.busReq.bits.dataType := cmd.dataType
-  io.busReq.bits.wideK := cmd.wideK
-  io.busReq.bits.last := curPos === activeLastPos
-  io.busReq.bits.zeroPad := cmd.zeroPad
+  io.busReq.bits.info.position := curPos
+  io.busReq.bits.info.dataType := cmd.dataType
+  io.busReq.bits.info.wideK := cmd.wideK
+  io.busReq.bits.info.last := curPos === activeLastPos
+  io.busReq.bits.info.zeroPad := cmd.zeroPad
 
   io.busResp.ready := true.B
   val respValid = RegNext(io.busResp.fire, false.B)
   val resp = RegEnable(io.busResp.bits, io.busResp.fire)
-  val respPortMask = resp.portMask
-  val respRegId = resp.regId
-  val respPosition = resp.position
-  val respDataType = resp.dataType
-  val respWideK = resp.wideK
+  val respPortMask = resp.info.portMask
+  val respRegId = resp.info.regId
+  val respPosition = resp.info.position
+  val respDataType = resp.info.dataType
+  val respWideK = resp.info.wideK
   val respDoubleStorageRead =
     NeoMatDataType.needsDoubleStorageRead(selectedOperand(respDataType))
   val respDoubleRead = respWideK || respDoubleStorageRead
-  val respZeroPad = resp.zeroPad
+  val respZeroPad = resp.info.zeroPad
   val respData = resp.data
 
-  val writeLast = respValid && resp.last
+  val writeLast = respValid && resp.info.last
   io.ack := RegNext(writeLast, false.B)
   io.ackRegId := RegEnable(respRegId, 0.U(log2CountXTile.W), writeLast)
 

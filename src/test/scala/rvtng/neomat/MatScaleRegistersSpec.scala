@@ -27,8 +27,8 @@ class MatScaleRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.cmdIn.valid.poke(false.B)
     dut.io.busReq.ready.poke(false.B)
     dut.io.busResp.valid.poke(false.B)
-    dut.io.busResp.bits.ownerId.poke(0.U)
-    dut.io.busResp.bits.position.poke(0.U)
+    dut.io.busResp.bits.info.ownerId.poke(0.U)
+    dut.io.busResp.bits.info.position.poke(0.U)
     dut.io.busResp.bits.data.foreach(_.poke(0.U))
     dut.io.re.poke(false.B)
     dut.io.readSlot.poke(0.U)
@@ -79,8 +79,8 @@ class MatScaleRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     while (requests.size < count && guard < 100) {
       if (dut.io.busReq.valid.peek().litToBoolean) {
         requests += Request(
-          dut.io.busReq.bits.ownerId.peek().litValue,
-          dut.io.busReq.bits.position.peek().litValue,
+          dut.io.busReq.bits.info.ownerId.peek().litValue,
+          dut.io.busReq.bits.info.position.peek().litValue,
           dut.io.busReq.bits.addr.peek().litValue
         )
       }
@@ -99,8 +99,8 @@ class MatScaleRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     bytes: Seq[Int]
   ): Unit = {
     require(bytes.size == 32)
-    dut.io.busResp.bits.ownerId.poke(owner.U)
-    dut.io.busResp.bits.position.poke(position.U)
+    dut.io.busResp.bits.info.ownerId.poke(owner.U)
+    dut.io.busResp.bits.info.position.poke(position.U)
     dut.io.busResp.bits.data.zip(bytes).foreach { case (signal, value) =>
       signal.poke((value & 0xff).U)
     }
@@ -252,8 +252,8 @@ class MatScaleRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       pokeBind(dut, slot = 1, owner = 10, group = 1, last = true)
       dut.io.cmdIn.valid.poke(true.B)
-      dut.io.busResp.bits.ownerId.poke(10.U)
-      dut.io.busResp.bits.position.poke(0.U)
+      dut.io.busResp.bits.info.ownerId.poke(10.U)
+      dut.io.busResp.bits.info.position.poke(0.U)
       dut.io.busResp.bits.data.zip(packedWord(0)).foreach { case (signal, value) =>
         signal.poke(value.U)
       }
@@ -278,18 +278,18 @@ class MatScaleRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       bind(dut, slot = 0, owner = 0, group = 0, last = true, addr = 0x4000)
       dut.io.busReq.ready.poke(true.B)
       dut.io.busReq.valid.expect(true.B)
-      dut.io.busReq.bits.position.expect(0.U)
+      dut.io.busReq.bits.info.position.expect(0.U)
       dut.clock.step()
 
       pokeBind(dut, slot = 1, owner = 1, group = 0, last = true, addr = 0x5000)
       dut.io.cmdIn.valid.poke(true.B)
-      dut.io.busReq.bits.position.expect(1.U)
+      dut.io.busReq.bits.info.position.expect(1.U)
       dut.io.cmdIn.ready.expect(true.B)
       dut.clock.step()
       dut.io.cmdIn.valid.poke(false.B)
       dut.io.busReq.valid.expect(true.B)
-      dut.io.busReq.bits.ownerId.expect(1.U)
-      dut.io.busReq.bits.position.expect(0.U)
+      dut.io.busReq.bits.info.ownerId.expect(1.U)
+      dut.io.busReq.bits.info.position.expect(0.U)
       dut.io.busReq.bits.addr.expect(0x5000.U)
     }
   }
@@ -307,7 +307,7 @@ class MatScaleRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.clock.step()
       dut.io.cmdIn.valid.poke(false.B)
       dut.io.busReq.valid.expect(true.B)
-      dut.io.busReq.bits.ownerId.expect(1.U)
+      dut.io.busReq.bits.info.ownerId.expect(1.U)
       dut.io.busReq.bits.addr.expect(0x7000.U)
     }
   }

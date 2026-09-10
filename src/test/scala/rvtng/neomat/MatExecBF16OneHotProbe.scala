@@ -106,13 +106,7 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
       resp: MatTileReadResp,
       req: MatTileReadReq
   ): Unit = {
-    resp.portMask := req.portMask
-    resp.regId := req.regId
-    resp.position := req.position
-    resp.dataType := req.dataType
-    resp.wideK := req.wideK
-    resp.zeroPad := req.zeroPad
-    resp.last := req.last
+    resp.info := req.info
   }
 
   when(exe.io.ldA.fire) {
@@ -137,10 +131,10 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
     for (c <- 0 until aPayloadGeometry.portCount) {
       exe.io.busAResp.bits.data(c) := VecInit.tabulate(params.channelWidth) { idx =>
         if (c == targetRow % aPayloadGeometry.portCount && idx == 10)
-          Mux(aRespReq.position === (targetRow / aPayloadGeometry.portCount).U,
+          Mux(aRespReq.info.position === (targetRow / aPayloadGeometry.portCount).U,
             io.aValue(7, 0), 0.U)
         else if (c == targetRow % aPayloadGeometry.portCount && idx == 11)
-          Mux(aRespReq.position === (targetRow / aPayloadGeometry.portCount).U,
+          Mux(aRespReq.info.position === (targetRow / aPayloadGeometry.portCount).U,
             io.aValue(15, 8), 0.U)
         else 0.U(8.W)
       }
@@ -153,10 +147,10 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
     for (c <- 0 until bPayloadGeometry.portCount) {
       exe.io.busBResp.bits.data(c) := VecInit.tabulate(params.channelWidth) { idx =>
         if (c == targetCol % bPayloadGeometry.portCount && idx == 10)
-          Mux(bRespReq.position === (targetCol / bPayloadGeometry.portCount).U,
+          Mux(bRespReq.info.position === (targetCol / bPayloadGeometry.portCount).U,
             io.bValue(7, 0), 0.U)
         else if (c == targetCol % bPayloadGeometry.portCount && idx == 11)
-          Mux(bRespReq.position === (targetCol / bPayloadGeometry.portCount).U,
+          Mux(bRespReq.info.position === (targetCol / bPayloadGeometry.portCount).U,
             io.bValue(15, 8), 0.U)
         else 0.U(8.W)
       }

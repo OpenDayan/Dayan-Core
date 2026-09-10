@@ -116,16 +116,16 @@ class MatScaleRegisters(
     continuationOpen)
 
   io.busReq.valid := issueActive
-  io.busReq.bits.ownerId := issueOwner
-  io.busReq.bits.position := currentIssuePosition
+  io.busReq.bits.info.ownerId := issueOwner
+  io.busReq.bits.info.position := currentIssuePosition
   io.busReq.bits.addr := issueAddr +
     (currentIssuePosition.pad(matParams.addrWidth) << wordOffsetBits)(matParams.addrWidth - 1, 0)
   io.busReq.bits.uramRange := issueUramRange
 
   io.busResp.ready := true.B
   val responseFire = io.busResp.fire
-  val responseOwner = io.busResp.bits.ownerId
-  val responsePosition = io.busResp.bits.position
+  val responseOwner = io.busResp.bits.info.ownerId
+  val responsePosition = io.busResp.bits.info.position
   val responseCompletesOwner = responseFire &&
     responsePosition === (wordCount - 1).U
 

@@ -240,8 +240,8 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       }
       assert(guard < 200, "timed out waiting for a scale request")
       val captured = ScaleRequest(
-        ownerId = req.bits.ownerId.peek().litValue,
-        position = req.bits.position.peek().litValue
+        ownerId = req.bits.info.ownerId.peek().litValue,
+        position = req.bits.info.position.peek().litValue
       )
       requests += captured
       req.ready.poke(true.B)
@@ -262,8 +262,8 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     assert(bytes.length == MatProtocol.ScaleWordBytes)
     initScaleResp(resp)
     resp.valid.poke(true.B)
-    resp.bits.ownerId.poke(req.ownerId.U)
-    resp.bits.position.poke(req.position.U)
+    resp.bits.info.ownerId.poke(req.ownerId.U)
+    resp.bits.info.position.poke(req.position.U)
     bytes.zipWithIndex.foreach { case (byte, index) =>
       resp.bits.data(index).poke(byte.U)
     }
@@ -280,8 +280,8 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     assert(laneBytes.length <= MatProtocol.ScaleLanesPerWord)
     initScaleResp(resp)
     resp.valid.poke(true.B)
-    resp.bits.ownerId.poke(req.ownerId.U)
-    resp.bits.position.poke(req.position.U)
+    resp.bits.info.ownerId.poke(req.ownerId.U)
+    resp.bits.info.position.poke(req.position.U)
     for (byte <- 0 until MatProtocol.ScaleWordBytes) {
       resp.bits.data(byte).poke(0x7f.U)
     }
@@ -301,16 +301,16 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   ): Unit = {
     initResp(resp)
     resp.valid.poke(true.B)
-    resp.bits.portMask.poke(((BigInt(1) << resp.bits.portMask.getWidth) - 1).U)
-    resp.bits.regId.poke(regId.U)
-    if (resp.bits.position.getWidth > 0) {
-      resp.bits.position.poke(0.U)
+    resp.bits.info.portMask.poke(((BigInt(1) << resp.bits.info.portMask.getWidth) - 1).U)
+    resp.bits.info.regId.poke(regId.U)
+    if (resp.bits.info.position.getWidth > 0) {
+      resp.bits.info.position.poke(0.U)
     }
-    resp.bits.dataType.poke(dataType)
-    resp.bits.wideK.poke(wideK.B)
-    resp.bits.zeroPad.hiValid.poke(true.B)
-    resp.bits.zeroPad.wiValidMask.poke(((BigInt(1) << params.cM) - 1).U)
-    resp.bits.last.poke(true.B)
+    resp.bits.info.dataType.poke(dataType)
+    resp.bits.info.wideK.poke(wideK.B)
+    resp.bits.info.zeroPad.hiValid.poke(true.B)
+    resp.bits.info.zeroPad.wiValidMask.poke(((BigInt(1) << params.cM) - 1).U)
+    resp.bits.info.last.poke(true.B)
     clock.step()
     initResp(resp)
   }
@@ -864,12 +864,12 @@ abstract class MatShapeScaleSpatialSkewSpec(cM: Int, cN: Int)
       }
       assert(guard < 200, s"scale request $ordinal for slot $slot did not appear")
       val captured = CapturedRequest(
-        position = req.bits.position.peek().litValue
+        position = req.bits.info.position.peek().litValue
       )
       initScaleResp(resp)
       resp.valid.poke(true.B)
-      resp.bits.ownerId.poke(slot.U)
-      resp.bits.position.poke(captured.position.U)
+      resp.bits.info.ownerId.poke(slot.U)
+      resp.bits.info.position.poke(captured.position.U)
       for (laneInWord <- 0 until MatProtocol.ScaleLanesPerWord) {
         val lane = ordinal * MatProtocol.ScaleLanesPerWord + laneInWord
         for (group <- 0 until MatProtocol.ScaleGroupsPerWord) {
