@@ -15,7 +15,7 @@ class ConvATileWithMemIssueProbe(params: MatParams) extends Module {
   val producer = Module(new ConvAProducerTaskGen(params))
   val tile = Module(new MatTileRegisters(
     params, params.log2CountATile, params.cM * params.cK, enableLaneMask = true))
-  val issue = Module(new MatMemLoadTaskIssue(params, 1, params.log2CountATile, 1))
+  val issue = Module(new MatMemLoadTaskIssue(params, params.log2CountATile, 1))
 
   val io = IO(new Bundle {
     val cmdIn = Flipped(Decoupled(new ConvAProducerTaskGenCmd(params)))
@@ -41,23 +41,23 @@ class ConvATileWithMemIssueProbe(params: MatParams) extends Module {
   producer.io.releaseIn := false.B
 
   tile.io.cmdIn <> producer.io.cmdOut
-  issue.io.busRReq(0).valid := tile.io.busReq.valid
-  tile.io.busReq.ready := issue.io.busRReq(0).ready
-  issue.io.busRReq(0).bits.regId := tile.io.busReq.bits.regId
-  issue.io.busRReq(0).bits.position := tile.io.busReq.bits.position
-  issue.io.busRReq(0).bits.addr := tile.io.busReq.bits.addr
-  issue.io.busRReq(0).bits.addr1 := 0.U
-  issue.io.busRReq(0).bits.pairedAddr := false.B
-  issue.io.busRReq(0).bits.stride := tile.io.busReq.bits.stride
-  issue.io.busRReq(0).bits.swizzle := tile.io.busReq.bits.swizzle
-  issue.io.busRReq(0).bits.uramRange := tile.io.busReq.bits.uramRange
-  issue.io.busRReq(0).bits.portMask := tile.io.busReq.bits.portMask
-  issue.io.busRReq(0).bits.byteMode := false.B
-  issue.io.busRReq(0).bits.dataType := tile.io.busReq.bits.dataType
-  issue.io.busRReq(0).bits.wideK := tile.io.busReq.bits.wideK
-  issue.io.busRReq(0).bits.zeroPad := tile.io.busReq.bits.zeroPad
-  issue.io.busRReq(0).bits.last := tile.io.busReq.bits.last
-  tile.io.busResp <> issue.io.busRResp(0)
+  issue.io.busRReq.valid := tile.io.busReq.valid
+  tile.io.busReq.ready := issue.io.busRReq.ready
+  issue.io.busRReq.bits.regId := tile.io.busReq.bits.regId
+  issue.io.busRReq.bits.position := tile.io.busReq.bits.position
+  issue.io.busRReq.bits.addr := tile.io.busReq.bits.addr
+  issue.io.busRReq.bits.addr1 := 0.U
+  issue.io.busRReq.bits.pairedAddr := false.B
+  issue.io.busRReq.bits.stride := tile.io.busReq.bits.stride
+  issue.io.busRReq.bits.swizzle := tile.io.busReq.bits.swizzle
+  issue.io.busRReq.bits.uramRange := tile.io.busReq.bits.uramRange
+  issue.io.busRReq.bits.portMask := tile.io.busReq.bits.portMask
+  issue.io.busRReq.bits.byteMode := false.B
+  issue.io.busRReq.bits.dataType := tile.io.busReq.bits.dataType
+  issue.io.busRReq.bits.wideK := tile.io.busReq.bits.wideK
+  issue.io.busRReq.bits.zeroPad := tile.io.busReq.bits.zeroPad
+  issue.io.busRReq.bits.last := tile.io.busReq.bits.last
+  tile.io.busResp <> issue.io.busRResp
   tile.io.re := io.tileRe
   tile.io.regId := io.tileRegId
 
@@ -79,7 +79,7 @@ class ConvBTileWithMemIssueProbe(params: MatParams) extends Module {
   val producer = Module(new ConvBProducerTaskGen(params))
   val tile = Module(new MatTileRegisters(
     params, params.log2CountBTile, params.cN * params.cK, enableLaneMask = false))
-  val issue = Module(new MatMemLoadTaskIssue(params, 1, params.log2CountBTile, 1))
+  val issue = Module(new MatMemLoadTaskIssue(params, params.log2CountBTile, 1))
 
   val io = IO(new Bundle {
     val cmdIn = Flipped(Decoupled(new ConvBProducerTaskGenCmd(params)))
@@ -105,23 +105,23 @@ class ConvBTileWithMemIssueProbe(params: MatParams) extends Module {
   producer.io.releaseIn := false.B
 
   tile.io.cmdIn <> producer.io.cmdOut
-  issue.io.busRReq(0).valid := tile.io.busReq.valid
-  tile.io.busReq.ready := issue.io.busRReq(0).ready
-  issue.io.busRReq(0).bits.regId := tile.io.busReq.bits.regId
-  issue.io.busRReq(0).bits.position := tile.io.busReq.bits.position
-  issue.io.busRReq(0).bits.addr := tile.io.busReq.bits.addr
-  issue.io.busRReq(0).bits.addr1 := 0.U
-  issue.io.busRReq(0).bits.pairedAddr := false.B
-  issue.io.busRReq(0).bits.stride := tile.io.busReq.bits.stride
-  issue.io.busRReq(0).bits.swizzle := tile.io.busReq.bits.swizzle
-  issue.io.busRReq(0).bits.uramRange := tile.io.busReq.bits.uramRange
-  issue.io.busRReq(0).bits.portMask := tile.io.busReq.bits.portMask
-  issue.io.busRReq(0).bits.byteMode := false.B
-  issue.io.busRReq(0).bits.dataType := tile.io.busReq.bits.dataType
-  issue.io.busRReq(0).bits.wideK := tile.io.busReq.bits.wideK
-  issue.io.busRReq(0).bits.zeroPad := tile.io.busReq.bits.zeroPad
-  issue.io.busRReq(0).bits.last := tile.io.busReq.bits.last
-  tile.io.busResp <> issue.io.busRResp(0)
+  issue.io.busRReq.valid := tile.io.busReq.valid
+  tile.io.busReq.ready := issue.io.busRReq.ready
+  issue.io.busRReq.bits.regId := tile.io.busReq.bits.regId
+  issue.io.busRReq.bits.position := tile.io.busReq.bits.position
+  issue.io.busRReq.bits.addr := tile.io.busReq.bits.addr
+  issue.io.busRReq.bits.addr1 := 0.U
+  issue.io.busRReq.bits.pairedAddr := false.B
+  issue.io.busRReq.bits.stride := tile.io.busReq.bits.stride
+  issue.io.busRReq.bits.swizzle := tile.io.busReq.bits.swizzle
+  issue.io.busRReq.bits.uramRange := tile.io.busReq.bits.uramRange
+  issue.io.busRReq.bits.portMask := tile.io.busReq.bits.portMask
+  issue.io.busRReq.bits.byteMode := false.B
+  issue.io.busRReq.bits.dataType := tile.io.busReq.bits.dataType
+  issue.io.busRReq.bits.wideK := tile.io.busReq.bits.wideK
+  issue.io.busRReq.bits.zeroPad := tile.io.busReq.bits.zeroPad
+  issue.io.busRReq.bits.last := tile.io.busReq.bits.last
+  tile.io.busResp <> issue.io.busRResp
   tile.io.re := io.tileRe
   tile.io.regId := io.tileRegId
 

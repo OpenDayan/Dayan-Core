@@ -67,13 +67,12 @@ class MatTop(params: MatParams) extends Module {
   private val bScalePositionWidth =
     MatScaleRegisters.positionWidth(params.cN)
 
-  // Dedicated NeoMat URAM channels.  A-scale and B-scale are independent
-  // one-port channels; neither carries a source id or source arbiter.
+  // Dedicated NeoMat URAM channels; each reader has one request source.
   private val uramARead = Module(new MatMemLoadTaskIssue(
-    params, 1, params.log2CountATile, log2ATransactionCount,
+    params, params.log2CountATile, log2ATransactionCount,
     "neomat_uram_a_read")).io
   private val uramBRead = Module(new MatMemLoadTaskIssue(
-    params, 1, params.log2CountBTile, log2BTransactionCount,
+    params, params.log2CountBTile, log2BTransactionCount,
     "neomat_uram_b_read")).io
   private val uramAScaleRead = Module(new MatScaleLoadTaskIssue(
     params, params.log2CountATile, aScalePositionWidth,
@@ -279,10 +278,10 @@ class MatTop(params: MatParams) extends Module {
   pp.result  <> exe.result
 
   // mem connection
-  exe.busAReq  <> uramARead.busRReq(0)
-  exe.busAResp <> uramARead.busRResp(0)
-  exe.busBReq  <> uramBRead.busRReq(0)
-  exe.busBResp <> uramBRead.busRResp(0)
+  exe.busAReq  <> uramARead.busRReq
+  exe.busAResp <> uramARead.busRResp
+  exe.busBReq  <> uramBRead.busRReq
+  exe.busBResp <> uramBRead.busRResp
   exe.busAScaleReq  <> uramAScaleRead.busRReq
   exe.busAScaleResp <> uramAScaleRead.busRResp
   exe.busBScaleReq  <> uramBScaleRead.busRReq
