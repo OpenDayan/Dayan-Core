@@ -17,7 +17,9 @@ class ResourceClusterHarness(waitEntries: Int = 64, issueEntries: Int = 16) exte
     val sharedReqEnable = Input(Vec(2, Bool()))
     val sharedRespEnable = Input(Vec(2, Bool()))
     val sharedReq = Output(Vec(2, Valid(new ResourceCommand)))
+    val completionFire = Output(Vec(2, Vec(2, Bool())))
     val error = Output(Vec(2, Bool()))
+    val errorAddr = Output(Vec(2, UInt(10.W)))
     val busy = Output(Vec(2, Bool()))
   })
   // GlobalMgr 位于 Cluster 层，两核只通过流式接口访问共享资源。
@@ -40,6 +42,7 @@ class ResourceClusterHarness(waitEntries: Int = 64, issueEntries: Int = 16) exte
     io.sharedReq(i).bits := core.io.shared.req.bits
     core.io.clear := io.clear(i)
     io.error(i) := core.io.error
+    io.errorAddr(i) := core.io.errorAddr
     io.busy(i) := core.io.busy
     // 测试中 token 握手代表软件弹出，只有此时才更新 TOKEN_EXT。
     val tokenExt = RegInit(0.U(2.W))
@@ -56,6 +59,7 @@ class ResourceClusterHarness(waitEntries: Int = 64, issueEntries: Int = 16) exte
       units(u).io.instIssue := io.issue(i)(u)
       units(u).io.instCommit := io.commit(i)(u)
       core.io.sbComp(u) <> units(u).io.sbComp
+      io.completionFire(i)(u) := core.io.sbComp(u).fire
     }
   }
 }

@@ -10,6 +10,7 @@ class ResourceLocalSchedulerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
   private class Driver(dut: ResourceClusterHarness) {
     val tokens = Array.fill(2)(ArrayBuffer.empty[(BigInt, Int)])
     val errors = Array.fill(2)(0)
+    val errorAddrs = Array.fill(2)(ArrayBuffer.empty[BigInt])
     for (i <- 0 until 2) {
       dut.io.instReq(i).valid.poke(false.B)
       dut.io.instReq(i).bits.instWord.poke(0.U)
@@ -31,7 +32,10 @@ class ResourceLocalSchedulerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
       for (i <- 0 until 2) {
         if (dut.io.token(i).valid.peek().litToBoolean && dut.io.token(i).ready.peek().litToBoolean)
           tokens(i) += ((dut.io.token(i).bits.token.peek().litValue, dut.io.token(i).bits.role.peek().litValue.toInt))
-        if (dut.io.error(i).peek().litToBoolean) errors(i) += 1
+        if (dut.io.error(i).peek().litToBoolean) {
+          errors(i) += 1
+          errorAddrs(i) += dut.io.errorAddr(i).peek().litValue
+        }
       }
       dut.clock.step()
     }
@@ -290,7 +294,7 @@ class ResourceLocalSchedulerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
         assert(d.tokens(0).map(_._1).toSeq == Seq(BigInt(610)))
         // The preserved references must still prevent CSR initialization.
         d.request(0, ResourceTcsr.localClear, 1)
-        assert(d.errors(0) == 1)
+        d.until("registered clear error") { d.errors(0) == 1 }
         d.token(0, 620 + issueEntries + 2)
         d.step(12)
         assert(d.tokens(0).map(_._1).toSeq == (Seq(610) ++ (620 until 623 + issueEntries)).map(BigInt(_)))
@@ -471,7 +475,7 @@ class ResourceLocalSchedulerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
       d.step(4)
       d.produce(0, output = 1, count = 1, unit = 2)
       d.request(0, ResourceTcsr.localClear, 1)
-      assert(d.errors(0) == 1)
+      d.until("registered pending Produce error") { d.errors(0) == 1 }
       d.request(0, ResourceTcsr.localClear, 4)
       assert(d.errors(0) == 1)
       d.waitFor(0, 522, ready = 3)
@@ -782,14 +786,14 @@ class ResourceLocalSchedulerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
       d.request(0, ResourceTcsr.localClear, 16 | 64)
       d.request(0, ResourceTcsr.localClear, 32)
       d.request(0, ResourceTcsr.localClear, 128)
-      assert(d.errors(0) == 4)
+      d.until("registered initialization errors") { d.errors(0) == 4 }
 
       // One of two unpopped tokens still owns physical Local[4].
       dut.io.token(0).ready.poke(true.B)
       d.token(0, 802)
       dut.io.token(0).ready.poke(false.B)
       d.request(0, ResourceTcsr.localClear, 16)
-      assert(d.errors(0) == 5)
+      d.until("registered token reference error") { d.errors(0) == 5 }
       dut.io.token(0).ready.poke(true.B)
       d.token(0, 808)
       // The rejected multi-resource initializations must have preserved Local[6].
@@ -872,6 +876,103 @@ class ResourceLocalSchedulerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
       d.waitFor(0, 212, free = 1)
       d.token(0, 212)
       assert(d.errors.forall(_ == 0))
+    }
+  }
+
+  it should "register error pulses with the accepted CSR or pending Produce address" in {
+    simulate(new ResourceClusterHarness) { dut =>
+      val d = new Driver(dut)
+      dut.io.instReq(0).bits.instWord.poke(((ResourceTcsr.localClear << 13) | 0x0b).U)
+      dut.io.instReq(0).bits.rdData.poke((BigInt(1) << 32).U)
+      dut.io.instReq(0).valid.poke(true.B)
+      dut.io.error(0).expect(false.B)
+      d.step()
+      dut.io.error(0).expect(true.B)
+      dut.io.errorAddr(0).expect(ResourceTcsr.localClear.U)
+      // The next accepted error has a different address; the current report stays stable.
+      dut.io.instReq(0).bits.instWord.poke(((ResourceTcsr.tokenExt << 13) | 0x0b).U)
+      dut.io.instReq(0).bits.rdData.poke(0.U)
+      dut.io.errorAddr(0).expect(ResourceTcsr.localClear.U)
+      d.step()
+      dut.io.error(0).expect(true.B)
+      dut.io.errorAddr(0).expect(ResourceTcsr.tokenExt.U)
+      dut.io.instReq(0).valid.poke(false.B)
+      d.step()
+      dut.io.error(0).expect(false.B)
+
+      d.produce(0, output = 0, count = 1)
+      d.context(0, base = 8, count = 4)
+      d.until("local Produce address") { d.errors(0) == 3 }
+      d.produce(0, output = 32, count = 1, unit = 2)
+      d.request(0, ResourceTcsr.waitQos, 3)
+      d.until("shared Produce address") { d.errors(0) == 4 }
+      assert(d.errorAddrs(0).toSeq == Seq(ResourceTcsr.localClear, ResourceTcsr.tokenExt,
+        ResourceTcsr.produce + 1, ResourceTcsr.produce + 2).map(BigInt(_)))
+      d.step(8)
+      assert(d.errors.toSeq == Seq(4, 0))
+    }
+  }
+
+  for (cyclesAfterCompletion <- Seq(1, 2)) {
+    it should s"cancel a local Produce $cyclesAfterCompletion cycles after completion without publishing old state" in {
+      simulate(new ResourceClusterHarness) { dut =>
+        val d = new Driver(dut)
+        d.waitFor(0, 860, free = 1)
+        d.token(0, 860)
+        dut.io.issue(0)(0).poke(true.B)
+        d.step()
+        dut.io.issue(0)(0).poke(false.B)
+        d.produce(0, output = 0, count = 1)
+        dut.io.commit(0)(0).poke(true.B)
+        d.step()
+        dut.io.commit(0)(0).poke(false.B)
+        d.until("Produce enters the transaction pipeline") { dut.io.completionFire(0)(0).peek().litToBoolean }
+        d.step(cyclesAfterCompletion)
+        dut.io.clear(0).poke(true.B)
+        d.step()
+        dut.io.clear(0).poke(false.B)
+        d.waitFor(0, 861, free = 1)
+        d.token(0, 861)
+        d.waitFor(0, 862, ready = 1)
+        d.step(12)
+        assert(!d.tokens(0).exists(_._1 == 862))
+        d.produce(0, output = 0, count = 1, unit = 2)
+        d.token(0, 862)
+        assert(d.errors.forall(_ == 0))
+      }
+    }
+  }
+
+  it should "retain local Produce references through checking and arbitrate initialization at commit" in {
+    simulate(new ResourceClusterHarness) { dut =>
+      val d = new Driver(dut)
+      d.waitFor(0, 870, free = 1)
+      d.token(0, 870)
+      dut.io.issue(0)(0).poke(true.B)
+      d.step()
+      dut.io.issue(0)(0).poke(false.B)
+      d.produce(0, output = 0, count = 1)
+      dut.io.commit(0)(0).poke(true.B)
+      d.step()
+      dut.io.commit(0)(0).poke(false.B)
+      d.until("local Produce capture") { dut.io.completionFire(0)(0).peek().litToBoolean }
+      d.step()
+      // The descriptor has left the completion queue, but the pipeline still owns Local[0].
+      d.request(0, ResourceTcsr.localClear, 1)
+      dut.io.error(0).expect(true.B)
+      dut.io.errorAddr(0).expect(ResourceTcsr.localClear.U)
+      // An unused mask is legal, but cannot share the physical commit port.
+      dut.io.instReq(0).bits.instWord.poke(((ResourceTcsr.localClear << 13) | 0x0b).U)
+      dut.io.instReq(0).bits.rdData.poke(2.U)
+      dut.io.instReq(0).valid.poke(true.B)
+      dut.io.instReq(0).ready.expect(false.B)
+      d.step()
+      dut.io.instReq(0).ready.expect(true.B)
+      d.step()
+      dut.io.instReq(0).valid.poke(false.B)
+      d.waitFor(0, 871, ready = 1)
+      d.token(0, 871)
+      assert(d.errors.toSeq == Seq(1, 0))
     }
   }
 

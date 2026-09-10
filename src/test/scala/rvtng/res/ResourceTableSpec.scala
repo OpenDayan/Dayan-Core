@@ -210,4 +210,23 @@ class ResourceTableSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
+  it should "reject multiple election bits across every pair of physical resources" in {
+    simulate(new ResourceTable) { dut =>
+      dut.io.clear.poke(0.U)
+      dut.io.commit.poke(false.B)
+      dut.io.command.op.poke(ResourceOp.tryAlloc)
+      dut.io.command.publish.poke(0.U)
+      dut.io.command.consumers.poke(0.U)
+      dut.io.command.phase.poke(0.U)
+      for (a <- 0 until 32; b <- a until 32) {
+        val mask = (BigInt(1) << a) | (BigInt(1) << b)
+        dut.io.command.ready.poke(mask.U)
+        dut.io.command.free.poke(mask.U)
+        dut.io.result.error.expect((a != b).B)
+        dut.io.result.success.expect((a == b).B)
+        dut.io.result.state.busy.expect((if (a == b) mask else BigInt(0)).U)
+      }
+    }
+  }
+
 }
