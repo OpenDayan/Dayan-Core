@@ -14,13 +14,13 @@ import org.scalatest.matchers.should.Matchers
 import rvtng.fpmath.signedFP.SignedFPFrom
 
 class ConvWritebackIntegrationProbe(params: MatParams) extends Module {
-  val consumer = Module(new ConvConsumerTaskGen(params))
-  val ppgen = Module(new ConvPostProcessTaskGen(params))
+  val consumer = Module(new MatConsumerTaskGen(params))
+  val ppgen = Module(new MatPostProcessTaskGen(params))
   val post = Module(new MatPostProcess(params, params.c))
 
   val io = IO(new Bundle {
-    val cmdIn = Flipped(Decoupled(new ConvConsumerTaskGenCmd(params)))
-    val ppCmdIn = Flipped(Decoupled(new ConvPostProcessTaskGenCmd(params)))
+    val cmdIn = Flipped(Decoupled(new MatConsumerTaskGenCmd(params)))
+    val ppCmdIn = Flipped(Decoupled(new MatPostProcessTaskGenCmd(params)))
     val aAck = Flipped(Decoupled(new MatProducerAck(params, params.log2CountATile)))
     val bAck = Flipped(Decoupled(new MatProducerAck(params, params.log2CountBTile)))
     val resultValid = Input(Bool())

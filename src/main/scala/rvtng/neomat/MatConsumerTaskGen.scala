@@ -3,9 +3,9 @@ package rvtng.neomat
 import chisel3._
 import chisel3.util._
 
-class ConvConsumerTaskGen(matParams: MatTaskConfig) extends Module {
+class MatConsumerTaskGen(matParams: MatTaskConfig) extends Module {
   val io = IO(new Bundle {
-    val cmdIn = Flipped(Decoupled(new ConvConsumerTaskGenCmd(matParams)))
+    val cmdIn = Flipped(Decoupled(new MatConsumerTaskGenCmd(matParams)))
     val cmdOut = Decoupled(new DPACalcCmd(matParams))
     val aAck = Flipped(Decoupled(new MatProducerAck(matParams, matParams.log2CountATile)))
     val bAck = Flipped(Decoupled(new MatProducerAck(matParams, matParams.log2CountBTile)))
@@ -26,9 +26,9 @@ class ConvConsumerTaskGen(matParams: MatTaskConfig) extends Module {
   val wTileDim = 4
   val ciTileDim = 5
   val numDims = 9
-  val bounds = ConvLoopBounds(matParams, wideK, cmd.taskCi, cmd.taskCo, cmd.taskWo)
+  val bounds = MatLoopBounds(matParams, wideK, cmd.taskCi, cmd.taskCo, cmd.taskWo)
 
-  val loop = ConvLoopGenerator(
+  val loop = MatLoopGenerator(
     start = io.cmdIn.fire,
     advance = io.cmdOut.fire,
     numDims = numDims,

@@ -12,7 +12,7 @@ import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
 class ConvATileWithMemIssueProbe(params: MatTaskConfig, operand: MatOperandParams) extends Module {
-  val producer = Module(new ConvAProducerTaskGen(params))
+  val producer = Module(new MatAProducerTaskGen(params))
   val tile = Module(new MatTileRegisters(
     params, operand, enableLaneMask = true))
   val issue = Module(new MatMemLoadTaskIssue(
@@ -20,7 +20,7 @@ class ConvATileWithMemIssueProbe(params: MatTaskConfig, operand: MatOperandParam
     operandParams = operand))
 
   val io = IO(new Bundle {
-    val cmdIn = Flipped(Decoupled(new ConvAProducerTaskGenCmd(params)))
+    val cmdIn = Flipped(Decoupled(new MatAProducerTaskGenCmd(params)))
     val uramAReady = Input(Bool())
     val uramDValid = Input(Bool())
     val uramDId = Input(UInt(issue.io.uramIf.params.idWidth.W))
@@ -75,7 +75,7 @@ class ConvATileWithMemIssueProbe(params: MatTaskConfig, operand: MatOperandParam
 }
 
 class ConvBTileWithMemIssueProbe(params: MatTaskConfig, operand: MatOperandParams) extends Module {
-  val producer = Module(new ConvBProducerTaskGen(params))
+  val producer = Module(new MatBProducerTaskGen(params))
   val tile = Module(new MatTileRegisters(
     params, operand, enableLaneMask = false))
   val issue = Module(new MatMemLoadTaskIssue(
@@ -83,7 +83,7 @@ class ConvBTileWithMemIssueProbe(params: MatTaskConfig, operand: MatOperandParam
     operandParams = operand))
 
   val io = IO(new Bundle {
-    val cmdIn = Flipped(Decoupled(new ConvBProducerTaskGenCmd(params)))
+    val cmdIn = Flipped(Decoupled(new MatBProducerTaskGenCmd(params)))
     val uramAReady = Input(Bool())
     val uramDValid = Input(Bool())
     val uramDId = Input(UInt(issue.io.uramIf.params.idWidth.W))

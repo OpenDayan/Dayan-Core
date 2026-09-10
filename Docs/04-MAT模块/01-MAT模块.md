@@ -2,7 +2,7 @@
 
 **位置**: `src/main/scala/rvtng/neomat/`
 
-**状态**: 使用中。GEMM、MMA、Conv2D 和 Conv2DA 均通过 `ConvTaskGen` 调度。
+**状态**: 使用中。GEMM、MMA、Conv2D 和 Conv2DA 均通过 `MatTaskGen` 调度。
 
 ## 参数
 
@@ -38,13 +38,13 @@ case class MatParams(
 | 文件 | 说明 |
 |------|------|
 | `MatTop.scala` | 解码、GEMM 到统一任务的映射、后端连接 |
-| `ConvTask.scala` | 统一任务、各子任务描述和数据类型定义 |
+| `MatTask.scala` | 统一任务、各子任务描述和数据类型定义 |
 | `MatTaskInterfaces.scala` | load、calc、post-process 命令及 producer 应答 |
-| `ConvTaskGen.scala` | GEMM/卷积共用的任务分发 |
-| `ConvAProducerTaskGen.scala` / `ConvBProducerTaskGen.scala` | A/B 加载任务、tile 分配与回收 |
-| `ConvConsumerTaskGen.scala` | 计算调度、tile 复用和释放 |
-| `ConvPostProcessTaskGen.scala` | C 地址、累加和写回任务生成 |
-| `ConvLoopGenerator.scala` | 各任务生成器共用的循环和边界计算 |
+| `MatTaskGen.scala` | GEMM/卷积共用的任务分发 |
+| `MatAProducerTaskGen.scala` / `MatBProducerTaskGen.scala` | A/B 加载任务、tile 分配与回收 |
+| `MatConsumerTaskGen.scala` | 计算调度、tile 复用和释放 |
+| `MatPostProcessTaskGen.scala` | C 地址、累加和写回任务生成 |
+| `MatLoopGenerator.scala` | 各任务生成器共用的循环和边界计算 |
 | `MatExec.scala` | payload/scale 完成汇合、阵列驱动和结果收集 |
 | `MatTileRegisters.scala` / `MatScaleRegisters.scala` | payload 和 scale 存储 |
 | `MatOperandPacker.scala` | 运算数格式转换 |
@@ -59,11 +59,11 @@ case class MatParams(
 MatTop
 ├── MatControlStatusRegisters → ControlStatusRegistersCore
 ├── InstScoreboard（rvtng.utils）
-├── ConvTaskGen
-│   ├── ConvAProducerTaskGen
-│   ├── ConvBProducerTaskGen
-│   ├── ConvConsumerTaskGen
-│   └── ConvPostProcessTaskGen
+├── MatTaskGen
+│   ├── MatAProducerTaskGen
+│   ├── MatBProducerTaskGen
+│   ├── MatConsumerTaskGen
+│   └── MatPostProcessTaskGen
 ├── MatExec
 │   ├── MatTileRegisters × 2
 │   ├── MatScaleRegisters × 2
@@ -75,7 +75,7 @@ MatTop
 └── MatMemStoreTaskIssue
 ```
 
-四个子任务生成器共用 `ConvLoopGenerator`；tile 和 scale 存储使用 `SRAMTemplate`。
+四个子任务生成器共用 `MatLoopGenerator`；tile 和 scale 存储使用 `SRAMTemplate`。
 六个 URAM 通道各有 `URAMAccessChecker` 和顶层输出 FastQueue，三个读模块还在检查器前缓存请求及其 `uramRange`。
 `MatTestTop` 是保留的仿真/RTL 生成入口，在 `MatTop` 外连接 `PartialURAM`。
 

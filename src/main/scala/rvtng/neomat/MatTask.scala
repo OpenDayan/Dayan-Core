@@ -169,7 +169,7 @@ object NeoMatDataType {
 }
 
 
-class ConvTask(matParams: MatTaskConfig) extends Bundle {
+class MatTask(matParams: MatTaskConfig) extends Bundle {
   val dataType = UInt(NeoMatDataType.width.W)
   val bf16 = Bool()
   val mma = Bool()
@@ -224,7 +224,7 @@ class ConvAZeroPadMask(matParams: MatTaskConfig) extends Bundle {
   val wiValidMask = UInt(matParams.cM.W)
 }
 
-class ConvAProducerTaskGenCmd(matParams: MatTaskConfig) extends Bundle {
+class MatAProducerTaskGenCmd(matParams: MatTaskConfig) extends Bundle {
   val dataType = UInt(NeoMatDataType.width.W)
   val bf16 = Bool()
   val addr = UInt(matParams.addrWidth.W)
@@ -253,7 +253,7 @@ class ConvAProducerTaskGenCmd(matParams: MatTaskConfig) extends Bundle {
   val strideDilationW = UInt(matParams.addrWidth.W)
 }
 
-class ConvBProducerTaskGenCmd(matParams: MatTaskConfig) extends Bundle {
+class MatBProducerTaskGenCmd(matParams: MatTaskConfig) extends Bundle {
   val dataType = UInt(NeoMatDataType.width.W)
   val bf16 = Bool()
   val addr = UInt(matParams.addrWidth.W)
@@ -273,7 +273,7 @@ class ConvBProducerTaskGenCmd(matParams: MatTaskConfig) extends Bundle {
   val taskWo = UInt(matParams.MNKWidth.W)
 }
 
-class ConvConsumerTaskGenCmd(matParams: MatTaskConfig) extends Bundle {
+class MatConsumerTaskGenCmd(matParams: MatTaskConfig) extends Bundle {
   val dataType = UInt(NeoMatDataType.width.W)
   val bf16 = Bool()
 
@@ -285,7 +285,7 @@ class ConvConsumerTaskGenCmd(matParams: MatTaskConfig) extends Bundle {
   val taskWo = UInt(matParams.MNKWidth.W)
 }
 
-class ConvPostProcessTaskGenCmd(matParams: MatTaskConfig) extends Bundle {
+class MatPostProcessTaskGenCmd(matParams: MatTaskConfig) extends Bundle {
   val dataType = UInt(NeoMatDataType.width.W)
   val addr = UInt(matParams.addrWidth.W)
   val hoStride = UInt(matParams.addrWidth.W)

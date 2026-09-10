@@ -85,7 +85,7 @@ class MatCSRGroupFetchIF(matParams: MatTaskConfig) extends Bundle {
 
 /*
 * 需求：
-*    Mat 模块的 TCSR。由 MatTop 读取配置并构造 ConvTaskGen 命令，同时接收指令直接控制。
+*    Mat 模块的 TCSR。由 MatTop 读取配置并构造 MatTaskGen 命令，同时接收指令直接控制。
 *
 * 端口：
 *    张量指令请求接口：流式接口，用于接收 TCSR 读 / 写请求

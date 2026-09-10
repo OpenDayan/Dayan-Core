@@ -8,7 +8,7 @@ package rvtng.neomat
 import chisel3._
 import org.scalatest.flatspec.AnyFlatSpec
 
-class ConvBProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
+class MatBProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatTaskParams(
     addrWidth = 21,
     MNKWidth = 16,
@@ -29,7 +29,7 @@ class ConvBProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
     ownerLast: Boolean
   )
 
-  private def init(dut: ConvBProducerTaskGen): Unit = {
+  private def init(dut: MatBProducerTaskGen): Unit = {
     dut.reset.poke(true.B)
     dut.io.cmdIn.valid.poke(false.B)
     dut.io.cmdOut.ready.poke(true.B)
@@ -41,7 +41,7 @@ class ConvBProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
   }
 
   private def issueGemm(
-    dut: ConvBProducerTaskGen,
+    dut: MatBProducerTaskGen,
     dataType: BigInt,
     m: Int,
     n: Int,
@@ -78,7 +78,7 @@ class ConvBProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
     dut.io.cmdIn.valid.poke(false.B)
   }
 
-  private def issuePlainConv(dut: ConvBProducerTaskGen): Unit = {
+  private def issuePlainConv(dut: MatBProducerTaskGen): Unit = {
     val cmd = dut.io.cmdIn.bits
     cmd.dataType.poke(NeoMatDataType.fp4)
     cmd.bf16.poke(false.B)
@@ -103,7 +103,7 @@ class ConvBProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
     dut.io.cmdIn.valid.poke(false.B)
   }
 
-  private def collect(dut: ConvBProducerTaskGen, count: Int): Seq[ScaleObs] = {
+  private def collect(dut: MatBProducerTaskGen, count: Int): Seq[ScaleObs] = {
     val result = collection.mutable.ArrayBuffer.empty[ScaleObs]
     var guard = 0
     while (result.size < count && guard < 2000) {
@@ -126,7 +126,7 @@ class ConvBProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
     result.toSeq
   }
 
-  private def collectAddresses(dut: ConvBProducerTaskGen, count: Int): Seq[BigInt] = {
+  private def collectAddresses(dut: MatBProducerTaskGen, count: Int): Seq[BigInt] = {
     val result = collection.mutable.ArrayBuffer.empty[BigInt]
     var guard = 0
     while (result.size < count && guard < 2000) {
@@ -142,10 +142,10 @@ class ConvBProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
     result.toSeq
   }
 
-  behavior of "ConvBProducerTaskGen GEMM packed scale metadata"
+  behavior of "MatBProducerTaskGen GEMM packed scale metadata"
 
   it should "advance FP16 K blocks in bytes" in {
-    simulate(new ConvBProducerTaskGen(params)) { dut =>
+    simulate(new MatBProducerTaskGen(params)) { dut =>
       init(dut)
       issueGemm(dut, NeoMatDataType.fp16.litValue,
         m = 16, n = 8, k = 64, scaleBase = 0, scaleBlockStride = 0)
@@ -154,7 +154,7 @@ class ConvBProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
   }
 
   it should "advance TF16 storage by two bytes while keeping 8-bit K geometry" in {
-    simulate(new ConvBProducerTaskGen(params)) { dut =>
+    simulate(new MatBProducerTaskGen(params)) { dut =>
       init(dut)
       val pairedE4M3TF16 = 0x8000 | (0x0a << 6) | 0x04
       issueGemm(dut, pairedE4M3TF16,
@@ -164,7 +164,7 @@ class ConvBProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
   }
 
   it should "share MXFP8 owners across groups and close a one-group final block" in {
-    simulate(new ConvBProducerTaskGen(params)) { dut =>
+    simulate(new MatBProducerTaskGen(params)) { dut =>
       init(dut)
       issueGemm(dut, NeoMatDataType.mxfp8E4M3.litValue,
         m = 32, n = 16, k = 160, scaleBase = 0x10000, scaleBlockStride = 0x40)
@@ -185,7 +185,7 @@ class ConvBProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
 
   it should "emit current-command ownerLast for two- and three-group tails" in {
     Seq(64 -> 2, 96 -> 3).foreach { case (k, groupCount) =>
-      simulate(new ConvBProducerTaskGen(params)) { dut =>
+      simulate(new MatBProducerTaskGen(params)) { dut =>
         init(dut)
         issueGemm(dut, NeoMatDataType.mxfp8E4M3.litValue,
           m = 16, n = 8, k = k, scaleBase = 0x12000, scaleBlockStride = 0x20)
@@ -198,7 +198,7 @@ class ConvBProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
   }
 
   it should "reuse local owner IDs after the MXFP8 resident window" in {
-    simulate(new ConvBProducerTaskGen(params)) { dut =>
+    simulate(new MatBProducerTaskGen(params)) { dut =>
       init(dut)
       issueGemm(dut, NeoMatDataType.mxfp8E4M3.litValue,
         m = 16, n = 8, k = 640, scaleBase = 0x14000, scaleBlockStride = 0x20)
@@ -210,7 +210,7 @@ class ConvBProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
   }
 
   it should "emit one closed MXFP4 owner per K128 block with 32-byte stream steps" in {
-    simulate(new ConvBProducerTaskGen(params)) { dut =>
+    simulate(new MatBProducerTaskGen(params)) { dut =>
       init(dut)
       issueGemm(dut, NeoMatDataType.mxfp4.litValue,
         m = 32, n = 16, k = 256, scaleBase = 0x18000, scaleBlockStride = 0x40)
@@ -226,7 +226,7 @@ class ConvBProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
   }
 
   it should "repeat the same B scale block across M resident tiles" in {
-    simulate(new ConvBProducerTaskGen(params)) { dut =>
+    simulate(new MatBProducerTaskGen(params)) { dut =>
       init(dut)
       issueGemm(dut, NeoMatDataType.mxfp4.litValue,
         m = 64, n = 8, k = 128, scaleBase = 0x1a000, scaleBlockStride = 0x20)
@@ -237,7 +237,7 @@ class ConvBProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
   }
 
   it should "drive deterministic zero scale metadata for a plain Conv datatype" in {
-    simulate(new ConvBProducerTaskGen(params)) { dut =>
+    simulate(new MatBProducerTaskGen(params)) { dut =>
       init(dut)
       issuePlainConv(dut)
       val got = collect(dut, 1).head
@@ -249,7 +249,7 @@ class ConvBProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
   }
 
   it should "hold owner metadata stable under output backpressure" in {
-    simulate(new ConvBProducerTaskGen(params)) { dut =>
+    simulate(new MatBProducerTaskGen(params)) { dut =>
       init(dut)
       issueGemm(dut, NeoMatDataType.mxfp8E4M3.litValue,
         m = 16, n = 8, k = 32, scaleBase = 0x1c000, scaleBlockStride = 0x20)

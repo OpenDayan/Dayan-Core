@@ -10,7 +10,7 @@ import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class ConvConsumerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
+class MatConsumerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatTaskParams(
     addrWidth = 20,
     MNKWidth = 16,
@@ -32,7 +32,7 @@ class ConvConsumerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     cK = 32
   )
 
-  private def pokeCmd(dut: ConvConsumerTaskGen): Unit = {
+  private def pokeCmd(dut: MatConsumerTaskGen): Unit = {
     dut.io.cmdIn.bits.dataType.poke(0.U)
     dut.io.cmdIn.bits.bf16.poke(false.B)
     dut.io.cmdIn.bits.taskCi.poke(4.U)
@@ -43,7 +43,7 @@ class ConvConsumerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.cmdIn.bits.taskWo.poke(4.U)
   }
 
-  private def issueCmd(dut: ConvConsumerTaskGen): Unit = {
+  private def issueCmd(dut: MatConsumerTaskGen): Unit = {
     dut.io.cmdOut.ready.poke(true.B)
     dut.io.aAck.valid.poke(true.B)
     dut.io.bAck.valid.poke(true.B)
@@ -56,10 +56,10 @@ class ConvConsumerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.cmdIn.valid.poke(false.B)
   }
 
-  behavior of "ConvConsumerTaskGen"
+  behavior of "MatConsumerTaskGen"
 
   it should "fetch on first use, reuse scoreboards, and assert release/writeback on conv boundaries" in {
-    simulate(new ConvConsumerTaskGen(params)) { dut =>
+    simulate(new MatConsumerTaskGen(params)) { dut =>
       pokeCmd(dut)
       issueCmd(dut)
 
@@ -117,7 +117,7 @@ class ConvConsumerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   }
 
   it should "emit the expected first resident-tile schedule under real conv params" in {
-    simulate(new ConvConsumerTaskGen(realParams)) { dut =>
+    simulate(new MatConsumerTaskGen(realParams)) { dut =>
       dut.io.cmdIn.bits.dataType.poke(2.U)
       dut.io.cmdIn.bits.bf16.poke(true.B)
       dut.io.cmdIn.bits.taskCi.poke(32.U)
@@ -185,7 +185,7 @@ class ConvConsumerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   Seq(NeoMatDataType.fp4 -> "FP4", NeoMatDataType.sint4 -> "SINT4").foreach {
     case (dataType, name) =>
       it should s"advance $name reduction by 128 logical K elements per calc" in {
-        simulate(new ConvConsumerTaskGen(realParams)) { dut =>
+        simulate(new MatConsumerTaskGen(realParams)) { dut =>
           dut.io.cmdIn.bits.dataType.poke(dataType)
           dut.io.cmdIn.bits.bf16.poke(false.B)
           dut.io.cmdIn.bits.taskCi.poke(128.U)
@@ -248,7 +248,7 @@ class ConvConsumerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     )
 
     shapes.foreach { case (taskWo, taskCo, mask, expectedSlots) =>
-      simulate(new ConvConsumerTaskGen(realParams)) { dut =>
+      simulate(new MatConsumerTaskGen(realParams)) { dut =>
         dut.io.cmdIn.bits.dataType.poke(NeoMatDataType.bf16)
         dut.io.cmdIn.bits.bf16.poke(true.B)
         dut.io.cmdIn.bits.taskCi.poke(32.U)

@@ -24,7 +24,7 @@ class MatTopDecodeProbe extends Module {
     val decodeCompReq = Output(Bool())
     val decodeIllegal = Output(Bool())
     val tgenCmdFire = Output(Bool())
-    val ctgenCmdFire = Output(Bool())
+    val taskGenCmdFire = Output(Bool())
   })
 
   private val decodeMatTaskClass = io.inst.instWord(31, 29) === 0b001.U
@@ -48,7 +48,7 @@ class MatTopDecodeProbe extends Module {
   io.decodeIllegal := !(decodeTaskSplit || decodeSetPtr || decodeCsrReq ||
     decodeContextWrite || decodeCompReq)
   io.tgenCmdFire := decodeMatTaskSplit
-  io.ctgenCmdFire := decodeConvTaskSplit
+  io.taskGenCmdFire := decodeConvTaskSplit
 }
 
 class MatTopDecodeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
@@ -70,7 +70,7 @@ class MatTopDecodeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.decodeConvTaskSplit.expect(false.B)
       dut.io.decodeSetPtr.expect(false.B)
       dut.io.tgenCmdFire.expect(false.B)
-      dut.io.ctgenCmdFire.expect(false.B)
+      dut.io.taskGenCmdFire.expect(false.B)
     }
   }
 
@@ -82,7 +82,7 @@ class MatTopDecodeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.decodeMatTaskSplit.expect(false.B)
       dut.io.decodeSetPtr.expect(false.B)
       dut.io.tgenCmdFire.expect(false.B)
-      dut.io.ctgenCmdFire.expect(true.B)
+      dut.io.taskGenCmdFire.expect(true.B)
     }
   }
 
@@ -93,14 +93,14 @@ class MatTopDecodeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.decodeConvTaskSplit.expect(false.B)
       dut.io.decodeSetPtr.expect(false.B)
       dut.io.tgenCmdFire.expect(true.B)
-      dut.io.ctgenCmdFire.expect(false.B)
+      dut.io.taskGenCmdFire.expect(false.B)
 
       pokeInst(dut, NeoMatTestSupport.matTaskInstWord(bank = 0, mma = true))
       dut.io.decodeMatTaskSplit.expect(true.B)
       dut.io.decodeConvTaskSplit.expect(false.B)
       dut.io.decodeSetPtr.expect(false.B)
       dut.io.tgenCmdFire.expect(true.B)
-      dut.io.ctgenCmdFire.expect(false.B)
+      dut.io.taskGenCmdFire.expect(false.B)
     }
   }
 
@@ -113,7 +113,7 @@ class MatTopDecodeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.decodeConvTaskSplit.expect(false.B)
       dut.io.decodeIllegal.expect(false.B)
       dut.io.tgenCmdFire.expect(false.B)
-      dut.io.ctgenCmdFire.expect(false.B)
+      dut.io.taskGenCmdFire.expect(false.B)
     }
   }
 

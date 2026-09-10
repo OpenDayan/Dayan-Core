@@ -64,7 +64,7 @@ class MatTop(matParams: MatParams) extends Module {
   val sb = Module(new InstScoreboard(128)).io
 
   // Mat/Conv Task Generator
-  val ctgen = Module(new ConvTaskGen(matParams)).io
+  val taskGen = Module(new MatTaskGen(matParams)).io
 
   // Mat Post-Process
   val pp = Module(new MatPostProcess(matParams, matParams.c)).io
@@ -117,7 +117,7 @@ class MatTop(matParams: MatParams) extends Module {
   // SB
   sb.instReq.bits := instReq.bits
   sb.instReq.valid := instReq.valid & decodeCompReq
-  sb.instIssue := ctgen.cmdIn.fire
+  sb.instIssue := taskGen.cmdIn.fire
   sb.instCommit := pp.finish
   sb.sbComp <> io.sbComp
 
@@ -156,7 +156,7 @@ class MatTop(matParams: MatParams) extends Module {
 
   // unified task generator cmdIn generation
   private val taskIsConv = decodeConvTaskSplit
-  private val taskCmdReady = ctgen.cmdIn.ready
+  private val taskCmdReady = taskGen.cmdIn.ready
   private val matTaskM = csr.sel.ctrl.M + 1.U
   private val matTaskN = csr.sel.ctrl.N + 1.U
   private val matTaskKBytes = Mux(curIs16BitFloat, (csr.sel.ctrl.K << 1) + 2.U, csr.sel.ctrl.K + 1.U)
@@ -167,64 +167,64 @@ class MatTop(matParams: MatParams) extends Module {
   csr.sel.addr := taskLogicalGroup
   csr.sel.read := instReq.fire && legalTask
   csr.sel.info := instReq.bits.instWord(31, 0)
-  ctgen.cmdIn.valid := instReq.valid && legalTask
-  ctgen.cmdIn.bits.dataType := curDataType
-  ctgen.cmdIn.bits.bf16 := curIsBF16
-  ctgen.cmdIn.bits.mma := instReq.bits.instWord(12)
-  ctgen.cmdIn.bits.aBaseAddr := instReq.bits.rs1Data
-  ctgen.cmdIn.bits.bBaseAddr := instReq.bits.rs2Data
-  ctgen.cmdIn.bits.cBaseAddr := instReq.bits.rdData
-  ctgen.cmdIn.bits.aScaleBaseAddr := scaleABasePtrs(taskPhysicalGroup)
-  ctgen.cmdIn.bits.bScaleBaseAddr := scaleBBasePtrs(taskPhysicalGroup)
-  ctgen.cmdIn.bits.aScaleBlockStride := csr.sel.ctrl.AScaleBlockStride
-  ctgen.cmdIn.bits.bScaleBlockStride := csr.sel.ctrl.BScaleBlockStride
-  ctgen.cmdIn.bits.hiStride := Mux(taskIsConv, csr.sel.ctrl.hiStride, 0.U)
-  ctgen.cmdIn.bits.wiStride := Mux(taskIsConv, csr.sel.ctrl.wiStride, csr.sel.ctrl.AStride)
-  ctgen.cmdIn.bits.coStride := Mux(taskIsConv, csr.sel.ctrl.coStride, csr.sel.ctrl.BStride)
-  ctgen.cmdIn.bits.hkStride := Mux(taskIsConv, csr.sel.ctrl.hkStride, 0.U)
-  ctgen.cmdIn.bits.wkStride := Mux(taskIsConv, csr.sel.ctrl.wkStride, 0.U)
-  ctgen.cmdIn.bits.hoStride := Mux(taskIsConv, csr.sel.ctrl.hoStride, 0.U)
-  ctgen.cmdIn.bits.woStride := Mux(taskIsConv, csr.sel.ctrl.woStride, csr.sel.ctrl.CStride)
-  ctgen.cmdIn.bits.taskHi := Mux(taskIsConv, csr.sel.ctrl.taskHi, 1.U)
-  ctgen.cmdIn.bits.taskWi := Mux(taskIsConv, csr.sel.ctrl.taskWi, matTaskM)
-  ctgen.cmdIn.bits.taskCi := Mux(taskIsConv, Mux(curIs16BitFloat, csr.sel.ctrl.taskCi << 1, csr.sel.ctrl.taskCi), matTaskKBytes)
-  ctgen.cmdIn.bits.taskCo := Mux(taskIsConv, csr.sel.ctrl.taskCo, matTaskN)
-  ctgen.cmdIn.bits.taskHk := Mux(taskIsConv, csr.sel.ctrl.taskHk, 1.U)
-  ctgen.cmdIn.bits.taskWk := Mux(taskIsConv, csr.sel.ctrl.taskWk, 1.U)
-  ctgen.cmdIn.bits.taskHo := Mux(taskIsConv, csr.sel.ctrl.taskHo, 1.U)
-  ctgen.cmdIn.bits.taskWo := Mux(taskIsConv, csr.sel.ctrl.taskWo, matTaskM)
-  ctgen.cmdIn.bits.strideH := Mux(taskIsConv, csr.sel.ctrl.strideH, 1.U)
-  ctgen.cmdIn.bits.strideW := Mux(taskIsConv, csr.sel.ctrl.strideW, 1.U)
-  ctgen.cmdIn.bits.dilationH := Mux(taskIsConv, csr.sel.ctrl.dilationH, 1.U)
-  ctgen.cmdIn.bits.dilationW := Mux(taskIsConv, csr.sel.ctrl.dilationW, 1.U)
-  ctgen.cmdIn.bits.padU := Mux(taskIsConv, csr.sel.ctrl.padU, 0.U)
-  ctgen.cmdIn.bits.padL := Mux(taskIsConv, csr.sel.ctrl.padL, 0.U)
-  ctgen.cmdIn.bits.strideDilationH := Mux(taskIsConv,
+  taskGen.cmdIn.valid := instReq.valid && legalTask
+  taskGen.cmdIn.bits.dataType := curDataType
+  taskGen.cmdIn.bits.bf16 := curIsBF16
+  taskGen.cmdIn.bits.mma := instReq.bits.instWord(12)
+  taskGen.cmdIn.bits.aBaseAddr := instReq.bits.rs1Data
+  taskGen.cmdIn.bits.bBaseAddr := instReq.bits.rs2Data
+  taskGen.cmdIn.bits.cBaseAddr := instReq.bits.rdData
+  taskGen.cmdIn.bits.aScaleBaseAddr := scaleABasePtrs(taskPhysicalGroup)
+  taskGen.cmdIn.bits.bScaleBaseAddr := scaleBBasePtrs(taskPhysicalGroup)
+  taskGen.cmdIn.bits.aScaleBlockStride := csr.sel.ctrl.AScaleBlockStride
+  taskGen.cmdIn.bits.bScaleBlockStride := csr.sel.ctrl.BScaleBlockStride
+  taskGen.cmdIn.bits.hiStride := Mux(taskIsConv, csr.sel.ctrl.hiStride, 0.U)
+  taskGen.cmdIn.bits.wiStride := Mux(taskIsConv, csr.sel.ctrl.wiStride, csr.sel.ctrl.AStride)
+  taskGen.cmdIn.bits.coStride := Mux(taskIsConv, csr.sel.ctrl.coStride, csr.sel.ctrl.BStride)
+  taskGen.cmdIn.bits.hkStride := Mux(taskIsConv, csr.sel.ctrl.hkStride, 0.U)
+  taskGen.cmdIn.bits.wkStride := Mux(taskIsConv, csr.sel.ctrl.wkStride, 0.U)
+  taskGen.cmdIn.bits.hoStride := Mux(taskIsConv, csr.sel.ctrl.hoStride, 0.U)
+  taskGen.cmdIn.bits.woStride := Mux(taskIsConv, csr.sel.ctrl.woStride, csr.sel.ctrl.CStride)
+  taskGen.cmdIn.bits.taskHi := Mux(taskIsConv, csr.sel.ctrl.taskHi, 1.U)
+  taskGen.cmdIn.bits.taskWi := Mux(taskIsConv, csr.sel.ctrl.taskWi, matTaskM)
+  taskGen.cmdIn.bits.taskCi := Mux(taskIsConv, Mux(curIs16BitFloat, csr.sel.ctrl.taskCi << 1, csr.sel.ctrl.taskCi), matTaskKBytes)
+  taskGen.cmdIn.bits.taskCo := Mux(taskIsConv, csr.sel.ctrl.taskCo, matTaskN)
+  taskGen.cmdIn.bits.taskHk := Mux(taskIsConv, csr.sel.ctrl.taskHk, 1.U)
+  taskGen.cmdIn.bits.taskWk := Mux(taskIsConv, csr.sel.ctrl.taskWk, 1.U)
+  taskGen.cmdIn.bits.taskHo := Mux(taskIsConv, csr.sel.ctrl.taskHo, 1.U)
+  taskGen.cmdIn.bits.taskWo := Mux(taskIsConv, csr.sel.ctrl.taskWo, matTaskM)
+  taskGen.cmdIn.bits.strideH := Mux(taskIsConv, csr.sel.ctrl.strideH, 1.U)
+  taskGen.cmdIn.bits.strideW := Mux(taskIsConv, csr.sel.ctrl.strideW, 1.U)
+  taskGen.cmdIn.bits.dilationH := Mux(taskIsConv, csr.sel.ctrl.dilationH, 1.U)
+  taskGen.cmdIn.bits.dilationW := Mux(taskIsConv, csr.sel.ctrl.dilationW, 1.U)
+  taskGen.cmdIn.bits.padU := Mux(taskIsConv, csr.sel.ctrl.padU, 0.U)
+  taskGen.cmdIn.bits.padL := Mux(taskIsConv, csr.sel.ctrl.padL, 0.U)
+  taskGen.cmdIn.bits.strideDilationH := Mux(taskIsConv,
     csr.sel.ctrl.strideDilationH,
     0.U)
-  ctgen.cmdIn.bits.strideDilationW := Mux(taskIsConv,
+  taskGen.cmdIn.bits.strideDilationW := Mux(taskIsConv,
     csr.sel.ctrl.strideDilationW,
     csr.sel.ctrl.AStride)
-  ctgen.cmdIn.bits.ASwizzleMBS := csr.sel.ctrl.ASwizzleMBS
-  ctgen.cmdIn.bits.BSwizzleMBS := csr.sel.ctrl.BSwizzleMBS
-  ctgen.cmdIn.bits.CSwizzleMBS := csr.sel.ctrl.CSwizzleMBS
-  ctgen.cmdIn.bits.uramRange := csr.context.uramRange
-  ctgen.cmdIn.bits.persistentMode := 0.U
+  taskGen.cmdIn.bits.ASwizzleMBS := csr.sel.ctrl.ASwizzleMBS
+  taskGen.cmdIn.bits.BSwizzleMBS := csr.sel.ctrl.BSwizzleMBS
+  taskGen.cmdIn.bits.CSwizzleMBS := csr.sel.ctrl.CSwizzleMBS
+  taskGen.cmdIn.bits.uramRange := csr.context.uramRange
+  taskGen.cmdIn.bits.persistentMode := 0.U
 
   // task generator connection
-  exe.ldA <> ctgen.ldA
-  ctgen.ldAAck := exe.ldAAck
-  ctgen.ldARelease := exe.ldARelease
+  exe.ldA <> taskGen.ldA
+  taskGen.ldAAck := exe.ldAAck
+  taskGen.ldARelease := exe.ldARelease
 
-  exe.ldB <> ctgen.ldB
-  ctgen.ldBAck := exe.ldBAck
-  ctgen.ldBRelease := exe.ldBRelease
+  exe.ldB <> taskGen.ldB
+  taskGen.ldBAck := exe.ldBAck
+  taskGen.ldBRelease := exe.ldBRelease
 
-  exe.calc <> ctgen.calc
+  exe.calc <> taskGen.calc
 
   // pp connection
-  pp.cmdIn <> ctgen.pp
-  ctgen.ppAlloc <> pp.ppAlloc
+  pp.cmdIn <> taskGen.pp
+  taskGen.ppAlloc <> pp.ppAlloc
   pp.result  <> exe.result
 
   // mem connection

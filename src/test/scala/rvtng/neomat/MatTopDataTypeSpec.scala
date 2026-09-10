@@ -32,19 +32,19 @@ class MatTopDataTypeHarness(params: MatParams) extends Module {
   inner.io.uramIfs <> io.uramIfs
   io.finish := inner.io.finish
 
-  val ctgenCmdValid = IO(Output(Bool()))
-  val ctgenCmdReady = IO(Output(Bool()))
-  val ctgenDataType = IO(Output(UInt(NeoMatDataType.width.W)))
-  val ctgenBf16 = IO(Output(Bool()))
-  val ctgenTaskCi = IO(Output(UInt(params.MNKWidth.W)))
+  val taskGenCmdValid = IO(Output(Bool()))
+  val taskGenCmdReady = IO(Output(Bool()))
+  val taskGenDataType = IO(Output(UInt(NeoMatDataType.width.W)))
+  val taskGenBf16 = IO(Output(Bool()))
+  val taskGenTaskCi = IO(Output(UInt(params.MNKWidth.W)))
   val csrTaskRead = IO(Output(Bool()))
   val scoreboardIssue = IO(Output(Bool()))
 
-  ctgenCmdValid := BoringUtils.tapAndRead(inner.ctgen.cmdIn.valid)
-  ctgenCmdReady := BoringUtils.tapAndRead(inner.ctgen.cmdIn.ready)
-  ctgenDataType := BoringUtils.tapAndRead(inner.ctgen.cmdIn.bits.dataType)
-  ctgenBf16 := BoringUtils.tapAndRead(inner.ctgen.cmdIn.bits.bf16)
-  ctgenTaskCi := BoringUtils.tapAndRead(inner.ctgen.cmdIn.bits.taskCi)
+  taskGenCmdValid := BoringUtils.tapAndRead(inner.taskGen.cmdIn.valid)
+  taskGenCmdReady := BoringUtils.tapAndRead(inner.taskGen.cmdIn.ready)
+  taskGenDataType := BoringUtils.tapAndRead(inner.taskGen.cmdIn.bits.dataType)
+  taskGenBf16 := BoringUtils.tapAndRead(inner.taskGen.cmdIn.bits.bf16)
+  taskGenTaskCi := BoringUtils.tapAndRead(inner.taskGen.cmdIn.bits.taskCi)
   csrTaskRead := BoringUtils.tapAndRead(inner.csr.sel.read)
   scoreboardIssue := BoringUtils.tapAndRead(inner.sb.instIssue)
 }
@@ -125,7 +125,7 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.instReq.ready.expect(true.B)
     dut.clock.step()
     dut.io.instReq.valid.poke(false.B)
-    dut.ctgenCmdReady.expect(true.B)
+    dut.taskGenCmdReady.expect(true.B)
   }
 
   behavior of "MatTop datatype task packing"
@@ -170,10 +170,10 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         writeConvCsr(dut, bank = 2, subAddr = 18, data = dataType)
 
         pokeConvTask(dut, bank = 2)
-        dut.ctgenCmdValid.expect(true.B)
-        dut.ctgenDataType.expect(dataType.U)
-        dut.ctgenBf16.expect(expectBf16.B)
-        dut.ctgenTaskCi.expect(expectedTaskCi.U)
+        dut.taskGenCmdValid.expect(true.B)
+        dut.taskGenDataType.expect(dataType.U)
+        dut.taskGenBf16.expect(expectBf16.B)
+        dut.taskGenTaskCi.expect(expectedTaskCi.U)
         dut.csrTaskRead.expect(true.B)
         }
       }
@@ -184,7 +184,7 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         writeConvCsr(dut, bank = 2, subAddr = 18, data = dataType)
 
         pokeConvTask(dut, bank = 2)
-        dut.ctgenCmdValid.expect(false.B)
+        dut.taskGenCmdValid.expect(false.B)
         dut.csrTaskRead.expect(false.B)
         dut.scoreboardIssue.expect(false.B)
         dut.io.finish.expect(true.B)
@@ -203,7 +203,7 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.io.instReq.ready.expect(true.B)
         dut.clock.step()
         dut.io.instReq.valid.poke(false.B)
-        dut.ctgenCmdValid.expect(false.B)
+        dut.taskGenCmdValid.expect(false.B)
         dut.csrTaskRead.expect(false.B)
         dut.scoreboardIssue.expect(false.B)
         dut.io.finish.expect(true.B)

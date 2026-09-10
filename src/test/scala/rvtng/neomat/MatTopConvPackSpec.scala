@@ -17,13 +17,13 @@ class MatTopConvPackProbe(params: MatTaskConfig) extends Module {
     val instReq = Flipped(Decoupled(new TensorInst))
     val csrAddr = Output(UInt(log2Ceil(params.tcsrBanks).W))
     val decodeCsrReq = Output(Bool())
-    val ctgenCmdFire = Output(Bool())
-    val ctgenABase = Output(UInt(params.addrWidth.W))
-    val ctgenBBase = Output(UInt(params.addrWidth.W))
-    val ctgenCBase = Output(UInt(params.addrWidth.W))
-    val ctgenTaskCi = Output(UInt(params.MNKWidth.W))
-    val ctgenWoStride = Output(UInt(params.addrWidth.W))
-    val ctgenHoStride = Output(UInt(params.addrWidth.W))
+    val taskGenCmdFire = Output(Bool())
+    val taskGenABase = Output(UInt(params.addrWidth.W))
+    val taskGenBBase = Output(UInt(params.addrWidth.W))
+    val taskGenCBase = Output(UInt(params.addrWidth.W))
+    val taskGenTaskCi = Output(UInt(params.MNKWidth.W))
+    val taskGenWoStride = Output(UInt(params.addrWidth.W))
+    val taskGenHoStride = Output(UInt(params.addrWidth.W))
   })
 
   val csr = Module(new MatControlStatusRegisters(params)).io
@@ -46,13 +46,13 @@ class MatTopConvPackProbe(params: MatTaskConfig) extends Module {
   io.instReq.ready := decodeCsrReq || decodeTaskSplit || decodeCompReq
   io.csrAddr := csr.sel.addr
   io.decodeCsrReq := decodeCsrReq
-  io.ctgenCmdFire := io.instReq.valid && decodeConvTaskSplit && io.instReq.ready
-  io.ctgenABase := io.instReq.bits.rs1Data(params.addrWidth - 1, 0)
-  io.ctgenBBase := io.instReq.bits.rs2Data(params.addrWidth - 1, 0)
-  io.ctgenCBase := io.instReq.bits.rdData(params.addrWidth - 1, 0)
-  io.ctgenTaskCi := Mux(curIsBF16, csr.sel.ctrl.taskCi << 1, csr.sel.ctrl.taskCi)
-  io.ctgenWoStride := csr.sel.ctrl.woStride
-  io.ctgenHoStride := csr.sel.ctrl.hoStride
+  io.taskGenCmdFire := io.instReq.valid && decodeConvTaskSplit && io.instReq.ready
+  io.taskGenABase := io.instReq.bits.rs1Data(params.addrWidth - 1, 0)
+  io.taskGenBBase := io.instReq.bits.rs2Data(params.addrWidth - 1, 0)
+  io.taskGenCBase := io.instReq.bits.rdData(params.addrWidth - 1, 0)
+  io.taskGenTaskCi := Mux(curIsBF16, csr.sel.ctrl.taskCi << 1, csr.sel.ctrl.taskCi)
+  io.taskGenWoStride := csr.sel.ctrl.woStride
+  io.taskGenHoStride := csr.sel.ctrl.hoStride
 }
 
 class MatTopConvPackSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
@@ -131,7 +131,7 @@ class MatTopConvPackSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   behavior of "MatTop conv command packing"
 
-  it should "not fire ctgen while programming MAT CSRs" in {
+  it should "not fire taskGen while programming MAT CSRs" in {
     simulate(new MatTopConvPackProbe(params)) { dut =>
       initIO(dut)
       dut.io.instReq.valid.poke(true.B)
@@ -139,13 +139,13 @@ class MatTopConvPackSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.instReq.bits.rs1Data.poke(0.U)
       dut.io.instReq.bits.rs2Data.poke(0.U)
       dut.io.instReq.bits.rdData.poke(64.U)
-      dut.io.ctgenCmdFire.expect(false.B)
+      dut.io.taskGenCmdFire.expect(false.B)
       dut.clock.step()
-      dut.io.ctgenCmdFire.expect(false.B)
+      dut.io.taskGenCmdFire.expect(false.B)
     }
   }
 
-  it should "preserve host conv operands and BF16-scaled taskCi into ctgen packing" in {
+  it should "preserve host conv operands and BF16-scaled taskCi into taskGen packing" in {
     simulate(new MatTopConvPackProbe(params)) { dut =>
       initIO(dut)
       programConvBank(dut, bank = 0)
@@ -156,13 +156,13 @@ class MatTopConvPackSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.instReq.bits.rs2Data.poke(0x1000.U)
       dut.io.instReq.bits.rdData.poke(0x2000.U)
 
-      dut.io.ctgenCmdFire.expect(true.B)
-      dut.io.ctgenABase.expect(0x10.U)
-      dut.io.ctgenBBase.expect(0x1000.U)
-      dut.io.ctgenCBase.expect(0x2000.U)
-      dut.io.ctgenTaskCi.expect(32.U)
-      dut.io.ctgenWoStride.expect(64.U)
-      dut.io.ctgenHoStride.expect(1024.U)
+      dut.io.taskGenCmdFire.expect(true.B)
+      dut.io.taskGenABase.expect(0x10.U)
+      dut.io.taskGenBBase.expect(0x1000.U)
+      dut.io.taskGenCBase.expect(0x2000.U)
+      dut.io.taskGenTaskCi.expect(32.U)
+      dut.io.taskGenWoStride.expect(64.U)
+      dut.io.taskGenHoStride.expect(1024.U)
     }
   }
 }

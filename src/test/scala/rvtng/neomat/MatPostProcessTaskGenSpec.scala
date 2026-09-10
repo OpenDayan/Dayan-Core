@@ -10,7 +10,7 @@ import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class ConvPostProcessTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
+class MatPostProcessTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatTaskParams(
     addrWidth = 32,
     MNKWidth = 8,
@@ -23,7 +23,7 @@ class ConvPostProcessTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
   )
 
   private def pokeCmd(
-    dut: ConvPostProcessTaskGen,
+    dut: MatPostProcessTaskGen,
     addr: BigInt,
     hoStride: BigInt,
     woStride: BigInt,
@@ -50,7 +50,7 @@ class ConvPostProcessTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
     dut.io.cmdIn.bits.accumulate.poke((if (accumulate) 1 else 0).B)
   }
 
-  private def issueCmd(dut: ConvPostProcessTaskGen): Unit = {
+  private def issueCmd(dut: MatPostProcessTaskGen): Unit = {
     dut.io.cmdOut.ready.poke(true.B)
     dut.io.cmdIn.valid.poke(true.B)
     while (!dut.io.cmdIn.ready.peek().litToBoolean) {
@@ -60,10 +60,10 @@ class ConvPostProcessTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
     dut.io.cmdIn.valid.poke(false.B)
   }
 
-  behavior of "ConvPostProcessTaskGen"
+  behavior of "MatPostProcessTaskGen"
 
   it should "map output tiles onto Ho/Wo/Co addresses" in {
-    simulate(new ConvPostProcessTaskGen(params)) { dut =>
+    simulate(new MatPostProcessTaskGen(params)) { dut =>
       pokeCmd(
         dut,
         addr = 100,
@@ -113,7 +113,7 @@ class ConvPostProcessTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
   }
 
   it should "only clear on the first reduction pass for each output tile" in {
-    simulate(new ConvPostProcessTaskGen(params)) { dut =>
+    simulate(new MatPostProcessTaskGen(params)) { dut =>
       pokeCmd(
         dut,
         addr = 256,
@@ -157,7 +157,7 @@ class ConvPostProcessTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
   }
 
   it should "clear again on the first reduction pass of each output row" in {
-    simulate(new ConvPostProcessTaskGen(params)) { dut =>
+    simulate(new MatPostProcessTaskGen(params)) { dut =>
       pokeCmd(
         dut,
         addr = 256,
@@ -196,7 +196,7 @@ class ConvPostProcessTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
   }
 
   it should "stop after the active Wo and Co tail inside one resident tile" in {
-    simulate(new ConvPostProcessTaskGen(params)) { dut =>
+    simulate(new MatPostProcessTaskGen(params)) { dut =>
       pokeCmd(
         dut,
         addr = 512,
@@ -233,7 +233,7 @@ class ConvPostProcessTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
       cK = 32
     )
 
-    simulate(new ConvPostProcessTaskGen(realParams)) { dut =>
+    simulate(new MatPostProcessTaskGen(realParams)) { dut =>
       dut.io.cmdOut.ready.poke(true.B)
       dut.io.cmdIn.valid.poke(true.B)
       dut.io.cmdIn.bits.addr.poke("h2000".U)
@@ -278,7 +278,7 @@ class ConvPostProcessTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
   Seq(NeoMatDataType.fp4.litValue -> "FP4", NeoMatDataType.sint4.litValue -> "SINT4").foreach {
     case (dataType, name) =>
       it should s"advance $name postprocess reduction by four base K groups" in {
-        simulate(new ConvPostProcessTaskGen(params)) { dut =>
+        simulate(new MatPostProcessTaskGen(params)) { dut =>
           pokeCmd(
             dut,
             addr = 256,

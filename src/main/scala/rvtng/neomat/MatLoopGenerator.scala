@@ -15,7 +15,7 @@ import chisel3.util._
   * every inner level, so the leaf iterator is a register rather than an address
   * adder tree.
   */
-object ConvLoopGenerator {
+object MatLoopGenerator {
   final case class Result(
       counters: Seq[UInt],
       iterators: Seq[UInt],
@@ -92,7 +92,7 @@ object ConvLoopGenerator {
 }
 
 /** Shared power-of-two Conv tile geometry, independent of loop ordering. */
-final class ConvLoopBounds(
+final class MatLoopBounds(
     matParams: MatTaskConfig,
     wideK: Bool,
     taskCi: UInt,
@@ -158,7 +158,7 @@ final class ConvLoopBounds(
   }
 }
 
-object ConvLoopBounds {
+object MatLoopBounds {
   private def isPow2(value: Int): Boolean =
     value > 0 && (value & (value - 1)) == 0
 
@@ -168,9 +168,9 @@ object ConvLoopBounds {
       taskCi: UInt,
       taskCo: UInt,
       taskWo: UInt
-  ): ConvLoopBounds = {
+  ): MatLoopBounds = {
     require(isPow2(matParams.sM) && isPow2(matParams.sN) && isPow2(matParams.sK))
     require(isPow2(matParams.cM) && isPow2(matParams.cN) && isPow2(matParams.cK))
-    new ConvLoopBounds(matParams, wideK, taskCi, taskCo, taskWo)
+    new MatLoopBounds(matParams, wideK, taskCi, taskCo, taskWo)
   }
 }

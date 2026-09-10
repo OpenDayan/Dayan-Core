@@ -3,9 +3,9 @@ package rvtng.neomat
 import chisel3._
 import chisel3.util._
 
-class ConvPostProcessTaskGen(matParams: MatTaskConfig) extends Module {
+class MatPostProcessTaskGen(matParams: MatTaskConfig) extends Module {
   val io = IO(new Bundle {
-    val cmdIn = Flipped(Decoupled(new ConvPostProcessTaskGenCmd(matParams)))
+    val cmdIn = Flipped(Decoupled(new MatPostProcessTaskGenCmd(matParams)))
     val cmdOut = Decoupled(new DPAPostProcessCmd(matParams))
   })
 
@@ -25,9 +25,9 @@ class ConvPostProcessTaskGen(matParams: MatTaskConfig) extends Module {
   val sDim = 6
   val rDim = 7
   val numDims = 8
-  val bounds = ConvLoopBounds(matParams, wideK, cmd.taskCi, cmd.taskCo, cmd.taskWo)
+  val bounds = MatLoopBounds(matParams, wideK, cmd.taskCi, cmd.taskCo, cmd.taskWo)
 
-  val loop = ConvLoopGenerator(
+  val loop = MatLoopGenerator(
     start = io.cmdIn.fire,
     advance = io.cmdOut.fire,
     numDims = numDims,

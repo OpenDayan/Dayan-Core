@@ -3,7 +3,7 @@ package rvtng.neomat
 import chisel3._
 import rvtng.utils.URAMRange
 
-// Commands shared by ConvTaskGen and the MatExec/MatPostProcess backend.
+// Commands shared by MatTaskGen and the MatExec/MatPostProcess backend.
 class DPAScaleLoadInfo(matParams: MatTaskConfig) extends Bundle {
   // Base of one software-packed 8-lane by 4-group owner. MXFP4 binds one
   // payload slot to the complete owner; MXFP8 selects one group.

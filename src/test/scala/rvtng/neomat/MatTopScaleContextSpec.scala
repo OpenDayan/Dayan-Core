@@ -28,21 +28,21 @@ class MatTopScaleContextHarness(params: MatParams) extends Module {
   inner.io.uramIfs <> io.uramIfs
   io.finish := inner.io.finish
 
-  val ctgenCmdValid = IO(Output(Bool()))
-  val ctgenCmdReady = IO(Output(Bool()))
-  val ctgenAScaleBaseAddr = IO(Output(UInt(params.addrWidth.W)))
-  val ctgenBScaleBaseAddr = IO(Output(UInt(params.addrWidth.W)))
-  val ctgenAScaleBlockStride = IO(Output(UInt(params.addrWidth.W)))
-  val ctgenBScaleBlockStride = IO(Output(UInt(params.addrWidth.W)))
+  val taskGenCmdValid = IO(Output(Bool()))
+  val taskGenCmdReady = IO(Output(Bool()))
+  val taskGenAScaleBaseAddr = IO(Output(UInt(params.addrWidth.W)))
+  val taskGenBScaleBaseAddr = IO(Output(UInt(params.addrWidth.W)))
+  val taskGenAScaleBlockStride = IO(Output(UInt(params.addrWidth.W)))
+  val taskGenBScaleBlockStride = IO(Output(UInt(params.addrWidth.W)))
 
-  ctgenCmdValid := BoringUtils.tapAndRead(inner.ctgen.cmdIn.valid)
-  ctgenCmdReady := BoringUtils.tapAndRead(inner.ctgen.cmdIn.ready)
-  ctgenAScaleBaseAddr := BoringUtils.tapAndRead(inner.ctgen.cmdIn.bits.aScaleBaseAddr)
-  ctgenBScaleBaseAddr := BoringUtils.tapAndRead(inner.ctgen.cmdIn.bits.bScaleBaseAddr)
-  ctgenAScaleBlockStride :=
-    BoringUtils.tapAndRead(inner.ctgen.cmdIn.bits.aScaleBlockStride)
-  ctgenBScaleBlockStride :=
-    BoringUtils.tapAndRead(inner.ctgen.cmdIn.bits.bScaleBlockStride)
+  taskGenCmdValid := BoringUtils.tapAndRead(inner.taskGen.cmdIn.valid)
+  taskGenCmdReady := BoringUtils.tapAndRead(inner.taskGen.cmdIn.ready)
+  taskGenAScaleBaseAddr := BoringUtils.tapAndRead(inner.taskGen.cmdIn.bits.aScaleBaseAddr)
+  taskGenBScaleBaseAddr := BoringUtils.tapAndRead(inner.taskGen.cmdIn.bits.bScaleBaseAddr)
+  taskGenAScaleBlockStride :=
+    BoringUtils.tapAndRead(inner.taskGen.cmdIn.bits.aScaleBlockStride)
+  taskGenBScaleBlockStride :=
+    BoringUtils.tapAndRead(inner.taskGen.cmdIn.bits.bScaleBlockStride)
 }
 
 class MatTopScaleContextSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
@@ -113,8 +113,8 @@ class MatTopScaleContextSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.instReq.ready.expect(true.B)
     dut.clock.step()
     dut.io.instReq.valid.poke(false.B)
-    dut.ctgenCmdReady.expect(true.B)
-    dut.ctgenCmdValid.expect(true.B)
+    dut.taskGenCmdReady.expect(true.B)
+    dut.taskGenCmdValid.expect(true.B)
   }
 
   private def scenario(
@@ -135,8 +135,8 @@ class MatTopScaleContextSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         sendSetPtr(dut, bank = 2, aBase = 0xabcde12345L, bBase = 0x777654321L)
 
         pokeGemmForSnapshot(dut, bank = 2)
-        dut.ctgenAScaleBaseAddr.expect(0x12345.U)
-        dut.ctgenBScaleBaseAddr.expect(0x54321.U)
+        dut.taskGenAScaleBaseAddr.expect(0x12345.U)
+        dut.taskGenBScaleBaseAddr.expect(0x54321.U)
       },
 
       scenario("scale bases remain independent per bank") { dut =>
@@ -146,13 +146,13 @@ class MatTopScaleContextSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         sendSetPtr(dut, bank = 5, aBase = 0x33333, bBase = 0x44444)
 
         pokeGemmForSnapshot(dut, bank = 5)
-        dut.ctgenAScaleBaseAddr.expect(0x33333.U)
-        dut.ctgenBScaleBaseAddr.expect(0x44444.U)
+        dut.taskGenAScaleBaseAddr.expect(0x33333.U)
+        dut.taskGenBScaleBaseAddr.expect(0x44444.U)
 
         dut.io.instReq.valid.poke(false.B)
         pokeGemmForSnapshot(dut, bank = 1)
-        dut.ctgenAScaleBaseAddr.expect(0x11111.U)
-        dut.ctgenBScaleBaseAddr.expect(0x22222.U)
+        dut.taskGenAScaleBaseAddr.expect(0x11111.U)
+        dut.taskGenBScaleBaseAddr.expect(0x22222.U)
       },
 
       scenario("offsets 19 and 23 select block-plane strides") { dut =>
@@ -165,10 +165,10 @@ class MatTopScaleContextSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         sendSetPtr(dut, bank = 4, aBase = 0x40000, bBase = 0x50000)
 
         pokeGemmForSnapshot(dut, bank = 4)
-        dut.ctgenAScaleBaseAddr.expect(0x40000.U)
-        dut.ctgenBScaleBaseAddr.expect(0x50000.U)
-        dut.ctgenAScaleBlockStride.expect(0x80.U)
-        dut.ctgenBScaleBlockStride.expect(0x40.U)
+        dut.taskGenAScaleBaseAddr.expect(0x40000.U)
+        dut.taskGenBScaleBaseAddr.expect(0x50000.U)
+        dut.taskGenAScaleBlockStride.expect(0x80.U)
+        dut.taskGenBScaleBlockStride.expect(0x40.U)
       }
     )
   }

@@ -8,7 +8,7 @@ package rvtng.neomat
 import chisel3._
 import org.scalatest.flatspec.AnyFlatSpec
 
-class ConvAProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
+class MatAProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatTaskParams(
     addrWidth = 21,
     MNKWidth = 16,
@@ -29,7 +29,7 @@ class ConvAProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
     ownerLast: Boolean
   )
 
-  private def init(dut: ConvAProducerTaskGen): Unit = {
+  private def init(dut: MatAProducerTaskGen): Unit = {
     dut.reset.poke(true.B)
     dut.io.cmdIn.valid.poke(false.B)
     dut.io.cmdOut.ready.poke(true.B)
@@ -41,7 +41,7 @@ class ConvAProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
   }
 
   private def issueGemm(
-    dut: ConvAProducerTaskGen,
+    dut: MatAProducerTaskGen,
     dataType: BigInt,
     m: Int,
     k: Int,
@@ -85,7 +85,7 @@ class ConvAProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
     dut.io.cmdIn.valid.poke(false.B)
   }
 
-  private def issuePlainConv(dut: ConvAProducerTaskGen): Unit = {
+  private def issuePlainConv(dut: MatAProducerTaskGen): Unit = {
     val cmd = dut.io.cmdIn.bits
     cmd.dataType.poke(NeoMatDataType.fp4)
     cmd.bf16.poke(false.B)
@@ -118,7 +118,7 @@ class ConvAProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
     dut.io.cmdIn.valid.poke(false.B)
   }
 
-  private def collect(dut: ConvAProducerTaskGen, count: Int): Seq[ScaleObs] = {
+  private def collect(dut: MatAProducerTaskGen, count: Int): Seq[ScaleObs] = {
     val result = collection.mutable.ArrayBuffer.empty[ScaleObs]
     var guard = 0
     while (result.size < count && guard < 2000) {
@@ -141,10 +141,10 @@ class ConvAProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
     result.toSeq
   }
 
-  behavior of "ConvAProducerTaskGen GEMM packed scale metadata"
+  behavior of "MatAProducerTaskGen GEMM packed scale metadata"
 
   it should "share MXFP8 owners across groups and close a one-group final block" in {
-    simulate(new ConvAProducerTaskGen(params)) { dut =>
+    simulate(new MatAProducerTaskGen(params)) { dut =>
       init(dut)
       issueGemm(dut, NeoMatDataType.mxfp8E4M3.litValue,
         m = 32, k = 160, scaleBase = 0x10000, scaleBlockStride = 0x80)
@@ -166,7 +166,7 @@ class ConvAProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
 
   it should "emit the current ownerLast on two- and three-group MXFP8 tails" in {
     Seq(64 -> 2, 96 -> 3).foreach { case (k, groupCount) =>
-      simulate(new ConvAProducerTaskGen(params)) { dut =>
+      simulate(new MatAProducerTaskGen(params)) { dut =>
         init(dut)
         issueGemm(dut, NeoMatDataType.mxfp8E4M3.litValue,
           m = 16, k = k, scaleBase = 0x12000, scaleBlockStride = 0x40)
@@ -180,7 +180,7 @@ class ConvAProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
   }
 
   it should "reuse local owner IDs after the MXFP8 resident window" in {
-    simulate(new ConvAProducerTaskGen(params)) { dut =>
+    simulate(new MatAProducerTaskGen(params)) { dut =>
       init(dut)
       issueGemm(dut, NeoMatDataType.mxfp8E4M3.litValue,
         m = 16, k = 640, scaleBase = 0x14000, scaleBlockStride = 0x40)
@@ -193,7 +193,7 @@ class ConvAProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
   }
 
   it should "emit one closed MXFP4 owner per K128 block with 64-byte stream steps" in {
-    simulate(new ConvAProducerTaskGen(params)) { dut =>
+    simulate(new MatAProducerTaskGen(params)) { dut =>
       init(dut)
       issueGemm(dut, NeoMatDataType.mxfp4.litValue,
         m = 32, k = 256, scaleBase = 0x18000, scaleBlockStride = 0x80)
@@ -209,7 +209,7 @@ class ConvAProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
   }
 
   it should "advance MXFP4 block planes and reuse owner zero after sixteen blocks" in {
-    simulate(new ConvAProducerTaskGen(params)) { dut =>
+    simulate(new MatAProducerTaskGen(params)) { dut =>
       init(dut)
       issueGemm(dut, NeoMatDataType.mxfp4.litValue,
         m = 16, k = 17 * 128, scaleBase = 0x1a000, scaleBlockStride = 0x40)
@@ -222,7 +222,7 @@ class ConvAProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
   }
 
   it should "drive deterministic zero scale metadata for a plain Conv datatype" in {
-    simulate(new ConvAProducerTaskGen(params)) { dut =>
+    simulate(new MatAProducerTaskGen(params)) { dut =>
       init(dut)
       issuePlainConv(dut)
       val got = collect(dut, 1).head
@@ -234,7 +234,7 @@ class ConvAProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim 
   }
 
   it should "hold owner metadata stable under output backpressure" in {
-    simulate(new ConvAProducerTaskGen(params)) { dut =>
+    simulate(new MatAProducerTaskGen(params)) { dut =>
       init(dut)
       issueGemm(dut, NeoMatDataType.mxfp8E4M3.litValue,
         m = 16, k = 32, scaleBase = 0x1c000, scaleBlockStride = 0x40)

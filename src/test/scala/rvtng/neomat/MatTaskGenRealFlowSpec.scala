@@ -1,7 +1,7 @@
 /*
  * NeoMat Chisel test metadata
  * Tier: Regression
- * Covers: integrated ConvTaskGen real-shape flow, PP/writeback ordering, backpressure, and tail completion.
+ * Covers: integrated MatTaskGen real-shape flow, PP/writeback ordering, backpressure, and tail completion.
  * Notes: Keep this focused on end-to-end command contracts inside Chisel, not kernel-level correctness.
  */
 package rvtng.neomat
@@ -11,7 +11,7 @@ import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-class ConvTaskGenRealFlowSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matchers {
+class MatTaskGenRealFlowSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matchers {
   private val params = MatTaskParams(
     addrWidth = 20,
     MNKWidth = 16,
@@ -23,7 +23,7 @@ class ConvTaskGenRealFlowSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim w
     cK = 32
   )
 
-  private def initIO(dut: ConvTaskGen): Unit = {
+  private def initIO(dut: MatTaskGen): Unit = {
     dut.io.cmdIn.valid.poke(false.B)
     dut.io.ldA.ready.poke(true.B)
     dut.io.ldB.ready.poke(true.B)
@@ -37,7 +37,7 @@ class ConvTaskGenRealFlowSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim w
     dut.io.ppAlloc.bits.poke(false.B)
   }
 
-  private def pokeCmd(dut: ConvTaskGen): Unit = {
+  private def pokeCmd(dut: MatTaskGen): Unit = {
     dut.io.cmdIn.bits.dataType.poke(2.U)
     dut.io.cmdIn.bits.bf16.poke(true.B)
     dut.io.cmdIn.bits.mma.poke(false.B)
@@ -77,10 +77,10 @@ class ConvTaskGenRealFlowSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim w
     dut.io.cmdIn.bits.persistentMode.poke(0.U)
   }
 
-  behavior of "ConvTaskGen real full-tile flow"
+  behavior of "MatTaskGen real full-tile flow"
 
   it should "keep first writeback regC order aligned with first pp tile order under real params" in {
-    simulate(new ConvTaskGen(params)) { dut =>
+    simulate(new MatTaskGen(params)) { dut =>
       initIO(dut)
       pokeCmd(dut)
 
@@ -120,7 +120,7 @@ class ConvTaskGenRealFlowSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim w
   }
 
   it should "hold the fourth pp command under sink backpressure until it fires" in {
-    simulate(new ConvTaskGen(params)) { dut =>
+    simulate(new MatTaskGen(params)) { dut =>
       initIO(dut)
       pokeCmd(dut)
 
@@ -171,7 +171,7 @@ class ConvTaskGenRealFlowSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim w
   }
 
   it should "stop issuing pp and writeback calc after the first real full tile completes" in {
-    simulate(new ConvTaskGen(params)) { dut =>
+    simulate(new MatTaskGen(params)) { dut =>
       initIO(dut)
       pokeCmd(dut)
 
@@ -217,7 +217,7 @@ class ConvTaskGenRealFlowSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim w
   }
 
   it should "complete a real 3x3 tail shape without extra pp or writeback traffic" in {
-    simulate(new ConvTaskGen(params)) { dut =>
+    simulate(new MatTaskGen(params)) { dut =>
       initIO(dut)
 
       dut.io.cmdIn.bits.bf16.poke(true.B)

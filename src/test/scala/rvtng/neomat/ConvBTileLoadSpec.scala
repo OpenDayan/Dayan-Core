@@ -13,11 +13,11 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 class ConvBTileLoadProbe(params: MatTaskParams) extends Module {
   private val operand = MatOperandParams(params.cN, params.countBTile, 8, params.channelWidth)
-  val producer = Module(new ConvBProducerTaskGen(params))
+  val producer = Module(new MatBProducerTaskGen(params))
   val tile = Module(new MatTileRegisters(params, operand))
 
   val io = IO(new Bundle {
-    val cmdIn = Flipped(Decoupled(new ConvBProducerTaskGenCmd(params)))
+    val cmdIn = Flipped(Decoupled(new MatBProducerTaskGenCmd(params)))
     val busReq = Decoupled(new MatTileReadReq(params, operand))
     val busResp = Flipped(Decoupled(
       new MatTileReadResp(params, operand)))
@@ -110,7 +110,7 @@ class ConvBTileLoadSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
-  behavior of "ConvBProducerTaskGen + MatTileRegisters"
+  behavior of "MatBProducerTaskGen + MatTileRegisters"
 
   it should "place a BF16 onehot weight on the expected local co/k slot of the first B tile" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()

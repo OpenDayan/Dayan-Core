@@ -57,7 +57,7 @@ class ConvAddressGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   )
   private val addrMask = (BigInt(1) << params.addrWidth) - 1
 
-  private def init(dut: ConvAProducerTaskGen): Unit = {
+  private def init(dut: MatAProducerTaskGen): Unit = {
     dut.reset.poke(true.B)
     dut.io.cmdIn.valid.poke(false.B)
     dut.io.cmdOut.ready.poke(true.B)
@@ -68,7 +68,7 @@ class ConvAddressGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.reset.poke(false.B)
   }
 
-  private def pokeTask(dut: ConvAProducerTaskGen, task: AddressTask): Unit = {
+  private def pokeTask(dut: MatAProducerTaskGen, task: AddressTask): Unit = {
     val cmd = dut.io.cmdIn.bits
     cmd.dataType.poke(task.dataType.U)
     cmd.bf16.poke((task.dataType == NeoMatDataType.bf16.litValue).B)
@@ -141,7 +141,7 @@ class ConvAddressGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     result.toSeq
   }
 
-  private def runTask(dut: ConvAProducerTaskGen, task: AddressTask): Unit = {
+  private def runTask(dut: MatAProducerTaskGen, task: AddressTask): Unit = {
     val reference = expected(task)
     pokeTask(dut, task)
     dut.io.cmdIn.valid.poke(true.B)
@@ -173,10 +173,10 @@ class ConvAddressGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       s"received $index of ${reference.length} leaves for task $task")
   }
 
-  behavior of "ConvAProducerTaskGen address iteration"
+  behavior of "MatAProducerTaskGen address iteration"
 
   it should "match a multi-dimensional stride, dilation, padding, and tail sequence" in {
-    simulate(new ConvAProducerTaskGen(params)) { dut =>
+    simulate(new MatAProducerTaskGen(params)) { dut =>
       init(dut)
       runTask(dut, AddressTask(
         addr = addrMask - 23,
@@ -201,7 +201,7 @@ class ConvAddressGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   }
 
   it should "match randomized affine sequences without functional multipliers" in {
-    simulate(new ConvAProducerTaskGen(params)) { dut =>
+    simulate(new MatAProducerTaskGen(params)) { dut =>
       init(dut)
       val random = new Random(0xc0aaddL)
       val dataTypes = Seq(

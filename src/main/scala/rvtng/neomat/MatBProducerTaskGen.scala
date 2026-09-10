@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.util._
 import _root_.circt.stage.ChiselStage
 
-class ConvBProducerTaskGen(matParams: MatTaskConfig) extends Module {
+class MatBProducerTaskGen(matParams: MatTaskConfig) extends Module {
   private val baseCiTileStep = matParams.sK * matParams.cK
   private val baseSubCiStep = matParams.cK
 
@@ -12,7 +12,7 @@ class ConvBProducerTaskGen(matParams: MatTaskConfig) extends Module {
     value.pad(matParams.addrWidth)(matParams.addrWidth - 1, 0)
 
   val io = IO(new Bundle {
-    val cmdIn = Flipped(Decoupled(new ConvBProducerTaskGenCmd(matParams)))
+    val cmdIn = Flipped(Decoupled(new MatBProducerTaskGenCmd(matParams)))
     val cmdOut = Decoupled(new DPALoadCmd(matParams, matParams.log2CountBTile))
     val ackIn = Input(Bool())
     val ackOut = Decoupled(new MatProducerAck(matParams, matParams.log2CountBTile))
@@ -70,9 +70,9 @@ class ConvBProducerTaskGen(matParams: MatTaskConfig) extends Module {
   val wTileDim = 3
   val ciTileDim = 4
   val numDims = 8
-  val bounds = ConvLoopBounds(matParams, wideK, cmd.taskCi, cmd.taskCo, cmd.taskWo)
+  val bounds = MatLoopBounds(matParams, wideK, cmd.taskCi, cmd.taskCo, cmd.taskWo)
 
-  val loop = ConvLoopGenerator(
+  val loop = MatLoopGenerator(
     start = io.cmdIn.fire,
     advance = io.cmdOut.fire,
     numDims = numDims,
@@ -148,9 +148,9 @@ class ConvBProducerTaskGen(matParams: MatTaskConfig) extends Module {
       (loop.lasts(ciTileDim) && loop.lasts(subCiDim)))
 }
 
-object ConvBProducerTaskGen extends App {
+object MatBProducerTaskGen extends App {
   ChiselStage.emitSystemVerilog(
-    new ConvBProducerTaskGen(MatParams(
+    new MatBProducerTaskGen(MatParams(
       sM = 2, sN = 2, sK = 16
     )),
     firtoolOpts = Array(
@@ -158,7 +158,7 @@ object ConvBProducerTaskGen extends App {
       "-strip-debug-info",
       "-preserve-aggregate=vec",
       "--split-verilog",
-      "-o=generated/ConvBProducerTaskGen"
+      "-o=generated/MatBProducerTaskGen"
     )
   )
 }

@@ -1,6 +1,6 @@
 # conv拓展修改内容
 
-本文记录 `src/main/scala/rvtng/neomat` 的卷积扩展及 RMW 修复。当前 GEMM/MM/MMA 与 `conv2d/conv2da` 均由 `MatTop` 转换为 `ConvTask`，通过同一个 `ConvTaskGen` 驱动 `MatExec`、`MatPostProcess` 和 URAM 通道。现行实例关系见 [矩阵处理单元](01-MAT模块.md)。
+本文记录 `src/main/scala/rvtng/neomat` 的卷积扩展及 RMW 修复。当前 GEMM/MM/MMA 与 `conv2d/conv2da` 均由 `MatTop` 转换为 `MatTask`，通过同一个 `MatTaskGen` 驱动 `MatExec`、`MatPostProcess` 和 URAM 通道。现行实例关系见 [矩阵处理单元](01-MAT模块.md)。
 
 ## 早期协作分支
 
@@ -28,8 +28,8 @@ commit log: Add conv kernel cosim tests
 
 conv 拓展包含四类核心变化：
 
-- `MatTop` 解码扩展：识别 `conv2d/conv2da` task，并把它们路由到 `ConvTaskGen`。
-- `ConvTaskGen` 数据流：根据 conv CSR 配置展开 input tile load、kernel tile load、calc command 和 output tile post-process command。
+- `MatTop` 解码扩展：识别 `conv2d/conv2da` task，并把它们路由到 `MatTaskGen`。
+- `MatTaskGen` 数据流：根据 conv CSR 配置展开 input tile load、kernel tile load、calc command 和 output tile post-process command。
 - 统一后端调度：GEMM 和卷积复用一套 task generator，ack/release/ppAlloc 直接连接，原来的双 generator owner 路由已删除。
 - `MatPostProcess` RMW 修复：处理 `clear=false` 对同一 C tile 快速重复访问时的 RAW hazard。
 
@@ -82,26 +82,26 @@ conv 路径复用同一个 MAT CSR bank，新增的 conv 语义 alias 包括：
 24..31  pad/dilation/stride related fields
 ```
 
-## ConvTaskGen数据流
+## MatTaskGen数据流
 
-`MatTop` 读取 CSR 中的尺寸、stride、dilation、padding、数据类型和 swizzle，构造统一的 `ConvTask`。`ConvTaskGen` 将任务展开成 A/B load、calc 和 C post-process command。GEMM 映射到 `taskHk=taskWk=taskHo=1`、无 padding 的循环形状，使用相同的四个子任务生成器。
+`MatTop` 读取 CSR 中的尺寸、stride、dilation、padding、数据类型和 swizzle，构造统一的 `MatTask`。`MatTaskGen` 将任务展开成 A/B load、calc 和 C post-process command。GEMM 映射到 `taskHk=taskWk=taskHo=1`、无 padding 的循环形状，使用相同的四个子任务生成器。
 
 主要子模块职责如下：
 
 ```text
-ConvLoopGenerator           // 共用循环推进、地址步进和边界计算
-ConvAProducerTaskGen         // 生成 A/input tile load
-ConvBProducerTaskGen         // 生成 B/kernel tile load
-ConvConsumerTaskGen          // 生成 calc 命令并管理 tile 复用
-ConvPostProcessTaskGen       // 生成 C/output tile 写回命令
-ConvTaskGen                  // 汇总上述流程，对外提供统一 task generator 接口
+MatLoopGenerator           // 共用循环推进、地址步进和边界计算
+MatAProducerTaskGen         // 生成 A/input tile load
+MatBProducerTaskGen         // 生成 B/kernel tile load
+MatConsumerTaskGen          // 生成 calc 命令并管理 tile 复用
+MatPostProcessTaskGen       // 生成 C/output tile 写回命令
+MatTaskGen                  // 汇总上述流程，对外提供统一 task generator 接口
 ```
 
 地址展开、tile load、计算调度和写回调度分别验证。共用的 `DPALoadCmd`、`DPACalcCmd`、`DPAPostProcessCmd`、scale 描述和 producer 应答定义在 `MatTaskInterfaces.scala`。
 
 ## 统一后端连接
 
-`MatTop` 仅实例化 `ConvTaskGen`。其 `ldA/ldB/calc` 连接 `MatExec`，`pp` 连接 `MatPostProcess`；`ldA/ldB ack`、release 和 `ppAlloc` 直接返回相应子任务生成器。`MatPostProcess.finish` 用于指令计分板提交。
+`MatTop` 仅实例化 `MatTaskGen`。其 `ldA/ldB/calc` 连接 `MatExec`，`pp` 连接 `MatPostProcess`；`ldA/ldB ack`、release 和 `ppAlloc` 直接返回相应子任务生成器。`MatPostProcess.finish` 用于指令计分板提交。
 
 旧独立 GEMM 任务生成器及 `MatTaskRouteState` 已删除，后端不再根据指令类型切换任务所有者。
 

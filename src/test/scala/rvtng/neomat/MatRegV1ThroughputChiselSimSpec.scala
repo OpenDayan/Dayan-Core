@@ -63,24 +63,24 @@ class MatRegV1ThroughputHarness(params: MatParams) extends Module {
 
   private def tap[T <: Data](signal: T): T = BoringUtils.tapAndRead(signal)
 
-  val calcValid = tap(inner.ctgen.calc.valid)
+  val calcValid = tap(inner.taskGen.calc.valid)
   val calcReady = tap(inner.exe.calc.ready)
   val calcFire = calcValid && calcReady
   val dpaInValid = RegNext(RegNext(calcFire, false.B), false.B)
 
   io.waveobsProfileActive := io.profileActive
   io.waveobsTaskAdmission :=
-    tap(inner.ctgen.cmdIn.valid) && tap(inner.ctgen.cmdIn.ready)
+    tap(inner.taskGen.cmdIn.valid) && tap(inner.taskGen.cmdIn.ready)
   io.waveobsCalcValid := calcValid
   io.waveobsCalcReady := calcReady
   io.waveobsCalcFire := calcFire
   io.waveobsDpaInValid := dpaInValid
-  io.waveobsLdAValid := tap(inner.ctgen.ldA.valid)
+  io.waveobsLdAValid := tap(inner.taskGen.ldA.valid)
   io.waveobsLdAReady := tap(inner.exe.ldA.ready)
-  io.waveobsLdBValid := tap(inner.ctgen.ldB.valid)
+  io.waveobsLdBValid := tap(inner.taskGen.ldB.valid)
   io.waveobsLdBReady := tap(inner.exe.ldB.ready)
   io.waveobsPpAllocValid := tap(inner.pp.ppAlloc.valid)
-  io.waveobsPpAllocReady := tap(inner.ctgen.ppAlloc.ready)
+  io.waveobsPpAllocReady := tap(inner.taskGen.ppAlloc.ready)
   io.waveobsResultValid := tap(inner.exe.result.valid)
   io.waveobsCReadReqValid := tap(inner.pp.busRReq.valid)
   io.waveobsCReadReqReady := tap(inner.pp.busRReq.ready)

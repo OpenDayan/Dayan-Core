@@ -1,7 +1,7 @@
 /*
  * NeoMat Chisel test metadata
  * Tier: General with regression capsules
- * Covers: ConvTaskGen fanout, stage-queue backpressure, padding propagation, and first real BF16 tile command.
+ * Covers: MatTaskGen fanout, stage-queue backpressure, padding propagation, and first real BF16 tile command.
  * Notes: Backpressure cases may be folded once shared flow scenarios cover the same handshakes.
  */
 package rvtng.neomat
@@ -10,7 +10,7 @@ import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class ConvTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
+class MatTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatTaskParams(
     addrWidth = 20,
     MNKWidth = 16,
@@ -22,7 +22,7 @@ class ConvTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     cK = 2
   )
 
-  private def initIO(dut: ConvTaskGen): Unit = {
+  private def initIO(dut: MatTaskGen): Unit = {
     dut.io.cmdIn.valid.poke(false.B)
     dut.io.ldA.ready.poke(true.B)
     dut.io.ldB.ready.poke(true.B)
@@ -36,7 +36,7 @@ class ConvTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.ppAlloc.bits.poke(false.B)
   }
 
-  private def pokeCmd(dut: ConvTaskGen, padL: Int = 0, dataType: Int = 0): Unit = {
+  private def pokeCmd(dut: MatTaskGen, padL: Int = 0, dataType: Int = 0): Unit = {
     dut.io.cmdIn.bits.dataType.poke(dataType.U)
     dut.io.cmdIn.bits.bf16.poke(false.B)
     dut.io.cmdIn.bits.mma.poke(false.B)
@@ -76,7 +76,7 @@ class ConvTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.cmdIn.bits.persistentMode.poke(0.U)
   }
 
-  private def issueCmd(dut: ConvTaskGen): Unit = {
+  private def issueCmd(dut: MatTaskGen): Unit = {
     dut.io.cmdIn.valid.poke(true.B)
     while (!dut.io.cmdIn.ready.peek().litToBoolean) {
       dut.clock.step()
@@ -85,7 +85,7 @@ class ConvTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.cmdIn.valid.poke(false.B)
   }
 
-  private def stepUntil(cond: => Boolean, dut: ConvTaskGen, limit: Int = 64): Unit = {
+  private def stepUntil(cond: => Boolean, dut: MatTaskGen, limit: Int = 64): Unit = {
     var cycles = 0
     while (!cond && cycles < limit) {
       dut.clock.step()
@@ -94,10 +94,10 @@ class ConvTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     assert(cond, s"condition was not met within $limit cycles")
   }
 
-  behavior of "ConvTaskGen"
+  behavior of "MatTaskGen"
 
   it should "fan out one conv task into A/B/calc/pp activity" in {
-    simulate(new ConvTaskGen(params)) { dut =>
+    simulate(new MatTaskGen(params)) { dut =>
       initIO(dut)
       // Hold the externally visible queues so the checks below observe the
       // first command from each producer rather than a later command that has
@@ -153,7 +153,7 @@ class ConvTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   }
 
   it should "propagate A-side zero padding from the top-level conv task" in {
-    simulate(new ConvTaskGen(params)) { dut =>
+    simulate(new MatTaskGen(params)) { dut =>
       initIO(dut)
       // A performs a short multiplier-free setup phase; retain B while A is
       // preparing so both first commands remain observable.
@@ -173,7 +173,7 @@ class ConvTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   }
 
   it should "buffer eight more tasks once the per-stage command queues are filled" in {
-    simulate(new ConvTaskGen(params)) { dut =>
+    simulate(new MatTaskGen(params)) { dut =>
       initIO(dut)
       dut.io.ldA.ready.poke(false.B)
       dut.io.ldB.ready.poke(false.B)
@@ -216,7 +216,7 @@ class ConvTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       cK = 32
     )
 
-    simulate(new ConvTaskGen(realParams)) { dut =>
+    simulate(new MatTaskGen(realParams)) { dut =>
       dut.io.cmdIn.valid.poke(false.B)
       // Retain the first generated commands until they have all been checked.
       dut.io.ldA.ready.poke(false.B)
