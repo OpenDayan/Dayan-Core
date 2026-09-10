@@ -11,7 +11,7 @@ import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
 class ConvPostProcessTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
-  private val params = MatParams(
+  private val params = MatTaskParams(
     addrWidth = 32,
     MNKWidth = 8,
     sM = 2,
@@ -222,7 +222,7 @@ class ConvPostProcessTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
   }
 
   it should "emit 32B-aligned full-tile addresses for the real BF16 1x1 conv case" in {
-    val realParams = MatParams(
+    val realParams = MatTaskParams(
       addrWidth = 20,
       MNKWidth = 16,
       sM = 2,

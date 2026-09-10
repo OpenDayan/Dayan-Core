@@ -11,24 +11,26 @@ import chisel3.util._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class ConvATileWithMemIssueProbe(params: MatParams) extends Module {
+class ConvATileWithMemIssueProbe(params: MatTaskConfig, operand: MatOperandParams) extends Module {
   val producer = Module(new ConvAProducerTaskGen(params))
   val tile = Module(new MatTileRegisters(
-    params, params.log2CountATile, params.cM * params.cK, enableLaneMask = true))
-  val issue = Module(new MatMemLoadTaskIssue(params, params.log2CountATile, 1))
+    params, operand, enableLaneMask = true))
+  val issue = Module(new MatMemLoadTaskIssue(
+    matParams = params,
+    operandParams = operand))
 
   val io = IO(new Bundle {
     val cmdIn = Flipped(Decoupled(new ConvAProducerTaskGenCmd(params)))
     val uramAReady = Input(Bool())
     val uramDValid = Input(Bool())
     val uramDId = Input(UInt(issue.io.uramIf.params.idWidth.W))
-    val uramDData = Input(Vec(params.busChannel, UInt((params.channelWidth * 8).W)))
+    val uramDData = Input(Vec(operand.portCount, UInt((params.channelWidth * 8).W)))
     val tileRe = Input(Bool())
     val tileRegId = Input(UInt(params.log2CountATile.W))
 
     val uramAValid = Output(Bool())
-    val uramAPortValid = Output(Vec(params.busChannel, Bool()))
-    val uramAAddr = Output(Vec(params.busChannel, UInt(params.addrWidth.W)))
+    val uramAPortValid = Output(Vec(operand.portCount, Bool()))
+    val uramAAddr = Output(Vec(operand.portCount, UInt(params.addrWidth.W)))
     val uramAId = Output(UInt(issue.io.uramIf.params.idWidth.W))
     val tileBytes = Output(Vec(params.cM, Vec(params.cK, UInt(8.W))))
     val tileAck = Output(Bool())
@@ -46,13 +48,10 @@ class ConvATileWithMemIssueProbe(params: MatParams) extends Module {
   issue.io.busRReq.bits.regId := tile.io.busReq.bits.regId
   issue.io.busRReq.bits.position := tile.io.busReq.bits.position
   issue.io.busRReq.bits.addr := tile.io.busReq.bits.addr
-  issue.io.busRReq.bits.addr1 := 0.U
-  issue.io.busRReq.bits.pairedAddr := false.B
   issue.io.busRReq.bits.stride := tile.io.busReq.bits.stride
   issue.io.busRReq.bits.swizzle := tile.io.busReq.bits.swizzle
   issue.io.busRReq.bits.uramRange := tile.io.busReq.bits.uramRange
   issue.io.busRReq.bits.portMask := tile.io.busReq.bits.portMask
-  issue.io.busRReq.bits.byteMode := false.B
   issue.io.busRReq.bits.dataType := tile.io.busReq.bits.dataType
   issue.io.busRReq.bits.wideK := tile.io.busReq.bits.wideK
   issue.io.busRReq.bits.zeroPad := tile.io.busReq.bits.zeroPad
@@ -75,24 +74,26 @@ class ConvATileWithMemIssueProbe(params: MatParams) extends Module {
   io.tileAckRegId := tile.io.ackRegId
 }
 
-class ConvBTileWithMemIssueProbe(params: MatParams) extends Module {
+class ConvBTileWithMemIssueProbe(params: MatTaskConfig, operand: MatOperandParams) extends Module {
   val producer = Module(new ConvBProducerTaskGen(params))
   val tile = Module(new MatTileRegisters(
-    params, params.log2CountBTile, params.cN * params.cK, enableLaneMask = false))
-  val issue = Module(new MatMemLoadTaskIssue(params, params.log2CountBTile, 1))
+    params, operand, enableLaneMask = false))
+  val issue = Module(new MatMemLoadTaskIssue(
+    matParams = params,
+    operandParams = operand))
 
   val io = IO(new Bundle {
     val cmdIn = Flipped(Decoupled(new ConvBProducerTaskGenCmd(params)))
     val uramAReady = Input(Bool())
     val uramDValid = Input(Bool())
     val uramDId = Input(UInt(issue.io.uramIf.params.idWidth.W))
-    val uramDData = Input(Vec(params.busChannel, UInt((params.channelWidth * 8).W)))
+    val uramDData = Input(Vec(operand.portCount, UInt((params.channelWidth * 8).W)))
     val tileRe = Input(Bool())
     val tileRegId = Input(UInt(params.log2CountBTile.W))
 
     val uramAValid = Output(Bool())
-    val uramAPortValid = Output(Vec(params.busChannel, Bool()))
-    val uramAAddr = Output(Vec(params.busChannel, UInt(params.addrWidth.W)))
+    val uramAPortValid = Output(Vec(operand.portCount, Bool()))
+    val uramAAddr = Output(Vec(operand.portCount, UInt(params.addrWidth.W)))
     val uramAId = Output(UInt(issue.io.uramIf.params.idWidth.W))
     val tileBytes = Output(Vec(params.cN, Vec(params.cK, UInt(8.W))))
     val tileAck = Output(Bool())
@@ -110,13 +111,10 @@ class ConvBTileWithMemIssueProbe(params: MatParams) extends Module {
   issue.io.busRReq.bits.regId := tile.io.busReq.bits.regId
   issue.io.busRReq.bits.position := tile.io.busReq.bits.position
   issue.io.busRReq.bits.addr := tile.io.busReq.bits.addr
-  issue.io.busRReq.bits.addr1 := 0.U
-  issue.io.busRReq.bits.pairedAddr := false.B
   issue.io.busRReq.bits.stride := tile.io.busReq.bits.stride
   issue.io.busRReq.bits.swizzle := tile.io.busReq.bits.swizzle
   issue.io.busRReq.bits.uramRange := tile.io.busReq.bits.uramRange
   issue.io.busRReq.bits.portMask := tile.io.busReq.bits.portMask
-  issue.io.busRReq.bits.byteMode := false.B
   issue.io.busRReq.bits.dataType := tile.io.busReq.bits.dataType
   issue.io.busRReq.bits.wideK := tile.io.busReq.bits.wideK
   issue.io.busRReq.bits.zeroPad := tile.io.busReq.bits.zeroPad
@@ -140,7 +138,12 @@ class ConvBTileWithMemIssueProbe(params: MatParams) extends Module {
 }
 
 class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
-  private val params = MatParams(
+  private val payloadPorts = 8
+  private def aOperand(p: MatTaskConfig): MatOperandParams =
+    MatOperandParams(p.cM, p.countATile, payloadPorts, p.channelWidth)
+  private def bOperand(p: MatTaskConfig): MatOperandParams =
+    MatOperandParams(p.cN, p.countBTile, payloadPorts, p.channelWidth)
+  private val params = MatTaskParams(
     addrWidth = 20,
     MNKWidth = 16,
     sM = 2,
@@ -157,7 +160,7 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChisel
 
   // Use the production 32B URAM port width. Two A rows per resident block also
   // guarantee a non-zero regId width.
-  private val maskedParams = MatParams(
+  private val maskedParams = MatTaskParams(
     addrWidth = 20,
     MNKWidth = 16,
     sM = 2,
@@ -166,7 +169,6 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChisel
     cM = 16,
     cN = 1,
     cK = 32,
-    busChannel = 8,
     channelWidth = 32
   )
   private val maskedRowBytes = maskedParams.channelWidth
@@ -256,16 +258,16 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChisel
     }
     assert(guard < 100, "masked A request did not reach URAM")
 
-    val active = (0 until maskedParams.busChannel).filter { port =>
+    val active = (0 until payloadPorts).filter { port =>
       dut.io.uramAPortValid(port).peek().litToBoolean
     }.toSet
-    val addresses = Vector.tabulate(maskedParams.busChannel) { port =>
+    val addresses = Vector.tabulate(payloadPorts) { port =>
       dut.io.uramAAddr(port).peek().litValue
     }
     val requestId = dut.io.uramAId.peek().litValue
 
     dut.io.uramDId.poke(requestId.U)
-    for (port <- 0 until maskedParams.busChannel) {
+    for (port <- 0 until payloadPorts) {
       // Put BF16 1.0 at an address-derived element position. Besides separating
       // valid from packed-zero rows, this detects responses landing in the
       // wrong destination lane. Invalid ports deliberately carry poison.
@@ -314,7 +316,7 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChisel
   ): Unit = {
     val baseAddr = BigInt(0x100)
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new ConvATileWithMemIssueProbe(maskedParams)) { dut =>
+    simulate(new ConvATileWithMemIssueProbe(maskedParams, aOperand(maskedParams))) { dut =>
       initMaskedA(dut)
       issueMaskedACmd(
         dut,
@@ -333,8 +335,8 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChisel
       )
 
       for (chunk <- requests.indices) {
-        val chunkBase = chunk * maskedParams.busChannel
-        val expectedPorts = (0 until maskedParams.busChannel).filter { port =>
+        val chunkBase = chunk * payloadPorts
+        val expectedPorts = (0 until payloadPorts).filter { port =>
           expectedValidLanes(chunkBase + port)
         }.toSet
         if (expectedPorts.nonEmpty) {
@@ -438,7 +440,7 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChisel
     val swizzleMbs = (BigInt(12) << 16) | (BigInt(1) << 8) | BigInt(8)
     val addrMask = (BigInt(1) << maskedParams.addrWidth) - 1
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new ConvATileWithMemIssueProbe(maskedParams)) { dut =>
+    simulate(new ConvATileWithMemIssueProbe(maskedParams, aOperand(maskedParams))) { dut =>
       initMaskedA(dut)
       issueMaskedACmd(
         dut,
@@ -456,11 +458,11 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChisel
         respondToMaskedARequest(dut, baseAddr),
         respondToMaskedARequest(dut, baseAddr)
       )
-      val expectedPorts = Vector((1 until 8).toSet, (0 until 8).toSet)
+      val expectedPorts = Vector((1 until payloadPorts).toSet, (0 until payloadPorts).toSet)
       assert(requests.map(_.activePorts) == expectedPorts)
 
       for (chunk <- requests.indices; port <- requests(chunk).activePorts) {
-        val lane = chunk * maskedParams.busChannel + port
+        val lane = chunk * payloadPorts + port
         val semanticAddr = baseAddr + (lane - 1) * maskedRowBytes
         val expected = swizzleAddress(semanticAddr, swizzleMbs, maskedParams.addrWidth)
         assert(requests(chunk).addresses(port) == expected,
@@ -479,7 +481,7 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChisel
       taskWo = 16,
       padL = 0,
       strideW = 1,
-      expectedValidLanes = (0 until 8).toSet
+      expectedValidLanes = (0 until payloadPorts).toSet
     )
   }
 
@@ -496,7 +498,7 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChisel
   it should "clear a vertically all-padded tile even when dummy memory returns poison" in {
     val baseAddr = BigInt(0x100)
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new ConvATileWithMemIssueProbe(maskedParams)) { dut =>
+    simulate(new ConvATileWithMemIssueProbe(maskedParams, aOperand(maskedParams))) { dut =>
       initMaskedA(dut)
       issueMaskedACmd(
         dut,
@@ -530,7 +532,7 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChisel
   }
 
   it should "keep a bottom-padding dummy request in bounds and discard its poison response" in {
-    val bottomParams = MatParams(
+    val bottomParams = MatTaskParams(
       addrWidth = 20,
       MNKWidth = 16,
       sM = 16,
@@ -539,7 +541,6 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChisel
       cM = 16,
       cN = 1,
       cK = 32,
-      busChannel = 8,
       channelWidth = 32
     )
     val baseAddr = BigInt(0x1000)
@@ -547,7 +548,7 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChisel
     val inputEnd = baseAddr + 3 * hiStride
     val targetRegId = 8
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new ConvATileWithMemIssueProbe(bottomParams)) { dut =>
+    simulate(new ConvATileWithMemIssueProbe(bottomParams, aOperand(bottomParams))) { dut =>
       initMaskedA(dut)
       issueMaskedACmd(
         dut,
@@ -597,7 +598,7 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChisel
   }
 
   it should "keep both MXFP4 wide halves distinct across two masked row chunks" in {
-    val wideParams = MatParams(
+    val wideParams = MatTaskParams(
       addrWidth = 20,
       MNKWidth = 16,
       sM = 2,
@@ -606,13 +607,12 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChisel
       cM = 16,
       cN = 1,
       cK = 32,
-      busChannel = 8,
       channelWidth = 32
     )
     val baseAddr = BigInt(0x1000)
     val rowStride = 64
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new ConvATileWithMemIssueProbe(wideParams)) { dut =>
+    simulate(new ConvATileWithMemIssueProbe(wideParams, aOperand(wideParams))) { dut =>
       initMaskedA(dut)
       dut.io.cmdIn.bits.dataType.poke(NeoMatDataType.mxfp4)
       dut.io.cmdIn.bits.bf16.poke(false.B)
@@ -650,7 +650,7 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChisel
         val chunk = pos / 2
         val halfOffset = if ((pos & 1) == 0) 0 else wideParams.channelWidth
         for (port <- requests(pos).activePorts) {
-          val lane = chunk * wideParams.busChannel + port
+          val lane = chunk * payloadPorts + port
           val inputWi = lane - 6
           val expectedAddr = baseAddr + inputWi * rowStride + halfOffset
           assert(requests(pos).addresses(port) == expectedAddr,
@@ -663,7 +663,7 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChisel
 
   it should "keep the A onehot on the expected local slot through the real load-issue path" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new ConvATileWithMemIssueProbe(params)) { dut =>
+    simulate(new ConvATileWithMemIssueProbe(params, aOperand(params))) { dut =>
       dut.io.cmdIn.valid.poke(false.B)
       dut.io.uramAReady.poke(true.B)
       dut.io.uramDValid.poke(false.B)
@@ -733,7 +733,7 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChisel
 
   it should "keep the B onehot on the expected local slot through the real load-issue path" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new ConvBTileWithMemIssueProbe(params)) { dut =>
+    simulate(new ConvBTileWithMemIssueProbe(params, bOperand(params))) { dut =>
       dut.io.cmdIn.valid.poke(false.B)
       dut.io.uramAReady.poke(true.B)
       dut.io.uramDValid.poke(false.B)

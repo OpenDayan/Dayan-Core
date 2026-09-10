@@ -10,78 +10,30 @@ import rvtng.res.ResourceTcsr
 import xs.utils.mbist.MbistPipeline
 import xs.utils.queue.FastQueue
 
-case class MatParams(
-  // 地址位宽
-  val addrWidth: Int = URAMParms().addrWidth,
-  val MNKWidth: Int = 16,
-  // 描述 DPArray 形状
-  // 存驻比
-  sM: Int =  2, sN: Int = 2, sK: Int = 16,
-  // 运算器尺寸
-  cM: Int = 16, cN: Int = 8, cK: Int = 32,
-  // 内部精度：累加器
-  wE: Int =  9, wF: Int = 25,
-  // 总线参数
-  busChannel: Int = 8, channelWidth: Int = 32, idWidth: Int = 9,
-  // 写总线异构参数
-  busWriteChannel: Int = 4,
-  // TCSR Bank 个数
-  tcsrBanks: Int = 16,
-  uramParms: URAMParms = URAMParms(),
-  implTarget: String = "ASIC" // ASIC / FPGA / EMU / FASTSIM (EMU + fast multipliers)
-) {
-  // Tile 寄存器数量
-  val log2SM = log2Ceil(sM)
-  val log2SN = log2Ceil(sN)
-  val log2SK = log2Ceil(sK)
-  val log2CM = log2Ceil(cM)
-  val log2CN = log2Ceil(cN)
-  val log2CK = log2Ceil(cK)
-  val countATile = sM * sK
-  val countBTile = sN * sK
-  val countCTile = sM * sN
-  val log2CountATile = log2Ceil(countATile)
-  val log2CountBTile = log2Ceil(countBTile)
-  val log2CountCTile = log2Ceil(countCTile)
-  val scaleEntryWidth = math.max(1, math.max(log2CountATile, log2CountBTile))
-}
-
 // 注意：所有指令顺序执行顺序完成，因此返回信号采用脉冲就绪格式。
-class MatTop(params: MatParams) extends Module {
-  private val aTileSize = params.cM * params.cK
-  private val bTileSize = params.cN * params.cK
-  private val cTileSize = params.cM * params.cN * 4
-  private val aTransactionCount = (aTileSize * 2 + (params.busChannel * params.channelWidth) - 1) / (params.busChannel * params.channelWidth)
-  private val log2ATransactionCount = log2Ceil(aTransactionCount)
-  private val bTransactionCount = (bTileSize * 2 + (params.busChannel * params.channelWidth) - 1) / (params.busChannel * params.channelWidth)
-  private val log2BTransactionCount = log2Ceil(bTransactionCount)
-  private val cTransactionCount = (cTileSize + (params.busChannel * params.channelWidth) - 1) / (params.busChannel * params.channelWidth)
-  private val cReadTransactionCount =
-    ((params.cM + 3) / 4) * params.countCTile
-  private val log2CTransactionCount =
-    math.max(1, log2Ceil(math.max(cTransactionCount, cReadTransactionCount)))
-  private val aScalePositionWidth =
-    MatScaleRegisters.positionWidth(params.cM)
-  private val bScalePositionWidth =
-    MatScaleRegisters.positionWidth(params.cN)
-
-  // Dedicated NeoMat URAM channels; each reader has one request source.
+class MatTop(matParams: MatParams) extends Module {
+  // Dedicated NeoMat URAM channels.  A-scale and B-scale are independent
+  // one-port channels; neither carries a source id or source arbiter.
   private val uramARead = Module(new MatMemLoadTaskIssue(
-    params, params.log2CountATile, log2ATransactionCount,
-    "neomat_uram_a_read")).io
+    matParams = matParams,
+    operandParams = matParams.a,
+    interruptSource = "neomat_uram_a_read")).io
   private val uramBRead = Module(new MatMemLoadTaskIssue(
-    params, params.log2CountBTile, log2BTransactionCount,
-    "neomat_uram_b_read")).io
+    matParams = matParams,
+    operandParams = matParams.b,
+    interruptSource = "neomat_uram_b_read")).io
   private val uramAScaleRead = Module(new MatScaleLoadTaskIssue(
-    params, params.log2CountATile, aScalePositionWidth,
-    "neomat_uram_a_scale_read")).io
+    matParams = matParams,
+    scaleParams = matParams.aScale,
+    interruptSource = "neomat_uram_a_scale_read")).io
   private val uramBScaleRead = Module(new MatScaleLoadTaskIssue(
-    params, params.log2CountBTile, bScalePositionWidth,
-    "neomat_uram_b_scale_read", trackPosition = false)).io
+    matParams = matParams,
+    scaleParams = matParams.bScale,
+    interruptSource = "neomat_uram_b_scale_read")).io
   private val uramCRead = Module(new MatCReadTaskIssue(
-    params, log2CTransactionCount, "neomat_uram_c_read")).io
+    matParams = matParams, resultParams = matParams.c, interruptSource = "neomat_uram_c_read")).io
   private val uramCWrite = Module(new MatMemStoreTaskIssue(
-    params, "neomat_uram_c_write")).io
+    matParams = matParams, resultParams = matParams.c, interruptSource = "neomat_uram_c_write")).io
 
   val io = IO(new Bundle {
     val instReq = Flipped(Decoupled(new TensorInst))
@@ -106,19 +58,19 @@ class MatTop(params: MatParams) extends Module {
 
   // MAT CSR
   // Mat TCSR
-  val csr = Module(new MatControlStatusRegisters(params)).io
+  val csr = Module(new MatControlStatusRegisters(matParams)).io
 
   // Mat Scoreboard
-  val sb = Module(new InstScoreboard(128)).io // Extra Guarded ScoreBoard
+  val sb = Module(new InstScoreboard(128)).io
 
   // Mat/Conv Task Generator
-  val ctgen = Module(new ConvTaskGen(params)).io
+  val ctgen = Module(new ConvTaskGen(matParams)).io
 
   // Mat Post-Process
-  val pp = Module(new MatPostProcess(params)).io
+  val pp = Module(new MatPostProcess(matParams, matParams.c)).io
 
   // Mat Exec
-  val exe = Module(new MatExec(params)).io
+  val exe = Module(new MatExec(matParams)).io
 
   // 互联部分
   // 1. Input Instruction -> task generator / tcsr
@@ -147,10 +99,10 @@ class MatTop(params: MatParams) extends Module {
   private val legalTask = decodeTaskSplit && !invalidDataType
   private val decodeIllegal = decodeBaseIllegal
 
-  val scaleABasePtrs = RegInit(VecInit(Seq.fill(params.tcsrBanks)(0.U(params.addrWidth.W))))
-  val scaleBBasePtrs = RegInit(VecInit(Seq.fill(params.tcsrBanks)(0.U(params.addrWidth.W))))
+  val scaleABasePtrs = RegInit(VecInit(Seq.fill(matParams.tcsrBanks)(0.U(matParams.addrWidth.W))))
+  val scaleBBasePtrs = RegInit(VecInit(Seq.fill(matParams.tcsrBanks)(0.U(matParams.addrWidth.W))))
   private val setptrGroup = instReq.bits.instWord(27, 25)
-  private val physicalGroupBits = log2Ceil(params.tcsrBanks)
+  private val physicalGroupBits = log2Ceil(matParams.tcsrBanks)
   private val setptrPhysicalGroupWide = setptrGroup +& csr.context.matTMap.tcsrBase
   private val setptrPhysicalGroup = setptrPhysicalGroupWide(physicalGroupBits - 1, 0)
   private val setptrFire = instReq.fire && decodeSetPtr
@@ -158,8 +110,8 @@ class MatTop(params: MatParams) extends Module {
   // admitted task already carries an absolute scale address snapshot, so it
   // must not cancel or flush scale requests belonging to the live task.
   when(setptrFire) {
-    scaleABasePtrs(setptrPhysicalGroup) := instReq.bits.rs1Data(params.addrWidth - 1, 0)
-    scaleBBasePtrs(setptrPhysicalGroup) := instReq.bits.rs2Data(params.addrWidth - 1, 0)
+    scaleABasePtrs(setptrPhysicalGroup) := instReq.bits.rs1Data(matParams.addrWidth - 1, 0)
+    scaleBBasePtrs(setptrPhysicalGroup) := instReq.bits.rs2Data(matParams.addrWidth - 1, 0)
   }
 
   // SB
@@ -204,7 +156,7 @@ class MatTop(params: MatParams) extends Module {
 
   // unified task generator cmdIn generation
   private val taskIsConv = decodeConvTaskSplit
-  private val taskCmdReady = ctgen.cmdIn.ready // && !sb.instStall
+  private val taskCmdReady = ctgen.cmdIn.ready
   private val matTaskM = csr.sel.ctrl.M + 1.U
   private val matTaskN = csr.sel.ctrl.N + 1.U
   private val matTaskKBytes = Mux(curIs16BitFloat, (csr.sel.ctrl.K << 1) + 2.U, csr.sel.ctrl.K + 1.U)
@@ -215,7 +167,7 @@ class MatTop(params: MatParams) extends Module {
   csr.sel.addr := taskLogicalGroup
   csr.sel.read := instReq.fire && legalTask
   csr.sel.info := instReq.bits.instWord(31, 0)
-  ctgen.cmdIn.valid := instReq.valid && legalTask // && !sb.instStall
+  ctgen.cmdIn.valid := instReq.valid && legalTask
   ctgen.cmdIn.bits.dataType := curDataType
   ctgen.cmdIn.bits.bf16 := curIsBF16
   ctgen.cmdIn.bits.mma := instReq.bits.instWord(12)
@@ -322,8 +274,8 @@ class MatTop(params: MatParams) extends Module {
 }
 
 
-class MatTestTop(params: MatParams) extends Module {
-  private val mat = Module(new MatTop(params)).io
+class MatTestTop(matParams: MatParams) extends Module {
+  private val mat = Module(new MatTop(matParams)).io
 
   val instReq = IO(Flipped(Decoupled(new TensorInst)))
   val instResp = IO(Decoupled(new TensorResp))
@@ -344,9 +296,9 @@ object MatTestTop extends App {
   private val uramParams = URAMParms()
   ChiselStage.emitSystemVerilog(
     new MatTestTop(MatParams(
-      addrWidth = uramParams.addrWidth, MNKWidth = 16, sM = 2, sN = 2, sK = 16, cM = 16, cN = 8, cK = 32,
-      wE = 9, wF = 25, busChannel = 8, channelWidth = 32, idWidth = 9,
-      busWriteChannel = 4, tcsrBanks = 8, uramParms = uramParams
+      MNKWidth = 16, sM = 2, sN = 2, sK = 16,
+      cM = 16, cN = 8, wE = 9, wF = 25,
+      tcsrBanks = 8, uramParms = uramParams
     )),
     firtoolOpts = Array(
       "-disable-all-randomization",

@@ -17,8 +17,10 @@ import scala.collection.mutable.ArrayBuffer
 
 class MatExecScaleConnectHarness(params: MatParams) extends Module {
   private val inner = Module(new MatExec(params))
-  private val aScalePositionWidth = MatScaleRegisters.positionWidth(params.cM)
-  private val bScalePositionWidth = MatScaleRegisters.positionWidth(params.cN)
+  private val aPayloadGeometry = params.a
+  private val bPayloadGeometry = params.b
+  private val aScalePositionWidth = params.aScale.positionWidth
+  private val bScalePositionWidth = params.bScale.positionWidth
 
   val io = IO(new Bundle {
     val ldA = Flipped(Decoupled(new DPALoadCmd(params, params.log2CountATile)))
@@ -29,20 +31,22 @@ class MatExecScaleConnectHarness(params: MatParams) extends Module {
     val ldBRelease = Output(Bool())
     val calc = Flipped(Decoupled(new DPACalcCmd(params)))
     val result = Valid(new MatResultRowBlock(params))
-    val busAReq = Decoupled(new MatInnerTileReadReq(params, params.log2CountATile, 1))
-    val busBReq = Decoupled(new MatInnerTileReadReq(params, params.log2CountBTile, 1))
+    val busAReq = Decoupled(new MatTileReadReq(
+      params, params.a))
+    val busBReq = Decoupled(new MatTileReadReq(
+      params, params.b))
     val busAScaleReq = Decoupled(new MatScaleReadReq(
-      params, params.log2CountATile, aScalePositionWidth))
+      params, params.aScale))
     val busBScaleReq = Decoupled(new MatScaleReadReq(
-      params, params.log2CountBTile, bScalePositionWidth))
+      params, params.bScale))
     val busAResp = Flipped(Decoupled(
-      new MatTileReadResp(params, params.log2CountATile, 1)))
+      new MatTileReadResp(params, params.a)))
     val busBResp = Flipped(Decoupled(
-      new MatTileReadResp(params, params.log2CountBTile, 1)))
+      new MatTileReadResp(params, params.b)))
     val busAScaleResp = Flipped(Decoupled(
-      new MatScaleReadResp(params, params.log2CountATile, aScalePositionWidth)))
+      new MatScaleReadResp(params.aScale)))
     val busBScaleResp = Flipped(Decoupled(
-      new MatScaleReadResp(params, params.log2CountBTile, bScalePositionWidth)))
+      new MatScaleReadResp(params.bScale)))
   })
 
   inner.io <> io
@@ -57,8 +61,8 @@ class MatExecScaleConnectHarness(params: MatParams) extends Module {
   val dpaModeBIsS4 = IO(Output(Bool()))
   val aLoadUsesScale = IO(Output(Bool()))
   val bLoadUsesScale = IO(Output(Bool()))
-  val dpaU4ScaleA = IO(Output(Vec(MatScaleRegisters.GroupsPerWord, SInt(9.W))))
-  val dpaU4ScaleB = IO(Output(Vec(MatScaleRegisters.GroupsPerWord, SInt(9.W))))
+  val dpaU4ScaleA = IO(Output(Vec(MatProtocol.ScaleGroupsPerWord, SInt(9.W))))
+  val dpaU4ScaleB = IO(Output(Vec(MatProtocol.ScaleGroupsPerWord, SInt(9.W))))
   val dpaU8ScaleA0 = IO(Output(SInt(9.W)))
   val dpaU8ScaleB0 = IO(Output(SInt(9.W)))
   val dpaU4ScaleASpatial = IO(Output(Vec(params.cM / 4, SInt(9.W))))
@@ -76,7 +80,7 @@ class MatExecScaleConnectHarness(params: MatParams) extends Module {
   dpaModeBIsS4 := BoringUtils.tapAndRead(inner.dpa.io.in_mode_b_is_s4)
   aLoadUsesScale := BoringUtils.tapAndRead(inner.aLoadUsesScale)
   bLoadUsesScale := BoringUtils.tapAndRead(inner.bLoadUsesScale)
-  for (group <- 0 until MatScaleRegisters.GroupsPerWord) {
+  for (group <- 0 until MatProtocol.ScaleGroupsPerWord) {
     // Pair 0/2/4/6 are the first pair consuming each K32 scale group.
     dpaU4ScaleA(group) := BoringUtils.tapAndRead(inner.dpa.io.in_scale_a(0)(group * 2))
     dpaU4ScaleB(group) := BoringUtils.tapAndRead(inner.dpa.io.in_scale_b(0)(group * 2))
@@ -99,17 +103,12 @@ class MatExecScaleConnectHarness(params: MatParams) extends Module {
 
 class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatParams(
-    addrWidth = 12,
     MNKWidth = 8,
     sM = 2,
     sN = 2,
     sK = 2,
     cM = 4,
-    cN = 8,
-    cK = 32,
-    busChannel = 8,
-    channelWidth = 32
-  )
+    cN = 8)
   private lazy val compiled = compileCached(
     cacheKey = "neomat-mat-exec-scale-connect",
     module = new MatExecScaleConnectHarness(params)
@@ -260,7 +259,7 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     bytes: Seq[Int],
     clock: Clock
   ): Unit = {
-    assert(bytes.length == MatScaleRegisters.WordBytes)
+    assert(bytes.length == MatProtocol.ScaleWordBytes)
     initScaleResp(resp)
     resp.valid.poke(true.B)
     resp.bits.ownerId.poke(req.ownerId.U)
@@ -278,16 +277,16 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     laneBytes: Seq[Int],
     clock: Clock
   ): Unit = {
-    assert(laneBytes.length <= MatScaleRegisters.LanesPerWord)
+    assert(laneBytes.length <= MatProtocol.ScaleLanesPerWord)
     initScaleResp(resp)
     resp.valid.poke(true.B)
     resp.bits.ownerId.poke(req.ownerId.U)
     resp.bits.position.poke(req.position.U)
-    for (byte <- 0 until MatScaleRegisters.WordBytes) {
+    for (byte <- 0 until MatProtocol.ScaleWordBytes) {
       resp.bits.data(byte).poke(0x7f.U)
     }
     laneBytes.zipWithIndex.foreach { case (value, lane) =>
-      resp.bits.data(lane * MatScaleRegisters.GroupsPerWord).poke(value.U)
+      resp.bits.data(lane * MatProtocol.ScaleGroupsPerWord).poke(value.U)
     }
     clock.step()
     initScaleResp(resp)
@@ -302,7 +301,7 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   ): Unit = {
     initResp(resp)
     resp.valid.poke(true.B)
-    resp.bits.portMask.poke(((BigInt(1) << params.busChannel) - 1).U)
+    resp.bits.portMask.poke(((BigInt(1) << resp.bits.portMask.getWidth) - 1).U)
     resp.bits.regId.poke(regId.U)
     if (resp.bits.position.getWidth > 0) {
       resp.bits.position.poke(0.U)
@@ -356,19 +355,19 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     groupBytes: Seq[Seq[Int]]
   ): Seq[ScaleRequest] = {
     issueLoad(load, clock, regId, dataType, wideK)
-    val wordCount = (lanes + MatScaleRegisters.LanesPerWord - 1) /
-      MatScaleRegisters.LanesPerWord
+    val wordCount = (lanes + MatProtocol.ScaleLanesPerWord - 1) /
+      MatProtocol.ScaleLanesPerWord
     val requests = collectScaleRequests(req, clock, wordCount)
     assertRequestSequence(requests, regId, wordCount)
     val words = (0 until wordCount).map { word =>
-      val packed = Array.fill(MatScaleRegisters.WordBytes)(0x7f)
+      val packed = Array.fill(MatProtocol.ScaleWordBytes)(0x7f)
       for {
-        laneInWord <- 0 until MatScaleRegisters.LanesPerWord
-        lane = word * MatScaleRegisters.LanesPerWord + laneInWord
+        laneInWord <- 0 until MatProtocol.ScaleLanesPerWord
+        lane = word * MatProtocol.ScaleLanesPerWord + laneInWord
         if lane < lanes
         group <- groupBytes.indices
       } {
-        packed(laneInWord * MatScaleRegisters.GroupsPerWord + group) =
+        packed(laneInWord * MatProtocol.ScaleGroupsPerWord + group) =
           groupBytes(group)(lane)
       }
       packed.toSeq
@@ -765,21 +764,17 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   }
 }
 
-class MatExecScaleSpatialSkewSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
+abstract class MatShapeScaleSpatialSkewSpec(cM: Int, cN: Int)
+    extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatParams(
-    addrWidth = 12,
     MNKWidth = 8,
     sM = 2,
     sN = 2,
     sK = 4,
-    cM = 16,
-    cN = 8,
-    cK = 32,
-    busChannel = 8,
-    channelWidth = 32
-  )
+    cM = cM,
+    cN = cN)
   private lazy val compiled = compileCached(
-    cacheKey = "neomat-mat-exec-scale-spatial-skew",
+    cacheKey = s"neomat-mat-exec-scale-spatial-skew-${cM}x${cN}",
     module = new MatExecScaleConnectHarness(params)
   )
   private val allLaneMask = (BigInt(1) << params.cM) - 1
@@ -858,8 +853,8 @@ class MatExecScaleSpatialSkewSpec extends AnyFlatSpec with rvtng.IsolatedChiselS
     clock.step()
     load.valid.poke(false.B)
 
-    val wordCount = (lanes + MatScaleRegisters.LanesPerWord - 1) /
-      MatScaleRegisters.LanesPerWord
+    val wordCount = (lanes + MatProtocol.ScaleLanesPerWord - 1) /
+      MatProtocol.ScaleLanesPerWord
     var ordinal = 0
     while (ordinal < wordCount) {
       guard = 0
@@ -875,11 +870,11 @@ class MatExecScaleSpatialSkewSpec extends AnyFlatSpec with rvtng.IsolatedChiselS
       resp.valid.poke(true.B)
       resp.bits.ownerId.poke(slot.U)
       resp.bits.position.poke(captured.position.U)
-      for (laneInWord <- 0 until MatScaleRegisters.LanesPerWord) {
-        val lane = ordinal * MatScaleRegisters.LanesPerWord + laneInWord
-        for (group <- 0 until MatScaleRegisters.GroupsPerWord) {
+      for (laneInWord <- 0 until MatProtocol.ScaleLanesPerWord) {
+        val lane = ordinal * MatProtocol.ScaleLanesPerWord + laneInWord
+        for (group <- 0 until MatProtocol.ScaleGroupsPerWord) {
           val byte = if (lane < lanes) 127 + exponent(lane, group) else 0x7f
-          resp.bits.data(laneInWord * MatScaleRegisters.GroupsPerWord + group)
+          resp.bits.data(laneInWord * MatProtocol.ScaleGroupsPerWord + group)
             .poke(byte.U)
         }
       }
@@ -942,24 +937,20 @@ class MatExecScaleSpatialSkewSpec extends AnyFlatSpec with rvtng.IsolatedChiselS
 
       issueCalc(dut, slot = 0, dataType = NeoMatDataType.mxfp4, release = true)
       issueCalc(dut, slot = 1, dataType = NeoMatDataType.mxfp4, release = true)
-      dut.dpaU4ScaleASpatial(0).expect(aExp(0)(0, 0).S)
-      dut.dpaU4ScaleBSpatial(0).expect(bExp(0)(0, 0).S)
-
-      dut.clock.step()
-      dut.dpaU4ScaleASpatial(0).expect(aExp(1)(0, 0).S)
-      dut.dpaU4ScaleASpatial(1).expect(aExp(0)(4, 0).S)
-      dut.dpaU4ScaleBSpatial(0).expect(bExp(1)(0, 0).S)
-      dut.dpaU4ScaleBSpatial(1).expect(bExp(0)(4, 0).S)
-
-      dut.clock.step()
-      dut.dpaU4ScaleASpatial(1).expect(aExp(1)(4, 0).S)
-      dut.dpaU4ScaleASpatial(2).expect(aExp(0)(8, 0).S)
-      dut.dpaU4ScaleBSpatial(1).expect(bExp(1)(4, 0).S)
-      dut.clock.step()
-      dut.dpaU4ScaleASpatial(2).expect(aExp(1)(8, 0).S)
-      dut.dpaU4ScaleASpatial(3).expect(aExp(0)(12, 0).S)
-      dut.clock.step()
-      dut.dpaU4ScaleASpatial(3).expect(aExp(1)(12, 0).S)
+      def checkSpatial(a: Vec[SInt], b: Vec[SInt]): Unit = {
+        for (cycle <- 0 to math.max(a.size, b.size)) {
+          a.indices.foreach { group =>
+            val slot = cycle - group
+            if (slot >= 0 && slot <= 1) a(group).expect(aExp(slot)(group * 4, 0).S)
+          }
+          b.indices.foreach { group =>
+            val slot = cycle - group
+            if (slot >= 0 && slot <= 1) b(group).expect(bExp(slot)(group * 4, 0).S)
+          }
+          dut.clock.step()
+        }
+      }
+      checkSpatial(dut.dpaU4ScaleASpatial, dut.dpaU4ScaleBSpatial)
       dut.clock.step(5)
 
       for (slot <- 0 to 1) {
@@ -974,22 +965,10 @@ class MatExecScaleSpatialSkewSpec extends AnyFlatSpec with rvtng.IsolatedChiselS
       issueCalc(dut, slot = 0, dataType = NeoMatDataType.mxfp8E4M3, release = false)
       issueCalc(dut, slot = 1, dataType = NeoMatDataType.mxfp8E4M3, release = false)
       dut.clock.step(4)
-      dut.dpaU8ScaleASpatial(0).expect(aExp(0)(0, 0).S)
-      dut.dpaU8ScaleBSpatial(0).expect(bExp(0)(0, 0).S)
-      dut.clock.step()
-      dut.dpaU8ScaleASpatial(0).expect(aExp(1)(0, 0).S)
-      dut.dpaU8ScaleASpatial(1).expect(aExp(0)(4, 0).S)
-      dut.dpaU8ScaleBSpatial(0).expect(bExp(1)(0, 0).S)
-      dut.dpaU8ScaleBSpatial(1).expect(bExp(0)(4, 0).S)
-      dut.clock.step()
-      dut.dpaU8ScaleASpatial(1).expect(aExp(1)(4, 0).S)
-      dut.dpaU8ScaleASpatial(2).expect(aExp(0)(8, 0).S)
-      dut.dpaU8ScaleBSpatial(1).expect(bExp(1)(4, 0).S)
-      dut.clock.step()
-      dut.dpaU8ScaleASpatial(2).expect(aExp(1)(8, 0).S)
-      dut.dpaU8ScaleASpatial(3).expect(aExp(0)(12, 0).S)
-      dut.clock.step()
-      dut.dpaU8ScaleASpatial(3).expect(aExp(1)(12, 0).S)
+      checkSpatial(dut.dpaU8ScaleASpatial, dut.dpaU8ScaleBSpatial)
     }
   }
 }
+
+class MatExecScaleSpatialSkewSpec extends MatShapeScaleSpatialSkewSpec(16, 8)
+class Mat4x8ScaleSpatialSkewSpec extends MatShapeScaleSpatialSkewSpec(4, 8)

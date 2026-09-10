@@ -14,12 +14,11 @@ import org.scalatest.matchers.should.Matchers
 class MatPostProcessCRead4PortProbe(params: MatParams) extends Module {
   private val transactionCount =
     (params.cM / 4) * params.countCTile
-  private val positionWidth = log2Ceil(transactionCount)
-  private val inner = Module(new MatPostProcess(params))
+  private val inner = Module(new MatPostProcess(params, params.c))
 
   val io = IO(new Bundle {
     val cmdIn = Flipped(Decoupled(new DPAPostProcessCmd(params)))
-    val busRReq = Decoupled(new MatCReadReq(params, positionWidth))
+    val busRReq = Decoupled(new MatCReadReq(params, params.c))
   })
 
   inner.io.cmdIn <> io.cmdIn
@@ -38,15 +37,12 @@ class MatPostProcessCRead4PortSpec
     with rvtng.IsolatedChiselSim
     with Matchers {
   private val params = MatParams(
-    addrWidth = 20,
     MNKWidth = 16,
     sM = 2,
     sN = 2,
     sK = 16,
     cM = 16,
-    cN = 8,
-    cK = 32
-  )
+    cN = 8)
 
   private final case class ObservedReq(
     position: BigInt,
@@ -104,6 +100,31 @@ class MatPostProcessCRead4PortSpec
   }
 
   behavior of "MatPostProcess four-port C reads"
+
+  it should "admit adjacent full-word C tiles while blocking a same-tile RMW" in {
+    simulate(new MatPostProcessCRead4PortProbe(params.copy(cM = 4, cN = 8))) { dut =>
+      initIO(dut)
+      dut.io.cmdIn.bits.stride.poke(0x200.U)
+      dut.io.cmdIn.bits.activeMask.poke(1.U)
+      dut.io.cmdIn.bits.cohortLast.poke(true.B)
+      dut.io.cmdIn.bits.addr.poke(0x1000.U)
+      dut.io.cmdIn.bits.clear.poke(true.B)
+      dut.io.cmdIn.valid.poke(true.B)
+      dut.io.cmdIn.ready.expect(true.B)
+      dut.clock.step()
+
+      dut.io.cmdIn.bits.addr.poke(0x1020.U)
+      dut.io.cmdIn.bits.clear.poke(false.B)
+      dut.io.cmdIn.ready.expect(true.B)
+      dut.clock.step()
+
+      dut.io.cmdIn.bits.addr.poke(0x1000.U)
+      dut.io.cmdIn.ready.expect(false.B)
+      dut.clock.step(3)
+      dut.io.cmdIn.ready.expect(false.B)
+      dut.io.cmdIn.valid.poke(false.B)
+    }
+  }
 
   it should "issue a full cohort in G3-to-G0 slot-major order" in {
     simulate(new MatPostProcessCRead4PortProbe(params)) { dut =>

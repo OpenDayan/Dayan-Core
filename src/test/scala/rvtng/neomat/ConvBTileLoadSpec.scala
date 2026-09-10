@@ -11,15 +11,16 @@ import chisel3.util._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class ConvBTileLoadProbe(params: MatParams) extends Module {
+class ConvBTileLoadProbe(params: MatTaskParams) extends Module {
+  private val operand = MatOperandParams(params.cN, params.countBTile, 8, params.channelWidth)
   val producer = Module(new ConvBProducerTaskGen(params))
-  val tile = Module(new MatTileRegisters(params, params.log2CountBTile, params.cN * params.cK))
+  val tile = Module(new MatTileRegisters(params, operand))
 
   val io = IO(new Bundle {
     val cmdIn = Flipped(Decoupled(new ConvBProducerTaskGenCmd(params)))
-    val busReq = Decoupled(new MatTileReadReq(params, params.log2CountBTile, 1))
+    val busReq = Decoupled(new MatTileReadReq(params, operand))
     val busResp = Flipped(Decoupled(
-      new MatTileReadResp(params, params.log2CountBTile, 1)))
+      new MatTileReadResp(params, operand)))
     val tileRe = Input(Bool())
     val tileRegId = Input(UInt(params.log2CountBTile.W))
     val tileBytes = Output(Vec(params.cN, Vec(params.cK, UInt(8.W))))
@@ -40,7 +41,7 @@ class ConvBTileLoadProbe(params: MatParams) extends Module {
 }
 
 class ConvBTileLoadSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
-  private val params = MatParams(
+  private val params = MatTaskParams(
     addrWidth = 20,
     MNKWidth = 16,
     sM = 2,
@@ -94,7 +95,7 @@ class ConvBTileLoadSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     // Drive the complete transaction so every SRAM row checked below has been
     // initialized, with a one-hot BF16 payload only on the selected channel.
     dut.io.busResp.valid.poke(true.B)
-    dut.io.busResp.bits.portMask.poke(((BigInt(1) << params.busChannel) - 1).U)
+    dut.io.busResp.bits.portMask.poke(((BigInt(1) << 8) - 1).U)
     dut.io.busResp.bits.regId.poke(regId.U)
     dut.io.busResp.bits.position.poke(0.U)
     pokeRespMeta(dut.io.busResp.bits, last = true)

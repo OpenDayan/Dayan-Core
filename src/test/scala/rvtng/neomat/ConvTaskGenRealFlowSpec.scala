@@ -12,7 +12,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 class ConvTaskGenRealFlowSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matchers {
-  private val params = MatParams(
+  private val params = MatTaskParams(
     addrWidth = 20,
     MNKWidth = 16,
     sM = 2,

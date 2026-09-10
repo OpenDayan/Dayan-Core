@@ -248,7 +248,6 @@ object RVTNGTop extends App {
   private val config = RVTNGTopConfig.fromSystemProperties()
   private val uramParams = URAMParms()
   private val matParams = MatParams(
-    addrWidth = uramParams.addrWidth,
     cM = 16,
     cN = 8,
     cK = 32,
@@ -287,7 +286,6 @@ abstract class RVTNGDemoTopBase(
 ) extends Module with RequireAsyncReset {
   private val uramParams = URAMParms(implTarget = implTarget)
   private val matParams = MatParams(
-    addrWidth = uramParams.addrWidth,
     cM = 16,
     cN = 8,
     cK = 32,

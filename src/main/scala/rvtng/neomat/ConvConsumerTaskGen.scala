@@ -3,12 +3,12 @@ package rvtng.neomat
 import chisel3._
 import chisel3.util._
 
-class ConvConsumerTaskGen(params: MatParams) extends Module {
+class ConvConsumerTaskGen(matParams: MatTaskConfig) extends Module {
   val io = IO(new Bundle {
-    val cmdIn = Flipped(Decoupled(new ConvConsumerTaskGenCmd(params)))
-    val cmdOut = Decoupled(new DPACalcCmd(params))
-    val aAck = Flipped(Decoupled(new MatProducerAck(params, params.log2CountATile)))
-    val bAck = Flipped(Decoupled(new MatProducerAck(params, params.log2CountBTile)))
+    val cmdIn = Flipped(Decoupled(new ConvConsumerTaskGenCmd(matParams)))
+    val cmdOut = Decoupled(new DPACalcCmd(matParams))
+    val aAck = Flipped(Decoupled(new MatProducerAck(matParams, matParams.log2CountATile)))
+    val bAck = Flipped(Decoupled(new MatProducerAck(matParams, matParams.log2CountBTile)))
     val ppAlloc = Flipped(Decoupled(Bool()))
   })
 
@@ -26,13 +26,13 @@ class ConvConsumerTaskGen(params: MatParams) extends Module {
   val wTileDim = 4
   val ciTileDim = 5
   val numDims = 9
-  val bounds = ConvLoopBounds(params, wideK, cmd.taskCi, cmd.taskCo, cmd.taskWo)
+  val bounds = ConvLoopBounds(matParams, wideK, cmd.taskCi, cmd.taskCo, cmd.taskWo)
 
   val loop = ConvLoopGenerator(
     start = io.cmdIn.fire,
     advance = io.cmdOut.fire,
     numDims = numDims,
-    counterWidth = params.MNKWidth,
+    counterWidth = matParams.MNKWidth,
     inits = Seq.empty,
     strides = Seq.fill(numDims)(Seq.empty)
   ) { counters =>
@@ -49,8 +49,8 @@ class ConvConsumerTaskGen(params: MatParams) extends Module {
     )
   }
 
-  val aScoreBoard = Mem(params.countATile, UInt(params.log2CountATile.W))
-  val bScoreBoard = Mem(params.countBTile, UInt(params.log2CountBTile.W))
+  val aScoreBoard = Mem(matParams.countATile, UInt(matParams.log2CountATile.W))
+  val bScoreBoard = Mem(matParams.countBTile, UInt(matParams.log2CountBTile.W))
 
   finish := valid && io.cmdOut.fire && loop.last
   when(io.cmdIn.fire) {
@@ -66,8 +66,8 @@ class ConvConsumerTaskGen(params: MatParams) extends Module {
   val activeWBlock = bounds.activeWBlock(loop.counters(wTileDim))
   val activeCoBlock = bounds.activeCoBlock(loop.counters(coTileDim))
 
-  val aScoreBoardIdx = (subCiIdx << params.log2SM).asUInt | subWIdx
-  val bScoreBoardIdx = (subCoIdx << params.log2SK).asUInt | subCiIdx
+  val aScoreBoardIdx = (subCiIdx << matParams.log2SM).asUInt | subWIdx
+  val bScoreBoardIdx = (subCoIdx << matParams.log2SK).asUInt | subCiIdx
 
   val aFetch = coTile === 0.U && subCoIdx === 0.U
   val bFetch = subWIdx === 0.U
@@ -85,12 +85,12 @@ class ConvConsumerTaskGen(params: MatParams) extends Module {
   io.cmdOut.bits.regB := Mux(bFetch,
     io.bAck.bits.regId,
     bScoreBoard.read(bScoreBoardIdx))
-  io.cmdOut.bits.regC := (subWIdx << params.log2SN).asUInt | subCoIdx
-  io.cmdOut.bits.cSlotMask := VecInit.tabulate(params.countCTile) { slot =>
-    val wSlot = slot / params.sN
-    val coSlot = slot % params.sN
-    (activeWBlock > (wSlot * params.cM).U) &&
-      (activeCoBlock > (coSlot * params.cN).U)
+  io.cmdOut.bits.regC := (subWIdx << matParams.log2SN).asUInt | subCoIdx
+  io.cmdOut.bits.cSlotMask := VecInit.tabulate(matParams.countCTile) { slot =>
+    val wSlot = slot / matParams.sN
+    val coSlot = slot % matParams.sN
+    (activeWBlock > (wSlot * matParams.cM).U) &&
+      (activeCoBlock > (coSlot * matParams.cN).U)
   }.asUInt
   io.cmdOut.bits.releaseA := loop.lasts(coTileDim) && loop.lasts(subCoDim)
   io.cmdOut.bits.releaseB := loop.lasts(subWDim)

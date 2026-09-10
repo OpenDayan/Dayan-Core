@@ -11,27 +11,29 @@ import xs.utils.mbist.MbistPipeline
 //  - 用于控制的指令接口 + 简化 URAM 接口
 //  - 用于运算器读出的读接口（RegID + 单周期后返回查询结果）
 class MatTileRegisters(
-  params: MatParams,
-  log2CountXTile: Int,
-  dataWidth: Int,
+  matParams: MatTaskConfig,
+  operandParams: MatOperandParams,
   enableLaneMask: Boolean = true,
   operandB: Boolean = false
 ) extends Module {
-  require(dataWidth % params.cK == 0,
-    "MatTileRegisters dataWidth must be an integer number of K groups.")
-  private val logicalRows = dataWidth / params.cK
-  // 计算需要进行的请求数目
-  val transactionCount = (dataWidth + (params.busChannel * params.channelWidth) - 1) / (params.busChannel * params.channelWidth)
-  val maxTransactionCount = transactionCount * 2
-  val log2TransactionCount = log2Ceil(maxTransactionCount)
-  val regCount = 1 << log2CountXTile
+  require(operandParams.portBytes == matParams.cK && operandParams.portBytes == matParams.channelWidth,
+    "Tile storage requires one complete K group per payload port.")
+  private val payloadPorts = operandParams.portCount
+  private val logicalRows = operandParams.lanes
+  private val dataWidth = operandParams.tileBytes
+  private val log2CountXTile = operandParams.slotIdWidth
+  val transactionCount = operandParams.baseTransactionCount
+  val maxTransactionCount = operandParams.maxTransactionCount
+  val log2TransactionCount = operandParams.positionWidth
+  val regCount = operandParams.slotCount
   val io = IO(new Bundle {
     // 读取命令执行接口
-    val cmdIn = Flipped(Decoupled(new DPALoadCmd(params, log2CountXTile)))
+    val cmdIn = Flipped(Decoupled(new DPALoadCmd(matParams, log2CountXTile)))
     // URAM 或者其它总线接口
-    val busReq = Decoupled(new MatTileReadReq(params, log2CountXTile, log2TransactionCount))
+    val busReq = Decoupled(new MatTileReadReq(
+      matParams, operandParams))
     val busResp = Flipped(Decoupled(
-      new MatTileReadResp(params, log2CountXTile, log2TransactionCount)))
+      new MatTileReadResp(matParams, operandParams)))
     // 读取接口，单周期返回结果
     val re = Input(Bool())
     val regId = Input(UInt(log2CountXTile.W))
@@ -77,25 +79,25 @@ class MatTileRegisters(
   io.busReq.bits.regId := cmd.regId
   val reqBasePos = Mux(cmdDoubleRead, curPos >> 1, curPos)
   val reqGroupOffset = Mux(cmdDoubleRead && curPos(0),
-    params.channelWidth.U(params.addrWidth.W), 0.U(params.addrWidth.W))
-  val allPorts = Fill(params.busChannel, 1.U(1.W))
+    matParams.channelWidth.U(matParams.addrWidth.W), 0.U(matParams.addrWidth.W))
+  val allPorts = Fill(payloadPorts, 1.U(1.W))
   if (enableLaneMask) {
     // cmd.addr is the modulo-affine address of physical lane zero. Preserve
     // physical lane numbers in portMask and advance it by each chunk's physical
     // lane base. MatMemLoadTaskIssue's `base + port * stride` then lands on the
     // real spatial coordinate without selecting one of cM complete addresses.
     val fullLaneMask = Mux(cmd.zeroPad.hiValid,
-      cmd.zeroPad.wiValidMask, 0.U(params.cM.W))
+      cmd.zeroPad.wiValidMask, 0.U(matParams.cM.W))
     val tileHasData = fullLaneMask.orR
     val firstValidLane =
-      if (params.cM == 1) 0.U else Mux(tileHasData,
+      if (matParams.cM == 1) 0.U else Mux(tileHasData,
         PriorityEncoder(fullLaneMask), 0.U)
-    val chunkShift = reqBasePos * params.busChannel.U
-    val chunkMask = Wire(UInt(params.busChannel.W))
-    val paddedLaneMask = fullLaneMask.pad(transactionCount * params.busChannel)
-    chunkMask := (paddedLaneMask >> chunkShift)(params.busChannel - 1, 0)
+    val chunkShift = reqBasePos * payloadPorts.U
+    val chunkMask = Wire(UInt(payloadPorts.W))
+    val paddedLaneMask = fullLaneMask.pad(transactionCount * payloadPorts)
+    chunkMask := (paddedLaneMask >> chunkShift)(payloadPorts - 1, 0)
     val chunkHasData = chunkMask.orR
-    val chunkLaneBase = reqBasePos * params.busChannel.U
+    val chunkLaneBase = reqBasePos * payloadPorts.U
     val maskedBase = cmd.addr + chunkLaneBase * cmd.stride + reqGroupOffset
     val validDummyBase = cmd.addr + firstValidLane * cmd.stride + reqGroupOffset
 
@@ -120,7 +122,7 @@ class MatTileRegisters(
   } else {
     // B tiles have no spatial padding.  Keep their original, smaller address
     // path and full-port requests.
-    io.busReq.bits.addr := cmd.addr + reqBasePos * cmd.stride * params.busChannel.U + reqGroupOffset
+    io.busReq.bits.addr := cmd.addr + reqBasePos * cmd.stride * payloadPorts.U + reqGroupOffset
     io.busReq.bits.portMask := allPorts
   }
   io.busReq.bits.stride := cmd.stride
@@ -151,23 +153,23 @@ class MatTileRegisters(
   io.ackRegId := RegEnable(respRegId, 0.U(log2CountXTile.W), writeLast)
 
   // zeroPad all-valid 对原 GEMM/B-tile 无影响。
-  val zeroChannel = 0.U.asTypeOf(Vec(params.channelWidth, UInt(8.W)))
+  val zeroChannel = 0.U.asTypeOf(Vec(matParams.channelWidth, UInt(8.W)))
 
   // A bus response channel represents one logical row group. Preprocess it once
   // here, then let the physical SRAM-position loop below only select which half
   // of the 64B internal payload should be written.
-  val paddedRespData = Wire(Vec(params.busChannel, Vec(params.channelWidth, UInt(8.W))))
-  val processedRespData = Wire(Vec(params.busChannel, Vec(2, Vec(params.channelWidth, UInt(8.W)))))
-  val logicalLaneSlots = transactionCount * params.busChannel
-  for(c <- 0 until params.busChannel) {
+  val paddedRespData = Wire(Vec(payloadPorts, Vec(matParams.channelWidth, UInt(8.W))))
+  val processedRespData = Wire(Vec(payloadPorts, Vec(2, Vec(matParams.channelWidth, UInt(8.W)))))
+  val logicalLaneSlots = transactionCount * payloadPorts
+  for(c <- 0 until payloadPorts) {
     val pad = respZeroPad
     val position = respPosition
     val dataType = respDataType
     val zeroPadActive = !(pad.hiValid && pad.wiValidMask.andR)
     val rowGroup = Mux(respDoubleRead, position >> 1, position)
-    val laneIdx = rowGroup * params.busChannel.U + c.U
-    val laneValidTable = VecInit((0 until transactionCount * params.busChannel).map { idx =>
-      if (idx < params.cM) pad.wiValidMask(idx) else true.B
+    val laneIdx = rowGroup * payloadPorts.U + c.U
+    val laneValidTable = VecInit((0 until transactionCount * payloadPorts).map { idx =>
+      if (idx < matParams.cM) pad.wiValidMask(idx) else true.B
     })
     val laneValid =
       if (logicalLaneSlots == 1) laneValidTable(0)
@@ -179,12 +181,12 @@ class MatTileRegisters(
       Mux(respPortMask(c), respData(c), zeroChannel)
     )
 
-    if (params.channelWidth == 32) {
+    if (matParams.channelWidth == 32) {
       val packedBytes = MatOperandPacker.packStorageBytes(
         paddedRespData(c), dataType, operandB)
-      for (k <- 0 until params.channelWidth) {
+      for (k <- 0 until matParams.channelWidth) {
         processedRespData(c)(0)(k) := packedBytes(k)
-        processedRespData(c)(1)(k) := packedBytes(params.channelWidth + k)
+        processedRespData(c)(1)(k) := packedBytes(matParams.channelWidth + k)
       }
     } else {
       processedRespData(c)(0) := paddedRespData(c)
@@ -193,11 +195,11 @@ class MatTileRegisters(
   }
 
   // 内部存储器结构: 1R1W
-  val rawData = Wire(Vec(maxTransactionCount, Vec(params.busChannel, Vec(params.channelWidth, UInt(8.W)))))
+  val rawData = Wire(Vec(maxTransactionCount, Vec(payloadPorts, Vec(matParams.channelWidth, UInt(8.W)))))
   for(pos <- 0 until maxTransactionCount) {
-    for(c <- 0 until params.busChannel) {
+    for(c <- 0 until payloadPorts) {
       val storage = Module(new SRAMTemplate(
-        gen = Vec(params.channelWidth, UInt(8.W)),
+        gen = Vec(matParams.channelWidth, UInt(8.W)),
         set = regCount,
         way = 1,
         singlePort = false,
@@ -224,7 +226,6 @@ class MatTileRegisters(
           storagePos === pos.U
       storage.io.w.req.valid := bankWriteValid
       storage.io.w.req.bits(writeData, respRegId, 1.U)
-
     }
   }
   // MbistPipeline.PlaceMbistPipeline(1, "TileRegFile", true)
@@ -234,15 +235,15 @@ class MatTileRegisters(
   //   wideData(row) = group0 K bytes followed by group1 K bytes
   // The SRAM is physically organized by bus position/channel, so the conversion
   // here is only a storage-layout projection, not a datatype lane remap.
-  val logicalData = Wire(Vec(logicalRows, Vec(params.cK, UInt(8.W))))
-  val logicalWideData = Wire(Vec(logicalRows, Vec(params.cK * 2, UInt(8.W))))
+  val logicalData = Wire(Vec(logicalRows, Vec(matParams.cK, UInt(8.W))))
+  val logicalWideData = Wire(Vec(logicalRows, Vec(matParams.cK * 2, UInt(8.W))))
   for(row <- 0 until logicalRows) {
-    val basePos = (row / params.busChannel) * 2
-    val channel = row % params.busChannel
-    for(k <- 0 until params.cK) {
+    val basePos = (row / payloadPorts) * 2
+    val channel = row % payloadPorts
+    for(k <- 0 until matParams.cK) {
       logicalData(row)(k) := rawData(basePos)(channel)(k)
       logicalWideData(row)(k) := rawData(basePos)(channel)(k)
-      logicalWideData(row)(params.cK + k) := rawData(basePos + 1)(channel)(k)
+      logicalWideData(row)(matParams.cK + k) := rawData(basePos + 1)(channel)(k)
     }
   }
   io.data := logicalData.asTypeOf(io.data.cloneType)
@@ -250,10 +251,9 @@ class MatTileRegisters(
 }
 
 object MatTileRegisters extends App {
+  private val matParams = MatParams()
   ChiselStage.emitSystemVerilog(
-    new MatTileRegisters(MatParams(
-      sM = 2, sN = 2, sK = 16
-    ), 5, 32),
+    new MatTileRegisters(matParams, matParams.a),
     firtoolOpts = Array(
       "-disable-all-randomization",
       "-strip-debug-info",

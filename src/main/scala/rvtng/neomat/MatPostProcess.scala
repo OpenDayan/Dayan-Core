@@ -9,53 +9,46 @@ import xs.utils.queue.FastQueue
 // 注意：该模块用于矩阵乘法后处理，包括简单激活、反量化、累加等操作
 // 目前仅实现累加
 
-class MatPostProcess(params: MatParams) extends Module {
+class MatPostProcess(matParams: MatTaskConfig, resultParams: MatResultParams) extends Module {
   // ---------------------------------------------------------------------------
   // Static shape and external interfaces
   // ---------------------------------------------------------------------------
-  private val collectorRowsPerBlock = 4
-  private val resultBlockCount = (params.cM + collectorRowsPerBlock - 1) / collectorRowsPerBlock
-  val cTileSize = params.cM * params.cN * 4
-  val cReadTransactionCount = resultBlockCount * params.countCTile
-  val log2CReadTransactionCount = log2Ceil(cReadTransactionCount)
-  val cWriteTransactionCount = (cTileSize + (params.busWriteChannel * params.channelWidth) - 1) /
-    (params.busWriteChannel * params.channelWidth)
-  require(params.cN * 4 == params.channelWidth,
-    "MatPostProcess requires one FP32 C row per write channel.")
-  require(collectorRowsPerBlock % params.busWriteChannel == 0,
-    "MatPostProcess write channels must divide one collector row block.")
-
-  require(params.cM % collectorRowsPerBlock == 0,
-    "Collector ordering requires complete 4-row blocks.")
-  require(params.busWriteChannel == collectorRowsPerBlock,
-    "C reads require one write lane per collector row.")
-  require(params.countCTile == 4,
-    "C reads currently require the four-slot collector cohort.")
+  require(resultParams.rows == matParams.cM && resultParams.cols == matParams.cN &&
+    resultParams.wordBytes == matParams.channelWidth && resultParams.slotCount == matParams.countCTile &&
+    resultParams.rowsPerBlock == matParams.resultRowsPerBlock,
+    "Post-process interfaces must match the result configuration.")
+  require(resultParams.slotCount == 4, "Post-process ordering requires four C slots.")
+  private val collectorRowsPerBlock = resultParams.rowsPerBlock
+  private val resultBlockCount = resultParams.blocksPerTile
+  val cTileSize = resultParams.tileBytes
+  val cReadTransactionCount = resultParams.readTransactionCount
+  val log2CReadTransactionCount = resultParams.readPositionWidth
+  val cWriteTransactionCount = resultParams.writeTransactionCount
 
   val io = IO(new Bundle {
     // 来自 Controller 的 Post-Process 指令
-    val cmdIn = Flipped(Decoupled(new DPAPostProcessCmd(params)))
+    val cmdIn = Flipped(Decoupled(new DPAPostProcessCmd(matParams)))
     // Post-Process 槽位分配接口
     val ppAlloc = Decoupled(Bool())
 
     // ppAlloc has already reserved every result block produced by this command.
-    val result = Flipped(Valid(new MatResultRowBlock(params)))
+    val result = Flipped(Valid(new MatResultRowBlock(matParams)))
 
     // Four-port C read: one 4-row block per response (half the old paired rate).
-    val busRReq = Decoupled(new MatCReadReq(params, log2CReadTransactionCount))
+    val busRReq = Decoupled(new MatCReadReq(matParams, resultParams))
     val busRResp = Flipped(Decoupled(
-      new MatCReadResp(params, log2CReadTransactionCount)))
+      new MatCReadResp(resultParams)))
 
     // URAM 写回接口，低速率
-    val busWReq = Decoupled(new MatAtomicCWriteReq(params))
-    val busWResp = Input(new MatInnerTileChannelWriteResp)
+    val busWReq = Decoupled(new MatCWriteReq(matParams))
+    val busWResp = Input(new MatCWriteResp)
 
     // 完成信号
     val finish = Output(Bool())
   })
 
   class CReadBlockData extends Bundle {
-    val data = Vec(collectorRowsPerBlock, Vec(params.cN, MatInnerSingedFP(params)))
+    val data = Vec(collectorRowsPerBlock, Vec(matParams.cN, MatInnerSingedFP(matParams)))
   }
 
   // ---------------------------------------------------------------------------
@@ -70,9 +63,10 @@ class MatPostProcess(params: MatParams) extends Module {
   // shape in storage instead of broadcasting it across cM row queues and
   // decoding four row hits on every ingress beat.
   class ResultBlockData extends Bundle {
-    val data = Vec(collectorRowsPerBlock, Vec(params.cN, MatInnerSingedFP(params)))
+    val data = Vec(collectorRowsPerBlock, Vec(matParams.cN, MatInnerSingedFP(matParams)))
   }
-  private val resultBlockQueueDepth = 32
+  // Keep capacity for the same number of C tiles as the array shrinks.
+  private val resultBlockQueueDepth = resultParams.resultQueueDepth
   require(resultBlockQueueDepth >= resultBlockCount,
     "MatPostProcess result queue must reserve at least one complete result tile.")
   private val resultBlockCapacityWidth = log2Ceil(resultBlockQueueDepth + 1)
@@ -80,15 +74,15 @@ class MatPostProcess(params: MatParams) extends Module {
     Module(new FastQueue(new ResultBlockData, resultBlockQueueDepth)).io
 
   val resultOrderValid = RegInit(false.B)
-  val previousRowBase = Reg(UInt(log2Ceil(params.cM).W))
-  val previousCSlot = Reg(UInt(params.log2CountCTile.W))
+  val previousRowBase = Reg(UInt(log2Ceil(matParams.cM).W))
+  val previousCSlot = Reg(UInt(matParams.log2CountCTile.W))
   val previousLastInGroup = Reg(Bool())
   when(io.result.valid) {
     when(resultOrderValid) {
       val sameRowGroup = io.result.bits.rowBase === previousRowBase
       val nextRowGroup = previousRowBase === io.result.bits.rowBase + collectorRowsPerBlock.U
       val nextCohort = previousRowBase === 0.U &&
-        io.result.bits.rowBase === (params.cM - collectorRowsPerBlock).U
+        io.result.bits.rowBase === (matParams.cM - collectorRowsPerBlock).U
       chisel3.assert(
         (sameRowGroup && !previousLastInGroup &&
           io.result.bits.cSlot > previousCSlot) ||
@@ -106,7 +100,7 @@ class MatPostProcess(params: MatParams) extends Module {
   chisel3.assert(!(resultBlockQ.enq.valid && !resultBlockQ.enq.ready),
     "MatPostProcess result block overflowed its reserved queue entry.")
   when(io.result.valid) {
-    chisel3.assert(io.result.bits.rowBase < params.cM.U &&
+    chisel3.assert(io.result.bits.rowBase < matParams.cM.U &&
       io.result.bits.rowBase(log2Ceil(collectorRowsPerBlock) - 1, 0) === 0.U,
       "MatPostProcess received a misaligned result row block.")
   }
@@ -151,15 +145,13 @@ class MatPostProcess(params: MatParams) extends Module {
   private val pendingStoreDepth = 8
   private val pendingStorePtrWidth = log2Ceil(pendingStoreDepth)
   private val pendingStoreCountWidth = log2Ceil(pendingStoreDepth + 1)
-  private val pendingStoreOffsetBits = log2Ceil(params.channelWidth)
-  private val pendingStoreTagWidth = params.addrWidth - pendingStoreOffsetBits
-  require((1 << pendingStoreOffsetBits) == params.channelWidth,
-    "MatPostProcess C hazard tracking requires power-of-two channel width.")
+  private val pendingStoreOffsetBits = resultParams.wordOffsetBits
+  private val pendingStoreTagWidth = matParams.addrWidth - pendingStoreOffsetBits
   require(pendingStoreTagWidth > 0,
     "MatPostProcess C hazard tag must retain at least one address bit.")
 
   class BusWriteBlockMeta extends Bundle {
-    val addr = Vec(params.busWriteChannel, UInt(params.addrWidth.W))
+    val addr = Vec(matParams.resultRowsPerBlock, UInt(matParams.addrWidth.W))
     val swizzle = UInt(24.W)
     val uramRange = new URAMRange
     val clear = Bool()
@@ -171,25 +163,25 @@ class MatPostProcess(params: MatParams) extends Module {
   val busWriteAddrQ = Module(new FastQueue(new BusWriteBlockMeta, 2)).io
 
   class StoreReplayCmd extends Bundle {
-    val addr = UInt(params.addrWidth.W)
-    val stride = UInt(params.addrWidth.W)
+    val addr = UInt(matParams.addrWidth.W)
+    val stride = UInt(matParams.addrWidth.W)
     val swizzle = UInt(24.W)
     val uramRange = new URAMRange
     val clear = Bool()
     val last = Bool()
-    val cSlot = UInt(params.log2CountCTile.W)
+    val cSlot = UInt(matParams.log2CountCTile.W)
   }
 
   class StoreCohortDesc extends Bundle {
     val baseIdx = UInt(pendingStorePtrWidth.W)
-    val activeCount = UInt(log2Ceil(params.countCTile + 1).W)
+    val activeCount = UInt(log2Ceil(matParams.countCTile + 1).W)
   }
 
   class CReadCohortDesc extends Bundle {
     val baseIdx = UInt(pendingStorePtrWidth.W)
-    val activeCount = UInt(log2Ceil(params.countCTile + 1).W)
+    val activeCount = UInt(log2Ceil(matParams.countCTile + 1).W)
     // Indexed by command-table offset within the cohort, not physical C slot.
-    val rmwMask = UInt(params.countCTile.W)
+    val rmwMask = UInt(matParams.countCTile.W)
   }
 
   // Each command is stored once. Cohort descriptors replay consecutive table
@@ -198,15 +190,15 @@ class MatPostProcess(params: MatParams) extends Module {
   val storeCohortQ = Module(new Queue(new StoreCohortDesc, pendingStoreDepth)).io
   val storeAssemblyBase = Reg(UInt(pendingStorePtrWidth.W))
   val storeAssemblyCount =
-    RegInit(0.U(log2Ceil(params.countCTile + 1).W))
+    RegInit(0.U(log2Ceil(matParams.countCTile + 1).W))
   val storeAssemblyValid = RegInit(false.B)
 
   // C reads reuse the command table.  The shallow queue retains only the
   // independent replay cursor metadata instead of duplicating four commands.
   val cReadCohortQ = Module(new Queue(new CReadCohortDesc, 2)).io
-  val cohortAssemblyMask = Reg(UInt(params.countCTile.W))
-  val cohortAssemblySeen = RegInit(0.U(params.countCTile.W))
-  val cohortAssemblyRmwMask = RegInit(0.U(params.countCTile.W))
+  val cohortAssemblyMask = Reg(UInt(matParams.countCTile.W))
+  val cohortAssemblySeen = RegInit(0.U(matParams.countCTile.W))
+  val cohortAssemblyRmwMask = RegInit(0.U(matParams.countCTile.W))
   val cohortAssemblyValid = RegInit(false.B)
 
   // clear=false commands perform read-modify-write on C.  A following RMW of
@@ -244,7 +236,7 @@ class MatPostProcess(params: MatParams) extends Module {
   }
 
   val incomingStoreTag =
-    io.cmdIn.bits.addr(params.addrWidth - 1, pendingStoreOffsetBits)
+    io.cmdIn.bits.addr(matParams.addrWidth - 1, pendingStoreOffsetBits)
   val pendingStoreConflict = VecInit.tabulate(pendingStoreDepth) { idx =>
     pendingStoreValid(idx) && pendingStoreTags(idx) === incomingStoreTag
   }.reduceTree(_ || _)
@@ -258,7 +250,7 @@ class MatPostProcess(params: MatParams) extends Module {
   val incomingCohortOffset =
     Mux(storeAssemblyValid, storeAssemblyCount, 0.U)
   val incomingCohortOffsetOH =
-    UIntToOH(incomingCohortOffset, params.countCTile)
+    UIntToOH(incomingCohortOffset, matParams.countCTile)
   val rmwMaskBefore = Mux(storeAssemblyValid, cohortAssemblyRmwMask, 0.U)
   val rmwMaskAfter = Mux(io.cmdIn.bits.clear,
     rmwMaskBefore, rmwMaskBefore | incomingCohortOffsetOH)
@@ -280,13 +272,13 @@ class MatPostProcess(params: MatParams) extends Module {
 
   when(io.cmdIn.fire) {
     val slot = io.cmdIn.bits.slotInCohort
-    val slotOH = UIntToOH(slot, params.countCTile)
+    val slotOH = UIntToOH(slot, matParams.countCTile)
     val seenBefore = Mux(cohortAssemblyValid, cohortAssemblySeen, 0.U)
     val seenAfter = seenBefore | slotOH
     val unseenActive = io.cmdIn.bits.activeMask & ~seenBefore
     chisel3.assert(
       io.cmdIn.bits.addr(pendingStoreOffsetBits - 1, 0) === 0.U,
-      "MatPostProcess C command address must be channel aligned.")
+      "MatPostProcess C command address must be URAM-word aligned.")
     chisel3.assert(io.cmdIn.bits.activeMask(slot),
       "MatPostProcess command slot is not active in its cohort mask.")
     chisel3.assert(unseenActive.orR && slot === PriorityEncoder(unseenActive),
@@ -341,8 +333,8 @@ class MatPostProcess(params: MatParams) extends Module {
   // ---------------------------------------------------------------------------
   // Each response contains one C slot for one four-row group.  A one-entry
   // request queue registers the command-table lookup before the URAM checker.
-  private val readGroupPositionWidth = math.max(1, log2Ceil(resultBlockCount))
-  private val readCohortPositionWidth = math.max(1, log2Ceil(params.countCTile))
+  private val readGroupPositionWidth = resultParams.blockPositionWidth
+  private val readCohortPositionWidth = math.max(1, log2Ceil(matParams.countCTile))
   val readGroupPosition = RegInit(0.U(readGroupPositionWidth.W))
   val readCohortPosition = RegInit(0.U(readCohortPositionWidth.W))
   val selectedReadGroup = (resultBlockCount - 1).U - readGroupPosition
@@ -351,7 +343,7 @@ class MatPostProcess(params: MatParams) extends Module {
     (cReadCohortQ.deq.bits.baseIdx + readCohortPosition)(pendingStorePtrWidth - 1, 0)
   val selectedReadCmd = storeCommandTable(selectedReadPendingIdx)
   val readRequestNeeded = cReadCohortQ.deq.bits.rmwMask(readCohortPosition)
-  val readPosition = readGroupPosition * params.countCTile.U + selectedReadCmd.cSlot
+  val readPosition = readGroupPosition * matParams.countCTile.U + selectedReadCmd.cSlot
   val readCohortLast =
     (readCohortPosition +& 1.U) === cReadCohortQ.deq.bits.activeCount
   val readGroupLast = readGroupPosition === (resultBlockCount - 1).U
@@ -371,7 +363,7 @@ class MatPostProcess(params: MatParams) extends Module {
   val cReadCapacity = cReadFree =/= 0.U || cReadRelease
 
   val cReadReqQ = Module(new Queue(
-    new MatCReadReq(params, log2CReadTransactionCount), 1, pipe = true)).io
+    new MatCReadReq(matParams, resultParams), 1, pipe = true)).io
   cReadReqQ.enq.valid := cReadCohortQ.deq.valid && readRequestNeeded &&
     cReadCapacity
   cReadReqQ.enq.bits.position := readPosition
@@ -415,7 +407,7 @@ class MatPostProcess(params: MatParams) extends Module {
   busReadQ.enq.valid := io.busRResp.valid
   for (row <- 0 until collectorRowsPerBlock) {
     busReadQ.enq.bits.data(row) := VecInit(
-      io.busRResp.bits.data(row).map(SignedFPFrom(params.wE, params.wF, _)))
+      io.busRResp.bits.data(row).map(SignedFPFrom(matParams.wE, matParams.wF, _)))
   }
 
   // ---------------------------------------------------------------------------
@@ -427,8 +419,8 @@ class MatPostProcess(params: MatParams) extends Module {
   resultQ.enq.bits.data := resultBlockQ.deq.bits.data
   resultBlockQ.deq.ready := resultQ.enq.ready
 
-  private val writeGroupPositionWidth = math.max(1, log2Ceil(resultBlockCount))
-  private val storeReplaySlotWidth = math.max(1, log2Ceil(params.countCTile))
+  private val writeGroupPositionWidth = resultParams.blockPositionWidth
+  private val storeReplaySlotWidth = math.max(1, log2Ceil(matParams.countCTile))
   val writeGroupPosition = RegInit(0.U(writeGroupPositionWidth.W))
   val storeReplaySlot = RegInit(0.U(storeReplaySlotWidth.W))
   val selectedWriteGroup = (resultBlockCount - 1).U - writeGroupPosition
@@ -448,8 +440,8 @@ class MatPostProcess(params: MatParams) extends Module {
       "MatPostProcess selected a released command-table entry for store replay.")
   }
 
-  for (lane <- 0 until params.busWriteChannel) {
-    val row = (selectedRowBase + lane.U)(log2Ceil(params.cM) - 1, 0)
+  for (lane <- 0 until matParams.resultRowsPerBlock) {
+    val row = (selectedRowBase + lane.U)(log2Ceil(matParams.cM) - 1, 0)
     busWriteAddrQ.enq.bits.addr(lane) := selectedStoreCmd.addr +
       row * selectedStoreCmd.stride
   }
@@ -481,7 +473,7 @@ class MatPostProcess(params: MatParams) extends Module {
   // Accumulation pipeline, atomic C write, and response-token generation
   // ---------------------------------------------------------------------------
   class AtomicCWritePipeEntry extends Bundle {
-    val req = new MatAtomicCWriteReq(params)
+    val req = new MatCWriteReq(matParams)
     val pendingIdx = UInt(pendingStorePtrWidth.W)
     val commandLast = Bool()
   }
@@ -494,10 +486,10 @@ class MatPostProcess(params: MatParams) extends Module {
 
   val arithmeticInputsValid = resultQ.deq.valid && busWriteAddrQ.deq.valid &&
     (busWriteAddrQ.deq.bits.clear || busReadQ.deq.valid)
-  private val arithmeticLaneCount = params.busWriteChannel * params.cN
+  private val arithmeticLaneCount = resultParams.arithmeticLaneCount
   val fpAddPipe = Module(new PipelinedSignedFPAdder(SignedFPAddConfig(
-    inExpWidth = params.wE,
-    inSigWidth = params.wF,
+    inExpWidth = matParams.wE,
+    inSigWidth = matParams.wF,
     outExpWidth = 8,
     outSigWidth = 24,
     lanes = arithmeticLaneCount
@@ -510,11 +502,11 @@ class MatPostProcess(params: MatParams) extends Module {
   arithmeticMetaQ.enq.valid := arithmeticInputsValid && fpAddPipe.io.in.ready
   arithmeticMetaQ.enq.bits := busWriteAddrQ.deq.bits
 
-  val zeroFp = Wire(MatInnerSingedFP(params))
-  zeroFp.exp := (-(BigInt(1) << (params.wE - 1))).S(params.wE.W)
+  val zeroFp = Wire(MatInnerSingedFP(matParams))
+  zeroFp.exp := (-(BigInt(1) << (matParams.wE - 1))).S(matParams.wE.W)
   zeroFp.frac := 0.S
-  for (row <- 0 until params.busWriteChannel; col <- 0 until params.cN) {
-    val lane = row * params.cN + col
+  for (row <- 0 until matParams.resultRowsPerBlock; col <- 0 until matParams.cN) {
+    val lane = row * matParams.cN + col
     fpAddPipe.io.in.bits.a(lane) := resultQ.deq.bits.data(row)(col)
     fpAddPipe.io.in.bits.b(lane) := Mux(
       busWriteAddrQ.deq.bits.clear,
@@ -536,10 +528,10 @@ class MatPostProcess(params: MatParams) extends Module {
   atomicWriteIn.bits.req.last := arithmeticMetaQ.deq.bits.last
   atomicWriteIn.bits.pendingIdx := arithmeticMetaQ.deq.bits.pendingIdx
   atomicWriteIn.bits.commandLast := arithmeticMetaQ.deq.bits.commandLast
-  for (row <- 0 until params.busWriteChannel) {
+  for (row <- 0 until matParams.resultRowsPerBlock) {
     atomicWriteIn.bits.req.addr(row) := arithmeticMetaQ.deq.bits.addr(row)
-    atomicWriteIn.bits.req.data(row) := VecInit.tabulate(params.cN) { col =>
-      fpAddPipe.io.out.bits(row * params.cN + col)
+    atomicWriteIn.bits.req.data(row) := VecInit.tabulate(matParams.cN) { col =>
+      fpAddPipe.io.out.bits(row * matParams.cN + col)
     }.asTypeOf(atomicWriteIn.bits.req.data(row))
   }
 

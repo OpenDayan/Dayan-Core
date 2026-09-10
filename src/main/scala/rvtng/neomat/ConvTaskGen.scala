@@ -4,26 +4,26 @@ import chisel3._
 import chisel3.util._
 import _root_.circt.stage.ChiselStage
 
-class ConvTaskGen(params: MatParams) extends Module {
+class ConvTaskGen(matParams: MatTaskConfig) extends Module {
   val io = IO(new Bundle {
-    val cmdIn = Flipped(Decoupled(new ConvTask(params)))
-    val ldA = Decoupled(new DPALoadCmd(params, params.log2CountATile))
+    val cmdIn = Flipped(Decoupled(new ConvTask(matParams)))
+    val ldA = Decoupled(new DPALoadCmd(matParams, matParams.log2CountATile))
     val ldAAck = Input(Bool())
     val ldARelease = Input(Bool())
-    val ldB = Decoupled(new DPALoadCmd(params, params.log2CountBTile))
+    val ldB = Decoupled(new DPALoadCmd(matParams, matParams.log2CountBTile))
     val ldBAck = Input(Bool())
     val ldBRelease = Input(Bool())
-    val calc = Decoupled(new DPACalcCmd(params))
-    val pp = Decoupled(new DPAPostProcessCmd(params))
+    val calc = Decoupled(new DPACalcCmd(matParams))
+    val pp = Decoupled(new DPAPostProcessCmd(matParams))
     val ppAlloc = Flipped(Decoupled(Bool()))
   })
 
   private val cmdIn = Queue(io.cmdIn, 8)
 
-  val pA = Module(new ConvAProducerTaskGen(params))
-  val pB = Module(new ConvBProducerTaskGen(params))
-  val c = Module(new ConvConsumerTaskGen(params))
-  val pp = Module(new ConvPostProcessTaskGen(params))
+  val pA = Module(new ConvAProducerTaskGen(matParams))
+  val pB = Module(new ConvBProducerTaskGen(matParams))
+  val c = Module(new ConvConsumerTaskGen(matParams))
+  val pp = Module(new ConvPostProcessTaskGen(matParams))
 
   io.ldA <> Queue(pA.io.cmdOut, 2)
   pA.io.ackIn := io.ldAAck
@@ -39,7 +39,7 @@ class ConvTaskGen(params: MatParams) extends Module {
   io.calc <> Queue(c.io.cmdOut, 2)
   io.pp <> Queue(pp.io.cmdOut, 2)
 
-  val aCmd = Wire(DecoupledIO(new ConvAProducerTaskGenCmd(params)))
+  val aCmd = Wire(DecoupledIO(new ConvAProducerTaskGenCmd(matParams)))
   aCmd.valid := cmdIn.fire
   aCmd.bits.dataType := cmdIn.bits.dataType
   aCmd.bits.bf16 := cmdIn.bits.bf16
@@ -66,7 +66,7 @@ class ConvTaskGen(params: MatParams) extends Module {
   aCmd.bits.strideDilationH := cmdIn.bits.strideDilationH
   aCmd.bits.strideDilationW := cmdIn.bits.strideDilationW
 
-  val bCmd = Wire(DecoupledIO(new ConvBProducerTaskGenCmd(params)))
+  val bCmd = Wire(DecoupledIO(new ConvBProducerTaskGenCmd(matParams)))
   bCmd.valid := cmdIn.fire
   bCmd.bits.dataType := cmdIn.bits.dataType
   bCmd.bits.bf16 := cmdIn.bits.bf16
@@ -85,7 +85,7 @@ class ConvTaskGen(params: MatParams) extends Module {
   bCmd.bits.taskHo := cmdIn.bits.taskHo
   bCmd.bits.taskWo := cmdIn.bits.taskWo
 
-  val cCmd = Wire(DecoupledIO(new ConvConsumerTaskGenCmd(params)))
+  val cCmd = Wire(DecoupledIO(new ConvConsumerTaskGenCmd(matParams)))
   cCmd.valid := cmdIn.fire
   cCmd.bits.dataType := cmdIn.bits.dataType
   cCmd.bits.bf16 := cmdIn.bits.bf16
@@ -96,7 +96,7 @@ class ConvTaskGen(params: MatParams) extends Module {
   cCmd.bits.taskHo := cmdIn.bits.taskHo
   cCmd.bits.taskWo := cmdIn.bits.taskWo
 
-  val ppCmd = Wire(DecoupledIO(new ConvPostProcessTaskGenCmd(params)))
+  val ppCmd = Wire(DecoupledIO(new ConvPostProcessTaskGenCmd(matParams)))
   ppCmd.valid := cmdIn.fire
   ppCmd.bits.dataType := cmdIn.bits.dataType
   ppCmd.bits.addr := cmdIn.bits.cBaseAddr

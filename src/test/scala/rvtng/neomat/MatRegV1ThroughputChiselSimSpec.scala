@@ -15,9 +15,19 @@ import rvtng.neouram.{PartialURAM, URAMParms}
 import rvtng.top.{TensorInst, TensorResp}
 
 import scala.collection.mutable.ArrayBuffer
+import scala.io.Source
 
 class MatRegV1ThroughputHarness(params: MatParams) extends Module {
   private val inner = Module(new MatTop(params))
+  require(inner.io.uramIfs(0).params.portCount == params.a.portCount)
+  require(inner.io.uramIfs(1).params.portCount == params.b.portCount)
+  require(inner.io.uramIfs.map(_.params.portCount).toSeq == Seq(
+    params.a.portCount, params.b.portCount,
+    1, 1, params.resultRowsPerBlock, params.resultRowsPerBlock))
+  inner.io.uramIfs.zipWithIndex.foreach { case (channel, index) =>
+    val p = channel.params
+    println(s"""MATREG_CHANNEL {"cM":${params.cM},"cN":${params.cN},"channel":$index,"ports":${p.portCount},"port_bytes":${p.portBytes},"id_bits":${p.idWidth},"fifo_depth":${p.fifoSize}}""")
+  }
   private val uram = PartialURAM(inner.io.uramIfs)
 
   val io = IO(new Bundle {
@@ -102,18 +112,13 @@ class MatRegV1ThroughputHarness(params: MatParams) extends Module {
   dontTouch(io.waveobsUramReqReady)
 }
 
-class MatRegV1ThroughputChiselSimSpec
+abstract class MatShapeThroughputChiselSimSpec(cM: Int, cN: Int)
     extends AnyFlatSpec
     with rvtng.IsolatedChiselSim {
-  private val traceDepth = sys.env
-    .get("RVTNG_CHISELSIM_TRACE_DEPTH")
-    .fold(99)(_.toInt)
-  private val excludeDPArrayTrace =
-    sys.env.get("RVTNG_CHISELSIM_EXCLUDE_DPARRAY_TRACE").contains("1")
   private val traceConfig = ChiselSimTraceConfig(
-    depth = Some(traceDepth),
+    depth = Some(sys.env.get("RVTNG_CHISELSIM_TRACE_DEPTH").fold(99)(_.toInt)),
     excludedScopes =
-      if (excludeDPArrayTrace)
+      if (sys.env.get("RVTNG_CHISELSIM_EXCLUDE_DPARRAY_TRACE").contains("1"))
         Seq(ChiselSimTraceScope("*.MatExec.dpa.tile_*.dpArray"))
       else Seq.empty
   )
@@ -127,10 +132,13 @@ class MatRegV1ThroughputChiselSimSpec
       elementBits: Int,
       scaled: Boolean,
       expectedCalc: Int,
-      legacySwizzle: (BigInt, BigInt, BigInt)
+      kernelSwizzle: (BigInt, BigInt, BigInt)
   )
 
+  private case class SwizzleCase(name: String, values: (BigInt, BigInt, BigInt))
+
   private case class CycleSample(
+      taskAdmission: Boolean,
       dpa: Boolean,
       calcValid: Boolean,
       calcReady: Boolean,
@@ -172,14 +180,69 @@ class MatRegV1ThroughputChiselSimSpec
       scaled = false, 2304, (0x070301, 0x070301, 0x070106))
   )
 
+  // Preserve the baseline number of output tiles in each array direction.
+  private val gemmM = 4 * cM
+  private val gemmN = 16 * cN
+  private val convHo = 8
+  private val convWo = 2 * cM
+  private val convCo = 4 * cN
+  private val convHi = convHo + 2
+  private val convWi = convWo + 2
+
   private val swizzleProfile =
-    sys.env.getOrElse("RVTNG_MATREG_SWIZZLE_PROFILE", "zero") match {
-      case profile @ ("zero" | "legacy") => profile
+    sys.env.getOrElse("RVTNG_MATREG_SWIZZLE_PROFILE", "shape") match {
+      case profile @ ("zero" | "kernels" | "legacy" | "shape") => profile
       case other =>
         throw new IllegalArgumentException(
-          s"Unknown RVTNG_MATREG_SWIZZLE_PROFILE `$other`; expected zero or legacy"
+          s"Unknown RVTNG_MATREG_SWIZZLE_PROFILE `$other`; expected zero, kernels or shape"
         )
     }
+
+  // Selected from 665 RTL trials after bank-mapping screening. Minimize total
+  // cycles, then Calc span; these are task-specific, not universal layouts.
+  private val measuredSwizzles: Map[(Int, Int, String), (BigInt, BigInt, BigInt)] = Map(
+    (4, 8, "bf16_gemm") -> (0x070301, 0x050204, 0x050204),
+    (4, 8, "bf16_conv") -> (0x070301, 0x050204, 0x000000),
+    (4, 8, "mxfp8_gemm") -> (0x000000, 0x060402, 0x050204),
+    (4, 8, "fp4_gemm") -> (0x070301, 0x050204, 0x050204),
+    (4, 8, "fp4_conv") -> (0x000000, 0x060104, 0x070301),
+    (4, 8, "mxfp4_gemm") -> (0x000000, 0x060302, 0x050204)
+  )
+
+  // npu-kernels 489fb3acd06f, include/neomat_matreg_swizzle.hpp.
+  // The earlier df6add83dde0 A/B=0 defaults are not the optimized 10-case baseline.
+  private def defaultSwizzle(cfg: MatRegCase): SwizzleCase = {
+    val family = if (cfg.name.startsWith("fp8_")) cfg.name.replace("fp8_", "bf16_")
+      else cfg.name.replace("sint4_", "fp4_")
+    val values = if (swizzleProfile == "zero") (BigInt(0), BigInt(0), BigInt(0))
+      else if (swizzleProfile == "shape" && (cM, cN) != (16, 8))
+        measuredSwizzles((cM, cN, family))
+      else cfg.kernelSwizzle
+    SwizzleCase(swizzleProfile, values)
+  }
+
+  // Optional CSV: shape,case,variant,a,b,c (hex MBS). Every row runs in a
+  // fresh simulator/reset while sharing the compiled RTL for this shape.
+  private lazy val swizzlePlan = sys.env.get("RVTNG_MATREG_SWIZZLE_PLAN").map { path =>
+    val source = Source.fromFile(path)
+    try source.getLines().filter(line => line.nonEmpty && !line.startsWith("#"))
+      .map { line =>
+        val fields = line.split(",").map(_.trim)
+        require(fields.length == 6, s"Invalid swizzle plan row: $line")
+        require(fields(2).matches("[A-Za-z0-9_-]+"), s"Invalid variant name: ${fields(2)}")
+        val values = fields.drop(3).map(value => BigInt(value.stripPrefix("0x"), 16))
+        require(values.forall(value => value >= 0 && value < (BigInt(1) << 24)))
+        (fields(0), fields(1), SwizzleCase(fields(2), (values(0), values(1), values(2))))
+      }.toVector
+    finally source.close()
+  }
+
+  private def selectedSwizzles(cfg: MatRegCase): Seq[SwizzleCase] = swizzlePlan match {
+    case None => Seq(defaultSwizzle(cfg))
+    case Some(plan) => plan.collect {
+      case (shape, name, variant) if shape == s"${cM}x${cN}" && name == cfg.name => variant
+    }
+  }
 
   private val maxWaitCycles =
     sys.env
@@ -188,26 +251,28 @@ class MatRegV1ThroughputChiselSimSpec
       .fold(1000000L)(_.toLong)
   require(maxWaitCycles > 0, "RVTNG_MATREG_TIMEOUT_CYCLES must be positive")
 
+  // Default measures the first MAT after reset. Two unmeasured warmups permit
+  // comparison with the historical npu-kernels single-MAT measurement.
+  private val warmupTasks = sys.env.get("RVTNG_MATREG_WARMUP_TASKS").fold(0)(_.toInt)
+  require(warmupTasks == 0 || warmupTasks == 2,
+    "RVTNG_MATREG_WARMUP_TASKS must be 0 (cold) or 2 (historical baseline)")
+
   private val uramParams = URAMParms()
   private val params = MatParams(
-    addrWidth = uramParams.addrWidth,
     MNKWidth = 16,
     sM = 2,
     sN = 2,
     sK = 16,
-    cM = 16,
-    cN = 8,
-    cK = 32,
+    cM = cM,
+    cN = cN,
     wE = 9,
     wF = 25,
-    busChannel = 8,
-    channelWidth = 32,
     tcsrBanks = 8,
     uramParms = uramParams
   )
 
   private lazy val compiled = compileCached(
-    cacheKey = "neomat-matreg-v1-throughput-production-shape-v1",
+    cacheKey = s"neomat-matreg-v1-throughput-${cM}x${cN}-review-v1",
     module = new MatRegV1ThroughputHarness(params),
     firtoolOpts = Array("-disable-all-randomization"),
     traceConfig = traceConfig
@@ -249,7 +314,8 @@ class MatRegV1ThroughputChiselSimSpec
 
   private def runCase(
       dut: MatRegV1ThroughputHarness,
-      cfg: MatRegCase
+      cfg: MatRegCase,
+      swizzle: SwizzleCase
   ): Long = {
     var cycle = 0L
     var profiling = false
@@ -258,6 +324,7 @@ class MatRegV1ThroughputChiselSimSpec
     def sample(): Unit = {
       if (profiling) {
         samples += CycleSample(
+          taskAdmission = bool(dut.io.waveobsTaskAdmission),
           dpa = bool(dut.io.waveobsDpaInValid),
           calcValid = bool(dut.io.waveobsCalcValid),
           calcReady = bool(dut.io.waveobsCalcReady),
@@ -339,17 +406,16 @@ class MatRegV1ThroughputChiselSimSpec
     def configureGemm(): Unit = {
       val aStride = cfg.reduction * cfg.elementBits / 8
       val bStride = cfg.reduction * cfg.elementBits / 8
-      val (aSwizzle, bSwizzle, cSwizzle) =
-        if (swizzleProfile == "legacy") cfg.legacySwizzle else (BigInt(0), BigInt(0), BigInt(0))
-      writeCsr(3, 63)
-      writeCsr(7, 127)
+      val (aSwizzle, bSwizzle, cSwizzle) = swizzle.values
+      writeCsr(3, gemmM - 1)
+      writeCsr(7, gemmN - 1)
       writeCsr(0, cfg.reduction - 1)
       writeCsr(8, aStride)
       writeCsr(12, bStride)
-      writeCsr(13, 128 * 4)
+      writeCsr(13, gemmN * 4)
       if (cfg.scaled) {
-        writeCsr(19, 4 * 64)
-        writeCsr(23, 16 * 32)
+        writeCsr(19, (gemmM / params.cM) * params.aScale.ownerBytes)
+        writeCsr(23, (gemmN / params.cN) * params.bScale.ownerBytes)
       }
       writeCsr(15, aSwizzle)
       writeCsr(16, bSwizzle)
@@ -360,24 +426,23 @@ class MatRegV1ThroughputChiselSimSpec
 
     def configureConv(): Unit = {
       val ciBytes = cfg.reduction * cfg.elementBits / 8
-      val (iSwizzle, kSwizzle, oSwizzle) =
-        if (swizzleProfile == "legacy") cfg.legacySwizzle else (BigInt(0), BigInt(0), BigInt(0))
+      val (iSwizzle, kSwizzle, oSwizzle) = swizzle.values
       val wiStride = ciBytes
-      val hiStride = 34 * wiStride
+      val hiStride = convWi * wiStride
       val wkStride = ciBytes
       val hkStride = 3 * wkStride
       val coStride = 3 * 3 * ciBytes
-      val woStride = 32 * 4
-      val hoStride = 32 * woStride
+      val woStride = convCo * 4
+      val hoStride = convWo * woStride
       Seq(
         0 -> cfg.reduction,
-        1 -> 34,
-        2 -> 10,
-        3 -> 32,
-        4 -> 8,
+        1 -> convWi,
+        2 -> convHi,
+        3 -> convWo,
+        4 -> convHo,
         5 -> 3,
         6 -> 3,
-        7 -> 32,
+        7 -> convCo,
         8 -> wiStride,
         9 -> hiStride,
         10 -> wkStride,
@@ -387,11 +452,11 @@ class MatRegV1ThroughputChiselSimSpec
         14 -> hoStride
       ).foreach { case (offset, value) => writeCsr(offset, value) }
       if (cfg.scaled) {
-        writeCsr(19, 3 * 3 * 8 * 2 * 64)
+        writeCsr(19, 3 * 3 * convHo * (convWo / cM) * params.aScale.ownerBytes)
         writeCsr(20, 0)
         writeCsr(21, 0)
         writeCsr(22, 0)
-        writeCsr(23, 3 * 3 * 4 * 32)
+        writeCsr(23, 3 * 3 * (convCo / cN) * params.bScale.ownerBytes)
       }
       writeCsr(15, iSwizzle)
       writeCsr(16, kSwizzle)
@@ -418,11 +483,10 @@ class MatRegV1ThroughputChiselSimSpec
     }
 
     val taskWord = if (cfg.conv) convTaskWord else matTaskWord
-    for (_ <- 0 until 2) {
+    for (_ <- 0 until warmupTasks) {
       sendInst(taskWord, rs1 = uramA, rs2 = uramB, rd = uramC)
       waitBarrier()
     }
-
     val profileStart = sendInst(
       taskWord,
       rs1 = uramA,
@@ -434,14 +498,18 @@ class MatRegV1ThroughputChiselSimSpec
     profiling = false
     dut.io.profileActive.poke(false.B)
 
-    val activeIndices = samples.indices.filter(idx => samples(idx).dpa)
-    assert(activeIndices.nonEmpty, s"${cfg.name}: no DPA activity")
+    assert(samples.count(_.taskAdmission) == 1, s"${cfg.name}: expected exactly one MAT")
+    val activeIndices = samples.indices.filter(idx => samples(idx).calcValid && samples(idx).calcReady)
+    assert(activeIndices.nonEmpty, s"${cfg.name}: no Calc activity")
     val first = activeIndices.head
     val last = activeIndices.last
     val body = samples.slice(first, last + 1)
     val calc = activeIndices.size
     val span = last - first + 1
     val total = (profileEnd - profileStart + 1).toInt
+    val dpaIndices = samples.indices.filter(idx => samples(idx).dpa)
+    assert(dpaIndices.size == calc && dpaIndices.head == first + 2 && dpaIndices.last == last + 2)
+    assert(samples.size == total)
 
     def count(predicate: CycleSample => Boolean): Int = body.count(predicate)
     val counters = Seq(
@@ -449,7 +517,7 @@ class MatRegV1ThroughputChiselSimSpec
       "calc_backpressure" -> count(s => s.calcValid && !s.calcReady),
       "ld_a_backpressure" -> count(s => s.ldAValid && !s.ldAReady),
       "ld_b_backpressure" -> count(s => s.ldBValid && !s.ldBReady),
-      "pp_alloc_backpressure" -> count(s => s.ppAllocValid && !s.ppAllocReady),
+      "pp_alloc_credit_idle" -> count(s => s.ppAllocValid && !s.ppAllocReady),
       "result_valid" -> count(_.resultValid),
       "c_read_req_backpressure" ->
         count(s => s.cReadReqValid && !s.cReadReqReady),
@@ -463,36 +531,61 @@ class MatRegV1ThroughputChiselSimSpec
         count(s => (s.uramReqValid & 0x20) != 0 && (s.uramReqReady & 0x20) == 0)
     )
 
-    assert(
-      calc == cfg.expectedCalc,
-      s"${cfg.name}: expected ${cfg.expectedCalc} Calc cycles, observed $calc"
-    )
+    val peakOpsPerCycle = params.cM * params.cN *
+      (if (cfg.elementBits == 16) 32 else if (cfg.elementBits == 8) 64 else 256)
+    val outputElements = if (cfg.conv) convHo * convWo * convCo else gemmM * gemmN
+    val logicalOps = BigInt(2) * outputElements * cfg.reduction * (if (cfg.conv) 9 else 1)
+    val expectedCalc = (logicalOps / peakOpsPerCycle).toInt
+    assert(logicalOps == BigInt(expectedCalc) * peakOpsPerCycle)
+    assert(expectedCalc == cfg.expectedCalc && calc == expectedCalc,
+      s"${cfg.name}: expected ${cfg.expectedCalc} Calc cycles, derived $expectedCalc, observed $calc")
+    val opsPerCycle = logicalOps.toDouble / total
+    val bodyOpsPerCycle = logicalOps.toDouble / span
+    val requestCounters = Seq.tabulate(6) { channel =>
+      val mask = 1 << channel
+      s"uram_channel_${channel}_requests" -> samples.count(s =>
+        (s.uramReqValid & mask) != 0 && (s.uramReqReady & mask) != 0)
+    }
+
     val attainment = calc.toDouble * 100.0 / span.toDouble
-    val counterJson = counters
+    val counterJson = (counters ++ requestCounters)
       .map { case (name, value) => s""""$name":$value""" }
       .mkString(",")
+    val sizeJson = if (cfg.conv)
+      s""""hi":$convHi,"wi":$convWi,"ci":${cfg.reduction},"ho":$convHo,"wo":$convWo,"co":$convCo,"hk":3,"wk":3"""
+    else s""""m":$gemmM,"n":$gemmN,"k":${cfg.reduction}"""
+    val (aSwizzle, bSwizzle, cSwizzle) = swizzle.values
     println(
-      f"""MATREG_RESULT {"case":"${cfg.name}","label":"${cfg.label}","swizzle_profile":"$swizzleProfile","calc":$calc,"span":$span,"body_holes":${span - calc},"total":$total,"attainment":$attainment%.4f,"startup":$first,"drain":${samples.size - 1 - last},"counters":{$counterJson}}"""
+      f"""MATREG_RESULT {"case":"${cfg.name}","cM":$cM,"cN":$cN,"size":{$sizeJson},"variant":"${swizzle.name}","a_swizzle":"0x${aSwizzle.toString(16)}","b_swizzle":"0x${bSwizzle.toString(16)}","c_swizzle":"0x${cSwizzle.toString(16)}","warmup_tasks":$warmupTasks,"measured_tasks":1,"task_admissions":1,"cycle_boundary":"mat_inst_fire_to_barrier","logical_ops":$logicalOps,"peak_ops_per_cycle":$peakOpsPerCycle,"ops_per_cycle":$opsPerCycle%.4f,"body_ops_per_cycle":$bodyOpsPerCycle%.4f,"label":"${cfg.label}","swizzle_profile":"$swizzleProfile","theoretical_calc":$expectedCalc,"calc":$calc,"span":$span,"body_holes":${span - calc},"total":$total,"attainment":$attainment%.4f,"startup":$first,"drain":${samples.size - 1 - last},"counters":{$counterJson}}"""
     )
     cycle
   }
 
-  behavior of "matreg v1 production-shape ChiselSim throughput"
+  behavior of s"matreg v1 ${cM}x${cN} ChiselSim throughput"
 
   it should "reproduce the selected single-MAT cases" in {
+    val a = params.a
+    val b = params.b
+    println(s"""MATREG_STATIC {"cM":$cM,"cN":$cN,"a_ports":${a.portCount},"b_ports":${b.portCount},"a_banks":${a.storageBankCount},"b_banks":${b.storageBankCount},"a_base_transactions":${a.baseTransactionCount},"b_base_transactions":${b.baseTransactionCount},"a_scale_words":${params.aScale.wordCount},"b_scale_words":${params.bScale.wordCount},"c_row_bytes":${cN * 4},"result_queue_blocks":${params.bufferedResultTiles * params.c.blocksPerTile},"total_ports":${a.portCount + b.portCount + 10}}""")
     val simulation = compiled
-    selectedCases.foreach { cfg =>
-      NeomatSramTestUtils.resetSramProtoDefinitions()
-      var simulatedCycles = 0L
-      val startedAt = System.nanoTime()
-      simulation.run(cfg.name) { dut =>
-        simulatedCycles = runCase(dut, cfg)
+    val scenarios = for (cfg <- selectedCases; swizzle <- selectedSwizzles(cfg)) yield (cfg, swizzle)
+    require(scenarios.nonEmpty, s"No scenarios selected for ${cM}x${cN}")
+    require(scenarios.map { case (cfg, swizzle) => (cfg.name, swizzle.name) }.distinct.size == scenarios.size,
+      "Swizzle plan contains duplicate case/variant names")
+    NeomatSramTestUtils.resetSramProtoDefinitions()
+    val runs = scenarios.map { case (cfg, swizzle) =>
+      s"${cfg.name}-${swizzle.name}" -> { (dut: MatRegV1ThroughputHarness) =>
+        val startedAt = System.nanoTime()
+        val simulatedCycles = runCase(dut, cfg, swizzle)
+        val wallSeconds = (System.nanoTime() - startedAt).toDouble / 1e9
+        val cyclesPerSecond = simulatedCycles.toDouble / wallSeconds
+        println(
+          f"""MATREG_RUNTIME {"case":"${cfg.name}","variant":"${swizzle.name}","cycles":$simulatedCycles,"wall_seconds":$wallSeconds%.6f,"cycles_per_second":$cyclesPerSecond%.3f}"""
+        )
       }
-      val wallSeconds = (System.nanoTime() - startedAt).toDouble / 1e9
-      val cyclesPerSecond = simulatedCycles.toDouble / wallSeconds
-      println(
-        f"""MATREG_RUNTIME {"case":"${cfg.name}","cycles":$simulatedCycles,"wall_seconds":$wallSeconds%.6f,"cycles_per_second":$cyclesPerSecond%.3f}"""
-      )
     }
+    simulation.runParallel(runs: _*)
   }
 }
+
+class MatRegV1ThroughputChiselSimSpec extends MatShapeThroughputChiselSimSpec(16, 8)

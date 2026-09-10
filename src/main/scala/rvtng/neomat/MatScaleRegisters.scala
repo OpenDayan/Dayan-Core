@@ -6,23 +6,9 @@ import _root_.circt.stage.ChiselStage
 import rvtng.utils.URAMRange
 import xs.utils.sram.SRAMTemplate
 
-object MatScaleRegisters {
-  final val GroupsPerWord = 4
-  final val LanesPerWord = 8
-  final val WordBytes = 32
-
-  def transactionCount(lanes: Int): Int =
-    (lanes + LanesPerWord - 1) / LanesPerWord
-
-  def positionWidth(lanes: Int): Int =
-    math.max(1, log2Ceil(transactionCount(lanes)))
-
-  def ownerBytes(lanes: Int): Int = transactionCount(lanes) * WordBytes
-}
-
 /** Atomic binding between one payload slot and one packed-scale owner. */
 class ScaleBindCmd(
-  params: MatParams,
+  matParams: MatTaskConfig,
   slotIdWidth: Int,
   ownerIdWidth: Int
 ) extends Bundle {
@@ -30,54 +16,50 @@ class ScaleBindCmd(
   val ownerId = UInt(ownerIdWidth.W)
   val groupSel = UInt(2.W)
   val ownerLast = Bool()
-  val ownerAddr = UInt(params.addrWidth.W)
+  val ownerAddr = UInt(matParams.addrWidth.W)
   val uramRange = new URAMRange
 }
 
 /** Packed GEMM companion-scale storage.
   *
-  * Software supplies one aligned 8-lane by 4-group word per B owner and two
-  * such words per A owner.  Slot metadata selects an owner and, for MXFP8,
+  * Software supplies aligned 8-lane by 4-group words; each owner stores
+  * enough words for its operand lanes.  Slot metadata selects an owner and, for MXFP8,
   * one of the four K32 groups.  Owner lifetime is entirely described by
   * live/ready/closed/reference-count state.
   */
 class MatScaleRegisters(
-  params: MatParams,
-  log2CountXTile: Int,
-  lanes: Int
+  matParams: MatTaskConfig,
+  scaleParams: MatScaleParams
 ) extends Module {
-  import MatScaleRegisters._
-
-  require(params.cK == 32,
-    "Packed-scale groups track the 32-element compute K atom.")
-  require(lanes > 0 && lanes <= 16,
-    "Packed-scale storage supports at most two eight-lane words per owner.")
-  require(params.channelWidth == WordBytes && params.uramParms.uramWord == WordBytes,
-    "Packed-scale channels transfer one 32-byte URAM word.")
-  private val slotIdWidth = math.max(1, log2CountXTile)
-  private val slotCount = 1 << log2CountXTile
-  private val ownerIdWidth = slotIdWidth
-  private val ownerCount = slotCount
-  private val wordCount = transactionCount(lanes)
-  private val positionWidth = MatScaleRegisters.positionWidth(lanes)
-  private val refCountWidth = log2Ceil(GroupsPerWord + 1)
-  private val wordOffsetBits = log2Ceil(WordBytes)
+  import MatProtocol._
+  require(matParams.cK == BaseKBytes && matParams.channelWidth == ScaleWordBytes &&
+    matParams.uramParms.uramWord == ScaleWordBytes)
+  require(scaleParams.wordCount <= 2, "Scale storage supports at most two words per owner.")
+  private val lanes = scaleParams.lanes
+  private val slotIdWidth = scaleParams.ownerIdWidth
+  private val slotCount = scaleParams.ownerCount
+  private val ownerIdWidth = scaleParams.ownerIdWidth
+  private val ownerCount = scaleParams.ownerCount
+  private val wordCount = scaleParams.wordCount
+  private val positionWidth = scaleParams.positionWidth
+  private val refCountWidth = scaleParams.refCountWidth
+  private val wordOffsetBits = scaleParams.wordOffsetBits
 
   private def scaleFromRaw(byte: UInt): SInt =
     Cat(0.U(1.W), byte).asSInt - 127.S(9.W)
 
   val io = IO(new Bundle {
     val cmdIn = Flipped(Decoupled(
-      new ScaleBindCmd(params, slotIdWidth, ownerIdWidth)))
+      new ScaleBindCmd(matParams, slotIdWidth, ownerIdWidth)))
     val busReq = Decoupled(
-      new MatScaleReadReq(params, ownerIdWidth, positionWidth))
+      new MatScaleReadReq(matParams, scaleParams))
     val busResp = Flipped(Decoupled(
-      new MatScaleReadResp(params, ownerIdWidth, positionWidth)))
+      new MatScaleReadResp(scaleParams)))
 
     val re = Input(Bool())
     val readSlot = Input(UInt(slotIdWidth.W))
     val readIsMxfp4D1 = Input(Bool())
-    val data = Output(Vec(lanes, Vec(GroupsPerWord, SInt(9.W))))
+    val data = Output(Vec(lanes, Vec(ScaleGroupsPerWord, SInt(9.W))))
 
     val querySlot = Input(UInt(slotIdWidth.W))
     val queryReady = Output(Bool())
@@ -117,7 +99,7 @@ class MatScaleRegisters(
   // owner in the same cycle.
   val issueActive = RegInit(false.B)
   val issueOwner = Reg(UInt(ownerIdWidth.W))
-  val issueAddr = Reg(UInt(params.addrWidth.W))
+  val issueAddr = Reg(UInt(matParams.addrWidth.W))
   val issueUramRange = Reg(new URAMRange)
   val issuePosition = if (wordCount > 1)
     Some(Reg(UInt(positionWidth.W))) else None
@@ -137,7 +119,7 @@ class MatScaleRegisters(
   io.busReq.bits.ownerId := issueOwner
   io.busReq.bits.position := currentIssuePosition
   io.busReq.bits.addr := issueAddr +
-    (currentIssuePosition.pad(params.addrWidth) << wordOffsetBits)(params.addrWidth - 1, 0)
+    (currentIssuePosition.pad(matParams.addrWidth) << wordOffsetBits)(matParams.addrWidth - 1, 0)
   io.busReq.bits.uramRange := issueUramRange
 
   io.busResp.ready := true.B
@@ -147,12 +129,12 @@ class MatScaleRegisters(
   val responseCompletesOwner = responseFire &&
     responsePosition === (wordCount - 1).U
 
-  // One logical 1R1W bank per packed word: A has two, B has one.
-  val wordReadData = Wire(Vec(wordCount, Vec(WordBytes, UInt(8.W))))
+  // One logical 1R1W bank per packed word.
+  val wordReadData = Wire(Vec(wordCount, Vec(ScaleWordBytes, UInt(8.W))))
   val readOwner = slotOwner(io.readSlot)
   for (word <- 0 until wordCount) {
     val storage = Module(new SRAMTemplate(
-      gen = Vec(WordBytes, UInt(8.W)),
+      gen = Vec(ScaleWordBytes, UInt(8.W)),
       set = ownerCount,
       way = 1,
       singlePort = false,
@@ -170,10 +152,10 @@ class MatScaleRegisters(
 
   val readGroup = RegEnable(slotGroup(io.readSlot), io.re)
   for (lane <- 0 until lanes) {
-    val word = lane / LanesPerWord
-    val laneInWord = lane % LanesPerWord
-    val laneBase = laneInWord * GroupsPerWord
-    for (group <- 0 until GroupsPerWord) {
+    val word = lane / ScaleLanesPerWord
+    val laneInWord = lane % ScaleLanesPerWord
+    val laneBase = laneInWord * ScaleGroupsPerWord
+    for (group <- 0 until ScaleGroupsPerWord) {
       val mxfp4Raw = wordReadData(word)(laneBase + group)
       val mxfp8Raw = wordReadData(word)(
         laneBase.U(wordOffsetBits.W) + readGroup.pad(wordOffsetBits))
@@ -252,8 +234,9 @@ class MatScaleRegisters(
 }
 
 object MatScaleRegistersMain extends App {
+  private val matParams = MatParams()
   ChiselStage.emitSystemVerilog(
-    new MatScaleRegisters(MatParams(sM = 2, sN = 2, sK = 16), 5, 16),
+    new MatScaleRegisters(matParams, matParams.aScale),
     firtoolOpts = Array(
       "-disable-all-randomization",
       "-strip-debug-info",

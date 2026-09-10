@@ -11,7 +11,7 @@ import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
 class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
-  private val params = MatParams(
+  private val params = MatTaskParams(
     addrWidth = 8,
     MNKWidth = 8,
     sM = 1,
@@ -20,10 +20,9 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     cM = 16,
     cN = 1,
     cK = 1,
-    busChannel = 8,
     channelWidth = 1
   )
-  private val row32Params = MatParams(
+  private val row32Params = MatTaskParams(
     addrWidth = 8,
     MNKWidth = 8,
     sM = 1,
@@ -32,9 +31,11 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     cM = 1,
     cN = 1,
     cK = 32,
-    busChannel = 1,
     channelWidth = 32
   )
+
+  private val operand = MatOperandParams(lanes = 16, slotCount = 2, portCount = 8, portBytes = 1)
+  private val row32Operand = MatOperandParams(lanes = 1, slotCount = 2, portCount = 1, portBytes = 32)
 
   private def pokeRespMeta(
     resp: MatTileReadResp,
@@ -59,7 +60,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   it should "apply wiValidMask to the upper transaction lanes as well" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatTileRegisters(params, log2CountXTile = 1, dataWidth = 16)) { dut =>
+    simulate(new MatTileRegisters(params, operand)) { dut =>
       dut.io.re.poke(false.B)
       dut.io.regId.poke(0.U)
       dut.io.cmdIn.valid.poke(false.B)
@@ -88,7 +89,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.busResp.bits.position.poke(0.U)
       pokeRespMeta(dut.io.busResp.bits, NeoMatDataType.bf16,
         wideK = false, padMask = 0x00ff, last = false)
-      for (c <- 0 until params.busChannel) {
+      for (c <- 0 until operand.portCount) {
         dut.io.busResp.bits.data(c)(0).poke((c + 1).U)
       }
       dut.clock.step()
@@ -96,7 +97,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.busResp.bits.position.poke(1.U)
       pokeRespMeta(dut.io.busResp.bits, NeoMatDataType.bf16,
         wideK = false, padMask = 0x00ff, last = true)
-      for (c <- 0 until params.busChannel) {
+      for (c <- 0 until operand.portCount) {
         dut.io.busResp.bits.data(c)(0).poke((c + 17).U)
       }
       dut.clock.step()
@@ -118,7 +119,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   it should "clear stale invalid lanes when a physical slot is reused by a masked load" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatTileRegisters(params, log2CountXTile = 1, dataWidth = 16)) { dut =>
+    simulate(new MatTileRegisters(params, operand)) { dut =>
       dut.io.re.poke(false.B)
       dut.io.regId.poke(0.U)
       dut.io.cmdIn.valid.poke(false.B)
@@ -158,7 +159,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
           }
           assert(guard < 100, s"tile chunk $chunk request did not appear")
           dut.io.busReq.bits.position.expect(chunk.U)
-          val localMask = (mask >> (chunk * params.busChannel)) & 0xff
+          val localMask = (mask >> (chunk * operand.portCount)) & 0xff
           dut.io.busReq.bits.portMask.expect(localMask.U)
           val last = dut.io.busReq.bits.last.peek().litToBoolean
 
@@ -169,7 +170,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
           resp.bits.position.poke(chunk.U)
           pokeRespMeta(resp.bits, NeoMatDataType.fp8E4M3, wideK = false,
             padMask = mask, last = last)
-          for (port <- 0 until params.busChannel) {
+          for (port <- 0 until operand.portCount) {
             val active = localMask.testBit(port)
             // Invalid response channels carry poison even though valid is low.
             resp.bits.data(port)(0)
@@ -209,7 +210,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   it should "issue two continuous K groups for FP4 wide-K loads" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatTileRegisters(params, log2CountXTile = 1, dataWidth = 16)) { dut =>
+    simulate(new MatTileRegisters(params, operand)) { dut =>
       dut.io.re.poke(false.B)
       dut.io.regId.poke(0.U)
       dut.io.cmdIn.valid.poke(false.B)
@@ -249,7 +250,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.io.busResp.bits.position.poke(pos.U)
         pokeRespMeta(dut.io.busResp.bits, NeoMatDataType.fp4, wideK = true,
           padMask = 0xffff, last = pos == expectedAddrs.length - 1)
-        for (c <- 0 until params.busChannel) {
+        for (c <- 0 until operand.portCount) {
           dut.io.busResp.bits.data(c)(0).poke((base + c + 1).U)
         }
         dut.clock.step()
@@ -283,7 +284,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   it should "preserve group0 then group1 order in a 32-byte FP4 row" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatTileRegisters(row32Params, log2CountXTile = 1, dataWidth = 32)) { dut =>
+    simulate(new MatTileRegisters(row32Params, row32Operand)) { dut =>
       dut.io.re.poke(false.B)
       dut.io.regId.poke(0.U)
       dut.io.cmdIn.valid.poke(false.B)
@@ -360,7 +361,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   it should "store BF16 rows as internal TF32 words before calc reads" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatTileRegisters(row32Params, log2CountXTile = 1, dataWidth = 32)) { dut =>
+    simulate(new MatTileRegisters(row32Params, row32Operand)) { dut =>
       dut.io.re.poke(false.B)
       dut.io.regId.poke(0.U)
       dut.io.cmdIn.valid.poke(false.B)
@@ -424,7 +425,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   it should "double-read TF16 containers and pack both halves as FP14" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatTileRegisters(row32Params, log2CountXTile = 1, dataWidth = 32)) { dut =>
+    simulate(new MatTileRegisters(row32Params, row32Operand)) { dut =>
       dut.io.re.poke(false.B)
       dut.io.regId.poke(0.U)
       dut.io.cmdIn.valid.poke(false.B)

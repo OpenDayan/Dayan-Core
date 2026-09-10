@@ -15,7 +15,7 @@ import org.scalatest.matchers.should.Matchers
 import rvtng.fpmath.signedFP.SignedFPFrom
 
 class MatPostProcessClearProbe(params: MatParams) extends Module {
-  val inner = Module(new MatPostProcess(params))
+  val inner = Module(new MatPostProcess(params, params.c))
 
   val io = IO(new Bundle {
     val cmdIn = Flipped(Decoupled(new DPAPostProcessCmd(params)))
@@ -27,8 +27,8 @@ class MatPostProcessClearProbe(params: MatParams) extends Module {
     val ppAllocReady = Input(Bool())
     val ppAllocValid = Output(Bool())
     val finish = Output(Bool())
-    val busWReq = Decoupled(new MatAtomicCWriteReq(params))
-    val busWResp = Input(new MatInnerTileChannelWriteResp)
+    val busWReq = Decoupled(new MatCWriteReq(params))
+    val busWResp = Input(new MatCWriteResp)
   })
 
   inner.io.cmdIn <> io.cmdIn
@@ -57,15 +57,12 @@ class MatPostProcessClearProbe(params: MatParams) extends Module {
 
 class MatPostProcessClearSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matchers {
   private val params = MatParams(
-    addrWidth = 20,
     MNKWidth = 16,
     sM = 2,
     sN = 2,
     sK = 16,
     cM = 8,
-    cN = 8,
-    cK = 32
-  )
+    cN = 8)
 
   private val fp32Zero = BigInt("00000000", 16)
   private val fp32One = BigInt("3f800000", 16)
@@ -150,7 +147,7 @@ class MatPostProcessClearSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim w
 
   private def completeOneStore(dut: MatPostProcessClearProbe): Unit = {
     val transactions = (params.cM * params.cN * 4) /
-      (params.busWriteChannel * params.channelWidth)
+      (params.resultRowsPerBlock * params.channelWidth)
     for (cycle <- 0 until transactions) {
       dut.io.busWResp.valid.poke(true.B)
       dut.io.busWResp.last.poke((cycle == transactions - 1).B)
@@ -162,7 +159,7 @@ class MatPostProcessClearSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim w
 
   private def acceptOneStoreRequests(dut: MatPostProcessClearProbe): Unit = {
     var remaining = (params.cM * params.cN * 4) /
-      (params.busWriteChannel * params.channelWidth)
+      (params.resultRowsPerBlock * params.channelWidth)
     var guard = 0
     dut.io.busWReq.ready.poke(true.B)
     while (remaining > 0 && guard < 64) {
@@ -193,7 +190,7 @@ class MatPostProcessClearSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim w
 
   private def collectNonZeroWrites(dut: MatPostProcessClearProbe): Seq[(BigInt, BigInt)] = {
     var remain = (params.cM * params.cN * 4) /
-      (params.busWriteChannel * params.channelWidth)
+      (params.resultRowsPerBlock * params.channelWidth)
     var nonZeros = Vector.empty[(BigInt, BigInt)]
     var idleCycles = 0
 
@@ -203,7 +200,7 @@ class MatPostProcessClearSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim w
       val fire = dut.io.busWReq.valid.peek().litToBoolean &&
         dut.io.busWReq.ready.peek().litToBoolean
       if (fire) {
-        for (lane <- 0 until params.busWriteChannel) {
+        for (lane <- 0 until params.resultRowsPerBlock) {
           val baseAddr = dut.io.busWReq.bits.addr(lane).peek().litValue
           val bytes = dut.io.busWReq.bits.data(lane).map(_.peek().litValue.toInt)
           for (wordIdx <- 0 until (params.channelWidth / 4)) {
@@ -306,7 +303,7 @@ class MatPostProcessClearSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim w
           cohortLast = slot == params.countCTile - 1, activeMask = 0xf)
       }
       val resultBlocksPerCommand = params.cM / 4
-      (0 until 32 / resultBlocksPerCommand).foreach(_ => reserveOneResultTile(dut))
+      (0 until params.bufferedResultTiles).foreach(_ => reserveOneResultTile(dut))
       dut.io.ppAllocValid.expect(false.B)
 
       dut.io.busWReq.ready.poke(true.B)

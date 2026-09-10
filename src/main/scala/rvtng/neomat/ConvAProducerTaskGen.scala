@@ -4,23 +4,23 @@ import chisel3._
 import chisel3.util._
 import _root_.circt.stage.ChiselStage
 
-class ConvAProducerTaskGen(params: MatParams) extends Module {
-  private val cW = params.cM
-  private val wBlock = params.sM * cW
-  private val baseCiStep = params.cK
-  private val baseCiBlock = params.sK * baseCiStep
-  private val coordWidth = params.MNKWidth * 2
-  private val setupCycles = math.max(params.MNKWidth, cW)
+class ConvAProducerTaskGen(matParams: MatTaskConfig) extends Module {
+  private val cW = matParams.cM
+  private val wBlock = matParams.sM * cW
+  private val baseCiStep = matParams.cK
+  private val baseCiBlock = matParams.sK * baseCiStep
+  private val coordWidth = matParams.MNKWidth * 2
+  private val setupCycles = math.max(matParams.MNKWidth, cW)
   private val setupCountWidth = math.max(1, log2Ceil(setupCycles))
 
   private def lowAddr(value: UInt): UInt =
-    value.pad(params.addrWidth)(params.addrWidth - 1, 0)
+    value.pad(matParams.addrWidth)(matParams.addrWidth - 1, 0)
 
   val io = IO(new Bundle {
-    val cmdIn = Flipped(Decoupled(new ConvAProducerTaskGenCmd(params)))
-    val cmdOut = Decoupled(new DPALoadCmd(params, params.log2CountATile))
+    val cmdIn = Flipped(Decoupled(new ConvAProducerTaskGenCmd(matParams)))
+    val cmdOut = Decoupled(new DPALoadCmd(matParams, matParams.log2CountATile))
     val ackIn = Input(Bool())
-    val ackOut = Decoupled(new MatProducerAck(params, params.log2CountATile))
+    val ackOut = Decoupled(new MatProducerAck(matParams, matParams.log2CountATile))
     val releaseIn = Input(Bool())
   })
 
@@ -38,16 +38,16 @@ class ConvAProducerTaskGen(params: MatParams) extends Module {
   // generic multipliers out of the functional datapath while preserving one
   // leaf command per cycle once the task starts.
   val setupCount = Reg(UInt(setupCountWidth.W))
-  val strideHBits = Reg(UInt(params.MNKWidth.W))
-  val strideWBits = Reg(UInt(params.MNKWidth.W))
-  val padUBits = Reg(UInt(params.MNKWidth.W))
-  val padLBits = Reg(UInt(params.MNKWidth.W))
-  val hiTerm = Reg(UInt(params.addrWidth.W))
-  val wiTerm = Reg(UInt(params.addrWidth.W))
-  val hStep = Reg(UInt(params.addrWidth.W))
-  val wStep = Reg(UInt(params.addrWidth.W))
-  val padHBytes = Reg(UInt(params.addrWidth.W))
-  val padWBytes = Reg(UInt(params.addrWidth.W))
+  val strideHBits = Reg(UInt(matParams.MNKWidth.W))
+  val strideWBits = Reg(UInt(matParams.MNKWidth.W))
+  val padUBits = Reg(UInt(matParams.MNKWidth.W))
+  val padLBits = Reg(UInt(matParams.MNKWidth.W))
+  val hiTerm = Reg(UInt(matParams.addrWidth.W))
+  val wiTerm = Reg(UInt(matParams.addrWidth.W))
+  val hStep = Reg(UInt(matParams.addrWidth.W))
+  val wStep = Reg(UInt(matParams.addrWidth.W))
+  val padHBytes = Reg(UInt(matParams.addrWidth.W))
+  val padWBytes = Reg(UInt(matParams.addrWidth.W))
 
   val laneCoordOffsets = Reg(Vec(cW, UInt(coordWidth.W)))
   val laneCoord = Reg(UInt(coordWidth.W))
@@ -112,10 +112,10 @@ class ConvAProducerTaskGen(params: MatParams) extends Module {
     valid := false.B
   }
 
-  val trFreeCount = RegInit((1 << params.log2CountATile).U)
-  val trRdyCount = RegInit(0.U((params.log2CountATile + 1).W))
-  val trAllocHead = RegInit(0.U(params.log2CountATile.W))
-  val trAckHead = RegInit(0.U(params.log2CountATile.W))
+  val trFreeCount = RegInit((1 << matParams.log2CountATile).U)
+  val trRdyCount = RegInit(0.U((matParams.log2CountATile + 1).W))
+  val trAllocHead = RegInit(0.U(matParams.log2CountATile.W))
+  val trAckHead = RegInit(0.U(matParams.log2CountATile.W))
 
   when(io.cmdOut.fire) {
     trAllocHead := trAllocHead + 1.U
@@ -132,28 +132,28 @@ class ConvAProducerTaskGen(params: MatParams) extends Module {
   io.ackOut.bits.regId := trAckHead
 
   val ciStepAddr = Mux(doublePayloadBytes,
-    (baseCiStep * 2).U(params.addrWidth.W),
-    baseCiStep.U(params.addrWidth.W))
+    (baseCiStep * 2).U(matParams.addrWidth.W),
+    baseCiStep.U(matParams.addrWidth.W))
   val ciTileAddr = Mux(doublePayloadBytes,
-    (baseCiBlock * 2).U(params.addrWidth.W),
-    baseCiBlock.U(params.addrWidth.W))
-  val mxfp8CiTileBlockAdvanceBytes = if (params.sK >= 4)
-    lowAddr(cmd.scaleBlockStride << log2Ceil(params.sK / 4))
+    (baseCiBlock * 2).U(matParams.addrWidth.W),
+    baseCiBlock.U(matParams.addrWidth.W))
+  val mxfp8CiTileBlockAdvanceBytes = if (matParams.sK >= 4)
+    lowAddr(cmd.scaleBlockStride << log2Ceil(matParams.sK / 4))
   else lowAddr(cmd.scaleBlockStride)
   val ciTileBlockAdvanceBytes = Mux(wideK,
-    lowAddr(cmd.scaleBlockStride << params.log2SK),
+    lowAddr(cmd.scaleBlockStride << matParams.log2SK),
     mxfp8CiTileBlockAdvanceBytes)
-  val payloadSubWStep = lowAddr(wStep << params.log2CM)
-  val payloadWTileStep = lowAddr(wStep << (params.log2SM + params.log2CM))
+  val payloadSubWStep = lowAddr(wStep << matParams.log2CM)
+  val payloadWTileStep = lowAddr(wStep << (matParams.log2SM + matParams.log2CM))
   val subWCoordStep =
-    (cmd.strideW.pad(coordWidth) << params.log2CM)(coordWidth - 1, 0)
+    (cmd.strideW.pad(coordWidth) << matParams.log2CM)(coordWidth - 1, 0)
   val wTileCoordStep =
-    (cmd.strideW.pad(coordWidth) << (params.log2SM + params.log2CM))(coordWidth - 1, 0)
+    (cmd.strideW.pad(coordWidth) << (matParams.log2SM + matParams.log2CM))(coordWidth - 1, 0)
 
   val payloadOrigin = lowAddr(cmd.addr - nextPadHBytes - nextPadWBytes)
-  val zeroAddr = 0.U(params.addrWidth.W)
+  val zeroAddr = 0.U(matParams.addrWidth.W)
   val zeroCoord = 0.U(coordWidth.W)
-  val subCiScaleStep = Wire(UInt(params.addrWidth.W))
+  val subCiScaleStep = Wire(UInt(matParams.addrWidth.W))
 
   // Inner -> outer: subW, subCi, wTile, ciTile, h, s, r.
   val subWDim = 0
@@ -161,13 +161,13 @@ class ConvAProducerTaskGen(params: MatParams) extends Module {
   val wTileDim = 2
   val ciTileDim = 3
   val numDims = 7
-  val bounds = ConvLoopBounds(params, wideK, cmd.taskCi, 1.U, cmd.taskWo)
+  val bounds = ConvLoopBounds(matParams, wideK, cmd.taskCi, 1.U, cmd.taskWo)
 
   val loop = ConvLoopGenerator(
     start = loopStart,
     advance = io.cmdOut.fire,
     numDims = numDims,
-    counterWidth = params.MNKWidth,
+    counterWidth = matParams.MNKWidth,
     inits = Seq(
       payloadOrigin,
       cmd.addr,
@@ -177,10 +177,10 @@ class ConvAProducerTaskGen(params: MatParams) extends Module {
     ),
     strides = Seq(
       Seq(payloadSubWStep, zeroAddr, zeroCoord, subWCoordStep,
-        MatScaleRegisters.ownerBytes(params.cM).U(params.addrWidth.W)),
+        matParams.aScale.ownerBytes.U(matParams.addrWidth.W)),
       Seq(ciStepAddr, ciStepAddr, zeroCoord, zeroCoord, subCiScaleStep),
       Seq(payloadWTileStep, zeroAddr, zeroCoord, wTileCoordStep,
-        (params.sM * MatScaleRegisters.ownerBytes(params.cM)).U(params.addrWidth.W)),
+        (matParams.sM * matParams.aScale.ownerBytes).U(matParams.addrWidth.W)),
       Seq(ciTileAddr, ciTileAddr, zeroCoord, zeroCoord, ciTileBlockAdvanceBytes),
       Seq(hStep, zeroAddr, cmd.strideH.pad(coordWidth), zeroCoord, zeroAddr),
       Seq(cmd.strideDilationW, zeroAddr, zeroCoord,
@@ -229,10 +229,10 @@ class ConvAProducerTaskGen(params: MatParams) extends Module {
   val subCi = bounds.subCiValue(loop.counters(subCiDim))
   val ciTile = bounds.ciTileValue(loop.counters(ciTileDim))
   val curCiIndex = ciTile + subCi
-  val scaleCiGroup = curCiIndex >> params.log2CK
+  val scaleCiGroup = curCiIndex >> matParams.log2CK
   val scaleGroup = scaleCiGroup(1, 0)
-  val scaleOwner = (subWIdx << params.log2SK) +
-    (subCi >> (params.log2CK + 2))
+  val scaleOwner = (subWIdx << matParams.log2SK) +
+    (subCi >> (matParams.log2CK + 2))
   subCiScaleStep := Mux(wideK || scaleGroup === 3.U,
     cmd.scaleBlockStride,
     zeroAddr)

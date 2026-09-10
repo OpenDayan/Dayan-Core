@@ -12,7 +12,7 @@ import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 import rvtng.top.TensorInst
 
-class MatTopConvPackProbe(params: MatParams) extends Module {
+class MatTopConvPackProbe(params: MatTaskConfig) extends Module {
   val io = IO(new Bundle {
     val instReq = Flipped(Decoupled(new TensorInst))
     val csrAddr = Output(UInt(log2Ceil(params.tcsrBanks).W))
@@ -56,7 +56,7 @@ class MatTopConvPackProbe(params: MatParams) extends Module {
 }
 
 class MatTopConvPackSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
-  private val params = MatParams(
+  private val params = MatTaskParams(
     addrWidth = 20,
     MNKWidth = 16,
     sM = 2,
@@ -64,7 +64,6 @@ class MatTopConvPackSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     sK = 2,
     cM = 2,
     cN = 2,
-    cK = 2,
     tcsrBanks = 8
   )
 

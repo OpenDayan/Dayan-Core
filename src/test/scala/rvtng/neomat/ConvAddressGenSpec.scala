@@ -12,7 +12,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import scala.util.Random
 
 class ConvAddressGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
-  private val params = MatParams(
+  private val params = MatTaskParams(
     addrWidth = 32,
     MNKWidth = 8,
     sM = 2,

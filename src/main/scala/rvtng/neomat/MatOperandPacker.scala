@@ -137,7 +137,8 @@ object MatOperandPacker {
 
   def packStorageBytes(row32: Vec[UInt], dataType: UInt,
                        operandB: Boolean = false): Vec[UInt] = {
-    require(row32.length == 32, "MatOperandPacker.packStorageBytes expects one 32B raw row.")
+    require(row32.length == MatProtocol.BaseKBytes,
+      "MatOperandPacker.packStorageBytes expects one 32B raw row.")
     val operandType = if (operandB) NeoMatDataType.bType(dataType)
       else NeoMatDataType.aType(dataType)
 

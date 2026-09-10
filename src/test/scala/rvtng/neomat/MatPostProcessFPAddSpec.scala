@@ -15,7 +15,7 @@ class MatPostProcessFPAddSpec
     with rvtng.IsolatedChiselSim
     with Matchers {
 
-  private val params = MatParams(
+  private val params = MatTaskParams(
     addrWidth = 20,
     MNKWidth = 16,
     sM = 2,
@@ -23,9 +23,13 @@ class MatPostProcessFPAddSpec
     sK = 16,
     cM = 8,
     cN = 2,
-    cK = 32,
-    channelWidth = 8
-  )
+    channelWidth = 8,
+    uramParms = rvtng.neouram.URAMParms(uramWord = 8))
+
+  private val resultParams = MatResultParams(
+    rows = params.cM, cols = params.cN, slotCount = params.countCTile,
+    wordBytes = params.channelWidth, bufferedTiles = 8,
+    rowsPerBlock = params.resultRowsPerBlock)
 
   private def fp32Bits(value: Float): BigInt =
     BigInt(java.lang.Float.floatToRawIntBits(value) & 0xffffffffL)
@@ -140,7 +144,7 @@ class MatPostProcessFPAddSpec
   }
 
   private def unpackWriteWords(dut: MatPostProcess): Seq[BigInt] = {
-    (0 until params.busWriteChannel).flatMap { lane =>
+    (0 until params.resultRowsPerBlock).flatMap { lane =>
       val bytes = dut.io.busWReq.bits.data(lane).map(_.peek().litValue)
       (0 until params.cN).map { col =>
         val byteBase = col * 4
@@ -178,7 +182,7 @@ class MatPostProcessFPAddSpec
     val cData = Seq.fill(2)(cPattern).flatten
     val expected = result.zip(cData).map { case (a, b) => fp32Add(a, b) }
 
-    simulate(new MatPostProcess(params)) { dut =>
+    simulate(new MatPostProcess(params, resultParams)) { dut =>
       initIO(dut)
       reserveResultTile(dut)
       issueRmw(dut)

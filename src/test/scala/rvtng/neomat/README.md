@@ -15,8 +15,23 @@ metadata 中的 tier 不是运行时测试阶段；所有可执行 Spec 仍由�
 | 区域 | General | General with regression capsules | Regression | Support harness |
 | --- | --- | --- | --- | --- |
 | Conv taskgen | `ConvAddressGenSpec`, `ConvConsumerTaskGenSpec`, `ConvPostProcessTaskGenSpec` | `ConvAProducerTaskGenSpec`, `ConvBProducerTaskGenSpec`, `ConvATileLoadSpec`, `ConvBTileLoadSpec`, `ConvTaskGenSpec` | `ConvTaskGenRealFlowSpec`, `ConvTileLoadWithMemIssueSpec`, `ConvWritebackIntegrationSpec` | |
-| MatTop / control | `MatControlStatusRegistersSpec`, `MatTopDecodeSpec`, `MatTopSetPtrSpec`, `MatTopScaleContextSpec`, `MatTopDataTypeSpec`, `MatTopMatCommandSpec` | `MatTopConvPackSpec`, `MatTopConvSpec` | — | `NeoMatTestSupport` |
+| MatTop / control | `MatControlStatusRegistersSpec`, `MatTopDecodeSpec`, `MatTopSetPtrSpec`, `MatTopScaleContextSpec`, `MatTopDataTypeSpec`, `MatTopMatCommandSpec` | `MatTopConvPackSpec`, `MatTopConvSpec` | | `NeoMatTestSupport` |
 | Exec / scale / postprocess | `MatExecScaleConnectSpec`, `MatMemIssueSpec`, `MatOperandPackerSpec`, `MatPostProcessFPAddSpec` | `MatExecPostProcessFramerSpec`, `MatPostProcessClearSpec`, `MatScaleRegistersSpec`, `MatTileRegistersSpec` | `MatExecBF16OneHotProbeSpec` | `MatExecBF16OneHotProbe`, `NeomatSramTestUtils` |
+
+参数 General 套件：`MatParametersSpec`。
+
+## 参数测试
+
+完整阵列及执行后端测试使用 `MatParams`；独立命令生成器、窄地址和小 K
+叶子测试使用 `MatTaskParams`，并显式传入 `MatOperandParams`、`MatScaleParams`
+或 `MatResultParams`。独立 PostProcess 算术测试也可使用局部形状加 result 配置；C 行宽必须等于 URAM word 宽。General 套件 `MatParametersSpec` 覆盖 cN=8 的三种 M 规模资源快照、
+非法完整配置即时拒绝、URAM 地址位宽派生及局部测试配置；旧
+`MatPayloadGeometrySpec` 已合入该套件。
+
+`MatExecPostProcessFramerSpec` 的驻留容量为 `sK=8`，计算序列仍覆盖 K1–K5
+及所有非零 C slot mask。驻留容量须符合二次幂寻址约束，不能用计算轮数代替。
+`MatPostProcessFPAddSpec` 保留两列局部算术配置；`MatTopConvPackSpec` 只实例化
+CSR 和 taskgen，也使用局部配置，不要求满足完整 DPArray 的形状限制。
 
 ## Elaboration 隔离
 
@@ -40,3 +55,42 @@ metadata 中的 tier 不是运行时测试阶段；所有可执行 Spec 仍由�
 - 临时的 `MatExecReductionProbe` 和 `MatExecPostProcessPairProbe` 已删除；cohort/PP owner 边界由 `MatExecPostProcessFramerSpec` 维护。
 
 新增或拆分测试文件时，应同时更新文件头 metadata 和本清单；修改流水层次或共享 helper 契约时，还应更新对应 `Covers`/`Notes`，避免 metadata 再次变成旧拓扑的描述。
+
+
+## 配置吞吐
+
+`MatRegV1ThroughputChiselSimSpec`（16×8）和 `Mat4x8ThroughputChiselSimSpec` 共用 `MatShapeThroughputChiselSimSpec`，均覆盖
+10 个 case：BF16/FP8/FP4/SINT4 的 GEMM 与 Conv，以及 MXFP8/MXFP4 GEMM。
+任务按物理阵列方向裁剪，保留相同输出 tile 数和理论 Calc 周期：
+
+| 阵列 | GEMM M/N | Conv Ho/Wo/Co | Conv Hi/Wi |
+| --- | --- | --- | --- |
+| 16×8 | 64/128 | 8/32/32 | 10/34 |
+| 4×8 | 16/128 | 8/8/32 | 10/10 |
+
+Conv 均为 3×3、stride 1、无 padding。BF16 K/Ci128，FP8/MXFP8 256，4bit 512。
+默认每个 case 独立复位，仅执行一条 MAT，无预热；测量窗口断言一次任务 admission。
+`RVTNG_MATREG_WARMUP_TASKS=2` 可复现旧 kernel 的两次窗口外预热，
+测量窗口仍然只有一条 MAT。日志显式记录 `warmup_tasks`，不可混作冷启动结果。
+
+`RVTNG_MATREG_CASES` 可筛选 case。`RVTNG_MATREG_SWIZZLE_PROFILE=shape|kernels|zero`
+选择地址布局，默认 `shape`；`kernels` 逐项迁移 npu-kernels `489fb3acd06f` 的
+`include/neomat_matreg_swizzle.hpp`，A/B/C 均按 case 设置。
+`legacy` 是 `kernels` 的别名。16×8 的 `shape` 使用这组 kernel 配置。
+早期迁移提交 `cc72347` 误用了 `df6add83dde0` 的 A/B=0 默认值，
+其 16×8 结果不能当作 `041e46b / 489fb3a` 优化基线的复现。
+小阵列默认值经过 665 组 RTL 候选测量，按完整任务周期、Calc span 顺序选优；
+BF16/FP8 共用布局，FP4/SINT4 共用布局，MX 格式分别选择。最佳限于本次候选范围，
+并且依赖上述任务尺寸。参数保存在共用 spec 的 `measuredSwizzles` 表中。
+扫描时可用 `RVTNG_MATREG_SWIZZLE_PLAN=/absolute/plan.csv`，每行
+`shape,case,variant,a,b,c`，a/b/c 为十六进制 MBS，注释行以 `#` 开头。
+各候选复用已编译 RTL，并按 `RVTNG_CHISELSIM_JOBS` 限制独立仿真的并行度。
+
+结果行包含任务尺寸、swizzle、逻辑运算量、理论及实际 Calc 数、OPS/cycle 和
+六个 URAM channel 的请求数。周期直接按 Calc `valid && ready` 采样：
+`startup` 从 MAT 指令握手至首个 Calc 前；`span` 为首末 Calc 间的含端点周期；
+`drain` 为最后 Calc 后至 barrier 返回，包含写回和完成协议。
+`total = startup + span + drain`，`attainment = theoretical_calc / span × 100%`。
+理论 Calc 包含在 span 内，不重复加入 total。另断言 DPA 活跃数相同且固定延迟两拍。
+这组测试使用未初始化为数值样本的 SRAM，仅验证控制时序和吞吐，数值正确性由
+独立执行/访存测试覆盖。不同 profile 的结果不能混用。

@@ -16,7 +16,7 @@ import rvtng.fpmath.signedFP.SignedFPFrom
 class ConvWritebackIntegrationProbe(params: MatParams) extends Module {
   val consumer = Module(new ConvConsumerTaskGen(params))
   val ppgen = Module(new ConvPostProcessTaskGen(params))
-  val post = Module(new MatPostProcess(params))
+  val post = Module(new MatPostProcess(params, params.c))
 
   val io = IO(new Bundle {
     val cmdIn = Flipped(Decoupled(new ConvConsumerTaskGenCmd(params)))
@@ -27,8 +27,8 @@ class ConvWritebackIntegrationProbe(params: MatParams) extends Module {
     val resultFp32 = Input(Vec(params.cM * params.cN, UInt(32.W)))
     val resultRowBase = Input(UInt(log2Ceil(params.cM).W))
     val resultCSlot = Input(UInt(params.log2CountCTile.W))
-    val busWReq = Decoupled(new MatAtomicCWriteReq(params))
-    val busWResp = Input(new MatInnerTileChannelWriteResp)
+    val busWReq = Decoupled(new MatCWriteReq(params))
+    val busWResp = Input(new MatCWriteResp)
 
     val calcValid = Output(Bool())
     val calcWriteback = Output(Bool())
@@ -73,15 +73,12 @@ class ConvWritebackIntegrationProbe(params: MatParams) extends Module {
 
 class ConvWritebackIntegrationSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matchers {
   private val params = MatParams(
-    addrWidth = 20,
     MNKWidth = 16,
     sM = 2,
     sN = 2,
     sK = 16,
     cM = 8,
-    cN = 8,
-    cK = 32
-  )
+    cN = 8)
 
   private val fp32Zero = BigInt("00000000", 16)
   private val fp32One = BigInt("3f800000", 16)
@@ -158,7 +155,7 @@ class ConvWritebackIntegrationSpec extends AnyFlatSpec with rvtng.IsolatedChisel
 
   private def collectNonZeroWrites(dut: ConvWritebackIntegrationProbe): Seq[(BigInt, BigInt)] = {
     val writesPerPpCmd = (params.cM * params.cN * 4) /
-      (params.busWriteChannel * params.channelWidth)
+      (params.resultRowsPerBlock * params.channelWidth)
     var remain = writesPerPpCmd * 4
     var nonZeros = Vector.empty[(BigInt, BigInt)]
     var idleCycles = 0
@@ -169,7 +166,7 @@ class ConvWritebackIntegrationSpec extends AnyFlatSpec with rvtng.IsolatedChisel
       val fire = dut.io.busWReq.valid.peek().litToBoolean &&
         dut.io.busWReq.ready.peek().litToBoolean
       if (fire) {
-        for (lane <- 0 until params.busWriteChannel) {
+        for (lane <- 0 until params.resultRowsPerBlock) {
           val baseAddr = dut.io.busWReq.bits.addr(lane).peek().litValue
           val bytes = dut.io.busWReq.bits.data(lane).map(_.peek().litValue.toInt)
           for (wordIdx <- 0 until (params.channelWidth / 4)) {

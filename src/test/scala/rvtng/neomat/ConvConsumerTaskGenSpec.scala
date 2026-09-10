@@ -11,7 +11,7 @@ import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
 class ConvConsumerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
-  private val params = MatParams(
+  private val params = MatTaskParams(
     addrWidth = 20,
     MNKWidth = 16,
     sM = 2,
@@ -21,7 +21,7 @@ class ConvConsumerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     cN = 2,
     cK = 2
   )
-  private val realParams = MatParams(
+  private val realParams = MatTaskParams(
     addrWidth = 20,
     MNKWidth = 16,
     sM = 2,

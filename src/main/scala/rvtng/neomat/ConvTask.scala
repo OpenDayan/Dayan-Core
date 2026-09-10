@@ -169,47 +169,47 @@ object NeoMatDataType {
 }
 
 
-class ConvTask(params: MatParams) extends Bundle {
+class ConvTask(matParams: MatTaskConfig) extends Bundle {
   val dataType = UInt(NeoMatDataType.width.W)
   val bf16 = Bool()
   val mma = Bool()
 
-  val aBaseAddr = UInt(params.addrWidth.W)
-  val bBaseAddr = UInt(params.addrWidth.W)
-  val cBaseAddr = UInt(params.addrWidth.W)
+  val aBaseAddr = UInt(matParams.addrWidth.W)
+  val bBaseAddr = UInt(matParams.addrWidth.W)
+  val cBaseAddr = UInt(matParams.addrWidth.W)
 
-  val aScaleBaseAddr = UInt(params.addrWidth.W)
-  val bScaleBaseAddr = UInt(params.addrWidth.W)
-  val aScaleBlockStride = UInt(params.addrWidth.W)
-  val bScaleBlockStride = UInt(params.addrWidth.W)
+  val aScaleBaseAddr = UInt(matParams.addrWidth.W)
+  val bScaleBaseAddr = UInt(matParams.addrWidth.W)
+  val aScaleBlockStride = UInt(matParams.addrWidth.W)
+  val bScaleBlockStride = UInt(matParams.addrWidth.W)
 
-  val hiStride = UInt(params.addrWidth.W)
-  val wiStride = UInt(params.addrWidth.W)
+  val hiStride = UInt(matParams.addrWidth.W)
+  val wiStride = UInt(matParams.addrWidth.W)
 
-  val coStride = UInt(params.addrWidth.W)
-  val hkStride = UInt(params.addrWidth.W)
-  val wkStride = UInt(params.addrWidth.W)
+  val coStride = UInt(matParams.addrWidth.W)
+  val hkStride = UInt(matParams.addrWidth.W)
+  val wkStride = UInt(matParams.addrWidth.W)
 
-  val hoStride = UInt(params.addrWidth.W)
-  val woStride = UInt(params.addrWidth.W)
+  val hoStride = UInt(matParams.addrWidth.W)
+  val woStride = UInt(matParams.addrWidth.W)
 
-  val taskHi = UInt(params.MNKWidth.W)
-  val taskWi = UInt(params.MNKWidth.W)
-  val taskCi = UInt(params.MNKWidth.W)
-  val taskCo = UInt(params.MNKWidth.W)
-  val taskHk = UInt(params.MNKWidth.W)
-  val taskWk = UInt(params.MNKWidth.W)
-  val taskHo = UInt(params.MNKWidth.W)
-  val taskWo = UInt(params.MNKWidth.W)
+  val taskHi = UInt(matParams.MNKWidth.W)
+  val taskWi = UInt(matParams.MNKWidth.W)
+  val taskCi = UInt(matParams.MNKWidth.W)
+  val taskCo = UInt(matParams.MNKWidth.W)
+  val taskHk = UInt(matParams.MNKWidth.W)
+  val taskWk = UInt(matParams.MNKWidth.W)
+  val taskHo = UInt(matParams.MNKWidth.W)
+  val taskWo = UInt(matParams.MNKWidth.W)
 
-  val strideH = UInt(params.MNKWidth.W)
-  val strideW = UInt(params.MNKWidth.W)
-  val dilationH = UInt(params.MNKWidth.W)
-  val dilationW = UInt(params.MNKWidth.W)
-  val padU = UInt(params.MNKWidth.W)
-  val padL = UInt(params.MNKWidth.W)
-  val strideDilationH = UInt(params.addrWidth.W)
-  val strideDilationW = UInt(params.addrWidth.W)
+  val strideH = UInt(matParams.MNKWidth.W)
+  val strideW = UInt(matParams.MNKWidth.W)
+  val dilationH = UInt(matParams.MNKWidth.W)
+  val dilationW = UInt(matParams.MNKWidth.W)
+  val padU = UInt(matParams.MNKWidth.W)
+  val padL = UInt(matParams.MNKWidth.W)
+  val strideDilationH = UInt(matParams.addrWidth.W)
+  val strideDilationW = UInt(matParams.addrWidth.W)
 
   val ASwizzleMBS = UInt(24.W)
   val BSwizzleMBS = UInt(24.W)
@@ -219,86 +219,86 @@ class ConvTask(params: MatParams) extends Bundle {
 }
 
 
-class ConvAZeroPadMask(params: MatParams) extends Bundle {
+class ConvAZeroPadMask(matParams: MatTaskConfig) extends Bundle {
   val hiValid = Bool()
-  val wiValidMask = UInt(params.cM.W)
+  val wiValidMask = UInt(matParams.cM.W)
 }
 
-class ConvAProducerTaskGenCmd(params: MatParams) extends Bundle {
+class ConvAProducerTaskGenCmd(matParams: MatTaskConfig) extends Bundle {
   val dataType = UInt(NeoMatDataType.width.W)
   val bf16 = Bool()
-  val addr = UInt(params.addrWidth.W)
-  val scaleBaseAddr = UInt(params.addrWidth.W)
-  val scaleBlockStride = UInt(params.addrWidth.W)
-  val hiStride = UInt(params.addrWidth.W)
-  val wiStride = UInt(params.addrWidth.W)
+  val addr = UInt(matParams.addrWidth.W)
+  val scaleBaseAddr = UInt(matParams.addrWidth.W)
+  val scaleBlockStride = UInt(matParams.addrWidth.W)
+  val hiStride = UInt(matParams.addrWidth.W)
+  val wiStride = UInt(matParams.addrWidth.W)
   val swizzle = UInt(24.W)
   val uramRange = new URAMRange
 
-  val taskHi = UInt(params.MNKWidth.W)
-  val taskWi = UInt(params.MNKWidth.W)
-  val taskCi = UInt(params.MNKWidth.W)
-  val taskHk = UInt(params.MNKWidth.W)
-  val taskWk = UInt(params.MNKWidth.W)
-  val taskHo = UInt(params.MNKWidth.W)
-  val taskWo = UInt(params.MNKWidth.W)
+  val taskHi = UInt(matParams.MNKWidth.W)
+  val taskWi = UInt(matParams.MNKWidth.W)
+  val taskCi = UInt(matParams.MNKWidth.W)
+  val taskHk = UInt(matParams.MNKWidth.W)
+  val taskWk = UInt(matParams.MNKWidth.W)
+  val taskHo = UInt(matParams.MNKWidth.W)
+  val taskWo = UInt(matParams.MNKWidth.W)
 
-  val strideH = UInt(params.MNKWidth.W)
-  val strideW = UInt(params.MNKWidth.W)
-  val dilationH = UInt(params.MNKWidth.W)
-  val dilationW = UInt(params.MNKWidth.W)
-  val padU = UInt(params.MNKWidth.W)
-  val padL = UInt(params.MNKWidth.W)
-  val strideDilationH = UInt(params.addrWidth.W)
-  val strideDilationW = UInt(params.addrWidth.W)
+  val strideH = UInt(matParams.MNKWidth.W)
+  val strideW = UInt(matParams.MNKWidth.W)
+  val dilationH = UInt(matParams.MNKWidth.W)
+  val dilationW = UInt(matParams.MNKWidth.W)
+  val padU = UInt(matParams.MNKWidth.W)
+  val padL = UInt(matParams.MNKWidth.W)
+  val strideDilationH = UInt(matParams.addrWidth.W)
+  val strideDilationW = UInt(matParams.addrWidth.W)
 }
 
-class ConvBProducerTaskGenCmd(params: MatParams) extends Bundle {
+class ConvBProducerTaskGenCmd(matParams: MatTaskConfig) extends Bundle {
   val dataType = UInt(NeoMatDataType.width.W)
   val bf16 = Bool()
-  val addr = UInt(params.addrWidth.W)
-  val scaleBaseAddr = UInt(params.addrWidth.W)
-  val scaleBlockStride = UInt(params.addrWidth.W)
-  val coStride = UInt(params.addrWidth.W)
-  val hkStride = UInt(params.addrWidth.W)
-  val wkStride = UInt(params.addrWidth.W)
+  val addr = UInt(matParams.addrWidth.W)
+  val scaleBaseAddr = UInt(matParams.addrWidth.W)
+  val scaleBlockStride = UInt(matParams.addrWidth.W)
+  val coStride = UInt(matParams.addrWidth.W)
+  val hkStride = UInt(matParams.addrWidth.W)
+  val wkStride = UInt(matParams.addrWidth.W)
   val swizzle = UInt(24.W)
   val uramRange = new URAMRange
 
-  val taskCi = UInt(params.MNKWidth.W)
-  val taskCo = UInt(params.MNKWidth.W)
-  val taskHk = UInt(params.MNKWidth.W)
-  val taskWk = UInt(params.MNKWidth.W)
-  val taskHo = UInt(params.MNKWidth.W)
-  val taskWo = UInt(params.MNKWidth.W)
+  val taskCi = UInt(matParams.MNKWidth.W)
+  val taskCo = UInt(matParams.MNKWidth.W)
+  val taskHk = UInt(matParams.MNKWidth.W)
+  val taskWk = UInt(matParams.MNKWidth.W)
+  val taskHo = UInt(matParams.MNKWidth.W)
+  val taskWo = UInt(matParams.MNKWidth.W)
 }
 
-class ConvConsumerTaskGenCmd(params: MatParams) extends Bundle {
+class ConvConsumerTaskGenCmd(matParams: MatTaskConfig) extends Bundle {
   val dataType = UInt(NeoMatDataType.width.W)
   val bf16 = Bool()
 
-  val taskCi = UInt(params.MNKWidth.W)
-  val taskCo = UInt(params.MNKWidth.W)
-  val taskHk = UInt(params.MNKWidth.W)
-  val taskWk = UInt(params.MNKWidth.W)
-  val taskHo = UInt(params.MNKWidth.W)
-  val taskWo = UInt(params.MNKWidth.W)
+  val taskCi = UInt(matParams.MNKWidth.W)
+  val taskCo = UInt(matParams.MNKWidth.W)
+  val taskHk = UInt(matParams.MNKWidth.W)
+  val taskWk = UInt(matParams.MNKWidth.W)
+  val taskHo = UInt(matParams.MNKWidth.W)
+  val taskWo = UInt(matParams.MNKWidth.W)
 }
 
-class ConvPostProcessTaskGenCmd(params: MatParams) extends Bundle {
+class ConvPostProcessTaskGenCmd(matParams: MatTaskConfig) extends Bundle {
   val dataType = UInt(NeoMatDataType.width.W)
-  val addr = UInt(params.addrWidth.W)
-  val hoStride = UInt(params.addrWidth.W)
-  val woStride = UInt(params.addrWidth.W)
+  val addr = UInt(matParams.addrWidth.W)
+  val hoStride = UInt(matParams.addrWidth.W)
+  val woStride = UInt(matParams.addrWidth.W)
   val swizzle = UInt(24.W)
   val uramRange = new URAMRange
 
-  val taskCi = UInt(params.MNKWidth.W)
-  val taskCo = UInt(params.MNKWidth.W)
-  val taskHk = UInt(params.MNKWidth.W)
-  val taskWk = UInt(params.MNKWidth.W)
-  val taskHo = UInt(params.MNKWidth.W)
-  val taskWo = UInt(params.MNKWidth.W)
+  val taskCi = UInt(matParams.MNKWidth.W)
+  val taskCo = UInt(matParams.MNKWidth.W)
+  val taskHk = UInt(matParams.MNKWidth.W)
+  val taskWk = UInt(matParams.MNKWidth.W)
+  val taskHo = UInt(matParams.MNKWidth.W)
+  val taskWo = UInt(matParams.MNKWidth.W)
 
   val accumulate = Bool()
 }

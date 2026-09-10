@@ -7,7 +7,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 class MatExecPostProcessFramerHarness(params: MatParams) extends Module {
   val inner = Module(new MatExec(params))
-  val post = Module(new MatPostProcess(params))
+  val post = Module(new MatPostProcess(params, params.c))
 
   val io = IO(new Bundle {
     val calc = Flipped(Decoupled(new DPACalcCmd(params)))
@@ -24,8 +24,8 @@ class MatExecPostProcessFramerHarness(params: MatParams) extends Module {
     val ppCmd = Flipped(Decoupled(new DPAPostProcessCmd(params)))
     val ppAllocReady = Input(Bool())
     val ppAllocValid = Output(Bool())
-    val ppBusWReq = Decoupled(new MatAtomicCWriteReq(params))
-    val ppBusWResp = Input(new MatInnerTileChannelWriteResp)
+    val ppBusWReq = Decoupled(new MatCWriteReq(params))
+    val ppBusWResp = Input(new MatCWriteResp)
   })
 
   inner.io.calc <> io.calc
@@ -70,17 +70,13 @@ class MatExecPostProcessFramerHarness(params: MatParams) extends Module {
 
 class MatExecPostProcessFramerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatParams(
-    addrWidth = 12,
     MNKWidth = 8,
     sM = 2,
     sN = 2,
-    sK = 5,
+    // Residency capacity is independent of the K1-K5 command sequences below.
+    sK = 8,
     cM = 16,
-    cN = 8,
-    cK = 32,
-    busChannel = 8,
-    channelWidth = 32
-  )
+    cN = 8)
   private val physicalBlocksPerCohort = (params.cM / 4) * params.countCTile
   private lazy val compiled = compileCached(
     cacheKey = "neomat-mat-exec-post-process-framer",

@@ -93,65 +93,65 @@ object ConvLoopGenerator {
 
 /** Shared power-of-two Conv tile geometry, independent of loop ordering. */
 final class ConvLoopBounds(
-    params: MatParams,
+    matParams: MatTaskConfig,
     wideK: Bool,
     taskCi: UInt,
     taskCo: UInt,
     taskWo: UInt
 ) {
   private def scaled(value: UInt, shift: Int): UInt =
-    (value << shift)(params.MNKWidth - 1, 0)
+    (value << shift)(matParams.MNKWidth - 1, 0)
 
   private val taskCiLast = taskCi - 1.U
   private val taskCoLast = taskCo - 1.U
   private val taskWoLast = taskWo - 1.U
 
   val ciGroupLast: UInt = Mux(wideK,
-    taskCiLast >> (params.log2CK + 2),
-    taskCiLast >> params.log2CK)
-  val ciTileLast: UInt = ciGroupLast >> params.log2SK
-  val ciTailSubLast: UInt = ciGroupLast & (params.sK - 1).U
+    taskCiLast >> (matParams.log2CK + 2),
+    taskCiLast >> matParams.log2CK)
+  val ciTileLast: UInt = ciGroupLast >> matParams.log2SK
+  val ciTailSubLast: UInt = ciGroupLast & (matParams.sK - 1).U
 
-  val wGroupLast: UInt = taskWoLast >> params.log2CM
-  val wTileLast: UInt = wGroupLast >> params.log2SM
-  val wTailSubLast: UInt = wGroupLast & (params.sM - 1).U
+  val wGroupLast: UInt = taskWoLast >> matParams.log2CM
+  val wTileLast: UInt = wGroupLast >> matParams.log2SM
+  val wTailSubLast: UInt = wGroupLast & (matParams.sM - 1).U
 
-  val coGroupLast: UInt = taskCoLast >> params.log2CN
-  val coTileLast: UInt = coGroupLast >> params.log2SN
-  val coTailSubLast: UInt = coGroupLast & (params.sN - 1).U
+  val coGroupLast: UInt = taskCoLast >> matParams.log2CN
+  val coTileLast: UInt = coGroupLast >> matParams.log2SN
+  val coTailSubLast: UInt = coGroupLast & (matParams.sN - 1).U
 
   def subCiLast(ciTileOrdinal: UInt): UInt =
-    Mux(ciTileOrdinal === ciTileLast, ciTailSubLast, (params.sK - 1).U)
+    Mux(ciTileOrdinal === ciTileLast, ciTailSubLast, (matParams.sK - 1).U)
 
   def subWLast(wTileOrdinal: UInt): UInt =
-    Mux(wTileOrdinal === wTileLast, wTailSubLast, (params.sM - 1).U)
+    Mux(wTileOrdinal === wTileLast, wTailSubLast, (matParams.sM - 1).U)
 
   def subCoLast(coTileOrdinal: UInt): UInt =
-    Mux(coTileOrdinal === coTileLast, coTailSubLast, (params.sN - 1).U)
+    Mux(coTileOrdinal === coTileLast, coTailSubLast, (matParams.sN - 1).U)
 
   def ciTileValue(ordinal: UInt): UInt = Mux(wideK,
-    scaled(ordinal, params.log2SK + params.log2CK + 2),
-    scaled(ordinal, params.log2SK + params.log2CK))
+    scaled(ordinal, matParams.log2SK + matParams.log2CK + 2),
+    scaled(ordinal, matParams.log2SK + matParams.log2CK))
 
   def subCiValue(ordinal: UInt): UInt = Mux(wideK,
-    scaled(ordinal, params.log2CK + 2),
-    scaled(ordinal, params.log2CK))
+    scaled(ordinal, matParams.log2CK + 2),
+    scaled(ordinal, matParams.log2CK))
 
   def wTileValue(ordinal: UInt): UInt =
-    scaled(ordinal, params.log2SM + params.log2CM)
+    scaled(ordinal, matParams.log2SM + matParams.log2CM)
 
   def coTileValue(ordinal: UInt): UInt =
-    scaled(ordinal, params.log2SN + params.log2CN)
+    scaled(ordinal, matParams.log2SN + matParams.log2CN)
 
   def activeWBlock(wTileOrdinal: UInt): UInt = {
-    val wBlock = params.sM * params.cM
+    val wBlock = matParams.sM * matParams.cM
     Mux(wTileOrdinal === wTileLast,
       (taskWoLast & (wBlock - 1).U) + 1.U,
       wBlock.U)
   }
 
   def activeCoBlock(coTileOrdinal: UInt): UInt = {
-    val coBlock = params.sN * params.cN
+    val coBlock = matParams.sN * matParams.cN
     Mux(coTileOrdinal === coTileLast,
       (taskCoLast & (coBlock - 1).U) + 1.U,
       coBlock.U)
@@ -163,14 +163,14 @@ object ConvLoopBounds {
     value > 0 && (value & (value - 1)) == 0
 
   def apply(
-      params: MatParams,
+      matParams: MatTaskConfig,
       wideK: Bool,
       taskCi: UInt,
       taskCo: UInt,
       taskWo: UInt
   ): ConvLoopBounds = {
-    require(isPow2(params.sM) && isPow2(params.sN) && isPow2(params.sK))
-    require(isPow2(params.cM) && isPow2(params.cN) && isPow2(params.cK))
-    new ConvLoopBounds(params, wideK, taskCi, taskCo, taskWo)
+    require(isPow2(matParams.sM) && isPow2(matParams.sN) && isPow2(matParams.sK))
+    require(isPow2(matParams.cM) && isPow2(matParams.cN) && isPow2(matParams.cK))
+    new ConvLoopBounds(matParams, wideK, taskCi, taskCo, taskWo)
   }
 }

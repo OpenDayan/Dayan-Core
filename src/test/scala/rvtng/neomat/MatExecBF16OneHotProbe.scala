@@ -12,6 +12,11 @@ import _root_.circt.stage.ChiselStage
 import rvtng.fpmath.signedFP.FNFromSignedFP
 
 class MatExecBF16OneHotProbe(params: MatParams) extends Module {
+  private val targetRow = math.min(3, params.cM - 1)
+  private val targetCol = params.cN - 1
+  private val aPayloadGeometry = params.a
+  private val bPayloadGeometry = params.b
+
   val io = IO(new Bundle {
     val start = Input(Bool())
     val regC = Input(UInt(params.log2CountCTile.W))
@@ -30,11 +35,17 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
 
   val holdAResp = RegInit(false.B)
   val holdBResp = RegInit(false.B)
+  val aCmdIssued = RegInit(false.B)
+  val bCmdIssued = RegInit(false.B)
+  val aRespReq = Reg(new MatTileReadReq(
+    params, params.a))
+  val bRespReq = Reg(new MatTileReadReq(
+    params, params.b))
   val resultReg = RegInit(VecInit(Seq.fill(params.cM)(VecInit(Seq.fill(params.cN)(0.U(32.W))))))
   val targetExpReg = RegInit(0.S(params.wE.W))
   val targetFracReg = RegInit(0.S(params.wF.W))
 
-  exe.io.ldA.valid := state === sLoadA
+  exe.io.ldA.valid := state === sLoadA && !aCmdIssued
   exe.io.ldA.bits.regId := 0.U
   exe.io.ldA.bits.dataType := NeoMatDataType.bf16
   exe.io.ldA.bits.wideK := false.B
@@ -50,7 +61,7 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
   exe.io.ldA.bits.scale.groupSel := 0.U
   exe.io.ldA.bits.scale.ownerLast := false.B
 
-  exe.io.ldB.valid := state === sLoadB
+  exe.io.ldB.valid := state === sLoadB && !bCmdIssued
   exe.io.ldB.bits.regId := 0.U
   exe.io.ldB.bits.dataType := NeoMatDataType.bf16
   exe.io.ldB.bits.wideK := false.B
@@ -78,8 +89,8 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
   exe.io.calc.bits.clear := true.B
   exe.io.calc.bits.writeback := true.B
 
-  exe.io.busAReq.ready := true.B
-  exe.io.busBReq.ready := true.B
+  exe.io.busAReq.ready := !holdAResp
+  exe.io.busBReq.ready := !holdBResp
   exe.io.busAScaleReq.ready := true.B
   exe.io.busBScaleReq.ready := true.B
   exe.io.busAResp.valid := false.B
@@ -91,31 +102,46 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
   exe.io.busBScaleResp.valid := false.B
   exe.io.busBScaleResp.bits := 0.U.asTypeOf(exe.io.busBScaleResp.bits)
 
-  private def driveBf16PayloadMeta(resp: MatTileReadResp): Unit = {
-    resp.portMask := Fill(params.busChannel, 1.U(1.W))
-    resp.dataType := NeoMatDataType.bf16
-    resp.wideK := false.B
-    resp.zeroPad.hiValid := true.B
-    resp.zeroPad.wiValidMask := Fill(params.cM, 1.U(1.W))
-    resp.last := true.B
+  private def driveBf16PayloadMeta(
+      resp: MatTileReadResp,
+      req: MatTileReadReq
+  ): Unit = {
+    resp.portMask := req.portMask
+    resp.regId := req.regId
+    resp.position := req.position
+    resp.dataType := req.dataType
+    resp.wideK := req.wideK
+    resp.zeroPad := req.zeroPad
+    resp.last := req.last
   }
 
-  when(state === sLoadA && exe.io.busAReq.fire) {
+  when(exe.io.ldA.fire) {
+    aCmdIssued := true.B
+  }
+  when(exe.io.ldB.fire) {
+    bCmdIssued := true.B
+  }
+
+  when(exe.io.busAReq.fire) {
+    aRespReq := exe.io.busAReq.bits
     holdAResp := true.B
   }
-  when(state === sLoadB && exe.io.busBReq.fire) {
+  when(exe.io.busBReq.fire) {
+    bRespReq := exe.io.busBReq.bits
     holdBResp := true.B
   }
 
   when(holdAResp) {
     exe.io.busAResp.valid := true.B
-    exe.io.busAResp.bits.regId := 0.U
-    exe.io.busAResp.bits.position := 0.U
-    driveBf16PayloadMeta(exe.io.busAResp.bits)
-    for (c <- 0 until params.busChannel) {
+    driveBf16PayloadMeta(exe.io.busAResp.bits, aRespReq)
+    for (c <- 0 until aPayloadGeometry.portCount) {
       exe.io.busAResp.bits.data(c) := VecInit.tabulate(params.channelWidth) { idx =>
-        if (c == 3 && idx == 10) io.aValue(7, 0)
-        else if (c == 3 && idx == 11) io.aValue(15, 8)
+        if (c == targetRow % aPayloadGeometry.portCount && idx == 10)
+          Mux(aRespReq.position === (targetRow / aPayloadGeometry.portCount).U,
+            io.aValue(7, 0), 0.U)
+        else if (c == targetRow % aPayloadGeometry.portCount && idx == 11)
+          Mux(aRespReq.position === (targetRow / aPayloadGeometry.portCount).U,
+            io.aValue(15, 8), 0.U)
         else 0.U(8.W)
       }
     }
@@ -123,16 +149,25 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
 
   when(holdBResp) {
     exe.io.busBResp.valid := true.B
-    exe.io.busBResp.bits.regId := 0.U
-    exe.io.busBResp.bits.position := 0.U
-    driveBf16PayloadMeta(exe.io.busBResp.bits)
-    for (c <- 0 until params.busChannel) {
+    driveBf16PayloadMeta(exe.io.busBResp.bits, bRespReq)
+    for (c <- 0 until bPayloadGeometry.portCount) {
       exe.io.busBResp.bits.data(c) := VecInit.tabulate(params.channelWidth) { idx =>
-        if (c == 7 && idx == 10) io.bValue(7, 0)
-        else if (c == 7 && idx == 11) io.bValue(15, 8)
+        if (c == targetCol % bPayloadGeometry.portCount && idx == 10)
+          Mux(bRespReq.position === (targetCol / bPayloadGeometry.portCount).U,
+            io.bValue(7, 0), 0.U)
+        else if (c == targetCol % bPayloadGeometry.portCount && idx == 11)
+          Mux(bRespReq.position === (targetCol / bPayloadGeometry.portCount).U,
+            io.bValue(15, 8), 0.U)
         else 0.U(8.W)
       }
     }
+  }
+
+  when(exe.io.busAResp.fire) {
+    holdAResp := false.B
+  }
+  when(exe.io.busBResp.fire) {
+    holdBResp := false.B
   }
 
   when(exe.io.result.valid) {
@@ -141,24 +176,26 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
         FNFromSignedFP(exe.io.result.bits.data(r)(n))
     }
     when(exe.io.result.bits.rowBase === 0.U) {
-      targetExpReg := exe.io.result.bits.data(3)(7).exp
-      targetFracReg := exe.io.result.bits.data(3)(7).frac
+      targetExpReg := exe.io.result.bits.data(targetRow)(targetCol).exp
+      targetFracReg := exe.io.result.bits.data(targetRow)(targetCol).frac
     }
   }
 
   switch(state) {
     is(sIdle) {
-      when(io.start) { state := sLoadA }
+      when(io.start) {
+        aCmdIssued := false.B
+        bCmdIssued := false.B
+        state := sLoadA
+      }
     }
     is(sLoadA) {
-      when(holdAResp) {
-        holdAResp := false.B
+      when(exe.io.ldAAck) {
         state := sLoadB
       }
     }
     is(sLoadB) {
-      when(holdBResp) {
-        holdBResp := false.B
+      when(exe.io.ldBAck) {
         state := sCalc
       }
     }
@@ -182,15 +219,12 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
 object MatExecBF16OneHotProbeEmit extends App {
   ChiselStage.emitSystemVerilog(
     new MatExecBF16OneHotProbe(MatParams(
-      addrWidth = 20,
       MNKWidth = 16,
       sM = 2,
       sN = 2,
       sK = 16,
       cM = 8,
-      cN = 8,
-      cK = 32
-    )),
+      cN = 8)),
     firtoolOpts = Array(
       "-disable-all-randomization",
       "-strip-debug-info",

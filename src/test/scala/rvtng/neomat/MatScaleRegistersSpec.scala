@@ -9,7 +9,7 @@ import chisel3._
 import org.scalatest.flatspec.AnyFlatSpec
 
 class MatScaleRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
-  private val params = MatParams(
+  private val params = MatTaskParams(
     addrWidth = 21,
     sM = 2,
     sN = 2,
@@ -17,7 +17,6 @@ class MatScaleRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     cM = 16,
     cN = 8,
     cK = 32,
-    busChannel = 8,
     channelWidth = 32
   )
 
@@ -140,7 +139,7 @@ class MatScaleRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   it should "load two A words and map all MXFP4 lane/group bytes" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatScaleRegisters(params, params.log2CountATile, params.cM)) { dut =>
+    simulate(new MatScaleRegisters(params, params.aScale)) { dut =>
       init(dut)
       bind(dut, slot = 3, owner = 5, group = 0, last = true, addr = 0x1200)
       dut.io.querySlot.poke(3.U)
@@ -162,7 +161,7 @@ class MatScaleRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   it should "load one B word and select MXFP8 groups from one owner" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatScaleRegisters(params, params.log2CountBTile, params.cN)) { dut =>
+    simulate(new MatScaleRegisters(params, params.bScale)) { dut =>
       init(dut)
       bind(dut, slot = 0, owner = 2, group = 0, last = false, addr = 0x2000)
       bind(dut, slot = 1, owner = 2, group = 1, last = false)
@@ -186,7 +185,7 @@ class MatScaleRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   it should "close MXFP8 owners on the current command for 1/2/3-group tails" in {
     (1 to 3).foreach { references =>
       NeomatSramTestUtils.resetSramProtoDefinitions()
-      simulate(new MatScaleRegisters(params, params.log2CountBTile, params.cN)) { dut =>
+      simulate(new MatScaleRegisters(params, params.bScale)) { dut =>
         init(dut)
         for (group <- 0 until references) {
           bind(dut, slot = group, owner = 4, group = group,
@@ -202,7 +201,7 @@ class MatScaleRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   it should "keep an open owner live at refcount zero and accept continuation" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatScaleRegisters(params, params.log2CountBTile, params.cN)) { dut =>
+    simulate(new MatScaleRegisters(params, params.bScale)) { dut =>
       init(dut)
       bind(dut, slot = 0, owner = 6, group = 0, last = false, addr = 0x2800)
       drainRequests(dut, 1)
@@ -226,7 +225,7 @@ class MatScaleRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   it should "reuse a closed owner and slot on same-cycle final release/new first" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatScaleRegisters(params, params.log2CountBTile, params.cN)) { dut =>
+    simulate(new MatScaleRegisters(params, params.bScale)) { dut =>
       init(dut)
       bind(dut, slot = 7, owner = 9, group = 0, last = true, addr = 0x3000)
       drainRequests(dut, 1)
@@ -246,7 +245,7 @@ class MatScaleRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   it should "preserve close/ref updates when continuation and final response coincide" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatScaleRegisters(params, params.log2CountBTile, params.cN)) { dut =>
+    simulate(new MatScaleRegisters(params, params.bScale)) { dut =>
       init(dut)
       bind(dut, slot = 0, owner = 10, group = 0, last = false, addr = 0x3400)
       drainRequests(dut, 1)
@@ -274,7 +273,7 @@ class MatScaleRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   it should "roll an A issue descriptor on position1 without an idle request cycle" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatScaleRegisters(params, params.log2CountATile, params.cM)) { dut =>
+    simulate(new MatScaleRegisters(params, params.aScale)) { dut =>
       init(dut)
       bind(dut, slot = 0, owner = 0, group = 0, last = true, addr = 0x4000)
       dut.io.busReq.ready.poke(true.B)
@@ -297,7 +296,7 @@ class MatScaleRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   it should "roll a B issue descriptor on its only request" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatScaleRegisters(params, params.log2CountBTile, params.cN)) { dut =>
+    simulate(new MatScaleRegisters(params, params.bScale)) { dut =>
       init(dut)
       bind(dut, slot = 0, owner = 0, group = 0, last = true, addr = 0x6000)
       dut.io.busReq.ready.poke(true.B)
@@ -315,8 +314,7 @@ class MatScaleRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   it should "remap a repeated logical A owner while its closed MXFP8 generation remains live" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatScaleRegisters(
-      params, params.log2CountATile, params.cM)) { dut =>
+    simulate(new MatScaleRegisters(params, params.aScale)) { dut =>
       init(dut)
 
       for (group <- 0 until 4) {
@@ -337,8 +335,7 @@ class MatScaleRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   it should "remap a repeated logical A owner while its MXFP4 generation remains live" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatScaleRegisters(
-      params, params.log2CountATile, params.cM)) { dut =>
+    simulate(new MatScaleRegisters(params, params.aScale)) { dut =>
       init(dut)
 
       bind(dut, slot = 0, owner = 0, group = 0,
@@ -355,8 +352,7 @@ class MatScaleRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   it should "keep remapped MXFP8 generations isolated when both remain readable" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatScaleRegisters(
-      params, params.log2CountATile, params.cM)) { dut =>
+    simulate(new MatScaleRegisters(params, params.aScale)) { dut =>
       init(dut)
 
       for (group <- 0 until 4) {
@@ -403,8 +399,7 @@ class MatScaleRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   it should "reuse a released remapped owner without exposing stale bytes" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatScaleRegisters(
-      params, params.log2CountATile, params.cM)) { dut =>
+    simulate(new MatScaleRegisters(params, params.aScale)) { dut =>
       init(dut)
 
       bind(dut, slot = 0, owner = 0, group = 0,
@@ -433,8 +428,7 @@ class MatScaleRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   it should "isolate repeated logical B owners in separate physical entries" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
-    simulate(new MatScaleRegisters(
-      params, params.log2CountBTile, params.cN)) { dut =>
+    simulate(new MatScaleRegisters(params, params.bScale)) { dut =>
       init(dut)
 
       bind(dut, slot = 0, owner = 0, group = 0,
