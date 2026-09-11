@@ -65,6 +65,8 @@ class MatExecScaleConnectHarness(params: MatParams) extends Module {
   val dpaU4ScaleB = IO(Output(Vec(MatProtocol.ScaleGroupsPerWord, SInt(9.W))))
   val dpaU8ScaleA0 = IO(Output(SInt(9.W)))
   val dpaU8ScaleB0 = IO(Output(SInt(9.W)))
+  val dpaU8ScaleA = IO(Output(Vec(params.cM, SInt(9.W))))
+  val dpaU8ScaleB = IO(Output(Vec(params.cN, SInt(9.W))))
   val dpaU4ScaleASpatial = IO(Output(Vec(params.cM / 4, SInt(9.W))))
   val dpaU4ScaleBSpatial = IO(Output(Vec(params.cN / 4, SInt(9.W))))
   val dpaU8ScaleASpatial = IO(Output(Vec(params.cM / 4, SInt(9.W))))
@@ -87,6 +89,12 @@ class MatExecScaleConnectHarness(params: MatParams) extends Module {
   }
   dpaU8ScaleA0 := BoringUtils.tapAndRead(inner.dpa.io.in_u8_scale_a(0))
   dpaU8ScaleB0 := BoringUtils.tapAndRead(inner.dpa.io.in_u8_scale_b(0))
+  for (lane <- 0 until params.cM) {
+    dpaU8ScaleA(lane) := BoringUtils.tapAndRead(inner.dpa.io.in_u8_scale_a(lane))
+  }
+  for (lane <- 0 until params.cN) {
+    dpaU8ScaleB(lane) := BoringUtils.tapAndRead(inner.dpa.io.in_u8_scale_b(lane))
+  }
   for (group <- 0 until params.cM / 4) {
     dpaU4ScaleASpatial(group) :=
       BoringUtils.tapAndRead(inner.dpa.io.in_scale_a(group * 4)(0))
@@ -484,6 +492,16 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.clock.step(4)
       dut.dpaU8ScaleA0.expect(0.S)
       dut.dpaU8ScaleB0.expect((-1).S)
+      Seq(0, 2, 3, 4).zip(dut.dpaU8ScaleA).foreach {
+        case (expected, actual) => actual.expect(expected.S)
+      }
+      Seq(-1, 1, 2, 3).zip(dut.dpaU8ScaleB.take(4)).foreach {
+        case (expected, actual) => actual.expect(expected.S)
+      }
+      dut.clock.step()
+      Seq(4, 5, 6, 7).zip(dut.dpaU8ScaleB.drop(4)).foreach {
+        case (expected, actual) => actual.expect(expected.S)
+      }
       }
 
       scenario("all MXFP4 groups mapped to DP pairs 0 2 4 and 6") { dut =>
