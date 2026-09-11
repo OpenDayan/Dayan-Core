@@ -167,7 +167,7 @@ class MatExec(params: MatParams) extends Module {
     bM = dpBlockM,
     bN = dpBlockN,
     fracWidth = 32,
-    dpLatency = dpLatency
+    dpLatency = dpLatency,
   ))
 
   // Tile Register
