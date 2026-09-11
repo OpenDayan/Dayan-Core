@@ -1,7 +1,7 @@
 /*
  * NeoMat Chisel test metadata
  * Tier: General
- * Covers: MatTop legacy/paired datatype packing and invalid-task no-op admission.
+ * Covers: MatTop legacy/paired datatype packing, GEMM-only MX scales, and invalid-task no-op admission.
  * Notes: Keep the datatype matrix small and tied to implemented operand formats.
  */
 package rvtng.neomat
@@ -74,8 +74,8 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       (BigInt(if (mma) 0x3 else 0x2) << 12)
   }
 
-  private def gemmTaskInstWord(bank: Int): BigInt =
-    (BigInt(0x1) << 29) | (BigInt(bank) << 25)
+  private def gemmTaskInstWord(bank: Int, mma: Boolean = false): BigInt =
+    (BigInt(0x1) << 29) | (BigInt(bank) << 25) | (BigInt(if (mma) 1 else 0) << 12)
 
   private def initIO(dut: MatTopDataTypeHarness): Unit = {
     dut.io.instReq.valid.poke(false.B)
@@ -154,6 +154,56 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     ("reserved paired BaseFormat", paired(0x0b, 0x0b)),
     ("MX-enabled paired FP16", paired(0x11, 0x11, aMX = true))
   )
+
+  it should "reject scaled convolution without side effects and admit the same MX formats for GEMM" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
+    val scaledCases = Seq(
+      "legacy MXFP8 E4M3" -> NeoMatDataType.mxfp8E4M3.litValue,
+      "legacy MXFP8 E5M2" -> NeoMatDataType.mxfp8E5M2.litValue,
+      "legacy MXFP4" -> NeoMatDataType.mxfp4.litValue
+    ) ++ (for {
+      (format, base) <- Seq("E4M3" -> 0x04, "E2M1" -> 0x18)
+      (side, aMX, bMX) <- Seq(("A", true, false), ("B", false, true), ("AB", true, true))
+    } yield s"paired $format MX on $side" -> paired(base, base, aMX, bMX))
+
+    val scenarios = for {
+      (name, dataType) <- scaledCases
+      isConv <- Seq(true, false)
+      accumulate <- Seq(false, true)
+    } yield {
+      val op = if (isConv) (if (accumulate) "conv2da" else "conv2d")
+        else (if (accumulate) "mma" else "mm")
+      s"$op $name" -> { dut: MatTopDataTypeHarness =>
+        initIO(dut)
+        withClue(s"$op $name: ") {
+          writeConvCsr(dut, bank = 2, subAddr = 18, data = dataType)
+          val inst = if (isConv) convTaskInstWord(2, accumulate)
+            else gemmTaskInstWord(2, accumulate)
+          // A rejected task must complete even when every memory request is stalled.
+          dut.io.uramIfs.foreach(_.a.ready.poke(false.B))
+          sendInst(dut, inst, rs1 = 0x1000, rs2 = 0x2000, rd = 0x3000)
+          if (isConv) {
+            for (cycle <- 0 until 12) {
+              dut.taskGenCmdValid.expect(false.B)
+              dut.csrTaskRead.expect(false.B)
+              dut.scoreboardIssue.expect(false.B)
+              dut.io.uramIfs.foreach(_.a.valid.expect(false.B))
+              dut.io.finish.expect((cycle == 0).B)
+              dut.clock.step()
+            }
+          } else {
+            dut.taskGenCmdReady.expect(true.B)
+            dut.taskGenCmdValid.expect(true.B)
+            dut.taskGenDataType.expect(dataType.U)
+            dut.csrTaskRead.expect(true.B)
+            dut.scoreboardIssue.expect(true.B)
+            dut.io.finish.expect(false.B)
+          }
+        }
+      }
+    }
+    compiled.runParallel(scenarios: _*)
+  }
 
   it should "pack every supported datatype and retire invalid encodings as no-ops" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()

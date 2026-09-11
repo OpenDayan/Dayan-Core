@@ -8,13 +8,17 @@ stride 均以 byte 为单位。
 | 运算 | BF16/FP8/FP4/SINT4 | MXFP8-E4M3 | MXFP4 |
 | --- | --- | --- | --- |
 | `mm/mma` | 支持 | 支持 packed scale | 支持 packed scale |
-| `conv2d/conv2da` | 支持 | illegal/unsupported | illegal/unsupported |
+| `conv2d/conv2da` | 支持 | unsupported | unsupported |
 
-`MXFP8-E5M2 (0x07)` 是 reserved encoding。MXFP8-E5M2 GEMM/Conv 以及
-MXFP8-E4M3/MXFP4 Conv 均在 task admission 前消费为 illegal instruction；它们
-不进入 task generator、scoreboard、load/calc/post-process queue 或 URAM。
+数据格式合法性由 `NeoMatDataType.isSupported` 判定。`conv2d/conv2da` 额外要求
+A/B 均不使用 MX scale，覆盖 legacy 编码及 A/B 独立格式编码。违反该限制的命令
+在 task admission 前报 datatype error 并完成，不进入 task generator、scoreboard
+或访存通路；相同的合法 MX 数据格式仍可用于 `mm/mma`。
 
-生产配置固定为：
+Packed scale 仅支持 GEMM。卷积窗口复用输入位置，按 kernel tap 展开 A scale
+需要复制元素、增加 URAM 占用，不能作为保持原容量的预重排布局。
+
+下述 GEMM 示例采用 16×8 配置；4×8 的 owner 大小由 `MatScaleParams` 派生：
 
 ```text
 cM=16, cN=8, cK=32
@@ -141,7 +145,7 @@ payload K tail 写零。scale packer 仍用逻辑 K 计算 `G`/`Q`，最后一�
 
 | offset | 名称 | 语义 |
 | ---: | --- | --- |
-| 18 | `DataType` | 8-bit datatype encoding |
+| 18 | `DataType` | 16-bit datatype encoding，兼容 legacy 编码 |
 | 19 | `AScaleBlockStride` | 相邻 A K128 block plane 的 byte stride |
 | 20 | reserved | 无功能影响 |
 | 21 | reserved | 无功能影响 |

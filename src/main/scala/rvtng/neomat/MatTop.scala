@@ -86,7 +86,11 @@ class MatTop(matParams: MatParams) extends Module {
   private val curAType = NeoMatDataType.aType(curDataType)
   private val curIsBF16 = NeoMatDataType.isBF16(curDataType)
   private val curIs16BitFloat = NeoMatDataType.is16BitClass(curAType)
-  private val invalidDataType = decodeTaskSplit && !NeoMatDataType.isSupported(curDataType)
+  // Packed scales describe GEMM owners; convolution has no supported packed layout.
+  private val unsupportedScaledConv = decodeConvTaskSplit &&
+    (NeoMatDataType.usesMX(curAType) || NeoMatDataType.usesMX(NeoMatDataType.bType(curDataType)))
+  private val invalidDataType =
+    (decodeTaskSplit && !NeoMatDataType.isSupported(curDataType)) || unsupportedScaledConv
   private val legalTask = decodeTaskSplit && !invalidDataType
   private val decodeIllegal = decodeBaseIllegal
 
