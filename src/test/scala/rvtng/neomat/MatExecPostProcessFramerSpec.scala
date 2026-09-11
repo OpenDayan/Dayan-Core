@@ -46,15 +46,15 @@ class MatExecPostProcessFramerHarness(params: MatParams) extends Module {
   inner.io.busBScaleResp.valid := false.B
   inner.io.busBScaleResp.bits := 0.U.asTypeOf(inner.io.busBScaleResp.bits)
 
-  io.computeValid := BoringUtils.tapAndRead(inner.computeValid)
-  io.realWriteback := BoringUtils.tapAndRead(inner.realWriteback)
-  io.dummyWriteback := BoringUtils.tapAndRead(inner.dummyWriteback)
+  io.computeValid := BoringUtils.tapAndRead(inner.matDpa.computeValid)
+  io.realWriteback := BoringUtils.tapAndRead(inner.matDpa.realWriteback)
+  io.dummyWriteback := BoringUtils.tapAndRead(inner.matDpa.dummyWriteback)
   io.releaseA := inner.io.ldARelease
   io.releaseB := inner.io.ldBRelease
   io.result := inner.io.result
-  io.cooldown := BoringUtils.tapAndRead(inner.collectorCooldown).pad(8)
-  io.physicalTransmit := BoringUtils.tapAndRead(inner.columnsTransmit)
-  io.cohortLast := BoringUtils.tapAndRead(inner.physicalCohortLast)
+  io.cooldown := BoringUtils.tapAndRead(inner.calcIssue.collectorCooldown).pad(8)
+  io.physicalTransmit := BoringUtils.tapAndRead(inner.matDpa.columnsTransmit)
+  io.cohortLast := BoringUtils.tapAndRead(inner.matDpa.physicalCohortLast)
 
   post.io.cmdIn <> io.ppCmd
   post.io.ppAlloc.ready := io.ppAllocReady

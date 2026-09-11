@@ -72,40 +72,40 @@ class MatExecScaleConnectHarness(params: MatParams) extends Module {
   val dpaU8ScaleASpatial = IO(Output(Vec(params.cM / 4, SInt(9.W))))
   val dpaU8ScaleBSpatial = IO(Output(Vec(params.cN / 4, SInt(9.W))))
 
-  dpaValid := BoringUtils.tapAndRead(inner.dpa.io.in_valid)
-  dpaModeTF32 := BoringUtils.tapAndRead(inner.dpa.io.in_mode_tf32)
-  dpaModeFP14 := BoringUtils.tapAndRead(inner.dpa.io.in_mode_fp14)
-  dpaMode4Bit := BoringUtils.tapAndRead(inner.dpa.io.in_mode_4bit)
-  dpaModeAIsFP4 := BoringUtils.tapAndRead(inner.dpa.io.in_mode_a_is_fp4)
-  dpaModeBIsFP4 := BoringUtils.tapAndRead(inner.dpa.io.in_mode_b_is_fp4)
-  dpaModeAIsS4 := BoringUtils.tapAndRead(inner.dpa.io.in_mode_a_is_s4)
-  dpaModeBIsS4 := BoringUtils.tapAndRead(inner.dpa.io.in_mode_b_is_s4)
+  dpaValid := BoringUtils.tapAndRead(inner.matDpa.dpa.io.in_valid)
+  dpaModeTF32 := BoringUtils.tapAndRead(inner.matDpa.dpa.io.in_mode_tf32)
+  dpaModeFP14 := BoringUtils.tapAndRead(inner.matDpa.dpa.io.in_mode_fp14)
+  dpaMode4Bit := BoringUtils.tapAndRead(inner.matDpa.dpa.io.in_mode_4bit)
+  dpaModeAIsFP4 := BoringUtils.tapAndRead(inner.matDpa.dpa.io.in_mode_a_is_fp4)
+  dpaModeBIsFP4 := BoringUtils.tapAndRead(inner.matDpa.dpa.io.in_mode_b_is_fp4)
+  dpaModeAIsS4 := BoringUtils.tapAndRead(inner.matDpa.dpa.io.in_mode_a_is_s4)
+  dpaModeBIsS4 := BoringUtils.tapAndRead(inner.matDpa.dpa.io.in_mode_b_is_s4)
   aLoadUsesScale := BoringUtils.tapAndRead(inner.aLoadUsesScale)
   bLoadUsesScale := BoringUtils.tapAndRead(inner.bLoadUsesScale)
   for (group <- 0 until MatProtocol.ScaleGroupsPerWord) {
     // Pair 0/2/4/6 are the first pair consuming each K32 scale group.
-    dpaU4ScaleA(group) := BoringUtils.tapAndRead(inner.dpa.io.in_scale_a(0)(group * 2))
-    dpaU4ScaleB(group) := BoringUtils.tapAndRead(inner.dpa.io.in_scale_b(0)(group * 2))
+    dpaU4ScaleA(group) := BoringUtils.tapAndRead(inner.matDpa.dpa.io.in_scale_a(0)(group * 2))
+    dpaU4ScaleB(group) := BoringUtils.tapAndRead(inner.matDpa.dpa.io.in_scale_b(0)(group * 2))
   }
-  dpaU8ScaleA0 := BoringUtils.tapAndRead(inner.dpa.io.in_u8_scale_a(0))
-  dpaU8ScaleB0 := BoringUtils.tapAndRead(inner.dpa.io.in_u8_scale_b(0))
+  dpaU8ScaleA0 := BoringUtils.tapAndRead(inner.matDpa.dpa.io.in_u8_scale_a(0))
+  dpaU8ScaleB0 := BoringUtils.tapAndRead(inner.matDpa.dpa.io.in_u8_scale_b(0))
   for (lane <- 0 until params.cM) {
-    dpaU8ScaleA(lane) := BoringUtils.tapAndRead(inner.dpa.io.in_u8_scale_a(lane))
+    dpaU8ScaleA(lane) := BoringUtils.tapAndRead(inner.matDpa.dpa.io.in_u8_scale_a(lane))
   }
   for (lane <- 0 until params.cN) {
-    dpaU8ScaleB(lane) := BoringUtils.tapAndRead(inner.dpa.io.in_u8_scale_b(lane))
+    dpaU8ScaleB(lane) := BoringUtils.tapAndRead(inner.matDpa.dpa.io.in_u8_scale_b(lane))
   }
   for (group <- 0 until params.cM / 4) {
     dpaU4ScaleASpatial(group) :=
-      BoringUtils.tapAndRead(inner.dpa.io.in_scale_a(group * 4)(0))
+      BoringUtils.tapAndRead(inner.matDpa.dpa.io.in_scale_a(group * 4)(0))
     dpaU8ScaleASpatial(group) :=
-      BoringUtils.tapAndRead(inner.dpa.io.in_u8_scale_a(group * 4))
+      BoringUtils.tapAndRead(inner.matDpa.dpa.io.in_u8_scale_a(group * 4))
   }
   for (group <- 0 until params.cN / 4) {
     dpaU4ScaleBSpatial(group) :=
-      BoringUtils.tapAndRead(inner.dpa.io.in_scale_b(group * 4)(0))
+      BoringUtils.tapAndRead(inner.matDpa.dpa.io.in_scale_b(group * 4)(0))
     dpaU8ScaleBSpatial(group) :=
-      BoringUtils.tapAndRead(inner.dpa.io.in_u8_scale_b(group * 4))
+      BoringUtils.tapAndRead(inner.matDpa.dpa.io.in_u8_scale_b(group * 4))
   }
 }
 

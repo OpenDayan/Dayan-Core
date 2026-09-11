@@ -119,7 +119,7 @@ abstract class MatShapeThroughputChiselSimSpec(cM: Int, cN: Int)
     depth = Some(sys.env.get("RVTNG_CHISELSIM_TRACE_DEPTH").fold(99)(_.toInt)),
     excludedScopes =
       if (sys.env.get("RVTNG_CHISELSIM_EXCLUDE_DPARRAY_TRACE").contains("1"))
-        Seq(ChiselSimTraceScope("*.MatExec.dpa.tile_*.dpArray"))
+        Seq(ChiselSimTraceScope("*.MatExec.matDpa.dpa.tile_*.dpArray"))
       else Seq.empty
   )
 
