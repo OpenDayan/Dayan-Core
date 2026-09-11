@@ -2,6 +2,8 @@
 
 **位置**: `src/main/scala/rvtng/neovec/`
 
+指令覆盖矩阵、运行方法和 RTL/cmodel 差异见 [Macro 指令功能测试](02-Macro指令功能测试.md)。
+
 **状态**: ✅ 用中
 
 ## 参数
