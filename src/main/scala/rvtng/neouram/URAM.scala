@@ -8,7 +8,7 @@ case class URAMParms(
     val uramWord: Int = 32,             // Bytes
     val uramBank: Int = 32,
     val uramBankSize: Int = 1536 * 32,  // Bytes
-    val implTarget: String = "ASIC"     // ASIC / FPGA / EMU
+    val implTarget: String = "ASIC"     // ASIC / FPGA / EMU / FASTSIM
 ) {
     val uramSize = uramBank * uramBankSize
     val addrWidth = log2Ceil(uramSize) // 字节寻址

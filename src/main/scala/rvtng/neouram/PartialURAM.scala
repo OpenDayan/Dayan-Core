@@ -16,7 +16,9 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms])
     val ifs = MixedVec(channels.map(iter => Flipped(new URAMIf(iter))))
   })
 
-  if (params.implTarget == "EMU") {
+  private val useDpiBackend = params.implTarget == "EMU" || params.implTarget == "FASTSIM"
+
+  if (useDpiBackend) {
     print("Generating URAM using DPI Backend...\n")
   } else {
     print("Generating URAM using XS-SRAM Backend...\n")
@@ -120,13 +122,13 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms])
           }
         }
 
-      // 连接有效输入（仅 EMU 模式下）
+      // 连接有效输入（EMU / FASTSIM 模式使用 DPI）
       val rawResp = Wire(Valid(new URAMInternResp(params, srcIdWidth)))
       RVTPerfPlacer(s"uramBankRd${b}", arb.out.fire && !arb.out.bits.writeEnable)
       RVTPerfPlacer(s"uramBankWr${b}", arb.out.fire && arb.out.bits.writeEnable)
       val bankAddr = arb.out.bits.address(params.addrWidth - 1, params.log2Bank + params.log2Word)
       chisel3.assert(!arb.out.fire || bankAddr < bankDepth.U, s"URAM bank $b address out of range")
-      if (params.implTarget == "EMU") {
+      if (useDpiBackend) {
         val dpiram = Module(
           new DPIRAM(
             bankDepth,
@@ -175,7 +177,7 @@ class PartialURAM(params: URAMParms, channels: Seq[URAMChannelParms])
   }
 
   // 创建 MBIST 层次
-  if (params.implTarget != "EMU") {
+  if (!useDpiBackend) {
     MbistPipeline.PlaceMbistPipeline(3, "RVT_URAM", true)
   }
 

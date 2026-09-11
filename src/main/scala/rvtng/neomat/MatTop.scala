@@ -28,7 +28,7 @@ case class MatParams(
   // TCSR Bank 个数
   tcsrBanks: Int = 16,
   uramParms: URAMParms = URAMParms(),
-  implTarget: String = "ASIC", // ASIC / FPGA / EMU
+  implTarget: String = "ASIC" // ASIC / FPGA / EMU / FASTSIM (EMU + fast multipliers)
 ) {
   // Tile 寄存器数量
   val log2SM = log2Ceil(sM)

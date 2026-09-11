@@ -291,7 +291,8 @@ abstract class RVTNGDemoTopBase(
     cM = 16,
     cN = 8,
     cK = 32,
-    uramParms = uramParams
+    uramParms = uramParams,
+    implTarget = implTarget
   )
   private val dmaParams = NeoDMAParams(uramParams = uramParams)
   private val vecParams = VecParams(uramParms = uramParams)
