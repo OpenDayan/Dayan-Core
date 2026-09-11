@@ -166,11 +166,14 @@ class VecReduceSlicer(params: VecParams) extends Module {
             // C
             Seq(params.vecBytes.U, params.vecBytes.U, params.vecBytes.U, 0.U, 0.U),
             // W == Dim1
-            Seq(cmd.csr.Src0Dim1Stride, cmd.csr.DstDim1Stride, cmd.csr.Src1Dim1Stride, 0.U, cmd.csr.strideW),
+            Seq(cmd.csr.Src0Dim1Stride, cmd.csr.DstDim1Stride,
+                Mux(cmd.is_pool, cmd.csr.Src1Dim1Stride, cmd.csr.DstDim1Stride), 0.U, cmd.csr.strideW),
             // H == Dim2
-            Seq(cmd.csr.Src0Dim2Stride, cmd.csr.DstDim2Stride, cmd.csr.Src1Dim2Stride, cmd.csr.strideH, 0.U),
+            Seq(cmd.csr.Src0Dim2Stride, cmd.csr.DstDim2Stride,
+                Mux(cmd.is_pool, cmd.csr.Src1Dim2Stride, cmd.csr.DstDim2Stride), cmd.csr.strideH, 0.U),
             // N == Dim3
-            Seq(cmd.csr.Src0Dim3Stride, cmd.csr.DstDim3Stride, cmd.csr.Src1Dim3Stride, 0.U, 0.U),
+            Seq(cmd.csr.Src0Dim3Stride, cmd.csr.DstDim3Stride,
+                Mux(cmd.is_pool, cmd.csr.Src1Dim3Stride, cmd.csr.DstDim3Stride), 0.U, 0.U),
         )
     )
     // 最后一个通道
@@ -220,7 +223,7 @@ class VecReduceSlicer(params: VecParams) extends Module {
     io.cmdOut.bits.uramRange := cmd.uramRange
     io.cmdOut.bits.swizzleA := cmd.csr.Src0SwizzleMBS
     io.cmdOut.bits.swizzleC := cmd.csr.DstSwizzleMBS
-    io.cmdOut.bits.swizzleE := cmd.csr.Src1SwizzleMBS
+    io.cmdOut.bits.swizzleE := Mux(cmd.is_pool, cmd.csr.Src1SwizzleMBS, cmd.csr.DstSwizzleMBS)
     io.cmdOut.bits.Cb := Mux(cmd.is_pool && !lastC, (params.lane32Count - 1).U, cmd.csr.Dim0(params.log2Lane32Count - 1, 0))
     io.cmdOut.bits.Hi := Mux(is_reduce, 0.U, cmd.csr.Hi)
     io.cmdOut.bits.Wi := Mux(is_reduce, cmd.csr.Dim0, cmd.csr.Wi)

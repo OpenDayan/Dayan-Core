@@ -14,8 +14,8 @@ class NeoVecInstructionFunctionalSpec extends AnyFlatSpec with rvtng.ParallelChi
 
   it should "execute every MACRO format against independent Scala expectations" in {
     val all = NeoVecMacroCases.all
-    assert(all.size == 412, s"MACRO coverage changed: ${all.size}; update the coverage audit")
-    assert(all.count(_.rtlImplemented) == 338, "update the implemented/decode-only format audit")
+    assert(all.size == 393, s"MACRO coverage changed: ${all.size}; update the coverage audit")
+    assert(all.count(_.rtlImplemented) == 319, "update the implemented/decode-only format audit")
     assert(all.map(_.name).distinct.size == all.size, "duplicate scenario names")
     val filter = sys.env.getOrElse("RVTNG_MACRO_FUNCTIONAL_FILTER", "")
     val includeDecodeOnly = sys.env.get("RVTNG_MACRO_INCLUDE_DECODE_ONLY").contains("1")

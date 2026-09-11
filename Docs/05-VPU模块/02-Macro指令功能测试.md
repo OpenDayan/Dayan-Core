@@ -26,14 +26,14 @@ RVTNG_CHISELSIM_JOBS=3 RVTNG_MACRO_FUNCTIONAL_FILTER=elemwise.vv.mul.fp32 \
   ./mill -i test.testOnly rvtng.neovec.NeoVecInstructionFunctionalSpec
 ```
 
-默认运行 338 个已有执行通路的场景。若同时审计解码接受但没有对应算术通路的格式，运行全部 412 个场景：
+默认运行 319 个已有执行通路的场景。若同时审计解码接受但没有对应算术通路的格式，运行全部 393 个场景：
 
 ```sh
 RVTNG_CHISELSIM_JOBS=12 RVTNG_MACRO_INCLUDE_DECODE_ONLY=1 \
   ./mill -i test.testOnly rvtng.neovec.NeoVecInstructionFunctionalSpec
 ```
 
-默认输出位于 `build/neovec-functional/supported/`，412 个场景的完整审计位于
+默认输出位于 `build/neovec-functional/supported/`，393 个场景的完整审计位于
 `build/neovec-functional/all/`，筛选运行则位于
 `build/neovec-functional/<filter>/`：
 
@@ -58,7 +58,7 @@ python3 scripts/compare_neovec_cmodel.py \
 cmodel 执行，再与导出的 Scala 真值比较。它不生成算术真值，也不会回写 Scala 真值。
 默认模式只生成审计结果；`--strict` 使已实现操作的差异返回非零退出码。
 cmodel 运行错误在两种模式下都返回非零退出码。
-对照全部 412 个场景时，将 `--vectors` 改为 `build/neovec-functional/all`。
+对照全部 393 个场景时，将 `--vectors` 改为 `build/neovec-functional/all`。
 
 对照结果位于 `cmodel-offline/results.csv`；`provenance.json` 记录 checkout 路径、HEAD、
 工作区状态、实际 C++ 源文件/头文件 SHA-256 和编译命令。每个场景都实际执行，
@@ -73,13 +73,13 @@ cmodel 运行错误在两种模式下都返回非零退出码。
 |---|---|---:|
 | Elementwise | add/sub/mul/max/min × FP32/S32/U32 × vv/sv/iv | 135 |
 | Convert | 下表中的 15 个转换对 | 73 |
-| SFU | log2/exp2/sin/cos/rsqrt/recip/tanh/sqrt，手册编码与当前实现编码分别测试 | 48 |
+| SFU | log2/exp2/sin/cos/rsqrt/recip/tanh/sqrt，按手册字段位置编码 | 24 |
 | Reduce | add/max/min × FP32/S32/U32，max/min 有/无索引，基地址对齐/偏移 4 B | 150 |
-| 地址 | 不同输入/输出 Swizzle、转换双输出、索引目标步长、非对齐逐元素写回 | 4 |
+| 地址 | 不同输入/输出 Swizzle、转换双输出、四维索引目标步长/Swizzle、非对齐写回 | 9 |
 | 连续程序 | add→mul 数据依赖、执行期间修改 TCSR 与 group 7 隔离 | 2 |
-| 合计 | | 412 |
+| 合计 | | 393 |
 
-412 个场景包含 **338 个已有执行通路的场景**，另有 **74 个仅解码接受的能力缺口探测**。
+393 个场景包含 **319 个已有执行通路的场景**，另有 **74 个仅解码接受的能力缺口探测**。
 后者在 CSV 中标为 `decode-only`：S32/U32 elementwise add/sub/mul，以及 S32/U32 reduce add。
 当前这些请求最终进入 FP32 算术单元。`implemented` 表示存在相应执行通路，不能解释为已经验证正确。
 
@@ -98,7 +98,8 @@ Elementwise/SFU 包含单元素、整拍、19 元素尾拍及四维非紧凑步�
 常规转换在输入工作块的 `1 / B-1 / B / B+1 / 2B+3` 长度上测试，覆盖扩宽、缩窄、
 双加载、双写回、低/高半字和半字节顺序。MXFP8 测试完整 K32 块，使用不同块的不同 scale，
 覆盖 32/64/96 元素与逐字节 scale 写回。规约长度为 1/7/8/9/33，外层有 6 行，
-覆盖 4 个生成器之后的不完整批次。
+覆盖 4 个生成器之后的不完整批次。地址专项还覆盖 FP32 输出偏移 4/16/28 B、
+FP16 输出偏移 2/30 B，以及源/目标 Swizzle 不同的四维规约索引。
 
 URAM 驱动分别延迟两个加载通道和写回通道，写回通道周期性阻塞 21 拍，响应延迟为 2～10 拍。
 检查 byte-enable、输出区域外写入、遗漏写入、结果值，以及最后一笔 store acknowledgement
@@ -127,45 +128,63 @@ FP8 用可表示值集合求最近值；MXFP8 场景使用数学上已知的块�
 
 手册没有规定完整转换细节，因此 RNE、饱和和 NaN payload 保留等测试是对当前 RTL
 转换约定的验证；cmodel 的相关差异归类为实现差异，不全部归因于违反手册。
-手册 SFU 操作编号仍是 TODO；测试编号 0～7 取自当前实现，并分别验证手册指定的字段位置和实现位置。
+中文手册规定 SFU 编号 0～5；tanh/sqrt 的编号 6/7 取自当前 RTL。所有 SFU 场景的
+Operation 均编码于手册指定的 `[39:32]`。原先额外诊断旧实现编码 `[45:40]` 的 24 个
+重复场景已移除，该位置属于保留字段，不再作为正向指令编码。
 
-## 2026-09-10 实测结果
+## 2026-09-11 修复与实测结果
 
-核对的手册版本是 `b8c73f147df0b7e6f87be0641dac64abd130d484`，
-RTL 基线是 `9e32eb9f70a1008bb039640de1400d79d29d80df`，
-cmodel HEAD 是 `831e3505c87d119813d28e8a5ad1b5e615b80401`。
-cmodel 工作区有已有修改；离线报告记录了实际参与编译文件的哈希。
+核对的手册版本是 `b8c73f147df0b7e6f87be0641dac64abd130d484`。
+本次修复基于 RVTNG `2c2c45b` 和 cmodel `831e3505c87d119813d28e8a5ad1b5e615b80401`，
+结果对应两个 checkout 中的工作区修复，实际编译源码哈希记录于离线报告的 `provenance.json`。
+
+下表统计默认的 **319 个受支持格式场景**，不混入仅解码接受的 74 个能力缺口探测：
 
 | 类别 | RTL 通过 | RTL 失败 | cmodel 一致 | cmodel 差异 | cmodel 未实现 |
 |---|---:|---:|---:|---:|---:|
-| Elementwise | 46 | 89 | 72 | 0 | 63 |
-| Convert | 71 | 2 | 2 | 13 | 58 |
-| SFU | 27 | 21 | 21 | 15 | 12 |
-| Reduce | 70 | 80 | 50 | 50 | 50 |
-| 地址 | 1 | 3 | 0 | 3 | 1 |
+| Elementwise | 81 | 0 | 45 | 0 | 36 |
+| Convert | 73 | 0 | 15 | 0 | 58 |
+| SFU | 24 | 0 | 18 | 0 | 6 |
+| Reduce | 130 | 0 | 90 | 0 | 40 |
+| 地址 | 9 | 0 | 8 | 0 | 1 |
 | 连续程序 | 2 | 0 | 2 | 0 | 0 |
-| 合计 | **217** | **195** | **147** | **81** | **184** |
+| 合计 | **319** | **0** | **178** | **0** | **141** |
 
-已有执行通路中 217/338 通过、121/338 失败；74 个 `decode-only` 探测全部失败。
-只对照默认 338 个场景时，cmodel 为 115 个一致、76 个差异、147 个未实现。
-完整 ScalaTest 和离线 `--strict` 命令都会返回失败。下表列出有具体场景复现、
-并经源码核对的问题；测试结果没有据此修改生产 RTL 或 cmodel。
+完整默认 ScalaTest 和离线 `--strict` 命令均通过。cmodel 的 `UNSUPPORTED` 仍实际执行，
+表示已记录的未实现指令/格式组合；这些组合没有被补成软件模拟真值或用于判断 RTL 正确性。
 
-| 问题 | 复现场景/过滤器 | 定位 |
+本次修复对应关系：
+
+| 问题 | 回归过滤器 | 修复 |
 |---|---|---|
-| `iv` 标量在外层维度变化 | `elemwise.iv.add.fp32.tail-4d`，其他 iv 操作同样受影响 | `VecElemCtrl` 对保存标量的 A 迭代器仍应用 Src0Dim1/2/3Stride；手册要求所有元素使用同一 GPR 标量。 |
-| U32 min/max 操作码被截断 | `elemwise.vv.max.u32`、`reduce.max.u32` | `VecMaxMinUnit.inOp` 及其控制流水只有 2 bit，而 U32 编码需要 3 bit。 |
-| S32 min/max 异号比较错误 | `elemwise.vv.max.s32`、`reduce.min.s32` | signed 比较条件要求两数同号，未处理异号数的大小关系；规约的填充值也会触发。 |
-| SFU 字段位置不一致 | `sfu.manual.exp2` 等 | 手册 Operation 位于 `[39:32]`；`VecCtrl` 和 cmodel 读取 `[45:40]`。当前编码下的 24 个 SFU 执行通路场景全部通过。 |
-| MXFP8 第二个 scale 触发断言 | `convert.mxfp8e4m3.bf16.n64`、`.n96` | `VecStu.scala:78` 检查额外写口的偏移时使用 `req0.sz`，而非 `req1.sz`。 |
-| 转换第二路输出使用输入 Swizzle | `address.swizzle.convert-dual-output` | `VecElemCtrl` 的连续 E 输出使用 `Src0SwizzleMBS`，应按目标张量使用 `DstSwizzleMBS`。 |
-| 规约索引使用 Src1 步长 | `address.reduce-index-destination-strides` | `VecReduceSlicer` 与 cmodel helper 均使用 Src1Dim*Stride；手册规定索引地址计算与目标张量相同。 |
-| 非对齐逐元素写回数据错位 | `address.elemwise-offset4` | `VecStu` 移动 byte-enable，没有同步移动逐元素数据。规约的重复标量数据不会暴露同一问题。 |
-| cmodel 拒绝合法的非 32 B 对齐写回 | `reduce.max.fp32.index.n9.offset4` 等 | `rvt64_t::validate_tensor` 对所有基地址统一检查 32 B 对齐，包括手册允许的 MACRO 写回例外。 |
-| cmodel 未应用 Swizzle | `address.swizzle.elemwise` | `rvt64_get_uram_ptr` 只计算线性地址。 |
-| cmodel 转换约定不同 | `convert.s32.fp32`、`convert.bf16.fp32`、`convert.fp16.fp32` | FP32→S32 使用截断；BF16 的无穷/NaN/次正规处理、FP16 的舍入和次正规处理与 Scala/RTL 不同。 |
+| `iv` 标量受外层步长影响 | `elemwise.iv` | `VecElemCtrl` 在数据广播模式直接使用锁存的 `baseA` 标量，所有维度保持同一 GPR 值。 |
+| U32 min/max 操作码被截断 | `elemwise.vv.max.u32`、`reduce.max.u32` | `VecMaxMinUnit` 的操作码和控制流水扩展至 3 bit。 |
+| S32 min/max 异号比较错误 | `elemwise.vv.max.s32`、`reduce.min.s32` | 比较器按完整 32-bit 有符号整数比较，保持原有相等值选择行为。 |
+| SFU 字段位置不一致 | `sfu.manual` | RTL 和 cmodel 均从 `[39:32]` 获取 Operation。 |
+| MXFP8 第二个 scale 断言 | `convert.mxfp8e4m3.bf16.n64`、`.n96` | C/E 写口各自用所属请求的尺寸检查边界，只在该口实际写入时断言。 |
+| 转换第二路输出 Swizzle 错误 | `address.swizzle.convert-dual-output` | 连续 E 输出使用 `DstSwizzleMBS`。MXFP8 独立 scale 张量仍使用 Src1 配置。 |
+| 规约索引步长错误 | `address.reduce-index-destination-strides`、`address.swizzle.reduce-index-4d` | RTL 和 cmodel 的索引写入均使用 Dst 的三维步长和 Swizzle；cmodel 索引地址校验同步使用 Dst。 |
+| 非对齐逐元素写回数据错位 | `address.elemwise-offset`、`address.convert-fp16-offset` | `VecStu` 按字节偏移同步移动数据和 byte-enable，保护区域不得被修改。 |
+| cmodel 拒绝合法偏移写回 | `reduce.max.fp32.index.n9.offset4`、`address.convert-fp16-offset2` | 写回按元素宽度检查对齐；读取仍要求 32 B 对齐，同时检查实际使用的外层步长。 |
+| cmodel 未应用 Swizzle | `address.swizzle` | URAM helper 在维度地址计算后应用对应操作数的 Swizzle。 |
+| cmodel 转换约定不同 | `convert.s32.fp32`、`convert.bf16.fp32`、`convert.fp16.fp32` | MACRO FP32 转换复用位级 `vec_convert.hpp`：RNE、整数饱和、无穷/NaN/次正规处理与 Scala/RTL 一致，加载/写入使用 `memcpy` 保留原始位模式。 |
 
-整数 add/sub/mul 的 74 个能力探测也确认：当前 NeoVec 解码虽然接收 S32/U32，
-加减与乘法包装器实际接入 FP32 运算器。该项应作为支持范围缺口处理。
+还运行了以下现有 RTL 套件，共 12 个测试全部通过：
+`VecCtrlBroadcastSpec`、`VecLduBroadcastSpec`、`VecCVTGroupSpec`、`MacroMulExecutionSpec`、
+`VecCreditFIFOSpec`、`LoopGeneratorHarnessSpec`、`NeoVecDecodeErrorSpec`。
 
-详细逐场景结果以当前运行生成的 CSV 为准；新增修复后可按过滤器回归，再运行完整矩阵。
+cmodel 的 `vec_convert_test`、`resource_integration_test` 和新增的
+`macro_address_validation_test` 均通过。新增地址校验测试验证合法元素偏移、非法加载/写回对齐、
+三个外层维度的步长、未使用维度、GPR 标量免除 URAM 地址检查、规约索引目标步长及上下文越界。
+在 cmodel 根目录可单独运行：
+
+```sh
+make -C tests ../build/tests/macro_address_validation_test
+./build/tests/macro_address_validation_test
+```
+
+整数 add/sub/mul 的 74 个 `decode-only` 场景仍用于探测既有能力缺口：NeoVec 的相应请求
+目前进入 FP32 运算器。本次没有新增这些整数执行通路。非 32 B 对齐的 RTL 写回请求仍须
+落在单个 32 B 物理端口内；跨拍非对齐向量请求继续受 `VecStu` 现有边界断言约束。
+
+逐场景结果见当前运行生成的 `results.csv` 与 `cmodel-offline/results.csv`。

@@ -76,7 +76,7 @@ class VecCtrl(params: VecParams) extends Module {
     elemCtl.cmdIn.bits.is_sfu := is_sfu
     elemCtl.cmdIn.bits.is_broadcast := is_addr_broadcast || is_data_broadcast
     elemCtl.cmdIn.bits.is_data_broadcast := is_data_broadcast
-    elemCtl.cmdIn.bits.op := Mux(is_convert, hiWord(15, 8), hiWord(13, 8))
+    elemCtl.cmdIn.bits.op := Mux(is_sfu, hiWord(7, 0), Mux(is_convert, hiWord(15, 8), hiWord(13, 8)))
     elemCtl.cmdIn.bits.dt := hiWord(7, 0)
     elemCtl.cmdIn.bits.rm := rm
     elemCtl.cmdIn.bits.csr := io.csrIf.ctrl

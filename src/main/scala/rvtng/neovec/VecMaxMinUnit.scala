@@ -21,7 +21,7 @@ class VecMaxMinUnit extends Module with BinaryOpUnit {
     val latency: Int = 1
     // Input
     val inValid = IO(Input(Bool()))
-    val inOp = IO(Input(UInt(2.W)))
+    val inOp = IO(Input(UInt(3.W)))
     // 额外附带 32 bits 的额外信息
     val a = IO(Input(UInt(64.W)))
     val b = IO(Input(UInt(64.W)))
@@ -30,11 +30,11 @@ class VecMaxMinUnit extends Module with BinaryOpUnit {
     val c = IO(Output(UInt(64.W)))
 
     // 有效信号及控制信号处理（移位寄存器）
-    private val ctrl = Seq.tabulate(latency + 1)(idx => Wire(Valid(UInt(2.W))))
+    private val ctrl = Seq.tabulate(latency + 1)(idx => Wire(Valid(UInt(3.W))))
     ctrl(0).valid := inValid
     ctrl(0).bits := inOp
     for(i <- 1 until (latency + 1)) {
-        val r = RegInit(0.U.asTypeOf(Valid(UInt(2.W))))
+        val r = RegInit(0.U.asTypeOf(Valid(UInt(3.W))))
         r := ctrl(i-1)
         ctrl(i) := r
     }
@@ -57,9 +57,9 @@ class VecMaxMinUnit extends Module with BinaryOpUnit {
         (a_is_neg && b_is_neg && !a_bigger) ||
         (!a_is_neg && !b_is_neg && a_bigger)
     private val a_u32_is_bigger = a(31, 0) > b(31, 0)
-    private val a_s32_is_bigger = (a_is_neg === b_is_neg) && a_bigger
+    private val a_s32_is_bigger = a(31, 0).asSInt > b(31, 0).asSInt
     private val a_u32_is_smaller = a(31, 0) < b(31, 0)
-    private val a_s32_is_smaller = (a_is_neg === b_is_neg) && !a_bigger
+    private val a_s32_is_smaller = a(31, 0).asSInt <= b(31, 0).asSInt
     private val s0MinMaxSelA = MuxLookup(ctrl(0).bits, 0.B)(Seq(
         "b000".U -> a_is_bigger,
         "b001".U -> a_is_smaller,
@@ -79,7 +79,7 @@ object VecElemReduceMaxMinArray extends App {
         latency = 1,
         log2N = 5,
         dataWidth = 64,
-        opWidth = 2
+        opWidth = 3
     ),
     () => new VecMaxMinUnit,
     "VecElemReduceMaxMinArray"

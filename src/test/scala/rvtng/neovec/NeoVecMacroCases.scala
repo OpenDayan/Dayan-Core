@@ -208,7 +208,7 @@ private[neovec] object NeoVecMacroCases {
 
   val sfuNames = Vector("log2", "exp2", "sin", "cos", "rsqrt", "recip", "tanh", "sqrt")
   private def sfuCases: Vector[Scenario] = (for {
-    op <- 0 until 8; (profile, shape) <- profiles; legacy <- Vector(false, true)
+    op <- 0 until 8; (profile, shape) <- profiles
   } yield {
     val initial = memory()
     val expected = Vector.newBuilder[Expected]
@@ -229,10 +229,9 @@ private[neovec] object NeoVecMacroCases {
       put(initial, outerA.address(baseA, row, i * 4), bits(x.toFloat), 4)
       expected += Expected(outerC.address(baseC, row, i * 4), bits(y.toFloat), 4, tolerance = 0.0002)
     }
-    // The manual places Operation at [39:32]. Both implementations currently
-    // read [45:40]. Keep separate instruction-encoding and datapath scenarios.
-    val instruction = if (legacy) macroInst(2, 0, op, b = 0) else macroInst(2, op, 0, b = 0)
-    Scenario(s"sfu.${if (legacy) "implementation" else "manual"}.${sfuNames(op)}.$profile",
+    // Operation occupies [39:32]; the obsolete [45:40] encoding is not ISA.
+    val instruction = macroInst(2, op, 0, b = 0)
+    Scenario(s"sfu.manual.${sfuNames(op)}.$profile",
       configure(shape, outerA, outerB, outerC) :+ instruction, initial, expected.result(),
       if (op >= 6) "unsupported: SFU tanh/sqrt" else "")
   }).toVector
@@ -295,28 +294,44 @@ private[neovec] object NeoVecMacroCases {
     val cvt = Scenario("address.swizzle.convert-dual-output", configure(shape, a, b, c) :+
       macroInst(1, 2, 0, b = 0), cvtInitial, cvtExpected.result(), "unsupported: conversion pair")
 
-    val idxInitial = memory()
-    val idxShape = Shape(9, 2, 2)
-    val idxExpected = Vector.newBuilder[Expected]
-    val dest = Layout(Vector(4, 32, 256))
-    for ((row, r) <- idxShape.rows.zipWithIndex) {
-      for (i <- 0 until 9) put(idxInitial, outerA.address(baseA, row, i * 4), bits((i + r).toFloat), 4)
-      idxExpected += Expected(dest.address(baseC, row), bits((8 + r).toFloat), 4)
-      idxExpected += Expected(dest.address(baseE, row), BigInt(8), 4)
+    val indices = Vector(false, true).map { swizzled =>
+      val idxInitial = memory()
+      val idxShape = Shape(9, 2, 2, 2)
+      val idxExpected = Vector.newBuilder[Expected]
+      val src = if (swizzled) a else outerA
+      val dest = Layout(Vector(4, 32, 256), if (swizzled) c.swizzle else 0)
+      for ((row, r) <- idxShape.rows.zipWithIndex) {
+        for (i <- 0 until 9) put(idxInitial, src.address(baseA, row, i * 4), bits((i + r).toFloat), 4)
+        idxExpected += Expected(dest.address(baseC, row), bits((8 + r).toFloat), 4)
+        idxExpected += Expected(dest.address(baseE, row), BigInt(8), 4)
+      }
+      val name = if (swizzled) "address.swizzle.reduce-index-4d" else "address.reduce-index-destination-strides"
+      Scenario(name, configure(idxShape, src, b, dest) :+
+        macroInst(3, 0, 4, 1, b = baseE), idxInitial, idxExpected.result())
     }
-    val idx = Scenario("address.reduce-index-destination-strides", configure(idxShape, outerA, outerB, dest) :+
-      macroInst(3, 0, 4, 1, b = baseE), idxInitial, idxExpected.result())
-    val small = Shape(3)
-    val offsetInitial = memory()
-    val offsetExpected = Vector.newBuilder[Expected]
-    for (i <- 0 until 3) {
-      put(offsetInitial, baseA + i * 4, bits((i + 1).toFloat), 4)
-      put(offsetInitial, baseB + i * 4, bits(2.0f), 4)
-      offsetExpected += Expected(baseC + 4 + i * 4, bits((i + 3).toFloat), 4)
+    val offsets = Vector(4 -> 3, 16 -> 4, 28 -> 1).map { case (offset, n) =>
+      val offsetInitial = memory()
+      val offsetExpected = Vector.newBuilder[Expected]
+      for (i <- 0 until n) {
+        put(offsetInitial, baseA + i * 4, bits((i + 1).toFloat), 4)
+        put(offsetInitial, baseB + i * 4, bits(2.0f), 4)
+        offsetExpected += Expected(baseC + offset + i * 4, bits((i + 3).toFloat), 4)
+      }
+      Scenario(s"address.elemwise-offset$offset", configure(Shape(n)) :+
+        macroInst(0, 0, 0, c = baseC + offset), offsetInitial, offsetExpected.result())
     }
-    val offset = Scenario("address.elemwise-offset4", configure(small) :+
-      macroInst(0, 0, 0, c = baseC + 4), offsetInitial, offsetExpected.result())
-    Vector(elem, cvt, idx, offset)
+    val halfOffsets = Vector(2 -> 15, 30 -> 1).map { case (offset, n) =>
+      val offsetInitial = memory()
+      val offsetExpected = Vector.newBuilder[Expected]
+      for (i <- 0 until n) {
+        val raw = conversionInput(fp32, i + 2)
+        put(offsetInitial, baseA + i * 4, raw, 4)
+        offsetExpected += Expected(baseC + offset + i * 2, convert(fp32, fp16, raw), 2)
+      }
+      Scenario(s"address.convert-fp16-offset$offset", configure(Shape(n)) :+
+        macroInst(1, fp32.code, fp16.code, b = 0, c = baseC + offset), offsetInitial, offsetExpected.result())
+    }
+    Vector(elem, cvt) ++ indices ++ offsets ++ halfOffsets
   }
 
   private def sequenceCases: Vector[Scenario] = {

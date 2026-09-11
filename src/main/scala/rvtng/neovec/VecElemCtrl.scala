@@ -404,7 +404,7 @@ class VecElemCtrl(params: VecParams) extends Module {
     io.cmdOut.bits.ldA.bits.is_broadcast := cmd.is_broadcast
     io.cmdOut.bits.ldA.bits.is_data_broadcast := cmd.is_data_broadcast
     io.cmdOut.bits.ldA.bits.paddingValue := PaddingType.Zero
-    io.cmdOut.bits.ldA.bits.req.addr := ldAAdr
+    io.cmdOut.bits.ldA.bits.req.addr := Mux(cmd.is_data_broadcast, cmd.baseA, ldAAdr)
     io.cmdOut.bits.ldA.bits.req.sz := Mux(cmd.is_broadcast, 4.U, params.vecBytes.U) // TODO: Optimize me
     io.cmdOut.bits.ldA.bits.req.swizzleMBS := cmd.csr.Src0SwizzleMBS
     io.cmdOut.bits.ldA.bits.uramRange := cmd.uramRange
@@ -434,7 +434,7 @@ class VecElemCtrl(params: VecParams) extends Module {
         0.U,
         Mux(lasts(0), mxfp8ScaleLastSz, (params.vecBytes / 32).U)
     ))
-    io.cmdOut.bits.stC.bits.req1.swizzleMBS := Mux(decode.loopOutMode === 0.U, cmd.csr.Src0SwizzleMBS, cmd.csr.Src1SwizzleMBS)
+    io.cmdOut.bits.stC.bits.req1.swizzleMBS := Mux(decode.loopOutMode === 0.U, cmd.csr.DstSwizzleMBS, cmd.csr.Src1SwizzleMBS)
     io.cmdOut.bits.stC.bits.uramRange := cmd.uramRange
 
     realLast := last

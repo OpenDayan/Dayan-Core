@@ -48,37 +48,26 @@ class VecStu(params: VecParams, interruptSource: String = "neovec_uram_store") e
     io.aluInC.ready := cmdIn.valid && checkedUram.a.ready
     checkedUram.a.valid := cmdIn.valid && io.aluInC.valid
     uramChecker.io.range := cmdIn.bits.uramRange
-    // C 口连线
+    // C/E write ports share byte-mask and data alignment.
     checkedUram.a.bits.id := cmdIn.bits.last.asUInt
-    checkedUram.a.bits.port.zipWithIndex.foreach{ case(p, ridx) => {
-        if(ridx < uramPorts) {
-            val idx = ridx
-            p.valid := cmdIn.valid && io.aluInC.fire && (cmdIn.bits.req0.sz > (idx * 32).U)
-            val rawAddrC = SwizzleAddr(cmdIn.bits.req0.addr + (idx * 32).U, cmdIn.bits.req0.swizzleMBS)
-            p.bits.address := Cat(rawAddrC(params.uramAddrBits - 1, 5), 0.U(5.W))
-            val rawBeC = VecInit.tabulate(32)(b => cmdIn.bits.req0.sz > (idx * 32 + b).U).asUInt
-            p.bits.byteEnable := rawBeC
-            p.bits.data.foreach(data => data := VecInit(io.aluInC.bits.slice(8 * idx, 8 * (idx + 1))).asUInt)
-            if(idx == 0) {
-                // 注意：对于小于 16Bytes 的非对齐访问，要求由外部完成自动填充 Padding
-                p.bits.byteEnable := rawBeC << rawAddrC(4, 0) // 32 Bytes
-                chisel3.assert(!cmdIn.valid || rawAddrC(4, 0) === 0.U || (rawAddrC(4, 0) +& cmdIn.bits.req0.sz) <= 32.U)
-            }
-        } else {
-            val idx = ridx - uramPorts
-            p.valid := cmdIn.valid && io.aluInC.fire && (cmdIn.bits.req1.sz > (idx * 32).U)
-            val rawAddrE = SwizzleAddr(cmdIn.bits.req1.addr + (idx * 32).U, cmdIn.bits.req1.swizzleMBS)
-            p.bits.address := Cat(rawAddrE(params.uramAddrBits - 1, 5), 0.U(5.W))
-            val rawBeE = VecInit.tabulate(32)(b => cmdIn.bits.req1.sz > (idx * 32 + b).U).asUInt
-            p.bits.byteEnable := rawBeE
-            p.bits.data.foreach(data => data := VecInit(io.aluInE.slice(8 * idx, 8 * (idx + 1))).asUInt)
-            if(idx == 0) {
-                // 注意：对于小于 16Bytes 的非对齐访问，要求由外部完成自动填充 Padding
-                p.bits.byteEnable := rawBeE << rawAddrE(4, 0) // 32 Bytes
-                chisel3.assert(!cmdIn.valid || rawAddrE(4, 0) === 0.U || (rawAddrE(4, 0) +& cmdIn.bits.req0.sz) <= 32.U)
-            }
+    checkedUram.a.bits.port.zipWithIndex.foreach { case (p, port) =>
+        val idx = port % uramPorts
+        val req = if (port < uramPorts) cmdIn.bits.req0 else cmdIn.bits.req1
+        val words = if (port < uramPorts) io.aluInC.bits else io.aluInE
+        val address = SwizzleAddr(req.addr + (idx * 32).U, req.swizzleMBS)
+        val byteEnable = VecInit.tabulate(32)(b => req.sz > (idx * 32 + b).U).asUInt
+        val data = VecInit(words.slice(8 * idx, 8 * (idx + 1))).asUInt
+        p.valid := io.aluInC.fire && (req.sz > (idx * 32).U)
+        p.bits.address := Cat(address(params.uramAddrBits - 1, 5), 0.U(5.W))
+        p.bits.byteEnable := byteEnable
+        p.bits.data.foreach(_ := data)
+        if (idx == 0) {
+            p.bits.byteEnable := byteEnable << address(4, 0)
+            p.bits.data.foreach(_ := data << Cat(address(4, 0), 0.U(3.W)))
+            // Unaligned writes must fit inside this 32-byte port.
+            assert(!p.valid || address(4, 0) === 0.U || (address(4, 0) +& req.sz) <= 32.U)
         }
-    }}
+    }
     // 响应信号接回 finish 信号
     checkedUram.d.ready := 1.B
     io.finish := checkedUram.d.valid && checkedUram.d.bits.id(0)
