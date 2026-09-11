@@ -68,18 +68,20 @@ class MatExecPostProcessFramerHarness(params: MatParams) extends Module {
   post.io.busWResp := io.ppBusWResp
 }
 
-class MatExecPostProcessFramerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
+abstract class MatShapeExecPostProcessFramerSpec(cM: Int)
+  extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatParams(
     MNKWidth = 8,
     sM = 2,
     sN = 2,
     // Residency capacity is independent of the K1-K5 command sequences below.
     sK = 8,
-    cM = 16,
+    cM = cM,
     cN = 8)
   private val physicalBlocksPerCohort = (params.cM / 4) * params.countCTile
+  private val drainCycles = (params.cM / 4 - 1) * 4
   private lazy val compiled = compileCached(
-    cacheKey = "neomat-mat-exec-post-process-framer",
+    cacheKey = s"neomat-mat-exec-post-process-framer-${cM}x8",
     module = new MatExecPostProcessFramerHarness(params)
   )
 
@@ -212,7 +214,8 @@ class MatExecPostProcessFramerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
         dut.io.ppCmd.valid.poke(false.B)
       }
 
-      def runCohort(mask: Int, kRounds: Int, stallAfterFirstFinalReal: Int = 0): Unit = {
+      def runCohort(mask: Int, kRounds: Int, stallAfterFirstFinalReal: Int = 0,
+                    stallBeforeFourthFinalReal: Int = 0): Unit = {
         val slots = (0 until 4).filter(slot => (mask & (1 << slot)) != 0)
         val computeStart = computeCount
         val realStart = realWbCount
@@ -225,6 +228,9 @@ class MatExecPostProcessFramerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
 
         for (k <- 0 until kRounds) {
           slots.zipWithIndex.foreach { case (slot, realIdx) =>
+            if (k == kRounds - 1 && slot == 3) {
+              for (_ <- 0 until stallBeforeFourthFinalReal) sampleStep()
+            }
             issueReal(slot, mask, clear = k == 0, writeback = k == kRounds - 1)
             if (k == kRounds - 1 && realIdx == 0) {
               for (_ <- 0 until stallAfterFirstFinalReal) sampleStep()
@@ -258,6 +264,7 @@ class MatExecPostProcessFramerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
       }
 
       runCohort(mask = 0xf, kRounds = 1, stallAfterFirstFinalReal = 20)
+      runCohort(mask = 0xf, kRounds = 1, stallBeforeFourthFinalReal = 30)
       (2 to 5).foreach(k => runCohort(mask = 0xf, kRounds = k))
       (1 to 15).foreach(mask => runCohort(mask, kRounds = 3))
 
@@ -292,7 +299,7 @@ class MatExecPostProcessFramerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
 
       issueReal(slot = 0, mask = 0x1, clear = true, writeback = true)
       for (_ <- 0 until 3) sampleStep()
-      dut.io.cooldown.expect(12.U)
+      dut.io.cooldown.expect(drainCycles.U)
 
       dut.io.calc.bits.regA.poke(0.U)
       dut.io.calc.bits.regB.poke(0.U)
@@ -312,8 +319,8 @@ class MatExecPostProcessFramerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
         sampleStep()
         blockedCycles += 1
       }
-      assert(blockedCycles == 12,
-        s"second final cohort expected 12 blocked cycles, observed $blockedCycles")
+      assert(blockedCycles == drainCycles,
+        s"second final cohort expected $drainCycles blocked cycles, observed $blockedCycles")
       dut.io.cooldown.expect(0.U)
       sampleStep()
       dut.io.calc.valid.poke(false.B)
@@ -352,3 +359,6 @@ class MatExecPostProcessFramerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
     }
   }
 }
+
+class MatExecPostProcessFramerSpec extends MatShapeExecPostProcessFramerSpec(16)
+class Mat4x8PostProcessFramerSpec extends MatShapeExecPostProcessFramerSpec(4)

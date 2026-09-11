@@ -127,10 +127,16 @@ class DpaContractSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         val inputs = scala.collection.mutable.Map.empty[Int, Token]
         val expected = Array.fill(hw.tileCols)(scala.collection.mutable.Map.empty[Int, Result])
         var nextStart = 4
-        for (batch <- 0 until 4) {
-          val offsets = if (batch == 2) Seq(0, 3, 15, 16) else Seq(0, 1, 2, 3)
+        for (batch <- 0 until 6) {
+          // The last two cohorts wait past clock-gate shutdown before a real
+          // or dummy fourth token. Neither may emit an early/stretched event.
+          val offsets = batch match {
+            case 2 => Seq(0, 3, 15, 16)
+            case 4 | 5 => Seq(0, 1, 2, 30)
+            case _ => Seq(0, 1, 2, 3)
+          }
           val times = offsets.map(nextStart + _)
-          val mask = Seq(15, 5, 10, 1)(batch)
+          val mask = Seq(15, 5, 10, 1, 15, 7)(batch)
           val tokens = (0 until 4).map(slot => Token(batch, slot, (mask & (1 << slot)) != 0))
           times.zip(tokens).foreach { case (time, token) => inputs(time) = token }
           for (col <- 0 until hw.tileCols; block <- 0 until hw.tileRows * 4) {

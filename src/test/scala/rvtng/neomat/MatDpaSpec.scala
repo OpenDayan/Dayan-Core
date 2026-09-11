@@ -12,6 +12,11 @@ class MatDpaSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
+  // Regression: S3 must wait for its token even when it is the terminal state.
+  it should "wait for a stalled fourth writeback token in a 4x8 DPA" in {
+    checkShape(4, stallFinalPhase = true)
+  }
+
   private def checkShape(m: Int, stallFinalPhase: Boolean): Unit = {
     val params = MatParams(cM = m, cN = 8, sK = 2)
     val hw = params.dpa
