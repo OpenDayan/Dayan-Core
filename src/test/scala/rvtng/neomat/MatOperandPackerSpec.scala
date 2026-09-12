@@ -27,6 +27,16 @@ class MatOperandPackerHarness extends Module {
   io.storageWord0B := storageWordsB(0)(0)
 }
 
+class MatTf32PackerHarness extends Module {
+  val io = IO(new Bundle {
+    val raw = Input(Vec(8, UInt(32.W)))
+    val words = Output(Vec(16, UInt(32.W)))
+  })
+  val dataType = NeoMatDataType.pairedBases(NeoMatDataType.tf32Base, NeoMatDataType.tf32Base)
+  io.words := MatOperandPacker.packStorageBytes(
+    io.raw.asUInt.asTypeOf(Vec(32, UInt(8.W))), dataType).asUInt.asTypeOf(io.words)
+}
+
 class MatOperandPackerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   behavior of "MatOperandPacker"
 
@@ -98,6 +108,41 @@ class MatOperandPackerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.dataType.poke(pairedTF16E4M3.U)
 
       dut.io.storageWord0.expect("h00408080".U)
+    }
+  }
+
+  it should "preserve finite TF32 values and truncate only extra FP32 fraction bits" in {
+    simulate(new MatTf32PackerHarness) { dut =>
+      // Sweep every ten-bit fraction, both signs, and exponent boundaries.
+      // The numerical oracle decodes IEEE Float and the internal format independently.
+      val tf32Words = for {
+        sign <- Seq(0L, 1L)
+        exp <- Seq(0, 1, 63, 126, 127, 190, 253, 254)
+        frac <- 0 until 1024
+      } yield (sign << 31) | (exp.toLong << 23) | (frac.toLong << 13)
+      val random = new scala.util.Random(0x32)
+      val fp32Words = tf32Words.map(word => word | (1 + random.nextInt(8191)))
+      var checked = 0
+      for (words <- Seq(tf32Words, fp32Words); batch <- words.grouped(8)) {
+        dut.io.raw.zip(batch).foreach { case (port, word) => port.poke(BigInt(word).U) }
+        dut.clock.step()
+        dut.io.words.take(8).zip(batch).foreach { case (port, raw) =>
+          val packed = port.peek().litValue.toLong
+          val expBits = ((packed >>> 16) & 511).toInt
+          val exp = if (expBits >= 256) expBits - 512 else expBits
+          val frac = (packed & 2047).toDouble
+          val actual = (if ((packed & 0x80000000L) != 0) -1 else 1) *
+            Math.scalb(frac / 1024.0, exp)
+          val expected = java.lang.Float.intBitsToFloat((raw & 0xffffe000L).toInt).toDouble
+          assert(actual == expected, s"raw=0x${raw.toHexString}: got $actual expected $expected")
+          assert((packed & 0x80000000L) == (raw & 0x80000000L), "sign changed")
+          assert((packed & 0x7e00f800L) == 0, "reserved internal bits must be zero")
+          checked += 1
+        }
+        dut.io.words.drop(8).foreach(_.expect(0.U))
+      }
+      assert(checked == 32768)
+      println(s"TF32_PACKER finite_values_checked=$checked")
     }
   }
 }

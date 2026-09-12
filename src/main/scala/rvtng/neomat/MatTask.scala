@@ -109,7 +109,7 @@ object NeoMatDataType {
   // this set are rejected at task admission rather than entering a wrong mode.
   def isSupportedOperand(x: UInt): Bool = {
     val supportedBase = isE4M3(x) || isE5M2(x) || isINT8(x) || isTF16(x) ||
-      isFP16Operand(x) || isBF16Operand(x) || isFP4(x) || isINT4(x)
+      isTF32Operand(x) || isFP16Operand(x) || isBF16Operand(x) || isFP4(x) || isINT4(x)
     supportedBase && (!is16BitClass(x) || !usesMX(x))
   }
 

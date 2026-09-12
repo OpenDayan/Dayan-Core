@@ -54,6 +54,18 @@ object MatOperandPacker {
     packTF32(sign, Mux(isZero, minTF32Exp, exp), frac)
   }
 
+  // Finite TF32 values use FP32 containers with ten fraction bits. Recode
+  // the bias and hidden bit without losing TF32 precision; discard any
+  // additional FP32 fraction bits, consistently with the TF16 packer.
+  private def tf32ToInternal(raw: UInt): UInt = {
+    val rawExp = raw(30, 23)
+    val frac = Cat(rawExp =/= 0.U, raw(22, 13))
+    val exp = Wire(SInt(10.W))
+    exp := Mux(rawExp === 0.U, (-126).S(10.W),
+      rawExp.zext.pad(10) - 127.S(10.W))
+    packTF32(raw(31).asBool, Mux(frac === 0.U, minTF32Exp, exp), frac)
+  }
+
   private def fp8ToFP14Fields(raw: UInt, e5m2: Bool, scaleExp: SInt): (Bool, SInt, UInt) = {
     val isZero = raw(6, 0) === 0.U
 
@@ -110,11 +122,16 @@ object MatOperandPacker {
     val signedInt8 = NeoMatDataType.isSInt8(operandType)
     val useFP8 = NeoMatDataType.isE4M3(operandType) || fp8E5M2
     val useTF16 = NeoMatDataType.isTF16(operandType)
+    val useTF32 = NeoMatDataType.isTF32Operand(operandType)
     val use4BitK = NeoMatDataType.is4BitClass(operandType)
 
     val packed4BitWord = if (wordIdx < 8) makeByteWord(row32, wordIdx * 4) else 0.U(32.W)
     val bf16Word = bf16ToTF32(makeHalfWord(row32, wordIdx * 2))
     val fp16Word = fp16ToTF32(makeHalfWord(row32, wordIdx * 2))
+    // A 32-byte response carries eight TF32 containers. Tile storage joins
+    // two responses into the sixteen internal words consumed by the DPA.
+    val tf32Word = if (wordIdx < 8) tf32ToInternal(makeByteWord(row32, wordIdx * 4))
+      else 0.U(32.W)
     val fp8Lo = fp8ToFP14Fields(row32(wordIdx * 2), fp8E5M2, 0.S(9.W))
     val fp8Hi = fp8ToFP14Fields(row32(wordIdx * 2 + 1), fp8E5M2, 0.S(9.W))
     val int8Lo = int8ToFP14Fields(row32(wordIdx * 2), signedInt8)
@@ -129,10 +146,11 @@ object MatOperandPacker {
 
     Mux(use4BitK, packed4BitWord,
       Mux(useTF16, tf16Word,
+      Mux(useTF32, tf32Word,
       Mux(NeoMatDataType.isBF16Operand(operandType), bf16Word,
       Mux(NeoMatDataType.isFP16Operand(operandType), fp16Word,
       Mux(NeoMatDataType.isINT8(operandType), int8Word,
-      Mux(useFP8, fp8Word, 0.U(32.W)))))))
+      Mux(useFP8, fp8Word, 0.U(32.W))))))))
   }
 
   def packStorageBytes(row32: Vec[UInt], dataType: UInt,
