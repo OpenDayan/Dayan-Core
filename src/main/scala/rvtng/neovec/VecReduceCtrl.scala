@@ -232,7 +232,7 @@ class VecReduceSlicer(params: VecParams) extends Module {
     io.cmdOut.bits.strideDilationH := cmd.csr.strideDilationH
     io.cmdOut.bits.strideDilationW := Mux(is_reduce, params.vecBytes.U, cmd.csr.strideDilationW)
     io.cmdOut.bits.strideH := cmd.csr.strideH
-    io.cmdOut.bits.strideW := cmd.csr.strideW
+    io.cmdOut.bits.strideW := Mux(is_reduce, 0.U, cmd.csr.strideW)
     io.cmdOut.bits.dilationH := cmd.csr.dilationH
     io.cmdOut.bits.dilationW := Mux(is_reduce, 1.U, cmd.csr.dilationW)
 
