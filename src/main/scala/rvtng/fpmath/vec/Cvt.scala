@@ -16,7 +16,9 @@ object CvtLatency {
   // Cycles from sampling io.in to the corresponding io.out value.
   val Combinational = 0
   val PipelinedFloatLane = 2
-  val BF16ToMXFP8 = 5
+  val BF16ToMXFP = 5
+  val BF16ToMXFP8 = BF16ToMXFP
+  val BF16ToMXFP4 = BF16ToMXFP
 }
 
 abstract class CvtUnit(inWidth: Int, outWidth: Int, val latency: Int) extends Module {
@@ -79,11 +81,15 @@ object CvtUtils {
     fNFromRecFN(outExpWidth, outSigWidth, cvt.io.out)
   }
 
-  def bf16ScaleCandidate(in: UInt): SInt = {
+  def bf16ScaleCandidate(in: UInt, isFP4: Bool = false.B): SInt = {
     val exp = in(14, 7)
     val frac = in(6, 0)
     val isFiniteNormal = exp =/= 0.U && exp =/= "hff".U
-    val candidate = exp.zext - Mux(frac > "h60".U, 134.S(9.W), 135.S(9.W))
+    // Smallest power-of-two scale that fits the unrounded magnitude:
+    // E4M3 max = 1.75 * 2^8; E2M1 max = 1.5 * 2^2.
+    val exceedsMaxSignificand = frac > Mux(isFP4, "h40".U, "h60".U)
+    val scaleBias = Mux(isFP4, 129.S(9.W), 135.S(9.W))
+    val candidate = exp.zext - (scaleBias - exceedsMaxSignificand.asUInt.zext)
     Mux(isFiniteNormal, candidate, -128.S(9.W))
   }
 
@@ -130,6 +136,23 @@ object CvtUtils {
       (isInf || scaledExp > 8.S) -> Cat(sign, "b1111110".U(7.W)),
       (scaledExp >= -6.S) -> normalOut
     ))
+  }
+
+  // E2M1 magnitudes are 0, 0.5, 1, 1.5, 2, 3, 4, 6. As with MXFP8,
+  // flush BF16 subnormals and truncate toward zero. E2M1 has no Inf/NaN
+  // encoding, so both saturate to the signed maximum finite value.
+  def bf16ToFP4E2M1(in: UInt, e8m0: UInt): UInt = {
+    val sign = in(15)
+    val exp = in(14, 7)
+    val scaledExp = exp.zext - e8m0.zext
+    val normalExp = scaledExp + 1.S(9.W)
+    val magnitude = MuxCase(0.U(3.W), Seq(
+      (exp === 0.U) -> 0.U(3.W),
+      (exp === "hff".U || scaledExp > 2.S) -> 7.U(3.W),
+      (scaledExp >= 0.S) -> Cat(normalExp.asUInt(1, 0), in(6)),
+      (scaledExp === -1.S) -> 1.U(3.W)
+    ))
+    Cat(sign, magnitude)
   }
 
   def s4ToFP8E4M3(in: UInt): UInt = {
@@ -210,18 +233,25 @@ class CvtFP16_FP32 extends CvtUnit(16, 32, CvtLatency.Combinational) {
   io.out := Mux(isNaN, Cat(io.in(15), "hff".U(8.W), quietPayload), converted)
 }
 
-class CvtBF16_MXFP8 extends CvtUnit(32 * 16, 32 * 8 + 8, CvtLatency.BF16ToMXFP8) {
+/** K32 conversion with a shared scale-reduction pipeline. func=0 selects
+  * MXFP8 E4M3, func=1 selects MXFP4 E2M1; mode is ignored (fixed truncation).
+  * Lane 0 occupies the least-significant byte/nibble. The E8M0 scale remains
+  * in out(263, 256) for both formats; MXFP4 zero-fills out(255, 128).
+  */
+class CvtBF16_MXFP extends CvtUnit(32 * 16, 32 * 8 + 8, CvtLatency.BF16ToMXFP) {
   val enable = IO(Input(Bool()))
 
   private val in = io.in.asTypeOf(Vec(32, UInt(16.W)))
+  private val isFP4 = io.func === 1.U
   private val s1Valid = RegNext(enable, false.B)
   private val s2Valid = RegNext(s1Valid, false.B)
   private val s3Valid = RegNext(s2Valid, false.B)
   private val s4Valid = RegNext(s3Valid, false.B)
 
   private val s1In = RegEnable(in, enable)
+  private val s1IsFP4 = RegEnable(isFP4, enable)
   private val s1Candidates = RegEnable(
-    VecInit(in.map(CvtUtils.bf16ScaleCandidate)),
+    VecInit(in.map(x => CvtUtils.bf16ScaleCandidate(x, isFP4))),
     enable
   )
   private val s1AnyFiniteNormal = RegEnable(
@@ -232,6 +262,7 @@ class CvtBF16_MXFP8 extends CvtUnit(32 * 16, 32 * 8 + 8, CvtLatency.BF16ToMXFP8)
   )
 
   private val s2In = RegEnable(s1In, s1Valid)
+  private val s2IsFP4 = RegEnable(s1IsFP4, s1Valid)
   private val s2GroupMax = RegEnable(
     VecInit.tabulate(8) { group =>
       CvtUtils.signedMax((0 until 4).map(lane => s1Candidates(group * 4 + lane)))
@@ -241,18 +272,25 @@ class CvtBF16_MXFP8 extends CvtUnit(32 * 16, 32 * 8 + 8, CvtLatency.BF16ToMXFP8)
   private val s2AnyFiniteNormal = RegEnable(s1AnyFiniteNormal, s1Valid)
 
   private val s3In = RegEnable(s2In, s2Valid)
+  private val s3IsFP4 = RegEnable(s2IsFP4, s2Valid)
   private val s3MaxScale = RegEnable(CvtUtils.signedMax(s2GroupMax), s2Valid)
   private val s3AnyFiniteNormal = RegEnable(s2AnyFiniteNormal, s2Valid)
 
   private val s4In = RegEnable(s3In, s3Valid)
+  private val s4IsFP4 = RegEnable(s3IsFP4, s3Valid)
   private val s4Scale = RegEnable(
     CvtUtils.bf16MaxScaleToE8M0(s3MaxScale, s3AnyFiniteNormal),
     s3Valid
   )
 
   private val fp8 = VecInit(s4In.map(x => CvtUtils.bf16ToFP8E4M3(x, s4Scale)))
-  io.out := RegEnable(Cat(s4Scale, fp8.asUInt), s4Valid)
+  private val fp4 = VecInit(s4In.map(x => CvtUtils.bf16ToFP4E2M1(x, s4Scale)))
+  private val payload = Mux(s4IsFP4, fp4.asUInt.pad(256), fp8.asUInt)
+  io.out := RegEnable(Cat(s4Scale, payload), s4Valid)
 }
+
+// Retain the existing module name and MXFP8 func=0 interface for callers.
+class CvtBF16_MXFP8 extends CvtBF16_MXFP
 
 class CvtS16_S32 extends CvtUnit(16, 32, CvtLatency.Combinational) {
   io.out := CvtUtils.signExtend(io.in, 32)

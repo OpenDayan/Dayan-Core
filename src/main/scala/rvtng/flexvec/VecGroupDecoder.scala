@@ -186,7 +186,7 @@ class VecGroupDecoder(params: VecParams) extends Module {
     private val isVectorSfu = isVectorPreciseSfu || isVectorFastSfu
     private val isVectorConvert =
         isVectorUnary && inst.unary_unit === VecUnaryUnit.Special &&
-        inst.unary_subclass === VecUnarySubclass.Convert && inst.convert_op <= ConvertGroupOp.BF16ToMXFP8 &&
+        inst.unary_subclass === VecUnarySubclass.Convert &&
         inst.convert_rm <= 4.U
     private val isVectorInt = op6 === "b100001".U
     private val isVectorIntBitwise = isVectorInt && inst.func8(7, 4) === 1.U

@@ -423,11 +423,11 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
-  it should "decode the seven specified Convert operations and reject reserved modes and MXFP4" in {
+  it should "decode all eight Convert operations and reject reserved rounding modes" in {
     simulate(new VecGroupDecoder(params)) { dut =>
       dut.io.inst.poke(0.U.asTypeOf(new VecInst))
 
-      for (op <- 0 to 6; rm <- 0 to 4) {
+      for (op <- 0 to 7; rm <- 0 to 4) {
         val convertRaw =
           BigInt("8024000b", 16) |
           (BigInt(op) << 15) |
@@ -445,10 +445,8 @@ class VecGroupDecoderSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.io.decoded.fixedLatency.expect(FlexVecTiming.convertResultLatency(params.convertRatio).U)
       }
 
-      Seq(
-        BigInt("8024500b", 16), // reserved rm=5
-        BigInt("8027800b", 16)  // MXFP4: quantization semantics not specified
-      ).foreach { rejectedRaw =>
+      for (op <- 0 to 7; rm <- 5 to 7) {
+        val rejectedRaw = BigInt("8024000b", 16) | (BigInt(op) << 15) | (BigInt(rm) << 12)
         dut.io.inst.raw.poke(rejectedRaw.U)
         dut.io.decoded.aluGroup.expect(VecGroupAluGroup.none)
         dut.io.decoded.src1Valid.expect(false.B)

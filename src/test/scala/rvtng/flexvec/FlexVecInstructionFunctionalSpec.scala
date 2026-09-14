@@ -280,11 +280,17 @@ class FlexVecInstructionFunctionalSpec extends AnyFlatSpec with rvtng.IsolatedCh
       else if (laneInSubCore == 8) BigInt("00000077", 16)
       else BigInt(0)
     }
+    case 7 => BigInt("3f803f80", 16) -> Vector.tabulate(params.laneWidth) { lane =>
+      val laneInSubCore = lane % params.subRegLaneWidth
+      if (laneInSubCore < 4) BigInt("66666666", 16)
+      else if (laneInSubCore == 8) BigInt("0000007d", 16)
+      else BigInt(0)
+    }
   }
 
   private def convertCases: Vector[FunctionalCase] =
     (for {
-      op <- 0 to 6
+      op <- 0 to 7
       rm <- 0 to 4
     } yield {
       val (input, expected) = convertExpected(op)
@@ -298,6 +304,56 @@ class FlexVecInstructionFunctionalSpec extends AnyFlatSpec with rvtng.IsolatedCh
         _ => (),
         memory => expectVector(memory, expected, s"convert op=$op rm=$rm"))
     }).toVector
+
+  private def mxfpMixedCase: FunctionalCase = {
+    // Each SubCore owns a distinct K32 block, lane order and power-of-two
+    // scale. Include signed zeros, BF16 subnormals, Inf/NaN and truncation.
+    val samples = Vector(0, 0x8000, 1, 0x807f, 0x7f80, 0xff80, 0x7fc1, 0xffc1,
+      0x3eff, 0xbeff, 0x3f00, 0xbf00, 0x3fbf, 0xbfbf, 0x40c0, 0xc0c0)
+    val fp4 = Vector(0, 8, 0, 8, 7, 15, 7, 15, 0, 8, 1, 9, 2, 10, 7, 15)
+    val fp8 = Vector(0, 0x80, 0, 0x80, 0x7e, 0xfe, 0x7f, 0xff,
+      0x5f, 0xdf, 0x60, 0xe0, 0x6b, 0xeb, 0x7c, 0xfc)
+    val blockCount = params.laneWidth / params.subRegLaneWidth
+    def index(block: Int, element: Int): Int = (element + block * 3) % samples.size
+    def scale(block: Int): Int = block * 3 - 4
+    val input = Vector.tabulate(blockCount) { block =>
+      val halves = Vector.tabulate(32) { element =>
+        val bits = samples(index(block, element))
+        val exp = (bits >> 7) & 255
+        if (exp == 0 || exp == 255) bits else bits + (scale(block) << 7)
+      }
+      halves.grouped(2).map(pair => BigInt(pair(0)) | (BigInt(pair(1)) << 16)).toVector
+    }.flatten
+    def expected(isFP4: Boolean): Vector[BigInt] = Vector.tabulate(blockCount) { block =>
+      val values = if (isFP4) fp4 else fp8
+      val width = if (isFP4) 4 else 8
+      val packed = (0 until 32).foldLeft(BigInt(0)) { (bits, element) =>
+        bits | (BigInt(values(index(block, element))) << (width * element))
+      }
+      Vector.tabulate(params.subRegLaneWidth) { word =>
+        if (word == 8) BigInt((if (isFP4) 127 else 121) + scale(block))
+        else (packed >> (32 * word)) & u32Mask
+      }
+    }.flatten
+
+    val builder = new ClockHandsBuilder
+    val source = builder.load("bf16", queue = 0, selector = 0, inputAAddress)
+    val first = builder.convert("mxfp4", queue = 1, op = 7, roundingMode = 0, source)
+    val middle = builder.convert("mxfp8", queue = 1, op = 6, roundingMode = 3, source)
+    val last = builder.convert("mxfp4.again", queue = 1, op = 7, roundingMode = 4, source)
+    builder.store("mxfp4.output", selector = 1, first, outputAddress)
+    builder.store("mxfp8.output", selector = 1, middle, auxiliaryAddress)
+    builder.store("mxfp4.again.output", selector = 1, last, inputBAddress)
+    FunctionalCase(
+      "convert.mxfp-mixed-blocks",
+      builder.result(),
+      memory => memory.writeVector(inputAAddress, input),
+      memory => {
+        expectVector(memory, expected(isFP4 = true), "first MXFP4")
+        expectVector(memory, expected(isFP4 = false), "MXFP8", auxiliaryAddress)
+        expectVector(memory, expected(isFP4 = true), "last MXFP4", inputBAddress)
+      })
+  }
 
   private def shuffleExpected(input: Vector[BigInt], op: Int, amount: Int): Vector[BigInt] = {
     val count = input.length
@@ -921,13 +977,13 @@ class FlexVecInstructionFunctionalSpec extends AnyFlatSpec with rvtng.IsolatedCh
   }
 
   private lazy val allCases: Vector[FunctionalCase] =
-    intCases ++ shiftCases ++ fpCases ++ sfuCases ++ eruCases ++ convertCases ++
+    intCases ++ shiftCases ++ fpCases ++ sfuCases ++ eruCases ++ convertCases ++ Vector(mxfpMixedCase) ++
       shuffleCases ++ compareCases ++ muxCases ++ scalarCases ++ regularLsuCases ++
       maskedLoadCases ++ maskedStoreCases ++ sparseIndexedCases ++ sparseDynamicCases
 
   it should "execute every supported instruction" in {
-    assert(allCases.size == 188,
-      s"FlexVec instruction coverage changed from 188 to ${allCases.size}; update the coverage audit")
+    assert(allCases.size == 194,
+      s"FlexVec instruction coverage changed from 194 to ${allCases.size}; update the coverage audit")
     assert(allCases.map(_.name).distinct.size == allCases.size,
       "FlexVec instruction coverage contains duplicate scenario names")
     val filter = sys.env.get("RVTNG_FLEXVEC_FUNCTIONAL_FILTER")

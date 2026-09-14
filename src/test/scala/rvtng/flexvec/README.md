@@ -11,6 +11,11 @@
 
 `VecALUSpec`、`VecLSUSpec`、`SparseMemSpec` 等文件仍是模块级单元测试，不应与上述端到端 workload 合并。
 
+`FlexVecInstructionFunctionalSpec` 通过完整 `FlexVecTop` 执行指令并检查 URAM 结果。
+其中转换类包含全部 8×5 个操作码/`rm` 组合，以及 MXFP4/MXFP8 混合执行场景。
+可用 `RVTNG_FLEXVEC_FUNCTIONAL_FILTER=convert.` 单独运行这些 ChiselSim 场景；
+MXFP 输出布局和模块级覆盖见 [ALU 测试文档](../../../../../Docs/09-FlexVec/ALU测试文档.md)。
+
 公共代码只放在 `FlexVecTestBuilder.scala`。不要再为单个算子创建 `*TestSupport.scala`。算子特有的布局、输入生成、期望值和性能门槛应留在对应测试文件中。
 
 ## 公共接口

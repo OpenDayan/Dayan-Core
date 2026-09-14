@@ -931,8 +931,8 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     }
   }
 
-  it should "convert one K32 BF16 block to MXFP8 for all ratios" in {
-    for (ratio <- Seq(1, 2, 4)) {
+  it should "convert one K32 BF16 block to MXFP8 and MXFP4 for all ratios" in {
+    for (ratio <- Seq(1, 2, 4, 8, 16); fp4 <- Seq(false, true)) {
       val ratioParams = params.copy(convertRatio = ratio)
       simulate(new ConvertGroup(ratioParams)) { dut =>
         dut.io.req.valid.poke(false.B)
@@ -942,7 +942,7 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.reset.poke(false.B)
 
         dut.io.req.valid.poke(true.B)
-        dut.io.req.bits.cmd.groupOp.poke(ConvertGroupOp.BF16ToMXFP8)
+        dut.io.req.bits.cmd.groupOp.poke(if (fp4) ConvertGroupOp.BF16ToMXFP4 else ConvertGroupOp.BF16ToMXFP8)
         dut.io.req.bits.cmd.rm.poke(0.U)
         dut.io.req.bits.cmd.dstAddr.poke(11.U)
         for (lane <- 0 until ratioParams.subRegLaneWidth) {
@@ -958,10 +958,96 @@ class VecALUSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         }
         dut.io.resp.valid.expect(true.B, s"ratio=$ratio cycle=$latency")
         dut.io.resp.bits.addr.expect(11.U)
-        for (lane <- 0 until 8) {
-          dut.io.resp.bits.data(lane).expect("h78787878".U)
+        for (lane <- 0 until ratioParams.subRegLaneWidth) {
+          val expected = if (lane < (if (fp4) 4 else 8)) {
+            if (fp4) BigInt("66666666", 16) else BigInt("78787878", 16)
+          } else if (lane == 8) BigInt(if (fp4) 0x7d else 0x77)
+          else BigInt(0)
+          dut.io.resp.bits.data(lane).expect(expected.U)
         }
-        dut.io.resp.bits.data(8).expect("h00000077".U)
+        dut.clock.step()
+        dut.io.resp.valid.expect(false.B)
+      }
+    }
+  }
+
+  it should "align mixed MXFP4, MXFP8 and lane conversions with bubbles at every ratio" in {
+    case class Conversion(op: Int, input: Vector[BigInt], expected: Vector[BigInt])
+
+    def mxfp(fp4: Boolean, scale: Int): Conversion = {
+      val positive = Vector(
+        0x0000, 0x3eff, 0x3f00, 0x3f7f, 0x3f80, 0x3fbf, 0x3fc0, 0x3fff,
+        0x4000, 0x403f, 0x4040, 0x407f, 0x4080, 0x40c0, 0x7f80, 0x7fc1)
+      val magnitudes = if (fp4) Vector(0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 7, 7)
+        else Vector(0, 0x5f, 0x60, 0x67, 0x68, 0x6b, 0x6c, 0x6f,
+          0x70, 0x73, 0x74, 0x77, 0x78, 0x7c, 0x7e, 0x7f)
+      val scaled = positive.map { bits =>
+        if (bits == 0 || (bits & 0x7f80) == 0x7f80) bits else bits + (scale << 7)
+      }
+      val halves = scaled ++ scaled.map(_ | 0x8000)
+      val input = halves.grouped(2).map(pair => BigInt(pair(0)) | (BigInt(pair(1)) << 16)).toVector
+      val width = if (fp4) 4 else 8
+      val values = magnitudes ++ magnitudes.map(_ | (1 << (width - 1)))
+      val packed = values.zipWithIndex.foldLeft(BigInt(0)) { case (bits, (value, index)) =>
+        bits | (BigInt(value) << (width * index))
+      }
+      val expected = Vector.tabulate(16) { word =>
+        if (word == 8) BigInt((if (fp4) 127 else 121) + scale)
+        else (packed >> (32 * word)) & u32Mask
+      }
+      Conversion(if (fp4) 7 else 6, input, expected)
+    }
+
+    val integers = Vector.tabulate(16)(lane => BigInt(lane - 7) & u32Mask)
+    val floats = Vector.tabulate(16)(lane => floatBits((lane - 7).toFloat))
+    val conversions = Vector(
+      mxfp(fp4 = true, scale = -3),
+      mxfp(fp4 = false, scale = 2),
+      Conversion(0, integers, floats),
+      mxfp(fp4 = true, scale = 0),
+      Conversion(5, floats, packHalves(floats.map(fp32ToBf16(_, rm = 0)))),
+      mxfp(fp4 = false, scale = -1),
+      mxfp(fp4 = true, scale = 6),
+      mxfp(fp4 = false, scale = 3),
+      mxfp(fp4 = true, scale = -5))
+
+    for (ratio <- Seq(1, 2, 4, 8, 16)) {
+      val ratioParams = params.copy(convertRatio = ratio)
+      simulate(new ConvertGroup(ratioParams)) { dut =>
+        dut.io.req.valid.poke(false.B)
+        dut.io.req.bits.poke(0.U.asTypeOf(new VecALUReq(ratioParams)))
+        dut.reset.poke(true.B)
+        dut.clock.step(2)
+        dut.reset.poke(false.B)
+
+        val latency = FlexVecTiming.convertResultLatency(ratio)
+        val issues = conversions.zipWithIndex.map { case (conversion, index) =>
+          (index * ratio + (index / 4) * 2) -> (conversion, index)
+        }.toMap
+        val returns = issues.map { case (cycle, issue) => (cycle + latency) -> issue }
+        for (cycle <- 0 to (issues.keys.max + latency + 2)) {
+          dut.io.req.valid.poke(false.B)
+          dut.io.req.bits.poke(0.U.asTypeOf(new VecALUReq(ratioParams)))
+          issues.get(cycle).foreach { case (conversion, index) =>
+            dut.io.req.valid.poke(true.B)
+            dut.io.req.bits.cmd.groupOp.poke(conversion.op.U)
+            dut.io.req.bits.cmd.rm.poke((index % 5).U)
+            dut.io.req.bits.cmd.dstAddr.poke((8 + index).U)
+            conversion.input.zipWithIndex.foreach { case (value, lane) =>
+              dut.io.req.bits.vrs1Data(lane).poke(value.U)
+            }
+          }
+          dut.clock.step()
+          val clue = s"ratio=$ratio cycle=${cycle + 1}"
+          returns.get(cycle + 1) match {
+            case Some((conversion, index)) =>
+              dut.io.resp.valid.expect(true.B, clue)
+              dut.io.resp.bits.addr.expect((8 + index).U, clue)
+              if (conversion.op == 5) checkPacked(dut.io.resp.bits.data, conversion.expected, clue)
+              else checkExact(dut.io.resp.bits.data, conversion.expected, clue)
+            case None => dut.io.resp.valid.expect(false.B, clue)
+          }
+        }
       }
     }
   }

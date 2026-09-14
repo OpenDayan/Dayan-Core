@@ -1,5 +1,5 @@
 package rvtng.flexvec
-import rvtng.fpmath.vec.{CvtBF16_MXFP8, CvtLatency, PipelinedF32AddSubUnit, PipelinedF32MulUnit, PipelinedFloatConvertLane, VecCompare32, VecIntegerLane, VecIntegerLaneOp}
+import rvtng.fpmath.vec.{CvtBF16_MXFP, CvtLatency, PipelinedF32AddSubUnit, PipelinedF32MulUnit, PipelinedFloatConvertLane, VecCompare32, VecIntegerLane, VecIntegerLaneOp}
 import rvtng.sfu.SpecialFunctionUnit
 import rvtng.utils.DayanFastERU
 import _root_.circt.stage.ChiselStage
@@ -551,7 +551,7 @@ class ERUGroup(params: VecParams) extends Module {
 }
 @instantiable
 class ConvertGroup(params: VecParams) extends Module {
-    require(params.subRegLaneWidth == 16, "MXFP8 conversion requires 16 lanes per SubCore")
+    require(params.subRegLaneWidth == 16, "MXFP conversion requires 16 lanes per SubCore")
     require(params.subRegLaneWidth % 2 == 0, "Convert narrowing requires an even lane count")
     @public val io = IO(new Bundle {
       val req = Flipped(Valid(new VecALUReq(params)))
@@ -568,7 +568,9 @@ class ConvertGroup(params: VecParams) extends Module {
     val regResp = RegInit(0.U.asTypeOf(Valid(new SubRegfileWriteReq(params))))
     val lastSlot = request.last
     val acceptReq = io.req.valid && request.canAccept
-    val incomingIsBF16ToMXFP8 = io.req.bits.cmd.groupOp === ConvertGroupOp.BF16ToMXFP8
+    val incomingIsBF16ToMXFP4 = io.req.bits.cmd.groupOp === ConvertGroupOp.BF16ToMXFP4
+    val incomingIsBF16ToMXFP =
+      io.req.bits.cmd.groupOp === ConvertGroupOp.BF16ToMXFP8 || incomingIsBF16ToMXFP4
     val incomingUsesPackedInput =
       io.req.bits.cmd.groupOp === ConvertGroupOp.FP16ToFP32 ||
       io.req.bits.cmd.groupOp === ConvertGroupOp.BF16ToFP32
@@ -590,10 +592,11 @@ class ConvertGroup(params: VecParams) extends Module {
     val isBF16ToFP32 = request.cmd.groupOp === ConvertGroupOp.BF16ToFP32
     val isFP32ToFP16 = request.cmd.groupOp === ConvertGroupOp.FP32ToFP16
     val isFP32ToBF16 = request.cmd.groupOp === ConvertGroupOp.FP32ToBF16
-    val heldIsBF16ToMXFP8 = request.cmd.groupOp === ConvertGroupOp.BF16ToMXFP8
+    val heldIsBF16ToMXFP = request.cmd.groupOp === ConvertGroupOp.BF16ToMXFP8 ||
+      request.cmd.groupOp === ConvertGroupOp.BF16ToMXFP4
     val usesLanePipeline = isS32ToFP32 || isFP32ToS32 || isFP16ToFP32 ||
       isBF16ToFP32 || isFP32ToFP16 || isFP32ToBF16
-    val supportedOp = usesLanePipeline || heldIsBF16ToMXFP8
+    val supportedOp = usesLanePipeline || heldIsBF16ToMXFP
     when(request.valid) {
       assert(supportedOp, "Convert operation is not implemented")
       assert(request.cmd.rm <= 4.U, "Convert rounding mode is reserved")
@@ -616,24 +619,24 @@ class ConvertGroup(params: VecParams) extends Module {
       convertLanes(unit).io.mode := request.cmd.rm
     }
 
-    val mxfp8Issue = acceptReq && incomingIsBF16ToMXFP8
-    val bf16ToMXFP8 = Module(new CvtBF16_MXFP8)
-    bf16ToMXFP8.enable := mxfp8Issue
-    bf16ToMXFP8.io.in := io.req.bits.vrs1Data.asUInt
-    bf16ToMXFP8.io.mode := io.req.bits.cmd.rm
-    bf16ToMXFP8.io.func := 0.U
+    val mxfpIssue = acceptReq && incomingIsBF16ToMXFP
+    val bf16ToMXFP = Module(new CvtBF16_MXFP)
+    bf16ToMXFP.enable := mxfpIssue
+    bf16ToMXFP.io.in := io.req.bits.vrs1Data.asUInt
+    bf16ToMXFP.io.mode := io.req.bits.cmd.rm
+    bf16ToMXFP.io.func := incomingIsBF16ToMXFP4.asUInt
     val resultLatency = FlexVecTiming.convertResultLatency(ratio)
     val laneAlignLatency = resultLatency - FlexVecTiming.laneConvertResultLatency(ratio)
-    val mxfp8AlignLatency = resultLatency - CvtLatency.BF16ToMXFP8
+    val mxfpAlignLatency = resultLatency - CvtLatency.BF16ToMXFP
     require(laneAlignLatency >= 0)
-    require(mxfp8AlignLatency >= 0)
-    val mxfp8Result = if (mxfp8AlignLatency == 0) {
-      bf16ToMXFP8.io.out
+    require(mxfpAlignLatency >= 0)
+    val mxfpResult = if (mxfpAlignLatency == 0) {
+      bf16ToMXFP.io.out
     } else {
-      ShiftRegister(bf16ToMXFP8.io.out, mxfp8AlignLatency)
+      ShiftRegister(bf16ToMXFP.io.out, mxfpAlignLatency)
     }
-    val mxfp8ReturnValid = ShiftRegister(mxfp8Issue, resultLatency, false.B, true.B)
-    val mxfp8ReturnAddr = ShiftRegister(io.req.bits.cmd.dstAddr, resultLatency)
+    val mxfpReturnValid = ShiftRegister(mxfpIssue, resultLatency, false.B, true.B)
+    val mxfpReturnAddr = ShiftRegister(io.req.bits.cmd.dstAddr, resultLatency)
 
     val returnIsNarrow =
       returnOp === ConvertGroupOp.FP32ToFP16 ||
@@ -696,15 +699,17 @@ class ConvertGroup(params: VecParams) extends Module {
 
     val alignedLaneResp = if (laneAlignLatency == 0) regResp else Pipe(regResp, laneAlignLatency)
     io.resp := alignedLaneResp
-    when(mxfp8ReturnValid) {
-      assert(!alignedLaneResp.valid, "MXFP8 and lane conversion results collided")
+    when(mxfpReturnValid) {
+      assert(!alignedLaneResp.valid, "MXFP and lane conversion results collided")
       io.resp.valid := true.B
-      io.resp.bits.addr := mxfp8ReturnAddr
+      io.resp.bits.addr := mxfpReturnAddr
       io.resp.bits.data := 0.U.asTypeOf(io.resp.bits.data)
+      // Per SubCore: packed payload in words 0..7 (FP8) or 0..3 (FP4),
+      // zero padding, and the E8M0 scale byte in word 8 for both formats.
       for (word <- 0 until 8) {
-        io.resp.bits.data(word) := mxfp8Result(32 * word + 31, 32 * word)
+        io.resp.bits.data(word) := mxfpResult(32 * word + 31, 32 * word)
       }
-      io.resp.bits.data(8) := mxfp8Result(263, 256)
+      io.resp.bits.data(8) := mxfpResult(263, 256)
     }
   }
 @instantiable
@@ -768,7 +773,7 @@ class VecALU(params: VecParams) extends Module {
     sfu.req.valid := groupValid(FlexVecALUGroup.SFUId)
     io.writeData(FlexVecALUGroup.SFUId) := sfu.resp
 
-    // group5: shared conversion lanes and MXFP8 pipeline
+    // group5: shared conversion lanes and MXFP8/MXFP4 pipeline
     private val convertDef = Definition(new ConvertGroup(params))
     val convert = Instance(convertDef).io
     convert.req.bits := io.req.bits

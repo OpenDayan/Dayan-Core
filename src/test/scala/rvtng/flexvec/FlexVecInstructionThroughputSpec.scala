@@ -58,7 +58,7 @@ class FlexVecInstructionThroughputSpec extends AnyFlatSpec with rvtng.IsolatedCh
         dut.io.decoded.aluGroup.expect(VecGroupAluGroup.eru)
         dut.io.decoded.aluOp.expect(op.U)
       }
-      for (op <- 0 to 6; rm <- 0 to 4) {
+      for (op <- 0 to 7; rm <- 0 to 4) {
         decode(built((b, a, _) => b.convert(s"convert.$op.$rm", 0, op, rm, a)))
         dut.io.decoded.aluGroup.expect(VecGroupAluGroup.convert)
         dut.io.decoded.aluOp.expect(op.U)

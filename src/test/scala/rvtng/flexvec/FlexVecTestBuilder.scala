@@ -548,7 +548,7 @@ private[flexvec] object FlexVecTestBuilder {
       roundingMode: Int,
       value: ClockReg
     ): ClockReg = {
-      require(op >= 0 && op <= 6)
+      require(op >= 0 && op <= 7)
       require(roundingMode >= 0 && roundingMode <= 4)
       write(queue, KernelInst(name, raw(0x20,
         (BigInt(queue) << 25) |
