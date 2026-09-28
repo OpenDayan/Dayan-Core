@@ -14,7 +14,7 @@ class MatExecBF16OneHotProbeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSi
   behavior of "MatExecBF16OneHotProbe"
 
   private def shape(cM: Int, cN: Int): MatParams = MatParams(
-    MNKWidth = 16,
+    tcsr = MatTcsrParams(),
     sM = 2,
     sN = 2,
     sK = 16,

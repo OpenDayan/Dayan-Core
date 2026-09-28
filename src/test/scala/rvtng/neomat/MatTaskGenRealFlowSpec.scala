@@ -14,7 +14,7 @@ import org.scalatest.matchers.should.Matchers
 class MatTaskGenRealFlowSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matchers {
   private val params = MatTaskParams(
     addrWidth = 20,
-    MNKWidth = 16,
+    tcsr = MatTcsrParams(),
     sM = 2,
     sN = 2,
     sK = 16,

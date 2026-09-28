@@ -22,6 +22,20 @@ class MatParametersSpec extends AnyFlatSpec with Matchers {
 
   behavior of "NeoMat parameters"
 
+  it should "keep architectural TCSR widths independent of memory and local shapes" in {
+    val p = MatParams()
+    p.MNKWidth shouldBe 20
+    p.tcsr shouldBe MatTcsrParams(20, 20, 8)
+    p.addrWidth shouldBe 21
+    p.copy(uramParms = URAMParms(uramBank = 16)).tcsr shouldBe p.tcsr
+    val local = MatTaskParams(addrWidth = 8, tcsr = MatTcsrParams(mnkWidth = 12))
+    local.MNKWidth shouldBe 12
+    local.tcsr.strideWidth shouldBe 20
+    local.tcsr.convCtrlWidth shouldBe 8
+    intercept[IllegalArgumentException] { MatTcsrParams(mnkWidth = 0) }
+    intercept[IllegalArgumentException] { MatTcsrParams(strideWidth = 33) }
+    intercept[IllegalArgumentException] { MatTcsrParams(convCtrlWidth = 0) }
+  }
   it should "change fill bandwidth without changing payload capacity" in {
     val p = params(4, 8).copy(aReadPorts = Some(4), bReadPorts = Some(4))
     p.a.baseTransactionCount shouldBe 1

@@ -10,7 +10,7 @@ object NeoMatTestSupport {
   // Smallest complete MatTop shape accepted by the 4x4, two-column systolic
   // execution backend.  Smaller unit-level shapes belong in module tests.
   val smallMatTopParams: MatParams = MatParams(
-    MNKWidth = 16,
+    tcsr = MatTcsrParams(),
     sM = 2,
     sN = 2,
     sK = 2,

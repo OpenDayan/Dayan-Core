@@ -37,14 +37,14 @@ class MatCWordUramHarness(params: MatTaskParams) extends Module {
 class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matchers {
   private val loadParams = MatTaskParams(
     addrWidth = 20,
-    MNKWidth = 16,
+    tcsr = MatTcsrParams(),
     channelWidth = 8,
     uramParms = URAMParms(uramWord = 8)
   )
 
   private val storeParams = MatTaskParams(
     addrWidth = 20,
-    MNKWidth = 16,
+    tcsr = MatTcsrParams(),
     channelWidth = 8,
     cN = 2,
     resultRowsPerBlock = 2,
@@ -53,7 +53,7 @@ class MatMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matc
 
   private val scaleParams = MatTaskParams(
     addrWidth = 20,
-    MNKWidth = 16,
+    tcsr = MatTcsrParams(),
     channelWidth = 32,
     uramParms = URAMParms(uramWord = 32)
   )

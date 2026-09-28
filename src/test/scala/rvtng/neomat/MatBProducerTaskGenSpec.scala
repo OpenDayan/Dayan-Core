@@ -11,7 +11,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 class MatBProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatTaskParams(
     addrWidth = 21,
-    MNKWidth = 16,
+    tcsr = MatTcsrParams(),
     sM = 2,
     sN = 2,
     sK = 16,

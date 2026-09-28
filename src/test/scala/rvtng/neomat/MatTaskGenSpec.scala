@@ -13,7 +13,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 class MatTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatTaskParams(
     addrWidth = 20,
-    MNKWidth = 16,
+    tcsr = MatTcsrParams(),
     sM = 2,
     sN = 2,
     sK = 2,
@@ -207,7 +207,7 @@ class MatTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   it should "emit aligned first ldA/ldB/pp commands for the real BF16 1x1 full-tile case" in {
     val realParams = MatTaskParams(
       addrWidth = 20,
-      MNKWidth = 16,
+      tcsr = MatTcsrParams(),
       sM = 2,
       sN = 2,
       sK = 16,

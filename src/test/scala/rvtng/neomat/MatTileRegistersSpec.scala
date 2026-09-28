@@ -13,7 +13,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatTaskParams(
     addrWidth = 8,
-    MNKWidth = 8,
+    tcsr = MatTcsrParams(mnkWidth = 8),
     sM = 1,
     sN = 1,
     sK = 1,
@@ -24,7 +24,7 @@ class MatTileRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   )
   private val row32Params = MatTaskParams(
     addrWidth = 8,
-    MNKWidth = 8,
+    tcsr = MatTcsrParams(mnkWidth = 8),
     sM = 1,
     sN = 1,
     sK = 1,

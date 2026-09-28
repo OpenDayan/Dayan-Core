@@ -11,7 +11,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 class MatAProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatTaskParams(
     addrWidth = 21,
-    MNKWidth = 16,
+    tcsr = MatTcsrParams(),
     sM = 2,
     sN = 2,
     sK = 16,
@@ -142,6 +142,21 @@ class MatAProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   }
 
   behavior of "MatAProducerTaskGen GEMM packed scale metadata"
+
+  it should "finish setup in sixteen cycles with twenty-bit dimensions and eight-bit controls" in {
+    simulate(new MatAProducerTaskGen(params)) { dut =>
+      init(dut)
+      issueGemm(dut, NeoMatDataType.mxfp8E4M3.litValue,
+        m = 16, k = 32, scaleBase = 0x10000, scaleBlockStride = 0x40)
+      for (_ <- 0 until 16) {
+        dut.io.cmdOut.valid.expect(false.B)
+        dut.clock.step()
+      }
+      dut.io.cmdOut.valid.expect(true.B)
+      dut.io.cmdOut.bits.zeroPad.wiValidMask.expect(0xffff.U)
+      dut.io.cmdOut.bits.stride.expect(32.U)
+    }
+  }
 
   it should "share MXFP8 owners across groups and close a one-group final block" in {
     simulate(new MatAProducerTaskGen(params)) { dut =>

@@ -121,7 +121,7 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChisel
     MatOperandParams(p.cN, p.countBTile, payloadPorts, p.channelWidth)
   private val params = MatTaskParams(
     addrWidth = 20,
-    MNKWidth = 16,
+    tcsr = MatTcsrParams(),
     sM = 2,
     sN = 2,
     sK = 16,
@@ -138,7 +138,7 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChisel
   // guarantee a non-zero regId width.
   private val maskedParams = MatTaskParams(
     addrWidth = 20,
-    MNKWidth = 16,
+    tcsr = MatTcsrParams(),
     sM = 2,
     sN = 1,
     sK = 1,
@@ -510,7 +510,7 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChisel
   it should "keep a bottom-padding dummy request in bounds and discard its poison response" in {
     val bottomParams = MatTaskParams(
       addrWidth = 20,
-      MNKWidth = 16,
+      tcsr = MatTcsrParams(),
       sM = 16,
       sN = 1,
       sK = 1,
@@ -576,7 +576,7 @@ class ConvTileLoadWithMemIssueSpec extends AnyFlatSpec with rvtng.IsolatedChisel
   it should "keep both MXFP4 wide halves distinct across two masked row chunks" in {
     val wideParams = MatTaskParams(
       addrWidth = 20,
-      MNKWidth = 16,
+      tcsr = MatTcsrParams(),
       sM = 2,
       sN = 1,
       sK = 1,

@@ -43,7 +43,7 @@ class ConvATileLoadProbe(params: MatTaskParams) extends Module {
 class ConvATileLoadSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatTaskParams(
     addrWidth = 20,
-    MNKWidth = 16,
+    tcsr = MatTcsrParams(),
     sM = 2,
     sN = 2,
     sK = 16,

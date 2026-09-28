@@ -12,8 +12,8 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 class MatControlStatusRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatTaskParams(
-    addrWidth = 20,
-    MNKWidth = 16,
+    addrWidth = 21,
+    tcsr = MatTcsrParams(),
     sM = 2,
     sN = 2,
     sK = 4,
@@ -24,8 +24,7 @@ class MatControlStatusRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChise
   )
 
   private def csrInstWord(bank: Int, subAddr: Int, isRead: Boolean = false, rd: Int = 0): BigInt = {
-    val readBit = if (isRead) 1 else 0
-    (BigInt(bank) << 18) | (BigInt(subAddr) << 13) | (BigInt(readBit) << 12) | (BigInt(rd) << 7)
+    NeoMatTestSupport.matCsrInstWord(bank, subAddr, isRead, rd)
   }
 
   private def writeCsr(
@@ -47,6 +46,35 @@ class MatControlStatusRegistersSpec extends AnyFlatSpec with rvtng.IsolatedChise
   }
 
   behavior of "MatControlStatusRegisters"
+
+  it should "read back every field at its architectural width independently of URAM" in {
+    simulate(new MatControlStatusRegisters(params)) { dut =>
+      dut.io.instReq.valid.poke(false.B)
+      dut.io.instResp.ready.poke(false.B)
+      dut.io.sel.addr.poke(0.U)
+      dut.io.sel.read.poke(false.B)
+      dut.io.sel.info.poke(0.U)
+      val fields = dut.io.sel.ctrl.elements.toSeq.reverse.map(_._2.asInstanceOf[UInt])
+      val widths = Seq.fill(15)(20) ++ Seq.fill(3)(24) ++ Seq(16) ++
+        Seq.fill(5)(20) ++ Seq.fill(6)(8) ++ Seq.fill(2)(20)
+      for (pattern <- Seq(BigInt("ffffffff", 16), BigInt("a5aabcde", 16)); offset <- 0 until 32) {
+        val expected = pattern & ((BigInt(1) << widths(offset)) - 1)
+        writeCsr(dut, bank = 0, subAddr = offset, data = pattern)
+        fields(offset).expect(expected.U)
+        dut.io.instReq.bits.instWord.poke(csrInstWord(0, offset, isRead = true, rd = 3).U)
+        dut.io.instReq.valid.poke(true.B)
+        dut.io.instReq.ready.expect(true.B)
+        dut.clock.step()
+        dut.io.instReq.valid.poke(false.B)
+        dut.io.instResp.valid.expect(true.B)
+        dut.io.instResp.bits.rd.expect(3.U)
+        dut.io.instResp.bits.data.expect(expected.U)
+        dut.io.instResp.ready.poke(true.B)
+        dut.clock.step()
+        dut.io.instResp.ready.poke(false.B)
+      }
+    }
+  }
 
   it should "map shared GEMM and CONV fields onto the spec-defined offsets" in {
     simulate(new MatControlStatusRegisters(params)) { dut =>

@@ -259,7 +259,7 @@ abstract class MatShapeThroughputChiselSimSpec(cM: Int, cN: Int)
 
   private val uramParams = URAMParms()
   private val params = MatParams(
-    MNKWidth = 16,
+    tcsr = MatTcsrParams(),
     sM = 2,
     sN = 2,
     sK = 16,

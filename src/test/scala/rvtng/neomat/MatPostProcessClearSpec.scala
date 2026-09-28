@@ -57,7 +57,7 @@ class MatPostProcessClearProbe(params: MatParams) extends Module {
 
 class MatPostProcessClearSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim with Matchers {
   private val params = MatParams(
-    MNKWidth = 16,
+    tcsr = MatTcsrParams(),
     sM = 2,
     sN = 2,
     sK = 16,

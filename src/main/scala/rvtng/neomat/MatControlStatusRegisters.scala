@@ -7,38 +7,38 @@ import rvtng.utils.{Context, ControlStatusRegistersCore}
 
 class MatCSRStorage(matParams: MatTaskConfig) extends Bundle {
   // spec Table 4.1 对应的新寄存器实现，用别名保留原有命名
-  val C = UInt(matParams.MNKWidth.W)                // offset 0
-  val Wi = UInt(matParams.MNKWidth.W)               // offset 1
-  val Hi = UInt(matParams.MNKWidth.W)               // offset 2
-  val Wo = UInt(matParams.MNKWidth.W)               // offset 3
-  val Ho = UInt(matParams.MNKWidth.W)               // offset 4
-  val Wk = UInt(matParams.MNKWidth.W)               // offset 5
-  val Hk = UInt(matParams.MNKWidth.W)               // offset 6
-  val Co = UInt(matParams.MNKWidth.W)               // offset 7
-  val WiStride = UInt(matParams.addrWidth.W)        // offset 8
-  val HiStride = UInt(matParams.addrWidth.W)        // offset 9
-  val WkStride = UInt(matParams.addrWidth.W)        // offset 10
-  val HkStride = UInt(matParams.addrWidth.W)        // offset 11
-  val CoStride = UInt(matParams.addrWidth.W)        // offset 12
-  val WoStride = UInt(matParams.addrWidth.W)        // offset 13
-  val HoStride = UInt(matParams.addrWidth.W)        // offset 14
+  val C = UInt(matParams.tcsr.mnkWidth.W)                // offset 0
+  val Wi = UInt(matParams.tcsr.mnkWidth.W)               // offset 1
+  val Hi = UInt(matParams.tcsr.mnkWidth.W)               // offset 2
+  val Wo = UInt(matParams.tcsr.mnkWidth.W)               // offset 3
+  val Ho = UInt(matParams.tcsr.mnkWidth.W)               // offset 4
+  val Wk = UInt(matParams.tcsr.mnkWidth.W)               // offset 5
+  val Hk = UInt(matParams.tcsr.mnkWidth.W)               // offset 6
+  val Co = UInt(matParams.tcsr.mnkWidth.W)               // offset 7
+  val WiStride = UInt(matParams.tcsr.strideWidth.W)        // offset 8
+  val HiStride = UInt(matParams.tcsr.strideWidth.W)        // offset 9
+  val WkStride = UInt(matParams.tcsr.strideWidth.W)        // offset 10
+  val HkStride = UInt(matParams.tcsr.strideWidth.W)        // offset 11
+  val CoStride = UInt(matParams.tcsr.strideWidth.W)        // offset 12
+  val WoStride = UInt(matParams.tcsr.strideWidth.W)        // offset 13
+  val HoStride = UInt(matParams.tcsr.strideWidth.W)        // offset 14
   val ISwizzleMBS = UInt(24.W)                   // offset 15
   val KSwizzleMBS = UInt(24.W)                   // offset 16
   val OSwizzleMBS = UInt(24.W)                   // offset 17
   val DataType = UInt(NeoMatDataType.width.W)    // offset 18
-  val AScaleBlockStride = UInt(matParams.addrWidth.W) // offset 19
-  val Reserved20 = UInt(matParams.addrWidth.W)        // offset 20
-  val Reserved21 = UInt(matParams.addrWidth.W)        // offset 21
-  val Reserved22 = UInt(matParams.addrWidth.W)        // offset 22
-  val BScaleBlockStride = UInt(matParams.addrWidth.W) // offset 23
-  val PadL = UInt(matParams.MNKWidth.W)             // offset 24
-  val PadU = UInt(matParams.MNKWidth.W)             // offset 25
-  val DilationW = UInt(matParams.MNKWidth.W)        // offset 26
-  val DilationH = UInt(matParams.MNKWidth.W)        // offset 27
-  val StrideW = UInt(matParams.MNKWidth.W)          // offset 28
-  val StrideH = UInt(matParams.MNKWidth.W)          // offset 29
-  val StrideDilationW = UInt(matParams.addrWidth.W) // offset 30
-  val StrideDilationH = UInt(matParams.addrWidth.W) // offset 31
+  val AScaleBlockStride = UInt(matParams.tcsr.strideWidth.W) // offset 19
+  val Reserved20 = UInt(matParams.tcsr.strideWidth.W)        // offset 20
+  val Reserved21 = UInt(matParams.tcsr.strideWidth.W)        // offset 21
+  val Reserved22 = UInt(matParams.tcsr.strideWidth.W)        // offset 22
+  val BScaleBlockStride = UInt(matParams.tcsr.strideWidth.W) // offset 23
+  val PadL = UInt(matParams.tcsr.convCtrlWidth.W)             // offset 24
+  val PadU = UInt(matParams.tcsr.convCtrlWidth.W)             // offset 25
+  val DilationW = UInt(matParams.tcsr.convCtrlWidth.W)        // offset 26
+  val DilationH = UInt(matParams.tcsr.convCtrlWidth.W)        // offset 27
+  val StrideW = UInt(matParams.tcsr.convCtrlWidth.W)          // offset 28
+  val StrideH = UInt(matParams.tcsr.convCtrlWidth.W)          // offset 29
+  val StrideDilationW = UInt(matParams.tcsr.strideWidth.W) // offset 30
+  val StrideDilationH = UInt(matParams.tcsr.strideWidth.W) // offset 31
 
   // GEMM aliase
   def K: UInt = C

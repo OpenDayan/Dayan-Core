@@ -288,7 +288,7 @@ object MatTestTop extends App {
   private val uramParams = URAMParms()
   ChiselStage.emitSystemVerilog(
     new MatTestTop(MatParams(
-      MNKWidth = 16, sM = 2, sN = 2, sK = 16,
+      tcsr = MatTcsrParams(), sM = 2, sN = 2, sK = 16,
       cM = 16, cN = 8, wE = 9, wF = 25,
       tcsrBanks = 8, uramParms = uramParams
     )),

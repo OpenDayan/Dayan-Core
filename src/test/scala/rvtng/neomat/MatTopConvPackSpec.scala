@@ -58,7 +58,7 @@ class MatTopConvPackProbe(params: MatTaskConfig) extends Module {
 class MatTopConvPackSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatTaskParams(
     addrWidth = 20,
-    MNKWidth = 16,
+    tcsr = MatTcsrParams(),
     sM = 2,
     sN = 2,
     sK = 2,

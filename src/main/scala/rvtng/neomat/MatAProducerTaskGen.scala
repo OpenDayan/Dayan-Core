@@ -10,7 +10,7 @@ class MatAProducerTaskGen(matParams: MatTaskConfig) extends Module {
   private val baseCiStep = matParams.cK
   private val baseCiBlock = matParams.sK * baseCiStep
   private val coordWidth = matParams.MNKWidth * 2
-  private val setupCycles = math.max(matParams.MNKWidth, cW)
+  private val setupCycles = math.max(matParams.tcsr.convCtrlWidth, cW)
   private val setupCountWidth = math.max(1, log2Ceil(setupCycles))
 
   private def lowAddr(value: UInt): UInt =
@@ -38,10 +38,10 @@ class MatAProducerTaskGen(matParams: MatTaskConfig) extends Module {
   // generic multipliers out of the functional datapath while preserving one
   // leaf command per cycle once the task starts.
   val setupCount = Reg(UInt(setupCountWidth.W))
-  val strideHBits = Reg(UInt(matParams.MNKWidth.W))
-  val strideWBits = Reg(UInt(matParams.MNKWidth.W))
-  val padUBits = Reg(UInt(matParams.MNKWidth.W))
-  val padLBits = Reg(UInt(matParams.MNKWidth.W))
+  val strideHBits = Reg(UInt(matParams.tcsr.convCtrlWidth.W))
+  val strideWBits = Reg(UInt(matParams.tcsr.convCtrlWidth.W))
+  val padUBits = Reg(UInt(matParams.tcsr.convCtrlWidth.W))
+  val padLBits = Reg(UInt(matParams.tcsr.convCtrlWidth.W))
   val hiTerm = Reg(UInt(matParams.addrWidth.W))
   val wiTerm = Reg(UInt(matParams.addrWidth.W))
   val hStep = Reg(UInt(matParams.addrWidth.W))

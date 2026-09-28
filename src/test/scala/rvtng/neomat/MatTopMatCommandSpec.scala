@@ -50,12 +50,12 @@ class MatTopMatCommandHarness(params: MatParams) extends Module {
   val taskGenTaskWk = IO(Output(UInt(params.MNKWidth.W)))
   val taskGenTaskHo = IO(Output(UInt(params.MNKWidth.W)))
   val taskGenTaskWo = IO(Output(UInt(params.MNKWidth.W)))
-  val taskGenStrideH = IO(Output(UInt(params.MNKWidth.W)))
-  val taskGenStrideW = IO(Output(UInt(params.MNKWidth.W)))
-  val taskGenDilationH = IO(Output(UInt(params.MNKWidth.W)))
-  val taskGenDilationW = IO(Output(UInt(params.MNKWidth.W)))
-  val taskGenPadU = IO(Output(UInt(params.MNKWidth.W)))
-  val taskGenPadL = IO(Output(UInt(params.MNKWidth.W)))
+  val taskGenStrideH = IO(Output(UInt(params.tcsr.convCtrlWidth.W)))
+  val taskGenStrideW = IO(Output(UInt(params.tcsr.convCtrlWidth.W)))
+  val taskGenDilationH = IO(Output(UInt(params.tcsr.convCtrlWidth.W)))
+  val taskGenDilationW = IO(Output(UInt(params.tcsr.convCtrlWidth.W)))
+  val taskGenPadU = IO(Output(UInt(params.tcsr.convCtrlWidth.W)))
+  val taskGenPadL = IO(Output(UInt(params.tcsr.convCtrlWidth.W)))
 
   taskGenCmdValid := BoringUtils.tapAndRead(inner.taskGen.cmdIn.valid)
   taskGenCmdReady := BoringUtils.tapAndRead(inner.taskGen.cmdIn.ready)
@@ -157,6 +157,20 @@ class MatTopMatCommandSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   it should "pack GEMM aliases and preserve the MMA mode bit" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
     compiled.runParallel(
+      scenario("twenty-bit strides zero extend into the physical address path") { dut =>
+        writeCsr(dut, 0, 0, 15)
+        writeCsr(dut, 0, 3, 0)
+        writeCsr(dut, 0, 7, 0)
+        writeCsr(dut, 0, 18, NeoMatDataType.bf16.litValue)
+        writeCsr(dut, 0, 8, 0x1fffff)
+        writeCsr(dut, 0, 12, 0x180000)
+        writeCsr(dut, 0, 13, 0x100004)
+        pokeTaskForSnapshot(dut, NeoMatTestSupport.matTaskInstWord(0))
+        dut.taskGenWiStride.expect(0xfffff.U)
+        dut.taskGenCoStride.expect(0x80000.U)
+        dut.taskGenWoStride.expect(4.U)
+      },
+
       scenario("BF16 GEMM CSR aliases") { dut =>
         writeCsr(dut, bank = 0, subAddr = 0, data = 15)  // K -> 32 BF16 bytes
         writeCsr(dut, bank = 0, subAddr = 3, data = 7)   // M -> 8 columns

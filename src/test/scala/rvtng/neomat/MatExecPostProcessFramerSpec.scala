@@ -71,7 +71,7 @@ class MatExecPostProcessFramerHarness(params: MatParams) extends Module {
 abstract class MatShapeExecPostProcessFramerSpec(cM: Int)
   extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatParams(
-    MNKWidth = 8,
+    tcsr = MatTcsrParams(mnkWidth = 8),
     sM = 2,
     sN = 2,
     // Residency capacity is independent of the K1-K5 command sequences below.

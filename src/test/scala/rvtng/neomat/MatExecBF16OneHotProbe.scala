@@ -213,7 +213,7 @@ class MatExecBF16OneHotProbe(params: MatParams) extends Module {
 object MatExecBF16OneHotProbeEmit extends App {
   ChiselStage.emitSystemVerilog(
     new MatExecBF16OneHotProbe(MatParams(
-      MNKWidth = 16,
+      tcsr = MatTcsrParams(),
       sM = 2,
       sN = 2,
       sK = 16,

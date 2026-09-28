@@ -111,7 +111,7 @@ class MatExecScaleConnectHarness(params: MatParams) extends Module {
 
 class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatParams(
-    MNKWidth = 8,
+    tcsr = MatTcsrParams(mnkWidth = 8),
     sM = 2,
     sN = 2,
     sK = 2,
@@ -785,7 +785,7 @@ class MatExecScaleConnectSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 abstract class MatShapeScaleSpatialSkewSpec(cM: Int, cN: Int)
     extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatParams(
-    MNKWidth = 8,
+    tcsr = MatTcsrParams(mnkWidth = 8),
     sM = 2,
     sN = 2,
     sK = 4,

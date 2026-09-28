@@ -95,7 +95,7 @@ class MatTopConvProbe(params: MatParams) extends Module {
 
 class MatTopConvSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   private val params = MatParams(
-    MNKWidth = 16,
+    tcsr = MatTcsrParams(),
     sM = 2,
     sN = 2,
     sK = 2,

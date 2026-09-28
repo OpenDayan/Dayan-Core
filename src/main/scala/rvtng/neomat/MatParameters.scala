@@ -55,12 +55,22 @@ object DpaContract {
   def collectorBlocks(hw: DpaHardwareParams): Int = hw.tileRows * collectorSlots
 }
 
+/** Architectural TCSR widths, independent of the physical URAM address bus. */
+case class MatTcsrParams(
+  mnkWidth: Int = 20,
+  strideWidth: Int = 20,
+  convCtrlWidth: Int = 8
+) {
+  require(Seq(mnkWidth, strideWidth, convCtrlWidth).forall(w => w > 0 && w <= 32))
+}
+
 /** Command shapes and interface widths shared by task generators and leaves.
   * This interface does not imply that a complete DPArray can execute the shape.
   */
 trait MatTaskConfig {
   def addrWidth: Int
-  def MNKWidth: Int
+  def tcsr: MatTcsrParams
+  final def MNKWidth: Int = tcsr.mnkWidth
   def sM: Int
   def sN: Int
   def sK: Int
@@ -95,7 +105,7 @@ trait MatTaskConfig {
   * Complete arrays use MatParams, which additionally validates the execution contract.
   */
 case class MatTaskParams(
-  addrWidth: Int = 20, MNKWidth: Int = 16,
+  addrWidth: Int = 20, tcsr: MatTcsrParams = MatTcsrParams(),
   sM: Int = 2, sN: Int = 2, sK: Int = 16,
   cM: Int = 16, cN: Int = 8, cK: Int = MatProtocol.BaseKBytes,
   wE: Int = 9, wF: Int = 25,
@@ -165,7 +175,7 @@ case class MatResultParams(
 
 /** Complete NeoMat configuration. All derived configurations are validated eagerly. */
 case class MatParams(
-  MNKWidth: Int = 16,
+  tcsr: MatTcsrParams = MatTcsrParams(),
   sM: Int = 2, sN: Int = 2, sK: Int = 16,
   cM: Int = 16, cN: Int = 8, cK: Int = MatProtocol.BaseKBytes,
   wE: Int = 9, wF: Int = 25,
