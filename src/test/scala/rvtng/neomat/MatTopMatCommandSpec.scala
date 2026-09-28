@@ -35,6 +35,9 @@ class MatTopMatCommandHarness(params: MatParams) extends Module {
   val taskGenDataType = IO(Output(UInt(NeoMatDataType.width.W)))
   val taskGenBF16 = IO(Output(Bool()))
   val taskGenMMA = IO(Output(Bool()))
+  val taskGenABase = IO(Output(UInt(params.addrWidth.W)))
+  val taskGenBBase = IO(Output(UInt(params.addrWidth.W)))
+  val taskGenCBase = IO(Output(UInt(params.addrWidth.W)))
   val taskGenWiStride = IO(Output(UInt(params.addrWidth.W)))
   val taskGenHiStride = IO(Output(UInt(params.addrWidth.W)))
   val taskGenCoStride = IO(Output(UInt(params.addrWidth.W)))
@@ -62,6 +65,9 @@ class MatTopMatCommandHarness(params: MatParams) extends Module {
   taskGenDataType := BoringUtils.tapAndRead(inner.taskGen.cmdIn.bits.dataType)
   taskGenBF16 := BoringUtils.tapAndRead(inner.taskGen.cmdIn.bits.bf16)
   taskGenMMA := BoringUtils.tapAndRead(inner.taskGen.cmdIn.bits.mma)
+  taskGenABase := BoringUtils.tapAndRead(inner.taskGen.cmdIn.bits.aBaseAddr)
+  taskGenBBase := BoringUtils.tapAndRead(inner.taskGen.cmdIn.bits.bBaseAddr)
+  taskGenCBase := BoringUtils.tapAndRead(inner.taskGen.cmdIn.bits.cBaseAddr)
   taskGenWiStride := BoringUtils.tapAndRead(inner.taskGen.cmdIn.bits.wiStride)
   taskGenHiStride := BoringUtils.tapAndRead(inner.taskGen.cmdIn.bits.hiStride)
   taskGenCoStride := BoringUtils.tapAndRead(inner.taskGen.cmdIn.bits.coStride)
@@ -154,6 +160,28 @@ class MatTopMatCommandSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   behavior of "MatTop MAT command packing"
 
+  it should "preserve zero and maximum GEMM encodings as logical terminal indices" in {
+    NeomatSramTestUtils.resetSramProtoDefinitions()
+    val scenarios = for {
+      encoded <- Seq(0, 0xfffff)
+      format <- Seq(NeoMatDataType.bf16.litValue, NeoMatDataType.fp8E4M3.litValue,
+        NeoMatDataType.fp4.litValue)
+    } yield scenario(s"GEMM encoding=$encoded format=$format") { dut =>
+      for (offset <- Seq(0, 3, 7)) writeCsr(dut, 0, offset, encoded)
+      writeCsr(dut, 0, 18, format)
+      pokeTaskForSnapshot(dut, NeoMatTestSupport.matTaskInstWord(0))
+      dut.taskGenTaskWi.expect(encoded.U)
+      dut.taskGenTaskWo.expect(encoded.U)
+      dut.taskGenTaskCo.expect(encoded.U)
+      dut.taskGenTaskCi.expect(encoded.U)
+      dut.taskGenTaskHi.expect(0.U)
+      dut.taskGenTaskHk.expect(0.U)
+      dut.taskGenTaskWk.expect(0.U)
+      dut.taskGenTaskHo.expect(0.U)
+    }
+    compiled.runParallel(scenarios: _*)
+  }
+
   it should "pack GEMM aliases and preserve the MMA mode bit" in {
     NeomatSramTestUtils.resetSramProtoDefinitions()
     compiled.runParallel(
@@ -172,7 +200,7 @@ class MatTopMatCommandSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       },
 
       scenario("BF16 GEMM CSR aliases") { dut =>
-        writeCsr(dut, bank = 0, subAddr = 0, data = 15)  // K -> 32 BF16 bytes
+        writeCsr(dut, bank = 0, subAddr = 0, data = 15)  // K -> 16 logical BF16 elements
         writeCsr(dut, bank = 0, subAddr = 3, data = 7)   // M -> 8 columns
         writeCsr(dut, bank = 0, subAddr = 7, data = 3)   // N -> 4 columns
         writeCsr(dut, bank = 0, subAddr = 8, data = 64)  // AStride
@@ -185,14 +213,14 @@ class MatTopMatCommandSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         dut.taskGenDataType.expect(NeoMatDataType.bf16)
         dut.taskGenBF16.expect(true.B)
         dut.taskGenMMA.expect(false.B)
-        dut.taskGenTaskHi.expect(1.U)
-        dut.taskGenTaskWi.expect(8.U)
-        dut.taskGenTaskCi.expect(32.U)
-        dut.taskGenTaskCo.expect(4.U)
-        dut.taskGenTaskHk.expect(1.U)
-        dut.taskGenTaskWk.expect(1.U)
-        dut.taskGenTaskHo.expect(1.U)
-        dut.taskGenTaskWo.expect(8.U)
+        dut.taskGenTaskHi.expect(0.U)
+        dut.taskGenTaskWi.expect(7.U)
+        dut.taskGenTaskCi.expect(15.U)
+        dut.taskGenTaskCo.expect(3.U)
+        dut.taskGenTaskHk.expect(0.U)
+        dut.taskGenTaskWk.expect(0.U)
+        dut.taskGenTaskHo.expect(0.U)
+        dut.taskGenTaskWo.expect(7.U)
         dut.taskGenWiStride.expect(64.U)
         dut.taskGenCoStride.expect(96.U)
         dut.taskGenWoStride.expect(32.U)
@@ -217,7 +245,7 @@ class MatTopMatCommandSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         pokeTaskForSnapshot(dut, NeoMatTestSupport.matTaskInstWord(bank = 1, mma = true))
 
         dut.taskGenMMA.expect(true.B)
-        dut.taskGenTaskCi.expect(64.U)
+        dut.taskGenTaskCi.expect(31.U)
       }
     )
   }

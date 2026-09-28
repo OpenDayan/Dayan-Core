@@ -91,10 +91,12 @@ object MatLoopGenerator {
   }
 }
 
-/** Shared power-of-two Conv tile geometry, independent of loop ordering. */
+/** Shared power-of-two task geometry, independent of loop ordering.
+  * All task dimensions are inclusive logical last indices.
+  */
 final class MatLoopBounds(
     matParams: MatTaskConfig,
-    wideK: Bool,
+    dataType: UInt,
     taskCi: UInt,
     taskCo: UInt,
     taskWo: UInt
@@ -102,21 +104,23 @@ final class MatLoopBounds(
   private def scaled(value: UInt, shift: Int): UInt =
     (value << shift)(matParams.MNKWidth - 1, 0)
 
-  private val taskCiLast = taskCi - 1.U
-  private val taskCoLast = taskCo - 1.U
-  private val taskWoLast = taskWo - 1.U
+  private val operandType = NeoMatDataType.aType(dataType)
+  private val wideK = NeoMatDataType.is4BitClass(operandType)
+  private val halfK = NeoMatDataType.is16BitClass(operandType)
+  // cK describes base bytes: 16-bit, 8-bit and 4-bit compute groups cover
+  // cK/2, cK and 4*cK logical elements. Storage-container width is separate.
 
   val ciGroupLast: UInt = Mux(wideK,
-    taskCiLast >> (matParams.log2CK + 2),
-    taskCiLast >> matParams.log2CK)
+    taskCi >> (matParams.log2CK + 2),
+    Mux(halfK, taskCi >> (matParams.log2CK - 1), taskCi >> matParams.log2CK))
   val ciTileLast: UInt = ciGroupLast >> matParams.log2SK
   val ciTailSubLast: UInt = ciGroupLast & (matParams.sK - 1).U
 
-  val wGroupLast: UInt = taskWoLast >> matParams.log2CM
+  val wGroupLast: UInt = taskWo >> matParams.log2CM
   val wTileLast: UInt = wGroupLast >> matParams.log2SM
   val wTailSubLast: UInt = wGroupLast & (matParams.sM - 1).U
 
-  val coGroupLast: UInt = taskCoLast >> matParams.log2CN
+  val coGroupLast: UInt = taskCo >> matParams.log2CN
   val coTileLast: UInt = coGroupLast >> matParams.log2SN
   val coTailSubLast: UInt = coGroupLast & (matParams.sN - 1).U
 
@@ -131,11 +135,15 @@ final class MatLoopBounds(
 
   def ciTileValue(ordinal: UInt): UInt = Mux(wideK,
     scaled(ordinal, matParams.log2SK + matParams.log2CK + 2),
-    scaled(ordinal, matParams.log2SK + matParams.log2CK))
+    Mux(halfK,
+      scaled(ordinal, matParams.log2SK + matParams.log2CK - 1),
+      scaled(ordinal, matParams.log2SK + matParams.log2CK)))
 
   def subCiValue(ordinal: UInt): UInt = Mux(wideK,
     scaled(ordinal, matParams.log2CK + 2),
-    scaled(ordinal, matParams.log2CK))
+    Mux(halfK,
+      scaled(ordinal, matParams.log2CK - 1),
+      scaled(ordinal, matParams.log2CK)))
 
   def wTileValue(ordinal: UInt): UInt =
     scaled(ordinal, matParams.log2SM + matParams.log2CM)
@@ -146,14 +154,14 @@ final class MatLoopBounds(
   def activeWBlock(wTileOrdinal: UInt): UInt = {
     val wBlock = matParams.sM * matParams.cM
     Mux(wTileOrdinal === wTileLast,
-      (taskWoLast & (wBlock - 1).U) + 1.U,
+      (taskWo & (wBlock - 1).U) +& 1.U,
       wBlock.U)
   }
 
   def activeCoBlock(coTileOrdinal: UInt): UInt = {
     val coBlock = matParams.sN * matParams.cN
     Mux(coTileOrdinal === coTileLast,
-      (taskCoLast & (coBlock - 1).U) + 1.U,
+      (taskCo & (coBlock - 1).U) +& 1.U,
       coBlock.U)
   }
 }
@@ -164,13 +172,14 @@ object MatLoopBounds {
 
   def apply(
       matParams: MatTaskConfig,
-      wideK: Bool,
+      dataType: UInt,
       taskCi: UInt,
       taskCo: UInt,
       taskWo: UInt
   ): MatLoopBounds = {
     require(isPow2(matParams.sM) && isPow2(matParams.sN) && isPow2(matParams.sK))
+    require(matParams.cK >= 2, "K groups must contain a complete 16-bit element.")
     require(isPow2(matParams.cM) && isPow2(matParams.cN) && isPow2(matParams.cK))
-    new MatLoopBounds(matParams, wideK, taskCi, taskCo, taskWo)
+    new MatLoopBounds(matParams, dataType, taskCi, taskCo, taskWo)
   }
 }

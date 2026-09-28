@@ -161,7 +161,7 @@ class MatAProducerTaskGen(matParams: MatTaskConfig) extends Module {
   val wTileDim = 2
   val ciTileDim = 3
   val numDims = 7
-  val bounds = MatLoopBounds(matParams, wideK, cmd.taskCi, 1.U, cmd.taskWo)
+  val bounds = MatLoopBounds(matParams, cmd.dataType, cmd.taskCi, 0.U, cmd.taskWo)
 
   val loop = MatLoopGenerator(
     start = loopStart,
@@ -194,9 +194,9 @@ class MatAProducerTaskGen(matParams: MatTaskConfig) extends Module {
       bounds.subCiLast(counters(ciTileDim)),
       bounds.wTileLast,
       bounds.ciTileLast,
-      cmd.taskHo - 1.U,
-      cmd.taskWk - 1.U,
-      cmd.taskHk - 1.U
+      cmd.taskHo,
+      cmd.taskWk,
+      cmd.taskHk
     )
   }
   val payloadAddr = loop.iterators(0)
@@ -211,7 +211,7 @@ class MatAProducerTaskGen(matParams: MatTaskConfig) extends Module {
   val taskWiWide = cmd.taskWi.pad(coordWidth)
   val hiGePad = hiBase >= padUWide
   val hiOffset = Mux(hiGePad, hiBase - padUWide, 0.U(coordWidth.W))
-  val hiValid = hiGePad && hiOffset < taskHiWide
+  val hiValid = hiGePad && hiOffset <= taskHiWide
 
   val laneWiBase = Wire(Vec(cW, UInt(coordWidth.W)))
   val wiValidVec = Wire(Vec(cW, Bool()))
@@ -221,7 +221,7 @@ class MatAProducerTaskGen(matParams: MatTaskConfig) extends Module {
     val laneWi = Mux(laneGePad,
       laneWiBase(lane) - padLWide,
       0.U(coordWidth.W))
-    wiValidVec(lane) := hiValid && laneGePad && laneWi < taskWiWide
+    wiValidVec(lane) := hiValid && laneGePad && laneWi <= taskWiWide
   }
   val wiValidMask = wiValidVec.asUInt
 

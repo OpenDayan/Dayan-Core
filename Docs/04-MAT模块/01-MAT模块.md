@@ -7,31 +7,28 @@
 ## 参数
 
 ```scala
-case class MatParams(
-  // 地址位宽
-  val addrWidth: Int = URAMParms().addrWidth,
-  val MNKWidth: Int = 16,
+val params = MatParams(
+  // TCSR 位宽独立于 URAM 地址位宽
+  tcsr = MatTcsrParams(mnkWidth = 20, strideWidth = 20, convCtrlWidth = 8),
+  uramParms = URAMParms(), // addrWidth 由 URAM 派生，当前为 21
 
   // 存驻比 (驻留 Tile 数量)
-  sM: Int = 2,  // M 方向驻留 Tile 数
-  sN: Int = 2,  // N 方向驻留 Tile 数
-  sK: Int = 16, // K 方向驻留 Tile 数
+  sM = 2,  // M 方向驻留 Tile 数
+  sN = 2,  // N 方向驻留 Tile 数
+  sK = 16, // K 方向驻留 Tile 数
 
   // 运算器尺寸 (Tile 大小)
-  cM: Int = 16, // M 方向 Tile 大小
-  cN: Int = 8,  // N 方向 Tile 大小
-  cK: Int = 32, // K 方向 Tile 大小
+  cM = 16, // M 方向 Tile 大小
+  cN = 8,  // N 方向 Tile 大小
+  cK = 32, // K 基准载荷字节数，逻辑元素分组由运算 class 决定
 
   // 内部精度：累加器
-  wE: Int = 9,  // 指数位宽
-  wF: Int = 25, // 尾数位宽
-
-  // 总线参数
-  busChannel: Int = 8,      // 读总线通道数
-  channelWidth: Int = 32,   // 每个通道的字节数
-  busWriteChannel: Int = 4, // 写总线通道数
+  wE = 9,  // 指数位宽
+  wF = 25  // 尾数位宽
 )
 ```
+
+`MNKWidth` 从 `tcsr.mnkWidth` 派生。GEMM 和 Conv 的尺寸 TCSR 与任务字段均为逻辑末下标（尺寸减一）；`0` 表示长度 1。通道宽度从 URAM 派生，A/B 读端口数可通过 `aReadPorts/bReadPorts` 指定；完整参数见 `MatParameters.scala`。
 
 ## 核心文件
 

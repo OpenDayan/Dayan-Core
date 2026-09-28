@@ -1,7 +1,7 @@
 /*
  * NeoMat Chisel test metadata
  * Tier: General
- * Covers: MatTop legacy/paired datatype packing, GEMM-only MX scales, and invalid-task no-op admission.
+ * Covers: MatTop datatype packing, logical K indices, GEMM-only MX scales, and invalid-datatype no-ops.
  * Notes: Keep the datatype matrix small and tied to implemented operand formats.
  */
 package rvtng.neomat
@@ -137,15 +137,15 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       BigInt((if (aMX) 0x20 else 0) | aBase)
 
   private val validConvCases = Seq(
-    ("BF16", NeoMatDataType.bf16.litValue, true, 32),
-    ("FP16", NeoMatDataType.fp16.litValue, false, 32),
-    ("FP8 E4M3", NeoMatDataType.fp8E4M3.litValue, false, 16),
-    ("FP4", NeoMatDataType.fp4.litValue, false, 16),
-    ("SINT4", NeoMatDataType.sint4.litValue, false, 16),
-    ("paired BF16/FP16", paired(0x12, 0x11), false, 32),
-    ("paired S8/U8", paired(0x08, 0x09), false, 16),
-    ("paired TF16/E4M3", paired(0x0a, 0x04), false, 16),
-    ("paired E2M1/U4", paired(0x18, 0x1a), false, 16)
+    ("BF16", NeoMatDataType.bf16.litValue, true, 15),
+    ("FP16", NeoMatDataType.fp16.litValue, false, 15),
+    ("FP8 E4M3", NeoMatDataType.fp8E4M3.litValue, false, 15),
+    ("FP4", NeoMatDataType.fp4.litValue, false, 15),
+    ("SINT4", NeoMatDataType.sint4.litValue, false, 15),
+    ("paired BF16/FP16", paired(0x12, 0x11), false, 15),
+    ("paired S8/U8", paired(0x08, 0x09), false, 15),
+    ("paired TF16/E4M3", paired(0x0a, 0x04), false, 15),
+    ("paired E2M1/U4", paired(0x18, 0x1a), false, 15)
   )
 
   private val invalidConvCases = Seq(
@@ -176,6 +176,7 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       s"$op $name" -> { dut: MatTopDataTypeHarness =>
         initIO(dut)
         withClue(s"$op $name: ") {
+          for (offset <- 0 until 8) writeConvCsr(dut, 2, offset, 0)
           writeConvCsr(dut, bank = 2, subAddr = 18, data = dataType)
           val inst = if (isConv) convTaskInstWord(2, accumulate)
             else gemmTaskInstWord(2, accumulate)
@@ -216,7 +217,8 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
       validConvCases.foreach { case (name, dataType, expectBf16, expectedTaskCi) =>
         scenario(s"valid conv datatype $name") { dut =>
-        writeConvCsr(dut, bank = 2, subAddr = 0, data = 16)
+        for (offset <- 1 until 8) writeConvCsr(dut, 2, offset, 0)
+        writeConvCsr(dut, bank = 2, subAddr = 0, data = 15)
         writeConvCsr(dut, bank = 2, subAddr = 18, data = dataType)
 
         pokeConvTask(dut, bank = 2)
@@ -228,9 +230,10 @@ class MatTopDataTypeSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         }
       }
 
-      invalidConvCases.foreach { case (name, dataType) =>
-        scenario(s"invalid conv datatype $name") { dut =>
-        writeConvCsr(dut, bank = 2, subAddr = 0, data = 16)
+      for ((name, dataType) <- invalidConvCases; unitShape <- Seq(false, true)) {
+        scenario(s"invalid conv datatype $name unitShape=$unitShape") { dut =>
+        for (offset <- 1 until 8) writeConvCsr(dut, 2, offset, if (unitShape) 0 else 1)
+        writeConvCsr(dut, bank = 2, subAddr = 0, data = if (unitShape) 0 else 15)
         writeConvCsr(dut, bank = 2, subAddr = 18, data = dataType)
 
         pokeConvTask(dut, bank = 2)

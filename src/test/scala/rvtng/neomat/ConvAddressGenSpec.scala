@@ -80,13 +80,13 @@ class ConvAddressGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     cmd.swizzle.poke(0.U)
     cmd.uramRange.lo.poke(0.U)
     cmd.uramRange.hi.poke(0xff.U)
-    cmd.taskHi.poke(task.taskHi.U)
-    cmd.taskWi.poke(task.taskWi.U)
-    cmd.taskCi.poke(task.taskCi.U)
-    cmd.taskHk.poke(task.taskHk.U)
-    cmd.taskWk.poke(task.taskWk.U)
-    cmd.taskHo.poke(task.taskHo.U)
-    cmd.taskWo.poke(task.taskWo.U)
+    cmd.taskHi.poke((task.taskHi - 1).U)
+    cmd.taskWi.poke((task.taskWi - 1).U)
+    cmd.taskCi.poke((task.taskCi - 1).U)
+    cmd.taskHk.poke((task.taskHk - 1).U)
+    cmd.taskWk.poke((task.taskWk - 1).U)
+    cmd.taskHo.poke((task.taskHo - 1).U)
+    cmd.taskWo.poke((task.taskWo - 1).U)
     cmd.strideH.poke(task.strideH.U)
     cmd.strideW.poke(task.strideW.U)
     cmd.dilationH.poke(task.dilationH.U)
@@ -99,7 +99,8 @@ class ConvAddressGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
 
   private def expected(task: AddressTask): Seq[Expected] = {
     val wideK = fourBitTypes.contains(task.dataType)
-    val ciStep = params.cK * (if (wideK) 4 else 1)
+    val bf16 = task.dataType == NeoMatDataType.bf16.litValue
+    val ciStep = if (bf16) params.cK / 2 else params.cK * (if (wideK) 4 else 1)
     val ciBlock = params.sK * ciStep
     val wBlock = params.sM * params.cM
     val stride = BigInt(task.strideW) * task.wiStride
@@ -125,7 +126,8 @@ class ConvAddressGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
           mask | (BigInt(1) << lane)
         else mask
       }
-      val ciByteOffset = (ciTile + subCi) / (if (wideK) 2 else 1)
+      val ciByteOffset = if (bf16) (ciTile + subCi) * 2
+        else (ciTile + subCi) / (if (wideK) 2 else 1)
       val affineAddr = task.addr +
         BigInt(hi) * task.hiStride +
         BigInt(wiBase - task.padL) * task.wiStride +

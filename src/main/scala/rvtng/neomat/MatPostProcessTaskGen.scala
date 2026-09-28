@@ -13,7 +13,6 @@ class MatPostProcessTaskGen(matParams: MatTaskConfig) extends Module {
   val finish = Wire(Bool())
   io.cmdIn.ready := !valid || finish
   val cmd = RegEnable(io.cmdIn.bits, io.cmdIn.fire)
-  val wideK = NeoMatDataType.is4BitClass(NeoMatDataType.aType(cmd.dataType))
   val zeroAddr = 0.U(matParams.addrWidth.W)
 
   // Inner -> outer: subCo, subW, coTile, wTile, ciTile, h, s, r.
@@ -25,7 +24,7 @@ class MatPostProcessTaskGen(matParams: MatTaskConfig) extends Module {
   val sDim = 6
   val rDim = 7
   val numDims = 8
-  val bounds = MatLoopBounds(matParams, wideK, cmd.taskCi, cmd.taskCo, cmd.taskWo)
+  val bounds = MatLoopBounds(matParams, cmd.dataType, cmd.taskCi, cmd.taskCo, cmd.taskWo)
 
   val loop = MatLoopGenerator(
     start = io.cmdIn.fire,
@@ -50,9 +49,9 @@ class MatPostProcessTaskGen(matParams: MatTaskConfig) extends Module {
       bounds.coTileLast,
       bounds.wTileLast,
       bounds.ciTileLast,
-      cmd.taskHo - 1.U,
-      cmd.taskWk - 1.U,
-      cmd.taskHk - 1.U
+      cmd.taskHo,
+      cmd.taskWk,
+      cmd.taskHk
     )
   }
 

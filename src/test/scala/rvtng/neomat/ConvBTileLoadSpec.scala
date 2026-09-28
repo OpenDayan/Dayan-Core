@@ -82,12 +82,12 @@ class ConvBTileLoadSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     dut.io.cmdIn.bits.hkStride.poke(1024.U)
     dut.io.cmdIn.bits.wkStride.poke(1024.U)
     dut.io.cmdIn.bits.swizzle.poke(0.U)
-    dut.io.cmdIn.bits.taskCi.poke(32.U)
-    dut.io.cmdIn.bits.taskCo.poke(16.U)
-    dut.io.cmdIn.bits.taskHk.poke(1.U)
-    dut.io.cmdIn.bits.taskWk.poke(1.U)
-    dut.io.cmdIn.bits.taskHo.poke(1.U)
-    dut.io.cmdIn.bits.taskWo.poke(16.U)
+    dut.io.cmdIn.bits.taskCi.poke(15.U)
+    dut.io.cmdIn.bits.taskCo.poke(15.U)
+    dut.io.cmdIn.bits.taskHk.poke(0.U)
+    dut.io.cmdIn.bits.taskWk.poke(0.U)
+    dut.io.cmdIn.bits.taskHo.poke(0.U)
+    dut.io.cmdIn.bits.taskWo.poke(15.U)
   }
 
   private def driveOneHotRow(dut: ConvBTileLoadProbe, regId: Int, channel: Int, elemK: Int): Unit = {

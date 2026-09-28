@@ -47,12 +47,13 @@ class MatBProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     n: Int,
     k: Int,
     scaleBase: BigInt,
-    scaleBlockStride: BigInt
+    scaleBlockStride: BigInt,
+    elementBytes: Int = 1
   ): Unit = {
     val wideK = dataType == NeoMatDataType.mxfp4.litValue ||
       dataType == NeoMatDataType.fp4.litValue ||
       dataType == NeoMatDataType.sint4.litValue
-    val payloadRowBytes = if (wideK) k / 2 else k
+    val payloadRowBytes = if (wideK) k / 2 else k * elementBytes
     val cmd = dut.io.cmdIn.bits
     cmd.dataType.poke(dataType.U)
     cmd.bf16.poke(false.B)
@@ -65,12 +66,12 @@ class MatBProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     cmd.swizzle.poke(0.U)
     cmd.uramRange.lo.poke(0.U)
     cmd.uramRange.hi.poke(0xff.U)
-    cmd.taskCi.poke(k.U)
-    cmd.taskCo.poke(n.U)
-    cmd.taskHk.poke(1.U)
-    cmd.taskWk.poke(1.U)
-    cmd.taskHo.poke(1.U)
-    cmd.taskWo.poke(m.U)
+    cmd.taskCi.poke((k - 1).U)
+    cmd.taskCo.poke((n - 1).U)
+    cmd.taskHk.poke(0.U)
+    cmd.taskWk.poke(0.U)
+    cmd.taskHo.poke(0.U)
+    cmd.taskWo.poke((m - 1).U)
 
     dut.io.cmdIn.valid.poke(true.B)
     while (!dut.io.cmdIn.ready.peek().litToBoolean) dut.clock.step()
@@ -91,12 +92,12 @@ class MatBProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     cmd.swizzle.poke(0.U)
     cmd.uramRange.lo.poke(0.U)
     cmd.uramRange.hi.poke(0xff.U)
-    cmd.taskCi.poke(128.U)
-    cmd.taskCo.poke(8.U)
-    cmd.taskHk.poke(1.U)
-    cmd.taskWk.poke(1.U)
-    cmd.taskHo.poke(1.U)
-    cmd.taskWo.poke(16.U)
+    cmd.taskCi.poke(127.U)
+    cmd.taskCo.poke(7.U)
+    cmd.taskHk.poke(0.U)
+    cmd.taskWk.poke(0.U)
+    cmd.taskHo.poke(0.U)
+    cmd.taskWo.poke(15.U)
     dut.io.cmdIn.valid.poke(true.B)
     while (!dut.io.cmdIn.ready.peek().litToBoolean) dut.clock.step()
     dut.clock.step()
@@ -148,8 +149,10 @@ class MatBProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     simulate(new MatBProducerTaskGen(params)) { dut =>
       init(dut)
       issueGemm(dut, NeoMatDataType.fp16.litValue,
-        m = 16, n = 8, k = 64, scaleBase = 0, scaleBlockStride = 0)
+        m = 16, n = 8, k = 32, scaleBase = 0, scaleBlockStride = 0, elementBytes = 2)
       assert(collectAddresses(dut, 2) == Seq(0x6000, 0x6020))
+      dut.io.cmdOut.valid.expect(false.B)
+      dut.io.cmdIn.ready.expect(true.B)
     }
   }
 
@@ -158,8 +161,10 @@ class MatBProducerTaskGenSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       init(dut)
       val pairedE4M3TF16 = 0x8000 | (0x0a << 6) | 0x04
       issueGemm(dut, pairedE4M3TF16,
-        m = 16, n = 8, k = 64, scaleBase = 0, scaleBlockStride = 0)
+        m = 16, n = 8, k = 64, scaleBase = 0, scaleBlockStride = 0, elementBytes = 2)
       assert(collectAddresses(dut, 2) == Seq(0x6000, 0x6040))
+      dut.io.cmdOut.valid.expect(false.B)
+      dut.io.cmdIn.ready.expect(true.B)
     }
   }
 

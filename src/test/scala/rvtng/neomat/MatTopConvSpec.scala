@@ -152,14 +152,15 @@ class MatTopConvSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
   }
 
   private def programConvBank(dut: MatTopConvProbe, bank: Int): Unit = {
-    writeConvCsr(dut, bank, 0, 4)      // C / taskCi
-    writeConvCsr(dut, bank, 1, 4)      // Wi
-    writeConvCsr(dut, bank, 2, 4)      // Hi
-    writeConvCsr(dut, bank, 3, 4)      // Wo
-    writeConvCsr(dut, bank, 4, 1)      // Ho
-    writeConvCsr(dut, bank, 5, 1)      // Wk
-    writeConvCsr(dut, bank, 6, 1)      // Hk
-    writeConvCsr(dut, bank, 7, 4)      // Co
+    // Inclusive last indices for (C, Wi, Hi, Wo, Ho, Wk, Hk, Co).
+    writeConvCsr(dut, bank, 0, 3)
+    writeConvCsr(dut, bank, 1, 3)
+    writeConvCsr(dut, bank, 2, 3)
+    writeConvCsr(dut, bank, 3, 3)
+    writeConvCsr(dut, bank, 4, 0)
+    writeConvCsr(dut, bank, 5, 0)
+    writeConvCsr(dut, bank, 6, 0)
+    writeConvCsr(dut, bank, 7, 3)
     writeConvCsr(dut, bank, 8, 10)     // WiStride
     writeConvCsr(dut, bank, 9, 100)    // HiStride
     writeConvCsr(dut, bank, 10, 10000) // WkStride
@@ -201,7 +202,7 @@ class MatTopConvSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.instReq.valid.poke(false.B)
 
       programConvBank(dut, bank = 0)
-      writeConvCsr(dut, bank = 0, subAddr = 0, data = 16)
+      writeConvCsr(dut, bank = 0, subAddr = 0, data = 15)
       writeConvCsr(dut, bank = 0, subAddr = 18,
         data = NeoMatDataType.bf16.litValue)
 
@@ -222,7 +223,7 @@ class MatTopConvSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
       dut.io.taskGenABase.expect(16.U)
       dut.io.taskGenBBase.expect(32.U)
       dut.io.taskGenCBase.expect(128.U)
-      dut.io.taskGenTaskCi.expect(32.U)
+      dut.io.taskGenTaskCi.expect(15.U)
       dut.io.taskGenWoStride.expect(20.U)
       dut.io.taskGenHoStride.expect(1000.U)
       dut.clock.step()

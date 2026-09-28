@@ -6,6 +6,8 @@ import rvtng.top.{TensorInst, TensorResp}
 import rvtng.utils.{Context, ControlStatusRegistersCore}
 
 class MatCSRStorage(matParams: MatTaskConfig) extends Bundle {
+  // GEMM and Conv dimensions are inclusive logical last indices (size - 1).
+  // Zero encodes one element; all ones encodes 2^mnkWidth elements, not an empty task.
   // spec Table 4.1 对应的新寄存器实现，用别名保留原有命名
   val C = UInt(matParams.tcsr.mnkWidth.W)                // offset 0
   val Wi = UInt(matParams.tcsr.mnkWidth.W)               // offset 1

@@ -193,6 +193,7 @@ class MatTask(matParams: MatTaskConfig) extends Bundle {
   val hoStride = UInt(matParams.addrWidth.W)
   val woStride = UInt(matParams.addrWidth.W)
 
+  // Task dimensions are inclusive last indices (size - 1); taskCi is in logical elements.
   val taskHi = UInt(matParams.MNKWidth.W)
   val taskWi = UInt(matParams.MNKWidth.W)
   val taskCi = UInt(matParams.MNKWidth.W)
@@ -235,6 +236,7 @@ class MatAProducerTaskGenCmd(matParams: MatTaskConfig) extends Bundle {
   val swizzle = UInt(24.W)
   val uramRange = new URAMRange
 
+  // Task dimensions are inclusive last indices (size - 1); taskCi is in logical elements.
   val taskHi = UInt(matParams.MNKWidth.W)
   val taskWi = UInt(matParams.MNKWidth.W)
   val taskCi = UInt(matParams.MNKWidth.W)
@@ -265,6 +267,7 @@ class MatBProducerTaskGenCmd(matParams: MatTaskConfig) extends Bundle {
   val swizzle = UInt(24.W)
   val uramRange = new URAMRange
 
+  // Task dimensions are inclusive last indices (size - 1); taskCi is in logical elements.
   val taskCi = UInt(matParams.MNKWidth.W)
   val taskCo = UInt(matParams.MNKWidth.W)
   val taskHk = UInt(matParams.MNKWidth.W)
@@ -277,6 +280,7 @@ class MatConsumerTaskGenCmd(matParams: MatTaskConfig) extends Bundle {
   val dataType = UInt(NeoMatDataType.width.W)
   val bf16 = Bool()
 
+  // Task dimensions are inclusive last indices (size - 1); taskCi is in logical elements.
   val taskCi = UInt(matParams.MNKWidth.W)
   val taskCo = UInt(matParams.MNKWidth.W)
   val taskHk = UInt(matParams.MNKWidth.W)
@@ -293,6 +297,7 @@ class MatPostProcessTaskGenCmd(matParams: MatTaskConfig) extends Bundle {
   val swizzle = UInt(24.W)
   val uramRange = new URAMRange
 
+  // Task dimensions are inclusive last indices (size - 1); taskCi is in logical elements.
   val taskCi = UInt(matParams.MNKWidth.W)
   val taskCo = UInt(matParams.MNKWidth.W)
   val taskHk = UInt(matParams.MNKWidth.W)

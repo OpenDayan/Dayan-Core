@@ -85,7 +85,6 @@ class MatTop(matParams: MatParams) extends Module {
   private val curDataType = csr.sel.ctrl.DataType
   private val curAType = NeoMatDataType.aType(curDataType)
   private val curIsBF16 = NeoMatDataType.isBF16(curDataType)
-  private val curIs16BitFloat = NeoMatDataType.is16BitClass(curAType)
   // Packed scales describe GEMM owners; convolution has no supported packed layout.
   private val unsupportedScaledConv = decodeConvTaskSplit &&
     (NeoMatDataType.usesMX(curAType) || NeoMatDataType.usesMX(NeoMatDataType.bType(curDataType)))
@@ -130,7 +129,7 @@ class MatTop(matParams: MatParams) extends Module {
   sb.instCommit := pp.finish
   sb.sbComp <> io.sbComp
 
-  // Invalid datatype tasks complete as side-effect-free no-ops.  A small event
+  // Invalid datatypes complete as side-effect-free no-ops.  A small event
   // counter serializes the rare cycle in which a real completion and a no-op
   // completion arrive together, so neither finish event is lost.
   private val invalidTaskFire = instReq.fire && invalidDataType
@@ -161,12 +160,8 @@ class MatTop(matParams: MatParams) extends Module {
 
   // Lower GEMM/MMA and convolution into the shared task format.
   private val taskIsConv = decodeConvTaskSplit
-  private val matTaskM = csr.sel.ctrl.M + 1.U
-  private val matTaskN = csr.sel.ctrl.N + 1.U
-  private val matTaskKBytes = Mux(
-    curIs16BitFloat, (csr.sel.ctrl.K << 1) + 2.U, csr.sel.ctrl.K + 1.U)
-  private val convTaskCiBytes = Mux(
-    curIs16BitFloat, csr.sel.ctrl.taskCi << 1, csr.sel.ctrl.taskCi)
+  // Both CSR families and task commands use inclusive logical last indices:
+  // zero means one element, and C/K stays in logical elements for every datatype.
 
   taskGen.cmdIn.bits.dataType := curDataType
   taskGen.cmdIn.bits.bf16 := curIsBF16
@@ -179,20 +174,20 @@ class MatTop(matParams: MatParams) extends Module {
   taskGen.cmdIn.bits.aScaleBlockStride := csr.sel.ctrl.AScaleBlockStride
   taskGen.cmdIn.bits.bScaleBlockStride := csr.sel.ctrl.BScaleBlockStride
   taskGen.cmdIn.bits.hiStride := Mux(taskIsConv, csr.sel.ctrl.hiStride, 0.U)
-  taskGen.cmdIn.bits.wiStride := Mux(taskIsConv, csr.sel.ctrl.wiStride, csr.sel.ctrl.AStride)
-  taskGen.cmdIn.bits.coStride := Mux(taskIsConv, csr.sel.ctrl.coStride, csr.sel.ctrl.BStride)
+  taskGen.cmdIn.bits.wiStride := csr.sel.ctrl.wiStride
+  taskGen.cmdIn.bits.coStride := csr.sel.ctrl.coStride
   taskGen.cmdIn.bits.hkStride := Mux(taskIsConv, csr.sel.ctrl.hkStride, 0.U)
   taskGen.cmdIn.bits.wkStride := Mux(taskIsConv, csr.sel.ctrl.wkStride, 0.U)
   taskGen.cmdIn.bits.hoStride := Mux(taskIsConv, csr.sel.ctrl.hoStride, 0.U)
-  taskGen.cmdIn.bits.woStride := Mux(taskIsConv, csr.sel.ctrl.woStride, csr.sel.ctrl.CStride)
-  taskGen.cmdIn.bits.taskHi := Mux(taskIsConv, csr.sel.ctrl.taskHi, 1.U)
-  taskGen.cmdIn.bits.taskWi := Mux(taskIsConv, csr.sel.ctrl.taskWi, matTaskM)
-  taskGen.cmdIn.bits.taskCi := Mux(taskIsConv, convTaskCiBytes, matTaskKBytes)
-  taskGen.cmdIn.bits.taskCo := Mux(taskIsConv, csr.sel.ctrl.taskCo, matTaskN)
-  taskGen.cmdIn.bits.taskHk := Mux(taskIsConv, csr.sel.ctrl.taskHk, 1.U)
-  taskGen.cmdIn.bits.taskWk := Mux(taskIsConv, csr.sel.ctrl.taskWk, 1.U)
-  taskGen.cmdIn.bits.taskHo := Mux(taskIsConv, csr.sel.ctrl.taskHo, 1.U)
-  taskGen.cmdIn.bits.taskWo := Mux(taskIsConv, csr.sel.ctrl.taskWo, matTaskM)
+  taskGen.cmdIn.bits.woStride := csr.sel.ctrl.woStride
+  taskGen.cmdIn.bits.taskHi := Mux(taskIsConv, csr.sel.ctrl.taskHi, 0.U)
+  taskGen.cmdIn.bits.taskWi := Mux(taskIsConv, csr.sel.ctrl.taskWi, csr.sel.ctrl.M)
+  taskGen.cmdIn.bits.taskCi := csr.sel.ctrl.C
+  taskGen.cmdIn.bits.taskCo := csr.sel.ctrl.Co
+  taskGen.cmdIn.bits.taskHk := Mux(taskIsConv, csr.sel.ctrl.taskHk, 0.U)
+  taskGen.cmdIn.bits.taskWk := Mux(taskIsConv, csr.sel.ctrl.taskWk, 0.U)
+  taskGen.cmdIn.bits.taskHo := Mux(taskIsConv, csr.sel.ctrl.taskHo, 0.U)
+  taskGen.cmdIn.bits.taskWo := csr.sel.ctrl.Wo
   taskGen.cmdIn.bits.strideH := Mux(taskIsConv, csr.sel.ctrl.strideH, 1.U)
   taskGen.cmdIn.bits.strideW := Mux(taskIsConv, csr.sel.ctrl.strideW, 1.U)
   taskGen.cmdIn.bits.dilationH := Mux(taskIsConv, csr.sel.ctrl.dilationH, 1.U)

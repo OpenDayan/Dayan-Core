@@ -84,7 +84,11 @@ conv 路径复用同一个 MAT CSR bank，新增的 conv 语义 alias 包括：
 
 ## MatTaskGen数据流
 
-`MatTop` 读取 CSR 中的尺寸、stride、dilation、padding、数据类型和 swizzle，构造统一的 `MatTask`。`MatTaskGen` 将任务展开成 A/B load、calc 和 C post-process command。GEMM 映射到 `taskHk=taskWk=taskHo=1`、无 padding 的循环形状，使用相同的四个子任务生成器。
+`MatTop` 读取 CSR 中的尺寸、stride、dilation、padding、数据类型和 swizzle，构造统一的 `MatTask`。`MatTaskGen` 将任务展开成 A/B load、calc 和 C post-process command。GEMM 和 Conv 的 offset 0..7 均保存最后一个有效逻辑下标（尺寸减一），任务及四个子命令的 `taskHi/taskWi/taskCi/taskCo/taskHk/taskWk/taskHo/taskWo` 沿用同一编码，`taskCi` 的单位为逻辑元素。Conv 的八个尺寸直接传入；GEMM 使用 `taskWi=taskWo=M`、`taskCo=N`、`taskCi=K`，并设置 `taskHi=taskHk=taskWk=taskHo=0`。
+
+20-bit 尺寸字段的 `0` 表示长度 1，`0xfffff` 表示长度 1,048,576，所有编码均表示非空维度，因此无需尺寸零值保护或非零断言。空任务必须由软件在编码前处理，不能将实际尺寸 0 减一写入 TCSR。stride、dilation、padding 和字节步长仍使用实际数值；Conv 的输入越界 padding mask 与 StrideDilation 一致性检查仍保留。局部需要元素数量时使用扩位 `last +& 1.U`，后续字节换算也需保留足够位宽。
+
+默认 `cK=32` 时，16-bit 运算类每组覆盖 16 个逻辑 K 元素，8-bit 类覆盖 32 个，4-bit 类覆盖 128 个。TF16/TF32 的存储容器宽度独立决定每个操作数的读取字节数。循环边界直接使用末下标，地址与 stride 仍采用 URAM 字节地址位宽。
 
 主要子模块职责如下：
 

@@ -135,7 +135,7 @@ MXFP4:
   payloadRowBytes   = physicalKElements / 2
 
 MAT_K           = physicalKElements - 1
-producer taskCi = physicalKElements
+producer taskCi = MAT_K           // inclusive logical-element index
 ```
 
 payload K tail 写零。scale packer 仍用逻辑 K 计算 `G`/`Q`，最后一个 block 的

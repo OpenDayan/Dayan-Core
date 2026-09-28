@@ -70,7 +70,7 @@ class MatBProducerTaskGen(matParams: MatTaskConfig) extends Module {
   val wTileDim = 3
   val ciTileDim = 4
   val numDims = 8
-  val bounds = MatLoopBounds(matParams, wideK, cmd.taskCi, cmd.taskCo, cmd.taskWo)
+  val bounds = MatLoopBounds(matParams, cmd.dataType, cmd.taskCi, cmd.taskCo, cmd.taskWo)
 
   val loop = MatLoopGenerator(
     start = io.cmdIn.fire,
@@ -107,9 +107,9 @@ class MatBProducerTaskGen(matParams: MatTaskConfig) extends Module {
       bounds.coTileLast,
       bounds.wTileLast,
       bounds.ciTileLast,
-      cmd.taskHo - 1.U,
-      cmd.taskWk - 1.U,
-      cmd.taskHk - 1.U
+      cmd.taskHo,
+      cmd.taskWk,
+      cmd.taskHk
     )
   }
 
