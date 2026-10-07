@@ -434,15 +434,16 @@ abstract class MatShapeThroughputChiselSimSpec(cM: Int, cN: Int)
       val coStride = 3 * 3 * ciBytes
       val woStride = convCo * 4
       val hoStride = convWo * woStride
+      // Dimension TCSRs use inclusive last indices; strides remain byte counts.
       Seq(
-        0 -> cfg.reduction,
-        1 -> convWi,
-        2 -> convHi,
-        3 -> convWo,
-        4 -> convHo,
-        5 -> 3,
-        6 -> 3,
-        7 -> convCo,
+        0 -> (cfg.reduction - 1),
+        1 -> (convWi - 1),
+        2 -> (convHi - 1),
+        3 -> (convWo - 1),
+        4 -> (convHo - 1),
+        5 -> (3 - 1),
+        6 -> (3 - 1),
+        7 -> (convCo - 1),
         8 -> wiStride,
         9 -> hiStride,
         10 -> wkStride,
