@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.flatspec.AnyFlatSpec
 
-class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
+class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.ParallelChiselSim {
   behavior of "VecGroupThreadController"
 
   private val params = VecParams(
@@ -14,6 +14,8 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
     maxVecGroup = 1,
     maxVecSubCore = 4
   )
+  private lazy val compiled = compileCached(
+    "flexvec-thread-controller", new VecGroupThreadController(params))
 
   private def vforkPayload(pro0: Int, pro1: Int, loop: Int, epi1: Int, epi0: Int): BigInt =
     BigInt(epi0 & 0xff) << 32 |
@@ -238,12 +240,12 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
       (1, 0, 0),
       (2, 0, 0),
       (2, 0, 1),
-      (3, 0, 2),
+      (3, 0, 0),
       (1, 1, 0),
       (2, 1, 0),
       (2, 1, 1),
-      (3, 1, 2),
-      (4, 2, 2)
+      (3, 1, 0),
+      (4, 0, 0)
     )
 
     iteratorCases.foreach { case (vector, selector, base, dim0Stride, dim1Stride) =>
@@ -329,6 +331,118 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
       waitFor(dut.io.taskResp.valid.peek().litToBoolean, dut, maxCycles = 32)
       dut.io.taskResp.bits.executedInsts.expect(8.U)
     }
+  }
+
+  it should "restore epilogue iterator scopes across empty phases and backpressure" in {
+    val scenarios = for {
+      consumer <- Seq("gets", "getv", "load", "store")
+      (dim0, dim1) <- Seq((0, 0), (0, 2), (2, 0), (1, 2))
+    } yield s"$consumer-d0-$dim0-d1-$dim1" -> { (dut: VecGroupThreadController) =>
+      clearInputs(dut)
+      dut.io.taskResp.ready.poke(false.B)
+      // All 31 nonempty combinations of the five segments, without resetting
+      // between tasks. Selectors and full-width prefolded bases change each time.
+      for (segments <- 1 until 32) {
+        val lengths = (0 until 5).map(i => (segments >> i) & 1)
+        val starts = lengths.scanLeft(0)(_ + _)
+        val expected = collection.mutable.ArrayBuffer.empty[(Int, Int, Int)]
+        def append(segment: Int, d0: Int, d1: Int): Unit =
+          if (lengths(segment) != 0) expected += ((starts(segment), d0, d1))
+        append(0, 0, 0)
+        for (d0 <- 0 to dim0) {
+          append(1, d0, 0)
+          for (d1 <- 0 to dim1) append(2, d0, d1)
+          append(3, d0, 0)
+        }
+        append(4, 0, 0)
+
+        val selector = segments & 3
+        val mask64 = (BigInt(1) << 64) - 1
+        val base = if ((segments & 1) == 0) (BigInt(1) << 40) + segments
+          else mask64 - segments
+        val stride0 = 0x100 + selector * 7
+        val stride1 = 0x10 + selector * 3
+        val immediate = mask64 - 7
+        val scalar = consumer == "gets" || consumer == "getv"
+        val vector = consumer != "gets"
+        val store = consumer == "store"
+
+        dut.io.taskIn.bits.poke(0.U.asTypeOf(new VecVForkTaskReq(params)))
+        dut.io.taskIn.bits.instCount.poke(starts.last.U)
+        dut.io.taskIn.bits.cmd.raw.poke(
+          vforkPayload(starts(1), starts(2), starts(3), starts(4), starts(5)).U)
+        dut.io.taskIn.bits.csr.dim0.poke(dim0.U)
+        dut.io.taskIn.bits.csr.dim1.poke(dim1.U)
+        val bases = if (vector) dut.io.taskIn.bits.vBase else dut.io.taskIn.bits.sBase
+        val configs = if (vector) dut.io.taskIn.bits.csr.v else dut.io.taskIn.bits.csr.s
+        bases(selector).poke(base.U)
+        configs(selector).dim0Stride.poke(stride0.U)
+        configs(selector).dim1Stride.poke(stride1.U)
+        dut.io.taskIn.valid.poke(true.B)
+        dut.io.taskIn.ready.expect(true.B)
+        dut.clock.step()
+        dut.io.taskIn.valid.poke(false.B)
+
+        withClue(s"$consumer dim0=$dim0 dim1=$dim1 segments=$segments: ") {
+          for ((pc, d0, d1) <- expected) {
+            // Hold both fetch and issue at segment boundaries to catch updates
+            // caused by valid alone, including across an empty inner loop.
+            dut.io.instReq.ready.poke(false.B)
+            waitFor(dut.io.instReq.valid.peek().litToBoolean, dut, maxCycles = 64)
+            dut.io.instReq.bits.ptr.expect(pc.U)
+            dut.clock.step(2)
+            dut.io.instReq.bits.ptr.expect(pc.U)
+            dut.io.instReq.ready.poke(true.B)
+            dut.io.issueReq.ready.poke(false.B)
+            dut.io.scalarIssueReq.ready.poke(false.B)
+            val raw = if (scalar) scalarIteratorRaw(vector, selector)
+              else if (store) vectorStoreFromScalarRaw | (BigInt(selector) << 20)
+              else vectorLoadRaw | (BigInt(selector) << 15)
+            supplyDynamicInst(dut, pc, raw, immediate)
+            val address = (base + d0 * stride0 + d1 * stride1) & mask64
+            if (scalar) {
+              waitFor(dut.io.scalarIssueReq.valid.peek().litToBoolean, dut)
+              for (_ <- 0 until 3) {
+                dut.io.scalarIssueReq.valid.expect(true.B)
+                dut.io.scalarIssueReq.bits.iterValue.expect(address.U)
+                dut.clock.step()
+              }
+              dut.io.scalarIssueReq.ready.poke(true.B)
+              dut.clock.step()
+              dut.io.scalarIssueResp.valid.poke(true.B)
+              dut.clock.step()
+              dut.io.scalarIssueResp.valid.poke(false.B)
+            } else {
+              waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+              for (_ <- 0 until 3) {
+                dut.io.issueReq.valid.expect(true.B)
+                dut.io.issueReq.bits.inst.data.expect(((address + immediate) & mask64).U)
+                dut.clock.step()
+              }
+              val id = dut.io.issueReq.bits.variableId.peek().litValue
+              dut.io.issueReq.ready.poke(true.B)
+              dut.io.instReq.ready.poke(false.B)
+              dut.clock.step(3)
+              dut.io.taskResp.valid.expect(false.B)
+              dut.io.issueResp.valid.poke(true.B)
+              dut.io.issueResp.bits.variableId.poke(id.U)
+              dut.io.issueResp.bits.isStore.poke(store.B)
+              dut.clock.step()
+              dut.io.issueResp.valid.poke(false.B)
+            }
+          }
+          waitFor(dut.io.taskResp.valid.peek().litToBoolean, dut, maxCycles = 64)
+          dut.io.taskResp.bits.executedInsts.expect(expected.size.U)
+          dut.clock.step(2)
+          dut.io.taskResp.valid.expect(true.B)
+          dut.io.taskResp.bits.executedInsts.expect(expected.size.U)
+          dut.io.taskResp.ready.poke(true.B)
+          dut.clock.step()
+          dut.io.taskResp.ready.poke(false.B)
+        }
+      }
+    }
+    compiled.runParallel(scenarios: _*)
   }
 
   it should "select getdim coordinates with s1 without adding a control state" in {
@@ -487,12 +601,12 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.IsolatedChisel
         (1, 0, 0),
         (2, 0, 0),
         (2, 0, 1),
-        (3, 0, 2),
+        (3, 0, 0),
         (1, 1, 0),
         (2, 1, 0),
         (2, 1, 1),
-        (3, 1, 2),
-        (4, 2, 2)
+        (3, 1, 0),
+        (4, 0, 0)
       )
 
       for ((pc, d0, d1) <- expected) {

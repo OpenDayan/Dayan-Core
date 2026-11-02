@@ -161,10 +161,8 @@ class VecGroupThreadController(params: VecParams, issueAckDelay: Int = 0) extend
     private val phase = RegInit(pComplete)
     private val task = Reg(new VecVForkTaskReq(params))
     private val pc = RegInit(0.U(pcWidth.W))
-    // One bit wider than the programmed dimensions so epilogues can observe
-    // the C/C++ for-loop exit coordinate dim + 1 without wrapping.
-    private val d0 = RegInit(0.U(25.W))
-    private val d1 = RegInit(0.U(25.W))
+    private val d0 = RegInit(0.U(24.W))
+    private val d1 = RegInit(0.U(24.W))
     private val executedInsts = RegInit(0.U(64.W))
     private val instReg = Reg(new VecInst)
     private val decodedReg = Reg(new VecGroupDecodedInst)
@@ -172,9 +170,11 @@ class VecGroupThreadController(params: VecParams, issueAckDelay: Int = 0) extend
     private val vectorIteratorKind = 1
     private val iteratorKindCount = 2
     private val iteratorCount = 4
-    // Like LoopGenerator, keep one current address for each hardware iterator.
-    // task.sBase/vBase serve as the row addresses, so the existing task state is
-    // reused instead of duplicating another eight 64-bit registers.
+    // Keep the enclosing scopes: task.sBase/vBase include only d2..d5,
+    // row addresses also include d0, and current addresses also include d1.
+    // Exiting a loop restores its enclosing address before the epilogue.
+    private val iteratorRowAddress = Reg(Vec(iteratorKindCount,
+        Vec(iteratorCount, UInt(64.W))))
     private val iteratorCurrentAddress = Reg(Vec(iteratorKindCount,
         Vec(iteratorCount, UInt(64.W))))
     private val regularLsuUsesIteratorReg = Reg(Bool())
@@ -319,17 +319,16 @@ class VecGroupThreadController(params: VecParams, issueAckDelay: Int = 0) extend
         state === sFetch && !fetchNeeded && phase === pLoop
     private val advanceDim0 =
         state === sFetch && !fetchNeeded && phase === pEpi1
+    private val finalDim1 = d1 === task.csr.dim1
     private val finalDim0 = d0 === task.csr.dim0
     private val iteratorConfigs = Seq(task.csr.s, task.csr.v)
-    private val iteratorRowAddresses = Seq(task.sBase, task.vBase)
+    private val iteratorTaskBases = Seq(task.sBase, task.vBase)
     for (kind <- 0 until iteratorKindCount) {
         for (i <- 0 until iteratorCount) {
-            // One adder per iterator serves both dimension advances. On a
-            // regular row change, the next row address is also the next current
-            // address. At the final d0 coordinate, retain the exited d1 offset.
+            // One adder per iterator serves both dimension advances.
             val advanceBase = Mux(
-                advanceDim0 && !finalDim0,
-                iteratorRowAddresses(kind)(i),
+                advanceDim0,
+                iteratorRowAddress(kind)(i),
                 iteratorCurrentAddress(kind)(i))
             val advanceStride = Mux(
                 advanceDim1,
@@ -337,10 +336,14 @@ class VecGroupThreadController(params: VecParams, issueAckDelay: Int = 0) extend
                 iteratorConfigs(kind)(i).dim0Stride).pad(64)
             val nextIteratorAddress = (advanceBase +& advanceStride)(63, 0)
             when(advanceDim1 || advanceDim0) {
-                iteratorCurrentAddress(kind)(i) := nextIteratorAddress
+                iteratorCurrentAddress(kind)(i) := Mux(
+                    advanceDim1 && finalDim1,
+                    iteratorRowAddress(kind)(i),
+                    Mux(advanceDim0 && finalDim0,
+                        iteratorTaskBases(kind)(i), nextIteratorAddress))
             }
             when(advanceDim0 && !finalDim0) {
-                iteratorRowAddresses(kind)(i) := nextIteratorAddress
+                iteratorRowAddress(kind)(i) := nextIteratorAddress
             }
         }
     }
@@ -516,6 +519,8 @@ class VecGroupThreadController(params: VecParams, issueAckDelay: Int = 0) extend
         d0 := 0.U
         d1 := 0.U
         for (i <- 0 until iteratorCount) {
+            iteratorRowAddress(scalarIteratorKind)(i) := io.taskIn.bits.sBase(i)
+            iteratorRowAddress(vectorIteratorKind)(i) := io.taskIn.bits.vBase(i)
             iteratorCurrentAddress(scalarIteratorKind)(i) := io.taskIn.bits.sBase(i)
             iteratorCurrentAddress(vectorIteratorKind)(i) := io.taskIn.bits.vBase(i)
         }
@@ -546,8 +551,8 @@ class VecGroupThreadController(params: VecParams, issueAckDelay: Int = 0) extend
                     d1 := 0.U
                 }
                 is(pLoop) {
-                    when(d1 === task.csr.dim1) {
-                        d1 := d1 + 1.U
+                    when(finalDim1) {
+                        d1 := 0.U
                         phase := pEpi1
                         pc := loopEnd
                     }.otherwise {
@@ -556,8 +561,8 @@ class VecGroupThreadController(params: VecParams, issueAckDelay: Int = 0) extend
                     }
                 }
                 is(pEpi1) {
-                    when(d0 === task.csr.dim0) {
-                        d0 := d0 + 1.U
+                    when(finalDim0) {
+                        d0 := 0.U
                         phase := pEpi0
                         pc := epi1End
                     }.otherwise {

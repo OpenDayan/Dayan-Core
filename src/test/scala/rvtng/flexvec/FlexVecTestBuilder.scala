@@ -76,6 +76,32 @@ private[flexvec] object FlexVecTestBuilder {
         (programLength - loopEnd)
   }
 
+  /** Five segments with d0 outside d1; epilogues restore the enclosing scope. */
+  final case class NestedLoopFlow(
+    pro0End: Int,
+    pro1End: Int,
+    loopEnd: Int,
+    epi1End: Int,
+    dim0: Int,
+    dim1: Int
+  ) extends KernelFlow {
+    require(dim0 >= 0 && dim1 >= 0)
+    private val boundaries = Vector(0, pro0End, pro1End, loopEnd, epi1End)
+    require(boundaries.sliding(2).forall(pair => pair.head <= pair.last))
+
+    override def commandRaw(programLength: Int): BigInt = {
+      require(programLength >= epi1End && programLength <= 0xff)
+      (boundaries.tail :+ programLength).zipWithIndex.foldLeft(BigInt(0)) {
+        case (command, (end, segment)) => command | (BigInt(end) << (segment * 8))
+      }
+    }
+
+    override def expectedInstructions(programLength: Int): Long =
+      pro0End.toLong + (dim0 + 1L) * (
+        pro1End - pro0End + (dim1 + 1L) * (loopEnd - pro1End) + epi1End - loopEnd) +
+        programLength - epi1End
+  }
+
   final case class KernelProgram(
     program: Vector[KernelInst],
     maxClockHandAge: Int,

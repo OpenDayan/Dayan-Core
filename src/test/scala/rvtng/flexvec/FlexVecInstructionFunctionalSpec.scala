@@ -19,7 +19,7 @@ private[flexvec] final case class FlexVecFunctionalCase(
   * scenarios share one cached Verilator executable and run in independent
   * simulation processes.
   */
-class FlexVecInstructionFunctionalSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
+class FlexVecInstructionFunctionalSpec extends AnyFlatSpec with rvtng.ParallelChiselSim {
   behavior of "all FlexVec instructions through FlexVecTop"
 
   private val params = sharedFlexVecTopParams
@@ -1002,5 +1002,98 @@ class FlexVecInstructionFunctionalSpec extends AnyFlatSpec with rvtng.IsolatedCh
         testCase.check(memory)
       }
     }: _*)
+  }
+
+  it should "restore epilogue iterator scopes in the five-segment vec_loop_test flow" in {
+    val stride0 = 0x800L
+    val stride1 = 0x200L
+    val stride2 = 0x10000L
+    val sourceBase = 0x1000L
+    val targetBase = 0x4000L
+    val constant = BigInt("cccc0000", 16)
+    val increment = BigInt("01010101", 16)
+    val sentinel = vector(BigInt("deadbeef", 16))
+
+    val scenarios = for {
+      (dim0, dim1) <- Vector((0, 0), (0, 2), (2, 0), (1, 1))
+      threads <- Vector(2, params.totalThreadCount + 1)
+      latency <- Vector(1, 11)
+    } yield s"vec-loop-d0-$dim0-d1-$dim1-threads-$threads-latency-$latency" -> {
+      (dut: FlexVecTop) =>
+        val builder = new ClockHandsBuilder
+        val c = builder.g2vBroadcast32("p0-constant", queue = 0, constant)
+        builder.store("p1-previous", selector = 1, c, 0L)
+        val input = builder.load("loop-load", queue = 0, selector = 0, 0L)
+        val k = builder.g2vBroadcast32("loop-increment", queue = 0, increment)
+        val result = builder.intBinary("loop-add", queue = 0, func8 = 0x04, input, k)
+        builder.store("loop-result", selector = 1, result, 0x2000L)
+        // Reuse the loop's iterator, including both nonzero inner strides.
+        // Separate zero-stride selectors would hide the epilogue defect.
+        builder.store("e1-increment", selector = 1, k, 0x4000L)
+        builder.store("e0-final", selector = 1, result, 0x6000L)
+        val kernel = builder.result().copy(
+          flow = NestedLoopFlow(1, 2, 6, 7, dim0, dim1))
+        assert(kernel.length == 8 && kernel.maxClockHandAge == 1)
+        val tcsr = Vector[(Int, BigInt)](
+          2 -> BigInt(dim0), 3 -> BigInt(dim1), 4 -> BigInt(threads - 1),
+          37 -> BigInt(sourceBase), 38 -> BigInt(stride0),
+          39 -> BigInt(stride1), 40 -> BigInt(stride2),
+          44 -> BigInt(targetBase), 45 -> BigInt(stride0),
+          46 -> BigInt(stride1), 47 -> BigInt(stride2))
+
+        // Re-run without resetting, changing every input value. More tasks than
+        // resident threads also exercise controller reuse within a single fork.
+        for (pass <- 0 until 2) {
+          val memory = new UramModel(params)
+          val expected = collection.mutable.Map.empty[Long, Vector[BigInt]]
+          val stores = collection.mutable.ArrayBuffer.empty[Long]
+          def expectStore(address: Long, data: Vector[BigInt]): Unit = {
+            assert(!stores.contains(address), s"overlapping expected store at $address")
+            stores += address
+            expected(address) = data
+          }
+          for (thread <- 0 until threads) {
+            val taskOffset = thread * stride2
+            for (address <- targetBase until targetBase + 0x8000L by params.laneWidth * 4L) {
+              memory.writeVector(address + taskOffset, sentinel)
+              expected(address + taskOffset) = sentinel
+            }
+            def loaded(d0: Int, d1: Int): Vector[BigInt] =
+              Vector.tabulate(params.laneWidth) { lane =>
+                BigInt("44440000", 16) + pass * 0x10000 + thread * 0x1000 +
+                  (d0 * (dim1 + 1) + d1) * params.laneWidth + lane
+              }
+            def added(d0: Int, d1: Int): Vector[BigInt] =
+              loaded(d0, d1).map(value => u32(value + increment))
+            for (d0 <- 0 to dim0) {
+              val rowOffset = taskOffset + d0 * stride0
+              expectStore(targetBase + rowOffset,
+                if (d0 == 0) vector(constant) else added(d0 - 1, dim1))
+              for (d1 <- 0 to dim1) {
+                val offset = rowOffset + d1 * stride1
+                memory.writeVector(sourceBase + offset, loaded(d0, d1))
+                expectStore(targetBase + 0x2000L + offset, added(d0, d1))
+              }
+              expectStore(targetBase + 0x4000L + rowOffset, vector(increment))
+            }
+            expectStore(targetBase + 0x6000L + taskOffset, added(dim0, dim1))
+          }
+          val run = runFlexVecTop(dut, params, kernel, memory,
+            FlexVecTopRunConfig(tcsrWrites = tcsr, tcsrChecks = tcsr,
+              responseLatency = latency, reset = pass == 0))
+          expected.foreach { case (address, data) =>
+            expectVector(memory, data, s"vec_loop_test pass=$pass address=0x${address.toHexString}", address)
+          }
+          val expectedAddresses = stores.flatMap { address =>
+            (0 until params.lsuBeatCount).map(beat => address + beat * params.lsuPortBytes)
+          }.sorted.toVector
+          assert(memory.writeRequests.map(_.address).sorted == expectedAddresses,
+            "five-segment stores must use only the active loop dimensions")
+          assert(memory.writeRequests.forall(_.mask == (BigInt(1) << params.lsuBeatLaneWidth) - 1))
+          val loads = threads * (dim0 + 1) * (dim1 + 1)
+          assert(run.groupRequests.sum == (loads + stores.size) * params.lsuBeatCount)
+        }
+    }
+    compiledTop.runParallel(scenarios: _*)
   }
 }

@@ -79,6 +79,33 @@ Task(
 
 当一个 kernel 需要多个循环区间、或退出条件依赖标量状态时，可以使用 `dynamicLoop`。它会生成标量 counter/limit/step、标量 add 和回跳分支。固定、单区间循环不要使用动态分支，因为每次迭代会多执行两条标量指令。
 
+固定五段控制流的 `Dim0` 是外层，`Dim1` 是内层，两者均按次数减一编码。
+令 `B` 为 VFork 已折入 `d2..d5` 的线程基址，各段的 iterator 地址为：
+
+| 段 | Iterator 地址 |
+| --- | --- |
+| prologue0 / epilogue0 | `B` |
+| prologue1 / epilogue1 | `B + d0 * Dim0Stride` |
+| loop | `B + d0 * Dim0Stride + d1 * Dim1Stride` |
+
+退出内层循环时先恢复本轮外层基址，再进入 epilogue1；退出外层循环时先恢复
+线程基址，再进入 epilogue0。即使 loop 为空或维度为零，也不能把循环的末值或
+`dim + 1` 偏移带入 epilogue。`gets/getv` 与普通 LSU 使用相同的地址语义。
+五段嵌套测试可使用 `NestedLoopFlow(pro0End, pro1End, loopEnd, epi1End, dim0, dim1)`；
+epilogue0 的结束边界取程序长度。
+
+`VecGroupThreadControllerSpec` 的并行回归覆盖 31 种非空段组合、四种维度配置、
+全部 s/v selector、64 位地址回绕，以及取指、发射和任务响应背压。每个场景连续
+提交任务而不复位。完整 `FlexVecTop` 的 `vec_loop_test` 回归移植汇编 Case 4，
+将 loop、epilogue1、epilogue0 的写入都接到同一个非零步长 iterator，检查全部
+lane、请求地址、请求数和周围哨兵；另覆盖双线程、线程槽复用、延迟响应及不复位重跑。
+共享测试参数每向量为 256B，因此该回归放大了汇编中的地址间隔，避免向量重叠。
+
+```bash
+RVTNG_CHISELSIM_JOBS=8 ./mill --no-server test.testOnly rvtng.flexvec.VecGroupThreadControllerSpec
+RVTNG_CHISELSIM_JOBS=8 ./mill --no-server test.testOnly rvtng.flexvec.FlexVecInstructionFunctionalSpec -- -z vec_loop_test
+```
+
 Attention 当前包含“先求 max、再求 probability/sum”两个有先后依赖的 slice pass，而硬件静态控制流只提供一个 loop 区间，因此暂时保留必要展开。新增展开时必须写明不能使用结构化 loop 的原因，并对 `kernel.length` 设置上限。
 
 ## 新增测试
