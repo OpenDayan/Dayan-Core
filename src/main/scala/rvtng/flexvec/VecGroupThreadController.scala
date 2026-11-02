@@ -650,17 +650,16 @@ class VecGroupThreadController(params: VecParams, issueAckDelay: Int = 0) extend
 
     when(state === sScalerResp) {
         when(scalarRespForThread) {
+            executedInsts := executedInsts + 1.U
             when(decodedReg.isScalarBranch) {
                 when(io.scalarIssueResp.bits.branchExit) {
                     pc := task.instCount
                 }.otherwise {
-                    executedInsts := executedInsts + 1.U
                     pc := Mux(io.scalarIssueResp.bits.branchTaken,
                         io.scalarIssueResp.bits.branchTarget,
                         pc + 1.U)
                 }
             }.otherwise {
-                executedInsts := executedInsts + 1.U
                 pc := pc + 1.U
             }
             state := sFetch

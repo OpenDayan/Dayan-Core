@@ -7,7 +7,7 @@ import rvtng.uram.{SparseMemOp, SparseMemResp}
 
 import scala.collection.mutable.ArrayBuffer
 
-class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
+class VecGroupSpec extends AnyFlatSpec with rvtng.ParallelChiselSim {
   behavior of "VecGroup"
 
   private val params = VecParams(
@@ -24,6 +24,60 @@ class VecGroupSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
     cacheKey = "flexvec-vec-group-integration",
     module = new VecGroup(params, 0)
   )
+
+  for ((offset, target) <- Seq(-4 -> "negative", 3 -> "at instCount", 4 -> "above instCount", 2 -> "in range")) {
+    it should s"count dynamic branches targeting $target including the exit instruction" in {
+      import FlexVecTestBuilder._
+      val testParams = sharedVecGroupParams // IQ512, eight threads, 64 lanes.
+      val simulation = compileCached(sharedVecGroupCacheKey, new VecGroup(testParams, 0))
+      val scenarios = for {
+        taken <- Seq(true, false)
+        latency <- Seq(1, 17)
+      } yield s"offset-$offset-taken-$taken-latency-$latency" -> { (dut: VecGroup) =>
+        // Repeat without reset to check that the next task starts counting at zero.
+        for (pass <- 0 until 2) {
+          val value = BigInt(1) + (BigInt(pass) << 32)
+          val poison = BigInt("bad0bad0deadbeef", 16)
+          val builder = new ClockHandsBuilder
+          builder.g2sBroadcast64("s0", dst = 0, value)
+          builder.g2sBroadcast64("s1", dst = 1, if (taken) value else value + 1)
+          builder.scalarStore("output", scalar = 0, address = 0x34000L, sparse = false)
+          builder.scalarBranch("beq", predicate = 0, left = 0, right = 1, offset)
+          builder.g2sBroadcast64("guard-value", dst = 0, poison)
+          builder.scalarStore("guard-store", scalar = 0, address = 0x35000L, sparse = false)
+          val exits = taken && offset != 2
+          val count = if (exits) 4L else if (taken) 5L else 6L
+          val kernel = builder.result().copy(expectedInstructionCount = Some(count))
+          val memory = new UramModel(testParams)
+          val initial = Vector.fill(testParams.laneWidth)(BigInt("a5a5a5a5", 16))
+          memory.writeVector(0x34000L, initial)
+          memory.writeVector(0x35000L, initial)
+
+          val result = runWorkload(dut, testParams, kernel,
+            Vector(Task(base = 0L, slotId = 0, d2 = 0, d3 = 0)), memory,
+            uramResponseLatency = latency, maxCycles = 20000)
+          assert(result.executedInstructions == count)
+          assert(result.uramReadRequests == 0)
+          assert(result.uramWriteRequests == (if (exits) 1 else 2))
+          def stored(data: BigInt): Vector[BigInt] = initial
+            .updated(0, data & ((BigInt(1) << 32) - 1)).updated(1, data >> 32)
+          assert(memory.readVector(0x34000L) == stored(value))
+          assert(memory.readVector(0x35000L) ==
+            (if (exits) initial else stored(if (taken) value else poison)))
+          assert(memory.writeRequests.map(_.address) ==
+            (if (exits) Vector(0x34000L) else Vector(0x34000L, 0x35000L)))
+          assert(memory.writeRequests.forall(_.mask == 3))
+          for (_ <- 0 until 16) {
+            dut.io.taskResp.valid.expect(false.B)
+            dut.io.instReq.foreach(_.valid.expect(false.B))
+            dut.io.uramReq.valid.expect(false.B)
+            dut.clock.step()
+          }
+        }
+      }
+      simulation.runParallel(scenarios: _*)
+    }
+  }
 
   private def raw(op6: Int, body: BigInt = 0): BigInt =
     (BigInt(op6 & 0x3f) << 26) | body

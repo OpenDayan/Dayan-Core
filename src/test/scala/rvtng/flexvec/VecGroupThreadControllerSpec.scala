@@ -829,6 +829,103 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.ParallelChisel
     }
   }
 
+  it should "count completed scalar exit branches once under backpressure" in {
+    import FlexVecTestBuilder.ClockHandsBuilder
+    val scenarios = for {
+      exits <- Seq(true, false)
+      delay <- Seq(0, 5)
+    } yield s"branch-exit-$exits-response-delay-$delay" -> { (dut: VecGroupThreadController) =>
+      clearInputs(dut)
+      dut.io.taskResp.ready.poke(false.B)
+      val builder = new ClockHandsBuilder
+      builder.g2sBroadcast64("s0", dst = 0, 1)
+      builder.g2sBroadcast64("s1", dst = 1, if (exits) 1 else 2)
+      builder.scalarStore("output", scalar = 0, address = 0x34000L, sparse = false)
+      builder.scalarBranch("beq-exit", predicate = 0, left = 0, right = 1, offset = -4)
+      builder.g2sBroadcast64("guard-value", dst = 0, 0xdeadbeefL)
+      builder.scalarStore("guard-store", scalar = 0, address = 0x35000L, sparse = false)
+      val program = builder.result().program
+      for (_ <- 0 until 2) {
+        enqueueDynamicTask(dut, instCount = program.length)
+        var issued = 0
+        var stores = 0
+        for (pc <- 0 until (if (exits) 4 else 6)) {
+          dut.io.instReq.ready.poke(true.B)
+          dut.io.scalarIssueReq.ready.poke(false.B)
+          dut.io.issueReq.ready.poke(false.B)
+          supplyDynamicInst(dut, pc, program(pc).raw, program(pc).data)
+          dut.io.instReq.ready.poke(false.B)
+          if (pc == 2 || pc == 5) {
+            waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
+            for (_ <- 0 until 3) {
+              dut.io.issueReq.valid.expect(true.B)
+              dut.io.issueReq.bits.inst.data.expect(program(pc).data.U)
+              dut.clock.step()
+            }
+            dut.io.issueReq.ready.poke(true.B)
+            dut.clock.step() // Count the accepted vector/LSU request once.
+            issued += 1
+            stores += 1
+          } else {
+            waitFor(dut.io.scalarIssueReq.valid.peek().litToBoolean, dut)
+            for (_ <- 0 until 3) {
+              dut.io.scalarIssueReq.valid.expect(true.B)
+              dut.io.scalarIssueReq.bits.pc.expect(pc.U)
+              dut.io.taskResp.valid.expect(false.B)
+              dut.clock.step()
+            }
+            dut.io.scalarIssueReq.ready.poke(true.B)
+            dut.clock.step() // Count the accepted scalar request once.
+            issued += 1
+            dut.io.scalarIssueReq.valid.expect(false.B)
+
+            // Another thread's response must not retire or count this instruction.
+            dut.io.scalarIssueResp.valid.poke(true.B)
+            dut.io.scalarIssueResp.bits.threadId.poke(1.U)
+            dut.io.scalarIssueResp.bits.branchExit.poke((pc == 3 && exits).B)
+            dut.clock.step()
+            dut.io.scalarIssueResp.valid.poke(false.B)
+            dut.io.instReq.valid.expect(false.B)
+            dut.io.taskResp.valid.expect(false.B)
+            dut.clock.step(delay)
+            dut.io.scalarIssueResp.valid.poke(true.B)
+            dut.io.scalarIssueResp.bits.threadId.poke(0.U)
+            dut.clock.step()
+            dut.io.scalarIssueResp.valid.poke(false.B)
+          }
+        }
+        assert(issued == (if (exits) 4 else 6))
+        dut.clock.step(4)
+        dut.io.instReq.valid.expect(false.B)
+        dut.io.taskResp.valid.expect(false.B)
+        // An exit branch still has to drain earlier stores before completion.
+        for (_ <- 0 until stores) {
+          dut.io.issueResp.valid.poke(true.B)
+          dut.io.issueResp.bits.isStore.poke(true.B)
+          dut.clock.step()
+        }
+        dut.io.issueResp.valid.poke(false.B)
+
+        waitFor(dut.io.taskResp.valid.peek().litToBoolean, dut)
+        for (_ <- 0 until 4) {
+          dut.io.taskResp.valid.expect(true.B)
+          dut.io.taskResp.bits.executedInsts.expect(issued.U)
+          dut.clock.step()
+        }
+        dut.io.taskResp.ready.poke(true.B)
+        dut.clock.step()
+        dut.io.taskResp.ready.poke(false.B)
+        for (_ <- 0 until 16) {
+          dut.io.taskResp.valid.expect(false.B)
+          dut.io.scalarIssueReq.valid.expect(false.B)
+          dut.io.instReq.valid.expect(false.B)
+          dut.clock.step()
+        }
+      }
+    }
+    compiled.runParallel(scenarios: _*)
+  }
+
   it should "wait for variable-latency vector completion before task response" in {
     simulate(new VecGroupThreadController(params)) { dut =>
       clearInputs(dut)

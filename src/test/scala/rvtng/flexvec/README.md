@@ -108,6 +108,30 @@ RVTNG_CHISELSIM_JOBS=8 ./mill --no-server test.testOnly rvtng.flexvec.FlexVecIns
 
 Attention 当前包含“先求 max、再求 probability/sum”两个有先后依赖的 slice pass，而硬件静态控制流只提供一个 loop 区间，因此暂时保留必要展开。新增展开时必须写明不能使用结构化 loop 的原因，并对 `kernel.length` 设置上限。
 
+### 动态分支退出计数
+
+`executedInsts` 包含导致任务退出的分支本身。`VecGroupThreadController` 在收到本线程
+的标量完成响应时统一加一，分支目标只决定下一 PC；负目标和 `target >= instCount`
+都不应跳过计数，也不能把未执行的保护指令算进去。
+
+`VecGroupSpec` 的 `count dynamic branches` 使用真实 Scalar ALU、LSU 和 TaskResp，
+以 IQ512、8 线程、64 lane 的单个 VecGroup 重建六条动态程序：两条 G2S、一条 S2U、
+PC3 的 BEQ，以及两条保护指令。偏移 -4/+3/+4 对应 -1/6/7，退出时预期均为 4；
+偏移 +2 的范围内跳转预期为 5，不跳转预期为 6。覆盖 1/17 周期 URAM 响应、
+不复位重跑、64 位写回、保护区和完成后 16 个 quiet 周期。控制器级测试另外独立
+统计实际请求握手，并检查发射/任务响应背压、异线程响应过滤和退出前 store 排空。
+
+修复前，当前工作树的三个越界场景均复现 `task executed 3/4 instructions`。
+报告固定版本 `bf7a4c50a5b6fc2171c8119e5f750def4acf82e3` 的计数路径与修复前一致；
+这里运行的是当前工作树的 Parallel ChiselSim/Verilator 回归，不是该版本的 VCS
+CFG-MAIN 双组整机重放。直接断言的计数位于 TaskResp，未单独探测 Top 内部的
+Fork 输入响应；其连接通过仲裁器透传同一个 `VecVForkTaskResp`。
+
+```bash
+RVTNG_CHISELSIM_JOBS=8 ./mill --no-server test.testOnly rvtng.flexvec.VecGroupSpec -- -z 'count dynamic branches'
+RVTNG_CHISELSIM_JOBS=8 ./mill --no-server test.testOnly rvtng.flexvec.VecGroupThreadControllerSpec -- -z 'scalar exit branches'
+```
+
 ## 新增测试
 
 1. 选择上述四类中的一个文件；新增激活函数应加入 `FlexVecActivationSpec.scala`，不要新建 support 文件。
