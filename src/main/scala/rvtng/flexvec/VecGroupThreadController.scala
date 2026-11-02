@@ -171,7 +171,7 @@ class VecGroupThreadController(params: VecParams, issueAckDelay: Int = 0) extend
     private val iteratorKindCount = 2
     private val iteratorCount = 4
     // Keep the enclosing scopes: task.sBase/vBase include only d2..d5,
-    // row addresses also include d0, and current addresses also include d1.
+    // row addresses also include d1, and current addresses also include d0.
     // Exiting a loop restores its enclosing address before the epilogue.
     private val iteratorRowAddress = Reg(Vec(iteratorKindCount,
         Vec(iteratorCount, UInt(64.W))))
@@ -315,34 +315,34 @@ class VecGroupThreadController(params: VecParams, issueAckDelay: Int = 0) extend
     private val fetchNeeded =
         (phase === pDyn && !dynamicComplete) ||
         (phase =/= pDyn && phase =/= pComplete && pcInRange)
-    private val advanceDim1 =
-        state === sFetch && !fetchNeeded && phase === pLoop
     private val advanceDim0 =
+        state === sFetch && !fetchNeeded && phase === pLoop
+    private val advanceDim1 =
         state === sFetch && !fetchNeeded && phase === pEpi1
-    private val finalDim1 = d1 === task.csr.dim1
     private val finalDim0 = d0 === task.csr.dim0
+    private val finalDim1 = d1 === task.csr.dim1
     private val iteratorConfigs = Seq(task.csr.s, task.csr.v)
     private val iteratorTaskBases = Seq(task.sBase, task.vBase)
     for (kind <- 0 until iteratorKindCount) {
         for (i <- 0 until iteratorCount) {
             // One adder per iterator serves both dimension advances.
             val advanceBase = Mux(
-                advanceDim0,
+                advanceDim1,
                 iteratorRowAddress(kind)(i),
                 iteratorCurrentAddress(kind)(i))
             val advanceStride = Mux(
-                advanceDim1,
-                iteratorConfigs(kind)(i).dim1Stride,
-                iteratorConfigs(kind)(i).dim0Stride).pad(64)
+                advanceDim0,
+                iteratorConfigs(kind)(i).dim0Stride,
+                iteratorConfigs(kind)(i).dim1Stride).pad(64)
             val nextIteratorAddress = (advanceBase +& advanceStride)(63, 0)
             when(advanceDim1 || advanceDim0) {
                 iteratorCurrentAddress(kind)(i) := Mux(
-                    advanceDim1 && finalDim1,
+                    advanceDim0 && finalDim0,
                     iteratorRowAddress(kind)(i),
-                    Mux(advanceDim0 && finalDim0,
+                    Mux(advanceDim1 && finalDim1,
                         iteratorTaskBases(kind)(i), nextIteratorAddress))
             }
-            when(advanceDim0 && !finalDim0) {
+            when(advanceDim1 && !finalDim1) {
                 iteratorRowAddress(kind)(i) := nextIteratorAddress
             }
         }
@@ -548,26 +548,26 @@ class VecGroupThreadController(params: VecParams, issueAckDelay: Int = 0) extend
                 is(pPro1) {
                     phase := pLoop
                     pc := pro1End
-                    d1 := 0.U
+                    d0 := 0.U
                 }
                 is(pLoop) {
-                    when(finalDim1) {
-                        d1 := 0.U
+                    when(finalDim0) {
+                        d0 := 0.U
                         phase := pEpi1
                         pc := loopEnd
                     }.otherwise {
-                        d1 := d1 + 1.U
+                        d0 := d0 + 1.U
                         pc := pro1End
                     }
                 }
                 is(pEpi1) {
-                    when(finalDim0) {
-                        d0 := 0.U
+                    when(finalDim1) {
+                        d1 := 0.U
                         phase := pEpi0
                         pc := epi1End
                     }.otherwise {
-                        d0 := d0 + 1.U
-                        d1 := 0.U
+                        d1 := d1 + 1.U
+                        d0 := 0.U
                         phase := pPro1
                         pc := pro0End
                     }

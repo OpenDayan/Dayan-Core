@@ -67,8 +67,8 @@ private[flexvec] object FlexVecTestBuilder {
         BigInt(prologueEnd & 0xff)
     }
 
-    override val dim0: Int = 0
-    override val dim1: Int = iterations - 1
+    override val dim0: Int = iterations - 1
+    override val dim1: Int = 0
 
     override def expectedInstructions(programLength: Int): Long =
       prologueEnd.toLong +
@@ -76,7 +76,7 @@ private[flexvec] object FlexVecTestBuilder {
         (programLength - loopEnd)
   }
 
-  /** Five segments with d0 outside d1; epilogues restore the enclosing scope. */
+  /** Five segments with d1 outside d0; epilogues restore the enclosing scope. */
   final case class NestedLoopFlow(
     pro0End: Int,
     pro1End: Int,
@@ -97,8 +97,8 @@ private[flexvec] object FlexVecTestBuilder {
     }
 
     override def expectedInstructions(programLength: Int): Long =
-      pro0End.toLong + (dim0 + 1L) * (
-        pro1End - pro0End + (dim1 + 1L) * (loopEnd - pro1End) + epi1End - loopEnd) +
+      pro0End.toLong + (dim1 + 1L) * (
+        pro1End - pro0End + (dim0 + 1L) * (loopEnd - pro1End) + epi1End - loopEnd) +
         programLength - epi1End
   }
 
@@ -154,7 +154,7 @@ private[flexvec] object FlexVecTestBuilder {
     /** Emits one hardware-structured loop body.
       *
       * The program stores the body once. VecGroupThreadController repeats the
-      * [prologueEnd, loopEnd) range through its static d1 loop, so throughput
+      * [prologueEnd, loopEnd) range through its static d0 loop, so throughput
       * tests do not pay a scalar branch for every vector instruction.
       */
     def loop(iterations: Int)(body: => Unit): Unit = {
@@ -722,8 +722,8 @@ private[flexvec] object FlexVecTestBuilder {
     uramChannelStrides: Vector[Long] = Vector.empty,
     sBases: Vector[Long] = Vector.empty,
     vBases: Vector[Long] = Vector.empty,
-    sDim1Strides: Vector[Long] = Vector.empty,
-    vDim1Strides: Vector[Long] = Vector.empty
+    sDim0Strides: Vector[Long] = Vector.empty,
+    vDim0Strides: Vector[Long] = Vector.empty
   )
 
   final case class RunResult(
@@ -928,8 +928,8 @@ private[flexvec] object FlexVecTestBuilder {
       task.uramChannelStrides.length == FlexVecTCSR.bankCount))
     require(tasks.forall(task => task.sBases.isEmpty || task.sBases.length == 4))
     require(tasks.forall(task => task.vBases.isEmpty || task.vBases.length == 4))
-    require(tasks.forall(task => task.sDim1Strides.isEmpty || task.sDim1Strides.length == 4))
-    require(tasks.forall(task => task.vDim1Strides.isEmpty || task.vDim1Strides.length == 4))
+    require(tasks.forall(task => task.sDim0Strides.isEmpty || task.sDim0Strides.length == 4))
+    require(tasks.forall(task => task.vDim0Strides.isEmpty || task.vDim0Strides.length == 4))
 
     clearInputs(dut, params)
 
@@ -980,10 +980,10 @@ private[flexvec] object FlexVecTestBuilder {
             task.sBases.lift(iter).getOrElse(task.base).U)
           dut.io.taskIn.bits.vBase(iter).poke(
             task.vBases.lift(iter).getOrElse(task.base).U)
-          dut.io.taskIn.bits.csr.s(iter).dim1Stride.poke(
-            task.sDim1Strides.lift(iter).getOrElse(0L).U)
-          dut.io.taskIn.bits.csr.v(iter).dim1Stride.poke(
-            task.vDim1Strides.lift(iter).getOrElse(0L).U)
+          dut.io.taskIn.bits.csr.s(iter).dim0Stride.poke(
+            task.sDim0Strides.lift(iter).getOrElse(0L).U)
+          dut.io.taskIn.bits.csr.v(iter).dim0Stride.poke(
+            task.vDim0Strides.lift(iter).getOrElse(0L).U)
         }
       }
 

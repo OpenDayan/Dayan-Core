@@ -140,7 +140,7 @@ class FlexVecRadixSortSpec extends AnyFlatSpec with rvtng.IsolatedChiselSim {
         d2 = task,
         d3 = 0,
         vBases = Vector(task * layout.taskStride, 0L, 0L, 0L),
-        vDim1Strides = Vector(layout.vectorStride, 0L, 0L, 0L))
+        vDim0Strides = Vector(layout.vectorStride, 0L, 0L, 0L))
     }
 
   private def fp32InputBits: Vector[BigInt] = Vector.tabulate(inputCount) { index =>

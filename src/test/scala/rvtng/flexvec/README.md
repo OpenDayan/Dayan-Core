@@ -58,7 +58,7 @@ builder.loop(iterations = 16) {
 val kernel = builder.result()
 ```
 
-程序中只保存一份 loop body。`KernelProgram` 自动生成 vFork 的 `pro0/pro1/loop/epi1/epi0` 边界，`runWorkload` 自动设置 `dim1 = iterations - 1`，并检查动态执行指令数。
+程序中只保存一份 loop body。`KernelProgram` 自动生成 vFork 的 `pro0/pro1/loop/epi1/epi0` 边界，`runWorkload` 自动设置 `dim0 = iterations - 1`，并检查动态执行指令数。
 
 Clock-Hands age 会在每次迭代继续前进。循环不变量应放在循环体不写的 queue；
 跨迭代递推值应使用 age 0 的最新结果。不要在循环体中引用同一写 queue 里较老的
@@ -73,19 +73,19 @@ Task(
   d2 = task,
   d3 = 0,
   vBases = Vector(inputBase, outputBase, 0L, 0L),
-  vDim1Strides = Vector(vectorStride, vectorStride, 0L, 0L)
+  vDim0Strides = Vector(vectorStride, vectorStride, 0L, 0L)
 )
 ```
 
 当一个 kernel 需要多个循环区间、或退出条件依赖标量状态时，可以使用 `dynamicLoop`。它会生成标量 counter/limit/step、标量 add 和回跳分支。固定、单区间循环不要使用动态分支，因为每次迭代会多执行两条标量指令。
 
-固定五段控制流的 `Dim0` 是外层，`Dim1` 是内层，两者均按次数减一编码。
+固定五段控制流的 `Dim0` 是内层，`Dim1` 是外层，两者均按次数减一编码。
 令 `B` 为 VFork 已折入 `d2..d5` 的线程基址，各段的 iterator 地址为：
 
 | 段 | Iterator 地址 |
 | --- | --- |
 | prologue0 / epilogue0 | `B` |
-| prologue1 / epilogue1 | `B + d0 * Dim0Stride` |
+| prologue1 / epilogue1 | `B + d1 * Dim1Stride` |
 | loop | `B + d0 * Dim0Stride + d1 * Dim1Stride` |
 
 退出内层循环时先恢复本轮外层基址，再进入 epilogue1；退出外层循环时先恢复

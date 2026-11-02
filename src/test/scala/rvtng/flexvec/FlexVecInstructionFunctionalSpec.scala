@@ -1061,16 +1061,16 @@ class FlexVecInstructionFunctionalSpec extends AnyFlatSpec with rvtng.ParallelCh
             def loaded(d0: Int, d1: Int): Vector[BigInt] =
               Vector.tabulate(params.laneWidth) { lane =>
                 BigInt("44440000", 16) + pass * 0x10000 + thread * 0x1000 +
-                  (d0 * (dim1 + 1) + d1) * params.laneWidth + lane
+                  (d1 * (dim0 + 1) + d0) * params.laneWidth + lane
               }
             def added(d0: Int, d1: Int): Vector[BigInt] =
               loaded(d0, d1).map(value => u32(value + increment))
-            for (d0 <- 0 to dim0) {
-              val rowOffset = taskOffset + d0 * stride0
+            for (d1 <- 0 to dim1) {
+              val rowOffset = taskOffset + d1 * stride1
               expectStore(targetBase + rowOffset,
-                if (d0 == 0) vector(constant) else added(d0 - 1, dim1))
-              for (d1 <- 0 to dim1) {
-                val offset = rowOffset + d1 * stride1
+                if (d1 == 0) vector(constant) else added(dim0, d1 - 1))
+              for (d0 <- 0 to dim0) {
+                val offset = rowOffset + d0 * stride0
                 memory.writeVector(sourceBase + offset, loaded(d0, d1))
                 expectStore(targetBase + 0x2000L + offset, added(d0, d1))
               }

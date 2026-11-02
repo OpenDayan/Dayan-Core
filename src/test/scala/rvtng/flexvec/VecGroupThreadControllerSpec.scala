@@ -239,12 +239,14 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.ParallelChisel
       (0, 0, 0),
       (1, 0, 0),
       (2, 0, 0),
-      (2, 0, 1),
-      (3, 0, 0),
-      (1, 1, 0),
       (2, 1, 0),
+      (2, 2, 0),
+      (3, 0, 0),
+      (1, 0, 1),
+      (2, 0, 1),
       (2, 1, 1),
-      (3, 1, 0),
+      (2, 2, 1),
+      (3, 0, 1),
       (4, 0, 0)
     )
 
@@ -256,7 +258,7 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.ParallelChisel
         dut.io.taskIn.bits.instCount.poke(5.U)
         dut.io.taskIn.bits.cmd.raw.poke(
           vforkPayload(pro0 = 1, pro1 = 2, loop = 3, epi1 = 4, epi0 = 5).U)
-        dut.io.taskIn.bits.csr.dim0.poke(1.U)
+        dut.io.taskIn.bits.csr.dim0.poke(2.U)
         dut.io.taskIn.bits.csr.dim1.poke(1.U)
         if (vector) {
           dut.io.taskIn.bits.vBase(selector).poke(base.U)
@@ -349,10 +351,10 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.ParallelChisel
         def append(segment: Int, d0: Int, d1: Int): Unit =
           if (lengths(segment) != 0) expected += ((starts(segment), d0, d1))
         append(0, 0, 0)
-        for (d0 <- 0 to dim0) {
-          append(1, d0, 0)
-          for (d1 <- 0 to dim1) append(2, d0, d1)
-          append(3, d0, 0)
+        for (d1 <- 0 to dim1) {
+          append(1, 0, d1)
+          for (d0 <- 0 to dim0) append(2, d0, d1)
+          append(3, 0, d1)
         }
         append(4, 0, 0)
 
@@ -543,7 +545,7 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.ParallelChisel
       dut.io.taskIn.bits.instCount.poke(1.U)
       dut.io.taskIn.bits.cmd.raw.poke(
         vforkPayload(pro0 = 0, pro1 = 0, loop = 1, epi1 = 1, epi0 = 1).U)
-      dut.io.taskIn.bits.csr.dim0.poke(1.U)
+      dut.io.taskIn.bits.csr.dim0.poke(2.U)
       dut.io.taskIn.bits.csr.dim1.poke(1.U)
       dut.io.taskIn.bits.csr.v(2).dim0Stride.poke(0x20.U)
       dut.io.taskIn.bits.csr.v(2).dim1Stride.poke(0x4.U)
@@ -553,7 +555,7 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.ParallelChisel
       dut.io.taskIn.valid.poke(false.B)
 
       val loadSel2 = vectorLoadRaw | (BigInt(2) << 15)
-      val coordinates = Seq((0, 0), (0, 1), (1, 0), (1, 1))
+      val coordinates = Seq((0, 0), (1, 0), (2, 0), (0, 1), (1, 1), (2, 1))
       for ((d0, d1) <- coordinates) {
         supplyDynamicInst(dut, pc = 0, instRaw = loadSel2, instData = 0x80)
         waitFor(dut.io.issueReq.valid.peek().litToBoolean, dut)
@@ -586,7 +588,7 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.ParallelChisel
       dut.io.taskIn.bits.instCount.poke(5.U)
       dut.io.taskIn.bits.cmd.raw.poke(
         vforkPayload(pro0 = 1, pro1 = 2, loop = 3, epi1 = 4, epi0 = 5).U)
-      dut.io.taskIn.bits.csr.dim0.poke(1.U)
+      dut.io.taskIn.bits.csr.dim0.poke(2.U)
       dut.io.taskIn.bits.csr.dim1.poke(1.U)
       dut.io.taskIn.bits.csr.v(2).dim0Stride.poke(0x20.U)
       dut.io.taskIn.bits.csr.v(2).dim1Stride.poke(0x4.U)
@@ -600,12 +602,14 @@ class VecGroupThreadControllerSpec extends AnyFlatSpec with rvtng.ParallelChisel
         (0, 0, 0),
         (1, 0, 0),
         (2, 0, 0),
-        (2, 0, 1),
-        (3, 0, 0),
-        (1, 1, 0),
         (2, 1, 0),
+        (2, 2, 0),
+        (3, 0, 0),
+        (1, 0, 1),
+        (2, 0, 1),
         (2, 1, 1),
-        (3, 1, 0),
+        (2, 2, 1),
+        (3, 0, 1),
         (4, 0, 0)
       )
 

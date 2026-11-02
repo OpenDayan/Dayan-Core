@@ -348,7 +348,7 @@ class FlexVecInstructionThroughputSpec extends AnyFlatSpec with rvtng.IsolatedCh
             d2 = task,
             d3 = 0,
             vBases = Vector(inputBase, outputBase, 0L, 0L),
-            vDim1Strides = Vector(
+            vDim0Strides = Vector(
               SparseCopyWorkload.vectorBytes,
               SparseCopyWorkload.vectorBytes,
               0L,
