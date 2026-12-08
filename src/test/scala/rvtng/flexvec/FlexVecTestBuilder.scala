@@ -1210,7 +1210,8 @@ private[flexvec] object FlexVecTestBuilder {
     tcsrWrites: Vector[(Int, BigInt)] = Vector.empty,
     tcsrChecks: Vector[(Int, BigInt)] = Vector.empty,
     responseLatency: Int = 1,
-    maxCycles: Int = 20000
+    maxCycles: Int = 20000,
+    reset: Boolean = true
   ) {
     require(responseLatency >= 1)
     require(maxCycles > 0)
@@ -1322,9 +1323,11 @@ private[flexvec] object FlexVecTestBuilder {
       s"FlexVecTop kernel has ${kernel.length}/${params.maxInstCount} instructions")
 
     clearTopInputs(dut)
-    dut.reset.poke(true.B)
-    dut.clock.step(2)
-    dut.reset.poke(false.B)
+    if (config.reset) {
+      dut.reset.poke(true.B)
+      dut.clock.step(2)
+      dut.reset.poke(false.B)
+    }
     clearTopInputs(dut)
     dut.clock.step(2)
 
